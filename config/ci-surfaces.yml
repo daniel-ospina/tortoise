@@ -503,24 +503,22 @@ version: 1
 # (`tests/test_fly_secret_declaration_report.py`), and `#14607`'s two core rows
 # (`tests/test_mcp_selfcheck.py`, `tests/test_recall_neighborhood.py`) — PLUS this PR's own row
 # (`tests/test_14592_read_parity.py`, `core` and `api` — ONE `fast_pool()` entry, two surfaces, the
-# same flat 2.0 s) plus #14342's two intake suites (`tests/test_14342_capture_intake_door.py`,
-# `core` and `api`; `tests/test_capture_intake.py`, `core` — ONE `fast_pool()` entry each, the same
-# flat 2.0 s) — the verb packs the pool into two bins: nine shards at 827.4 s (a, c, d, e, f, h, i,
-# j, k) and two at 827.5 s (b, g), so `ceil(827.5/60 x 2)` = 28 m governs (a shard's job-level
-# wall clock is the SLOWEST shard's) — and the same emission prints `watchdog_minutes: 28` with
-# `watchdog_headroom: 2.03` (1680 / 827.5 = 2.0302), so the two agree by construction rather than by
-# a hand re-read.
-# ⛔ THAT PAIR IS THIS TREE'S ALONE, and the move is measurable: `fast_pool()` holds 1340 entries here
+# same flat 2.0 s) plus #14342's two intake suites (`tests/test_14342_capture_intake_door.py`, `core`
+# and `api`; `tests/test_capture_intake.py`, `core` — ONE `fast_pool()` entry each, the same flat
+# 2.0 s) — the verb packs the pool into ONE bin: eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i,
+# j, k), so `ceil(827.6/60 x 2)` = 28 m governs — and the same emission prints `watchdog_minutes: 28`
+# with `watchdog_headroom: 2.03` (1680 / 827.6 = 2.0300), so the two agree by construction rather than
+# by a hand re-read.
+# ⛔ THAT PAIR IS THIS TREE'S ALONE, and the move is measurable: `fast_pool()` holds 1341 entries here
 # against 1339 on `origin/main` `c1c8df1a3817f`, both re-derived by loading each tree's OWN manifest
-# through `fast_pool()` — not carried from either parent's paragraph — and this tree's set difference
-# is exactly THREE entries that main does not carry: `tests/test_14592_read_parity.py` (this PR's
-# `#14592` Phase A suite) and #14342's two intake suites above. ⛔ `main` DOES carry one file this
-# branch lacks — `tests/test_13450_ep_position_axis_participation.py`, landed on main after this
-# branch's merge base — so the two counts differ by 1 in BOTH directions until the next main merge;
-# an earlier revision of this sentence said `main` carries nothing this tree lacks, which was true at
-# `4b2fba3e8a` and is not true at this head. ⛔ Every other row named above is `main`'s at this head,
-# NOT this PR's; counting one as this PR's would contradict the 1340 − 1339 + 1 the two readings
-# give. The name lists are what the guard COMPARES against the live emission
+# through `fast_pool()` — not carried from either parent's paragraph — and the set difference is
+# exactly TWO entries: #14342's intake suites above (`test_14342_capture_intake_door.py`,
+# `test_capture_intake.py`). `main` carries nothing this tree lacks, MEASURED AFTER this branch merged
+# `origin/main` `c1c8df1a3817f` — before that merge it carried `test_13450_ep_position_axis_participation.py`
+# (landed on main after this branch's base), and this sentence said so rather than claiming otherwise.
+# ⛔ Every other row named above is `main`'s at this head, NOT this PR's; counting one as this PR's
+# would contradict the 1341 − 1339 = 2 the two readings give. The name lists are what the guard
+# COMPARES against the live emission
 # (`test_the_fast_shards_header_block_states_the_measured_emission`), and
 # `test_the_fast_shards_header_block_states_no_span_twice` pins that this header states ONE
 # derivation, so they are a graded claim about THIS head — a fold re-derives them with the verb, it
