@@ -4950,7 +4950,7 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:3860-3864` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    `:5036-5040` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
 >    here by hand: before this, entry 4 cited lines 3818 to 3822 — `_logger.info("… deferred …")`,
 >    `except`, `_logger.warning(…)` — until `#14948` retired the arm that flagged it, which is why
