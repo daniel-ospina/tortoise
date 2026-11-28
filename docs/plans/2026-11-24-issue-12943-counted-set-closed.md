@@ -49,7 +49,7 @@ graph** (`sdk = sdk if sdk is not None else _org_sdk(org_id)`) so the helper's s
 Two further facts make this a bookkeeping defect rather than a policy one:
 
 1. **The same class has now produced a finding in three consecutive review cycles** (#13363 rounds 5, 6
-   and 7 — each found exactly one more lane). A **universal** claim cannot be satisfied by
+   and 7). A **universal** claim cannot be satisfied by
    enumeration; every cycle that hunts for another lane finds one. A **closed, named set** makes the
    claim true and terminates the search.
 2. **Three prose drifts from #13363's post-merge review are still present**, all of the class this

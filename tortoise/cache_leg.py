@@ -382,9 +382,9 @@ def note_cache_write_target(endpoint: object, graph_name: str | None) -> str:
 #:
 #: ⛔ THE POINT IS THAT IT IS CLOSED. The claim this replaced was a UNIVERSAL
 #: ("called from every gateway that writes the cache without folding a record"),
-#: and a universal cannot be satisfied by enumeration: it produced a new finding
-#: in three consecutive review cycles of #13363 (rounds 5, 6 and 7 each found
-#: exactly one more lane). A named set makes the claim TRUE and terminates the
+#: and a universal cannot be satisfied by enumeration: it produced findings in
+#: three consecutive review cycles of #13363 (rounds 5, 6 and 7). A named set
+#: makes the claim TRUE and terminates the
 #: search — `tests/test_12943_cache_leg.py::
 #: test_the_declared_counted_set_is_the_ACTUAL_call_sites` re-derives this list
 #: from the SOURCE (under `tortoise/`, the walk's own scope) with an AST census,
