@@ -377,8 +377,8 @@ def note_cache_write_target(endpoint: object, graph_name: str | None) -> str:
 #: The CLOSED, NAMED population of lanes that count their live cache writes
 #: (#12943). `(repo-relative module path, dotted qualname of the enclosing
 #: class/function)` — the shape this DECLARATION uses; the helper itself records a
-#: store+graph key (`cache_write_targets()`), never a lane identity, so this tuple
-#: is the only place in the codebase that names a lane.
+#: store+graph key (`cache_write_targets()`), never a lane identity. This tuple is
+#: the authoritative set: the `*_WRITE_LANE` constants elsewhere name single lanes.
 #:
 #: ⛔ THE POINT IS THAT IT IS CLOSED. The claim this replaced was a UNIVERSAL
 #: ("called from every gateway that writes the cache without folding a record"),
