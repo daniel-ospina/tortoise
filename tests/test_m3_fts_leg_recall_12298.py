@@ -1454,12 +1454,22 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # The rows below and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md`
     # §1 are ONE fact in TWO carriers: a repair that moves only one side leaves the
     # other citing a line that holds different text, and the arm below compares them.
-    ("tortoise/projection/__init__.py", 21223, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21223`"),
-    ("tortoise/projection/__init__.py", 21666, "def _create_fulltext_index(",
-     "`:21666`"),
-    ("tortoise/projection/__init__.py", 22108,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22108`"),
+    # ⛔ AND A FOURTH TIME, from #8722 (this branch): its `rebuild_all` pass-2b
+    # change interleaves the two direct-edge replay legs into ONE seq-ordered
+    # stream, which is a net **+49** lines in `tortoise/projection/__init__.py`,
+    # ALL of it ABOVE the three rows. Re-derived per row on the live file
+    # (`grep -nF`), never by adding 49 to the previous number — the three rows
+    # moved by the same delta this time, which is a measurement, not an
+    # assumption, and the SYMBOLS are unchanged. As before, the rows below and
+    # `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE
+    # fact in TWO carriers: a repair that moves only one side leaves the other
+    # citing a line that holds different text.
+    ("tortoise/projection/__init__.py", 21272, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21272`"),
+    ("tortoise/projection/__init__.py", 21715, "def _create_fulltext_index(",
+     "`:21715`"),
+    ("tortoise/projection/__init__.py", 22157,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22157`"),
 )
 
 
