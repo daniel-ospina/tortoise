@@ -16245,8 +16245,14 @@ class FalkorProjection(
         # #8499 / A10 #1048: `DirectEdgeCreated` descriptors — the plain
         # operator-less direct-edge BASE creation, journaled by
         # `create_direct_edge` on every write. Deferred to the pass-2b sweep
-        # (before the repoint leg above, which is load-bearing — see the fold):
-        # it needs the endpoints to exist, which only holds after pass 1-2.
+        # because it needs the endpoints to exist, which only holds after
+        # pass 1-2. ⛔ It is NOT "before the repoint leg above": #8722 merges
+        # this leg and the repoint leg into ONE seq-ordered stream
+        # (`direct_edge_replay`), so neither has a fixed position relative to
+        # the other. What keeps a transferred edge from being re-created is the
+        # guard — `_supersede_took_this_edge`'s DIRECTION arm for `IMPL`/`NAND`,
+        # its journal-seq ORDER arm for the transferred structural rels — not leg
+        # order. Restoring a block order here would silently reintroduce #8722.
         direct_edge_created_events: list = []
         # #7951: `SessionDeleted` records, re-applied AFTER every replay pass.
         # Pass 2 re-derives edges from EVERY `PointAdded` and its `_link_source`
@@ -16921,7 +16927,12 @@ class FalkorProjection(
             elif t == "DirectEdgeCreated":
                 # #8499 / A10 #1048: the plain direct-edge BASE creation —
                 # deferred to the pass-2b sweep (see its declaration and the
-                # fold there for why it must precede the repoint leg).
+                # fold there). #8722 gives it NO fixed position relative to the
+                # repoint leg: both are replayed in one seq-ordered stream, and
+                # what stops a transferred edge being re-created is the guard
+                # (`_supersede_took_this_edge`) — its DIRECTION arm for
+                # `IMPL`/`NAND`, its journal-seq ORDER arm for the transferred
+                # structural rels — not leg order.
                 # #9553: the journal SEQ rides along, because the supersede guard
                 # inside that fold is an ORDERING property as well as a direction
                 # one (a creation AFTER its own supersede was never moved by it) —
@@ -18483,9 +18494,11 @@ class FalkorProjection(
         # edge. Placed HERE — after pass 2 recreated every `:Session`
         # container (`_upsert_point_edges(contains_session=…)` →
         # `_link_session`), and after the pre-wipe snapshot restore above —
-        # and BEFORE pass 2b's create-before-transfer sweep (which the
+        # and BEFORE pass 2b's direct-edge replay sweep (which the
         # DirectEdgeRepoint structural leg relies on: it re-points/deletes
-        # `about*` edges whose base edge must already exist). Folding at the
+        # `about*` edges whose base edge must already exist — that base comes
+        # from pass-2's snapshot resurrection or the EntityLinked fold above,
+        # never from the interleaved ``DirectEdgeCreated`` fold). Folding at the
         # end of pass 1b matched only the TARGET endpoint: a `:Session`
         # source that exists solely because a PointAdded carried
         # `contains_session` was not yet created there, so the journaled
@@ -18533,10 +18546,11 @@ class FalkorProjection(
         # journal, flat {src, tgt, edge_type, attrs}) get their replay
         # consumer — the transferred direct edge is re-created at its FINAL
         # (transitively-resolved) endpoints with its attrs. Direct-edge base
-        # creation (``DirectEdgeCreated``) is ALSO replayed now — #8499 landed
-        # the fold, in this same pass-2b block and BEFORE this leg (see
-        # ``direct_edge_created_events``), which retires the A10 #1048
-        # deferral that used to make plain direct edges lost on rebuild.
+        # creation (``DirectEdgeCreated``) is ALSO replayed — #8499 landed the
+        # fold, which retires the A10 #1048 deferral that used to make plain
+        # direct edges lost on rebuild. #8722 replays both in ONE seq-ordered
+        # stream, so neither leg has a fixed position relative to the other
+        # (see ``direct_edge_replay`` and the note at the stream itself).
         # #2488: succ/repoint/fold_seq bind to the supersede-kind SURVIVOR
         # subset (supersede_last — post-recreate, last-per-id) of the one
         # pre-filtered deferred list. A PointInvalidated survivor is NOT a
