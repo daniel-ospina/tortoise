@@ -101,7 +101,12 @@ def _probe(client, token: str) -> int:
 
 
 def _revoke(client, key_id: str, as_token: str):
-    return client.delete(f"/v1/team/keys/{key_id}", headers=_auth(as_token))
+    # `client.request(...)` rather than `client.delete(...)`: `delete` is one of
+    # the names the #12901 sweep privatised on the SDK, so a bare `.delete(` on
+    # this TestClient is an UNTYPED receiver in `tools/sdk_privatise.py`'s
+    # residue census — a false positive the ratchet refuses to let grow.
+    return client.request("DELETE", f"/v1/team/keys/{key_id}",
+                          headers=_auth(as_token))
 
 
 @pytest.fixture
@@ -349,11 +354,18 @@ def _reg_chain(reg) -> dict:
     return {"team": team, "parent": parent, "child": child, "direct": direct}
 
 
-def _reg_row(reg, key_id: str) -> dict:
-    rows = reg._get_registry().query(
-        "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at", params={"id": key_id},
-    ).result_set
-    return {"revoked_at": rows[0][0] if rows else "missing"}
+def _reg_revoked_ids(tc, as_token: str) -> dict[str, str | None]:
+    """`id -> revoked_at` off the ONE surface that is supposed to tell the truth
+    about the registry lane's inventory: `GET /v1/team/keys` itself.
+
+    Read through the endpoint rather than the graph on purpose — the acceptance
+    for #8694 is that the LISTING shows the cascaded children as revoked, and a
+    test that reads the node directly would pass over an endpoint that filters
+    them out (or projects `revoked_at: null`).
+    """
+    listed = tc.get("/v1/team/keys", headers=_auth(as_token))
+    assert listed.status_code == 200, listed.text
+    return {k["id"]: k["revoked_at"] for k in listed.json()["keys"]}
 
 
 class TestRegistryLane:
@@ -377,27 +389,33 @@ class TestRegistryLane:
         assert reg._apikey_verify(child_key) is None, (
             "the MCP/selfhost door must fail closed on a revoked ancestor"
         )
-        assert _reg_row(reg, chain["child"]["id"])["revoked_at"] is not None, (
+        assert _reg_revoked_ids(tc, chain["direct"]["api_key"])[
+            chain["child"]["id"]] is not None, (
             "the cascade must stamp the child node"
         )
 
     def test_registry_resolve_gate_is_load_bearing(self, reg_client, reg):
-        """MUTATION leg on the registry lane: undo the node stamp and the child
-        must STILL be rejected by both doors."""
+        """MUTATION leg on the registry lane, built WITHOUT touching a stamp.
+
+        The child here is minted AFTER its parent was revoked, so it carries a
+        dead ancestor and its OWN ``revoked_at`` is NULL — literally the state a
+        stamp-only fix leaves behind. It must still be rejected by both doors.
+        Remove the registry lineage gate and this goes red.
+        """
         tc = reg_client
         chain = _reg_chain(reg)
-        child_key = chain["child"]["api_key"]
-        assert _revoke(tc, chain["parent"]["id"], as_token=chain["parent"]["api_key"]).status_code == 200
-        reg._get_registry().query(
-            "MATCH (k:APIKey {id:$id}) SET k.revoked_at = NULL",
-            params={"id": chain["child"]["id"]},
-        )
-        assert _probe(tc, child_key) == 401, (
-            "the stamp was undone and the child STILL resolved over REST — "
+        parent_key = chain["parent"]["api_key"]
+        assert _revoke(tc, chain["parent"]["id"], as_token=parent_key).status_code == 200
+        orphan = reg._apikey_create(
+            chain["team"]["id"], "api", scopes=["graphs:read"],
+            delegation_depth=0, created_by_key_id=chain["parent"]["id"],
+            prefix="tk_")
+        assert _probe(tc, orphan["api_key"]) == 401, (
+            "a child born with a revoked ancestor still resolved over REST — "
             "the registry lineage gate is missing"
         )
-        assert reg._apikey_verify(child_key) is None, (
-            "the stamp was undone and the child STILL resolved over MCP — "
+        assert reg._apikey_verify(orphan["api_key"]) is None, (
+            "a child born with a revoked ancestor still resolved over MCP — "
             "the registry lineage gate is missing"
         )
 

@@ -14232,6 +14232,56 @@ _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 # is lane plumbing, not a capability anyone consumes.
 
 
+def _registry_api_key_row(reg, key_id: str) -> dict | None:
+    """#8694: ONE ``APIKey`` node by id, as the three facts both lanes need.
+
+    Pulled out of ``_apikey_revoke`` (its own read) so the lineage walk, the
+    cascade and the revoke primitive read a row the SAME way — one shape, one
+    place, so a later column addition cannot be added to one and forgotten in
+    the other. ``created_by_key_id`` is the JOIN KEY the whole #8694 rule hangs
+    on; ``org_id`` is what the audit event names; ``revoked_at`` is liveness.
+
+    None = no such node. Deliberately NOT ``properties(k)``: the proplist is
+    unbounded and unbounded payloads on a per-hop resolve read are how a cheap
+    check becomes an expensive one.
+    """
+    rows = reg.query(
+        "MATCH (k:APIKey {id:$id}) "
+        "RETURN k.revoked_at, k.org_id, k.created_by_key_id",
+        params={"id": key_id},
+    ).result_set
+    if not rows:
+        return None
+    return {"revoked_at": rows[0][0], "org_id": rows[0][1],
+            "created_by_key_id": rows[0][2]}
+
+
+def _registry_stamp_revoked(reg, key_id: str, now: str, *,
+                            org_id: str | None = None) -> None:
+    """#8694: UNCONDITIONAL ``revoked_at`` stamp on one node.
+
+    The write half of :func:`_registry_api_key_row`, shared by
+    ``_apikey_revoke`` (the revoke primitive),
+    :func:`_registry_revoke_key_descendants` (the cascade) and ``hosted_api``'s
+    rotate compensation (``_force_revoke_key_row``), so a child is stamped by
+    exactly the statement that stamps a parent — one spelling of the write, so a
+    later change to it cannot be made in one place and forgotten in another.
+
+    ``org_id`` adds the org predicate the compensation lane carries (it writes
+    the row this process just minted, so it scopes the write rather than
+    trusting the id alone). Optional because the id IS the identity on the
+    revoke/cascade paths, where the caller has already resolved and
+    org-checked the row.
+    """
+    if org_id is None:
+        match = "MATCH (k:APIKey {id:$id})"
+        params: dict = {"id": key_id, "now": now}
+    else:
+        match = "MATCH (k:APIKey {org_id:$tid, id:$id})"
+        params = {"tid": org_id, "id": key_id, "now": now}
+    reg.query(f"{match} SET k.revoked_at = $now", params=params)
+
+
 def _registry_key_lineage_live(reg, parent_key_id: str | None) -> bool:
     """#8694: registry twin of ``supabase_control.key_lineage_live``.
 
@@ -14251,13 +14301,10 @@ def _registry_key_lineage_live(reg, parent_key_id: str | None) -> bool:
             return False
         seen.add(current)
         depth += 1
-        rows = reg.query(
-            "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.created_by_key_id",
-            params={"id": current},
-        ).result_set
-        if not rows or rows[0][0] is not None:
+        row = _registry_api_key_row(reg, current)
+        if row is None or row["revoked_at"] is not None:
             return False
-        current = rows[0][1]
+        current = row["created_by_key_id"]
     return True
 
 
@@ -14267,12 +14314,13 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
     Stamps ``revoked_at`` on ``key_id``'s live delegated descendants and
     returns the ids, breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH``
     (written for depths > 0 even though one level exists today). The
-    ``revoked_at IS NULL`` predicate makes the write a claim, so an already
-    revoked child is not re-stamped and re-running is free.
+    ``revoked_at IS NULL`` predicate makes the read-then-write a claim, so an
+    already revoked child is not re-stamped and re-running is free.
     """
     from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
 
     stamped: list[str] = []
+    seen = {key_id}
     frontier = [key_id]
     depth = 0
     while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
@@ -14281,11 +14329,15 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
         for parent in frontier:
             rows = reg.query(
                 "MATCH (k:APIKey {created_by_key_id:$pid}) "
-                "WHERE k.revoked_at IS NULL "
-                "SET k.revoked_at = $now RETURN k.id",
-                params={"pid": parent, "now": now},
+                "WHERE k.revoked_at IS NULL RETURN k.id",
+                params={"pid": parent},
             ).result_set
-            nxt.extend(r[0] for r in rows)
+            # A cycle cannot loop: an id is stamped at most once, and one
+            # already seen is not walked again.
+            nxt.extend(r[0] for r in rows if r[0] not in seen)
+            seen |= set(nxt)
+        for child in nxt:
+            _registry_stamp_revoked(reg, child, now)
         stamped.extend(nxt)
         frontier = nxt
     return stamped
@@ -52896,26 +52948,20 @@ class TortoiseSDK:
         """Revoke an API key (soft delete — sets revoked_at). Idempotent."""
         from datetime import datetime, timezone
         reg = self._get_registry()
-        rows = reg.query(
-            "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.org_id",
-            params={"id": key_id},
-        ).result_set
-        if not rows:
+        row = _registry_api_key_row(reg, key_id)
+        if row is None:
             return {"revoked": False, "reason": "not found"}
-        if rows[0][0] is not None:
+        if row["revoked_at"] is not None:
             return {"revoked": True, "already": True, "key_id": key_id}
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-        reg.query(
-            "MATCH (k:APIKey {id:$id}) SET k.revoked_at = $now",
-            params={"id": key_id, "now": now},
-        )
+        _registry_stamp_revoked(reg, key_id, now)
         # #8694: revocation CASCADES to the delegated descendants — the audit
         # below names the blast radius instead of leaving it reconstructible
         # only from the child nodes. (The load-bearing half is the lineage gate
         # in ``_apikey_verify``/``get_current_org``; this stamp keeps the
         # inventory — ``_apikey_list``, the key counts, the dashboard — truthful.)
         cascaded = _registry_revoke_key_descendants(reg, key_id, now)
-        self._audit(rows[0][1], None, "apikey_revoke",
+        self._audit(row["org_id"], None, "apikey_revoke",
                      resource_type="apikey", resource_id=key_id,
                      detail={"cascaded_key_ids": cascaded,
                              "cascaded": len(cascaded)})

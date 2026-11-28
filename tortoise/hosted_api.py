@@ -21328,10 +21328,11 @@ def _force_revoke_key_row(org_id: str, key_id: str, now: str) -> None:
         _sb_revoke(get_control_plane(), key_id, now)
         return
     sdk = _make_sdk(namespace="registry")
-    sdk._get_registry().query(
-        "MATCH (k:APIKey {org_id: $tid, id: $id}) SET k.revoked_at = $now",
-        params={"tid": org_id, "id": key_id, "now": now},
-    )
+    # #8694: SHARED with the revoke primitive and the cascade — the org
+    # predicate this lane carries was the only difference between three
+    # spellings of the same write.
+    from tortoise.sdk import _registry_stamp_revoked
+    _registry_stamp_revoked(sdk._get_registry(), key_id, now, org_id=org_id)
 
 
 @app.post("/v1/team/keys")
@@ -22242,32 +22243,35 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
     sdk = _make_sdk(namespace="registry")
     try:
-        rows = sdk._get_registry().query(
-            "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.revoked_at",
-            params={"id": key_id},
-        ).result_set
-        if not rows:
+        # #8694: read the row through the SDK's own by-id reader — the SAME one
+        # `_apikey_revoke` and the lineage gate read, so the three cannot drift
+        # on which columns mean "live" (`_rotatable_key_row` is the OTHER
+        # reader here: it projects the tenancy props a rotate needs, and adding
+        # liveness to a projection nobody asked for is how a cheap revoke read
+        # becomes an expensive one).
+        from tortoise.sdk import (
+            _registry_api_key_row,
+            _registry_revoke_key_descendants,
+            _registry_stamp_revoked,
+        )
+        row = _registry_api_key_row(sdk._get_registry(), key_id)
+        if row is None:
             raise HTTPException(status_code=404, detail="API key not found")
         # #2299: same consolidated fail-closed (registry lane — the resolved
         # org is the authority; keys are org-scoped by the key there).
         # required=True, same as the supabase lane: the resolved org must
         # own the key unconditionally (a None org fails closed, matching
         # the old strict `!=`).
-        _ensure_key_in_pinned_org(org["org_id"], rows[0][0], required=True)
+        _ensure_key_in_pinned_org(org["org_id"], row["org_id"], required=True)
         from datetime import datetime
         now = datetime.now(UTC).isoformat()
-        if rows[0][1] is not None:
+        if row["revoked_at"] is not None:
             # #8694: same inventory convergence as the Supabase lane above.
-            from tortoise.sdk import _registry_revoke_key_descendants
             _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
             return {"revoked": True, "already": True, "key_id": key_id}
-        sdk._get_registry().query(
-            "MATCH (k:APIKey {id: $id}) SET k.revoked_at = $now",
-            params={"id": key_id, "now": now},
-        )
+        _registry_stamp_revoked(sdk._get_registry(), key_id, now)
         # #8694: revocation CASCADES to the delegated descendants (the same
         # stamp the Supabase lane performs inside `revoke_api_key`).
-        from tortoise.sdk import _registry_revoke_key_descendants
         cascaded = _registry_revoke_key_descendants(sdk._get_registry(), key_id,
                                                     now)
     except HTTPException:

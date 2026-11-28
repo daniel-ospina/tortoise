@@ -1666,35 +1666,33 @@ def key_lineage_live(cp, parent_key_id: str | None) -> bool:
             return False
         seen.add(current)
         depth += 1
-        rows = cp.query(
-            "api_keys",
-            select=["id", "revoked_at", "created_by_key_id"],
-            filters=[("id", "eq", current)],
-        )
-        if not rows or rows[0].get("revoked_at") is not None:
+        # ⛔ REUSE the by-id reader instead of a hand-rolled SELECT: the two
+        # facts this walk needs (``revoked_at`` + ``created_by_key_id``) are
+        # two of the columns ``api_key_by_id`` already projects, and ONE reader
+        # means a column added for one caller cannot be forgotten in the other.
+        row = api_key_by_id(cp, current)
+        if row is None or row.get("revoked_at") is not None:
             return False
-        current = rows[0].get("created_by_key_id")
+        current = row.get("created_by_key_id")
     return True
 
 
-def _revoke_children_of(cp, parent_key_id: str, stamp: str) -> list[str]:
-    """One level of the #8694 cascade: conditionally revoke ``parent_key_id``'s
-    still-live children and report which ids THIS call claimed.
+def _stamp_key_revoked(cp, key_id: str, stamp: str) -> None:
+    """#8694: the ONE unconditional ``revoked_at`` stamp on a single row.
 
-    ``PATCH`` + ``select`` = ``Prefer: return=representation`` (the same idiom
-    ``claim_api_key_revocation`` uses), so the returned rows are exactly the
-    rows the ``revoked_at IS NULL`` condition matched — never a re-read a
-    concurrent writer could make lie.
+    Shared by :func:`revoke_api_key` (the row the caller named) and
+    :func:`revoke_key_descendants` (each descendant the cascade found), so a
+    child is stamped by exactly the statement that stamps its parent — there is
+    no second spelling of the write that a later column change could miss.
+    Unconditional on purpose: the parent leg is the idempotent revoke, whose
+    contract is "this row is revoked when I return", not a claim.
     """
-    updated = cp.query(
+    cp.query(
         "api_keys",
-        select=["id"],
         method="PATCH",
-        filters=[("created_by_key_id", "eq", parent_key_id),
-                 ("revoked_at", "is", None)],
+        filters=[("id", "eq", key_id)],
         json_body={"revoked_at": stamp},
     )
-    return [r["id"] for r in (updated or [])]
 
 
 def revoke_key_descendants(cp, key_id: str, now: str | None = None) -> list[str]:
@@ -1704,26 +1702,51 @@ def revoke_key_descendants(cp, key_id: str, now: str | None = None) -> list[str]
     audit event ("one audit event naming the cascade count") instead of leaving
     the blast radius reconstructible only from the child rows.
 
+    ⛔ ONE read of the org's key table builds the whole tree in memory
+    (``org_api_keys`` — the reader the dashboard already uses, which projects
+    both ``created_by_key_id`` and ``revoked_at``). A recursive filtered PATCH
+    per level would be N round-trips to answer a question the org row already
+    answers once, and it would need a second PATCH spelling of
+    :func:`_stamp_key_revoked`.
+
     Breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH`` — written for depths
     > 0 even though one level exists today, so a future change that lets a
     child delegate onward cannot leave grandchildren live behind a revoked
-    grandparent. Each level touches only rows that are still live, so re-running
-    it (the idempotent revoke path) is free.
+    grandparent. An id is stamped at most once, so a cyclic chain (which no
+    mint produces) terminates instead of looping, and re-running this is free
+    because an already-revoked descendant is skipped.
     """
     from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
 
     stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    row = api_key_by_id(cp, key_id)
+    if row is None:
+        return []  # nothing to cascade from: the caller's own row is gone
+    children: dict[str, list[str]] = {}
+    live: dict[str, bool] = {}
+    for r in org_api_keys(cp, row["org_id"]):
+        parent = r.get("created_by_key_id")
+        if parent:
+            children.setdefault(parent, []).append(r["id"])
+        live[r["id"]] = r.get("revoked_at") is None
     stamped: list[str] = []
+    seen = {key_id}
     frontier = [key_id]
     depth = 0
     while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
         depth += 1
-        frontier = [
+        nxt = [
             child
             for parent in frontier
-            for child in _revoke_children_of(cp, parent, stamp)
+            for child in children.get(parent, ())
+            if child not in seen
         ]
-        stamped.extend(frontier)
+        seen |= set(nxt)
+        for child in nxt:
+            if live.get(child):
+                _stamp_key_revoked(cp, child, stamp)
+                stamped.append(child)
+        frontier = nxt
     return stamped
 
 
@@ -1739,12 +1762,7 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str]:
     only keeps the INVENTORY truthful.
     """
     stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
-    cp.query(
-        "api_keys",
-        method="PATCH",
-        filters=[("id", "eq", key_id)],
-        json_body={"revoked_at": stamp},
-    )
+    _stamp_key_revoked(cp, key_id, stamp)
     return revoke_key_descendants(cp, key_id, stamp)
 
 
