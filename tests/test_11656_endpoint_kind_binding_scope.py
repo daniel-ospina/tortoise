@@ -1819,6 +1819,42 @@ class TestTheThirdDoorExists:
             "has to be re-derived against whatever replays the two legs now")
         window = "\n".join(lines[starts[0]: ends[0]])
 
+        # ⛔ The window above is this fold's TEXT, and after #8722 the interleave
+        # moved everything that makes it RUN out of it: the branch that calls the
+        # helper and the `DirectEdgeRepoint` branch are both BELOW the stream
+        # header (the helper's only call site is at the loop's `else:`). Measured
+        # on the repair that re-derived the bound alone: replacing the call with
+        # `pass` — orphaning the helper — left every assertion above GREEN, and so
+        # did neutering `if _kind == 1:`. That is this leg's docstring premise
+        # ("there are TWO replay folds, not one") quietly ceasing to be measured,
+        # so the two branches are pinned explicitly.
+        #
+        # SCOPED to the stream's own body, not the module: the loop header is at
+        # this function's statement indent, so the first following non-blank line
+        # that OUTDENTS from it ends the stream. A file-wide `in` would be
+        # satisfied by the helper's `def` above and could not fail.
+        _header_indent = len(lines[ends[0]]) - len(lines[ends[0]].lstrip())
+        stream_end = next(
+            (i for i in range(ends[0] + 1, len(lines))
+             if lines[i].strip()
+             and (len(lines[i]) - len(lines[i].lstrip())) <= _header_indent),
+            len(lines),
+        )
+        stream = "\n".join(lines[ends[0]: stream_end])
+        assert "if _kind == 1:" in stream, (
+            "the `DirectEdgeRepoint` branch is gone from the seq-ordered "
+            "direct-edge stream — the two legs are back to ONE, or the branch "
+            "that replays the transfer no longer exists. This leg's premise is "
+            "that there are TWO replay folds; re-derive §1.2 against the new "
+            "shape before relaxing anything")
+        assert "_replay_created_edge(" in stream, (
+            "the stream no longer CALLS `_replay_created_edge` — the created "
+            "fold is defined above and never runs, so a `DirectEdgeCreated` "
+            "record is not replayed at all and the door §1.1 calls dominant is "
+            "structurally absent (the failure #8499 closed). The helper's `def` "
+            "is OUTSIDE this window, so this can only be satisfied by a call "
+            "inside the stream")
+
         assert "`ownedBy`/`hasPart`/" in window, (
             "the note naming the rels a structural-lane record carries is gone from the fold — that note is "
             "the evidence that they are DECLARED predicates (scope §1.2 item 6)"
@@ -2299,7 +2335,8 @@ class TestTheDocsAreDiscoverableAndResolve:
         ]
         assert not offenders, (
             f"this pin carries {len(offenders)} line-keyed citation(s) {sorted(set(offenders))}. Cite the "
-            "SYMBOL, or the literal string an assertion already reads (`for ev in direct_repoint_events`): "
+            "SYMBOL, or the literal string an assertion already reads (`for _seq, _kind, _ev in "
+            "direct_edge_replay`): "
             "a line number rots on the next `main` merge and lands the reader in unrelated code. If it is the "
             "record of a defect already fixed, add it to the `historical` allowlist above so the exception is "
             "declared rather than invisible."
