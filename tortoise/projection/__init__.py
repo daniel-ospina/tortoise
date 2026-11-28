@@ -16926,7 +16926,7 @@ class FalkorProjection(
                 # inside that fold is an ORDERING property as well as a direction
                 # one (a creation AFTER its own supersede was never moved by it) —
                 # the seq is READ by `_supersede_took_this_edge`, not carried for
-                # shape.
+                # shape. #8722 also ORDERS the two direct-edge legs by it.
                 direct_edge_created_events.append((seq, ev))
             elif t == "DirectEdgeRepoint":
                 # #2423: supersede's 2a-DIRECT transfer emits a flat
@@ -16938,8 +16938,12 @@ class FalkorProjection(
                 # snapshots, and an operator-less direct edge has no PointAdded
                 # snapshot to carry it). Deferred to pass-2b (after all operator
                 # edges exist) — descriptor replay is a MERGE of the flat
-                # endpoints, order-independent by construction.
-                direct_repoint_events.append(ev)
+                # endpoints.
+                # ⛔ #8722: NOT order-independent. A same-edge
+                # ``DirectEdgeCreated`` that FOLLOWS its own transfer is the
+                # later writer, so this leg and the created-fold are replayed
+                # as ONE seq-ordered stream (``direct_edge_replay``).
+                direct_repoint_events.append((seq, ev))
             elif t == "DocumentCreated":
                 self._upsert_document(ev)
             elif t == "EntityLinked":
@@ -18584,7 +18588,32 @@ class FalkorProjection(
                     point_id = succ[point_id]
                 return point_id
 
-            # ── #8499 / A10 #1048: fold ``DirectEdgeCreated`` ─────────────
+            # ── #8722: ONE seq-ordered stream for BOTH direct-edge legs ───
+            # ``DirectEdgeCreated`` (a direct edge's BASE creation) and
+            # ``DirectEdgeRepoint`` (supersede's 2a/2b transfer of one) are two
+            # records about the SAME edge's life, and LIVE applies them in
+            # journal order. Replaying them as two blocks — creations wholesale,
+            # then transfers wholesale — INVERTS any creation that follows its
+            # own transfer, and the inverted replay is silent: the edge survives
+            # and only its ATTRS/weights diverge, on the disaster-recovery path
+            # EP then consumes (#8722, measured). Ordering the two legs by their
+            # journal seq removes the whole class of block-vs-journal inversions
+            # rather than the one measured instance, which is why it is done here
+            # in the stream's construction rather than patched into either leg.
+            #
+            # ``_kind`` is the tiebreak ONLY: two records never share a seq
+            # (``enumerate``), and a creation sorts first if a future producer
+            # ever journals both at one seq. The stream is CONSUMED below, after
+            # the operator legs (which re-point operator-mediated edges and their
+            # INPUT mirrors — they never create or delete a direct edge, so they
+            # are order-independent of this stream).
+            direct_edge_replay: list[tuple[int, int, dict]] = sorted(
+                [(seq, 0, _ev) for seq, _ev in direct_edge_created_events]
+                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events],
+                key=lambda _item: (_item[0], _item[1]),
+            )
+
+            # ── #8499 / A10 #1048: the CREATED leg of the stream ──────────
             # The plain operator-less direct-edge BASE creation, journaled by
             # ``create_direct_edge`` on EVERY write (sdk.py — emitted
             # unconditionally, not on created-only, so the crash window between
@@ -18604,26 +18633,24 @@ class FalkorProjection(
             #     replaying the creation at ``_final()``-resolved endpoints
             #     would apply the transfer twice AND resurrect the dead-source
             #     phantom.
-            #  2. This block MUST precede the repoint leg below, which MERGEs
-            #     the edge at the SUCCESSOR (``src_f = _final(src)``). A
-            #     created-fold running after it would add the old-endpoint
-            #     edge on top; running before, the ``succ`` guard has already
-            #     skipped the record, so for the ONE-creation-then-transfer
-            #     sequence the two legs never both fire for one edge.
+            #  2. It runs at the record's OWN journal seq (#8722), inside the
+            #     interleaved stream. For the ONE-creation-then-transfer
+            #     sequence the ``succ`` guard has already skipped the record, so
+            #     the two legs never both fire for one edge — that is a property
+            #     of the GUARD, not of a leg running first. For the
+            #     TRANSFER-then-recreation sequence the creation is the LATER
+            #     writer, exactly as live has it.
             #
-            # ⚠️ KNOWN BOUND on block ordering (recorded, not overlooked): the
-            # two legs are ordered by BLOCK, not by journal seq, so a creation
-            # that FOLLOWS its own transfer is applied BEFORE the transfer and
-            # then overwritten by it. Measured (``create_direct_edge`` A→B;
-            # ``supersede`` A→A'; ``create_direct_edge`` A'→B): replay lands the
-            # PRE-transfer attrs where live has the post-transfer ones. Only
-            # ATTRS diverge — the edge itself survives — and #8499 does not
-            # introduce it (the later creation was never replayed at all before
-            # this fold), but it is a silent wrong-state on the disaster-
-            # recovery path (#8722). Closing it means interleaving the two legs
-            # by journal seq rather than by block;
-            # ``test_a10_post_transfer_recreation_attr_divergence_known_bound``
-            # pins the current behaviour so it cannot drift unnoticed.
+            # ✅ CLOSED BOUND (#8722): the legs used to be ordered by BLOCK, so a
+            # creation FOLLOWING its own transfer was applied BEFORE the transfer
+            # and then overwritten by it. Measured (``create_direct_edge`` A→B;
+            # ``supersede`` A→A'; ``create_direct_edge`` A'→B): the replay landed
+            # the PRE-transfer attrs where live held the post-transfer ones. Only
+            # ATTRS diverged and the edge itself survived, which is what made it
+            # silent — a plausible rebuilt graph with different weights. The two
+            # legs are now one seq-ordered stream (``direct_edge_replay``) and
+            # ``test_a10_post_transfer_recreation_attrs_match_live`` asserts
+            # ``after == before``.
             #
             # ⚠️ KNOWN BOUND on the ``succ`` guard (recorded, not overlooked):
             # ``succ`` is built from the #2488 SURVIVOR-filtered supersede set,
@@ -18647,15 +18674,22 @@ class FalkorProjection(
             # hardcoded :Point match would silently drop every Object↔Object
             # direct edge — the SAME defect the repoint leg's direct branch
             # carried until #8622 widened it with this identical sweep.
-            # Keys this fold REPLAYED at a superseded source (#9553). The 2b
-            # repoint delete-leg runs after this loop and cleans pass-2's
-            # resurrection at the old point; it cannot tell that resurrection from
-            # a fresh replay, so these keys are exempted from the delete.
+            # Keys this fold REPLAYED at a superseded source (#9553). Any 2b
+            # repoint delete-leg with a LATER seq cleans pass-2's resurrection at
+            # the old point; it cannot tell that resurrection from a fresh replay,
+            # so these keys are exempted from the delete. Under the seq-ordered
+            # stream a descriptor for the same edge always has the EARLIER seq (its
+            # delete-leg has already run by the time a creation is replayed here),
+            # so the exemption is normally vacuous — it is kept because it is the
+            # rule, not an optimisation, and it stays correct if a producer ever
+            # journals the two in the other order.
             # ⚠️ The journal SEQ rides on each event because the supersede guard is
             # a DIRECTION test AND an ORDER one (a creation AFTER its own supersede
             # was never moved by it) — see `_supersede_took_this_edge`.
             replayed_at_terminal: set[tuple[str, str, int]] = set()
-            for ev_seq, ev in direct_edge_created_events:
+
+            def _replay_created_edge(ev_seq: int, ev: dict) -> None:
+                """Apply one ``DirectEdgeCreated`` record (#8499 / #8722)."""
                 etype = ev.get("edge_type")
                 src, tgt = ev.get("src"), ev.get("tgt")
                 if (not isinstance(src, str) or not isinstance(tgt, str)
@@ -18663,12 +18697,12 @@ class FalkorProjection(
                     logger.warning(
                         "rebuild: malformed DirectEdgeCreated event skipped "
                         "(event_id=%s)", ev.get("event_id"))
-                    continue
+                    return
                 validate_rel_type(etype)
                 if src == tgt:
                     # Phantom self-edge: never re-create (E2E-11.6 no-self
                     # contract — the same guard the repoint leg applies).
-                    continue
+                    return
                 if _supersede_took_this_edge(etype, ev_seq, src, tgt, succ,
                                              supersede_last):
                     # A SUPERSEDED endpoint OF A RELATION SUPERSEDE ACTUALLY MOVED.
@@ -18717,7 +18751,7 @@ class FalkorProjection(
                     # ABSENT (an `Event` the journal never gave an `eventId`): no
                     # descriptor is emitted for it, so this skip drops the edge on
                     # the journal route while live still moved it.
-                    continue
+                    return
                 labels: dict[str, str] = {}
                 for _label in EPISTEMIC_LABELS:
                     rows = self.g.query(
@@ -18732,7 +18766,7 @@ class FalkorProjection(
                     # write and never mints an endpoint node (unlike the
                     # structural stub path): inventing one would fabricate a
                     # node the live graph does not have.
-                    continue
+                    return
                 # Two-step MERGE (never duplicate nodes), mirroring
                 # create_direct_edge byte-for-byte on the edge shape.
                 self.g.query(
@@ -18743,7 +18777,8 @@ class FalkorProjection(
                 )
                 if src in succ:
                     # A creation REPLAYED at a superseded source (the ORDERING arm
-                    # above) — exempt the edge from the repoint delete-leg below.
+                    # above) — exempt the edge from any repoint delete-leg with a
+                    # LATER seq (see `replayed_at_terminal`).
                     # The key is the RESOLVED NODE, not the logical endpoint: this
                     # descriptor carries the journal id (`tgt`), while a 2b repoint
                     # descriptor carries the replay key (a Subject's NAME) — same
@@ -18904,36 +18939,48 @@ class FalkorProjection(
                         params={"oid": oid, "op_id": op_id, "rid": rid},
                     )
 
-            if direct_repoint_events:
-                # #2489: per-rebuild seen-set for STRUCTURAL descriptor dedupe
-                # (below) — keyed on (src, edge_type, RESOLVED target node
-                # identity), mirroring the operator leg's (op, type, idx,
-                # final). NOT descriptor id (the emission id base
-                # f"{old}->{new}:{rel}" duplicates across multi-target same-rel;
-                # id-keyed dedupe would collapse 2 distinct same-rel targets =
-                # the exact bug class) and NOT the resolved key alone (two
-                # legit transfers to a SHARED node in one journal — X1→S, X2→S
-                # — must not collapse). Objects/Events/Documents are id-keyed
-                # entities: two distinct same-name targets must not collapse.
-                structural_seen: set[tuple] = set()
+            # #2489: per-rebuild seen-set for STRUCTURAL descriptor dedupe
+            # (below) — keyed on (src, edge_type, RESOLVED target node
+            # identity), mirroring the operator leg's (op, type, idx,
+            # final). NOT descriptor id (the emission id base
+            # f"{old}->{new}:{rel}" duplicates across multi-target same-rel;
+            # id-keyed dedupe would collapse 2 distinct same-rel targets =
+            # the exact bug class) and NOT the resolved key alone (two
+            # legit transfers to a SHARED node in one journal — X1→S, X2→S
+            # — must not collapse). Objects/Events/Documents are id-keyed
+            # entities: two distinct same-name targets must not collapse.
+            structural_seen: set[tuple] = set()
 
-                def _src_is_terminal(sid: str) -> bool:
-                    """#2489 (code-review P1): the delete-leg must ONLY clean
-                    the pass-2 resurrection at a DEAD (terminal) old point.
-                    Under id-reuse (#2488 survivor filter drops a pre-recreation
-                    supersede fold), src is a re-created LIVE incarnation whose
-                    edges are legitimately its own — deleting them clobbers a
-                    live point. Terminal src = the superseded/retracted/outdated
-                    incarnation whose transferred edges pass-2 resurrected."""
-                    rows = self.g.query(
-                        f"MATCH (x:Point {{id:$sid}}) "
-                        f"WHERE {_terminal_excluded('x.status')} RETURN 1 LIMIT 1",
-                        params={"sid": sid}).result_set
-                    # _terminal_excluded is the NOT-terminal predicate: empty
-                    # rows → the node is terminal (or absent). Absent src =
-                    # nothing to clean — treat as terminal (delete is a no-op).
-                    return not rows
-                for ev in direct_repoint_events:
+            def _src_is_terminal(sid: str) -> bool:
+                """#2489 (code-review P1): the delete-leg must ONLY clean
+                the pass-2 resurrection at a DEAD (terminal) old point.
+                Under id-reuse (#2488 survivor filter drops a pre-recreation
+                supersede fold), src is a re-created LIVE incarnation whose
+                edges are legitimately its own — deleting them clobbers a
+                live point. Terminal src = the superseded/retracted/outdated
+                incarnation whose transferred edges pass-2 resurrected."""
+                rows = self.g.query(
+                    f"MATCH (x:Point {{id:$sid}}) "
+                    f"WHERE {_terminal_excluded('x.status')} RETURN 1 LIMIT 1",
+                    params={"sid": sid}).result_set
+                # _terminal_excluded is the NOT-terminal predicate: empty
+                # rows → the node is terminal (or absent). Absent src =
+                # nothing to clean — treat as terminal (delete is a no-op).
+                return not rows
+
+            # ── #2489 + #8499 + #8722: the interleaved direct-edge replay ──
+            # ONE seq-ordered pass over BOTH record kinds (the stream is built
+            # above, before the created leg's helper). ``_kind == 1`` is the
+            # ``DirectEdgeRepoint`` descriptor leg below and ``_kind == 0`` the
+            # ``DirectEdgeCreated`` fold; the branches are mutually exclusive, so
+            # which one reads first in the source carries NO semantics — the
+            # stream's seq order is the order. That is what makes a creation
+            # which FOLLOWS its own transfer land LAST (live's ordering) instead
+            # of being overwritten by the transfer, and it is why neither leg may
+            # be lifted back out into a block of its own (#8722).
+            for _seq, _kind, _ev in direct_edge_replay:
+                if _kind == 1:
+                    ev = _ev
                     etype = ev.get("edge_type")
                     src, tgt = ev.get("src"), ev.get("tgt")
 
@@ -19299,6 +19346,8 @@ class FalkorProjection(
                             f"(b:{epi_labels[tgt_f]} {{id:$b}}) SET r += $attrs",
                             params={"a": src_f, "b": tgt_f, "attrs": attrs},
                         )
+                else:
+                    _replay_created_edge(_seq, _ev)
 
         # ── #5380: replay the EP edge-message write-backs ─────────────
         # AFTER every edge-creating pass (pass-1a hoists operator edges;
