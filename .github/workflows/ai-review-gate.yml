@@ -1052,10 +1052,10 @@ jobs:
             #       guards together for ITS OWN fixture — the allowlist, the reviewed numeric
             #       presence, the count equality, the reviewed arity and the self-consistency
             #       check — and is the only control under which that short row CARRIES: a
-            #       single deletion there LOOKS green. ⛔ Those five are NOT one category: two
-            #       of them are individually pinned (see PINNED ALONE). They are simply all
-            #       masked for `(t32f)`'s fixed fixture, which is why the control strips the
-            #       whole five.
+            #       single deletion there LOOKS green. ⛔ Those five are NOT one category:
+            #       only the numeric presence has no row that pins it alone; the other four
+            #       are pinned separately (see PINNED ALONE). They are simply all masked for
+            #       `(t32f)`'s fixed fixture, which is why the control strips the whole five.
             #   SUBSUMED (0 red rows alone; kept as defence in depth, not as a pinned bound):
             #     · `[ -z "$p_row" ]` (the empty-parse arm), the BRANCH-side numeric presence
             #       check, and `[ -z "$p_bside" ]`. ⛔ `[ -z "$p_bside" ]` has NO row of its

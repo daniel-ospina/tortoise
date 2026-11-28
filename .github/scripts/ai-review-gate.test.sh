@@ -2437,10 +2437,14 @@ fi
 # so "removing EITHER alone reddened NO row" is wrong: `(t32e)` — added by this same PR —
 # pins the arity half by itself, and only the `[ -z "$p_bside" ]` half is attribution-less.
 # Removing ONLY that pair does NOT let it carry (measured: it reddens `(t32e)` and nothing
-# else), so the mutant below is NOT "the pair" — it sweeps FIVE guards together: the
-# branch-side numeric presence, the count equality, the arity check, `[ -z "$p_bside" ]`
-# and `[ "${p_btotal:-0}" -ge 1 ]`. A carry needs all of them gone, which is stated here
-# because this row's own mutant is the only thing that exercises any of them jointly.
+# else), so the mutant below is NOT "the pair" — it neutralises FOUR guards together: the
+# branch-side numeric presence, the arity check, `[ -z "$p_bside" ]` and
+# `[ "${p_btotal:-0}" -ge 1 ]`. ⛔ The branch-side count EQUALITY is deliberately not in
+# that set: it is inert on this fixture (`STUB_BRANCH_FAIL=1` empties the page, so
+# `[ "" = "" ]` is true) and it is pinned alone by `(t23)` — measured, removing it leaves
+# THIS row green. Naming it here would make the row's verdict claim a member it never
+# tested, which is the defect this note exists to prevent. A carry needs those FOUR gone,
+# stated here because this row's own mutant is the only thing that exercises them jointly.
 # `STUB_BRANCH_FAIL` (added above) fails only this arm, as gh really can.
 BSIDE_BODY="$T/body-t30"
 printf '%s\n' "$(diff_marker "$STALE" "$SAME_SCOPE_ANCHOR")" > "$BSIDE_BODY"
@@ -2626,17 +2630,38 @@ sed -E -e 's/^ *(\[\[ "\$p_rel" =~ \^\(ahead\|behind\|diverged\|identical\)\$ \]
        -e 's/^ *(\[ "\$\(printf .%s. "\$p_added" \| wc -w\)" = "\$p_seen" \] \|\| \{ patch_ancestry_unreadable=1; return 1; \})$/:/' \
        -e 's/^ *(\[ "\$p_seen" -ge 1 \] \|\| \{ patch_ancestry_unreadable=1; return 1; \})$/:/' \
     "$RUN_BLOCK" > "$MUT_T32"
+# ⛔ TWO-SIDED, for the reason measured on `(t30)`: `cmp -s` only notices that NOTHING
+# applied, and an ABSENT literal (a guard deleted or reshaped in the gate) satisfies an
+# absence-only check. Each of the five must be PRESENT in the pre-sweep block and ABSENT
+# from the mutant, or this row would print a five-guard verdict for a set it did not sweep.
+_t32f_guards=(
+  '[[ "$p_rel" =~ ^(ahead|behind|diverged|identical)$ ]] || { patch_ancestry_unreadable=1; return 1; }'
+  '[[ "$p_total" =~ ^[0-9]+$ && "$p_seen" =~ ^[0-9]+$ ]] || { patch_ancestry_unreadable=1; return 1; }'
+  '[ "$p_total" = "$p_seen" ] || { patch_ancestry_unreadable=1; return 1; }'
+  '[ "$(printf '"'"'%s'"'"' "$p_added" | wc -w)" = "$p_seen" ] || { patch_ancestry_unreadable=1; return 1; }'
+  '[ "$p_seen" -ge 1 ] || { patch_ancestry_unreadable=1; return 1; }'
+)
+_t32f_missing=0
+for _g in "${_t32f_guards[@]}"; do
+    if ! grep -qF -- "$_g" "$RUN_BLOCK"; then
+        bad "(t32f) a guard this sweep claims to neutralise is not in the gate at all (deleted or reshaped): $_g"
+        _t32f_missing=1
+    elif grep -qF -- "$_g" "$MUT_T32"; then
+        bad "(t32f) a guard in the sweep was NOT neutralised, so the verdict below would name a set the mutant did not sweep: $_g"
+        _t32f_missing=1
+    fi
+done
 if cmp -s "$RUN_BLOCK" "$MUT_T32"; then
     bad "(t32f) the guard-set mutation did not apply — this control proves NOTHING"
 elif ! bash -n "$MUT_T32"; then
     bad "(t32f) the arity mutant does not PARSE — an unparseable mutant cannot attribute anything"
-else
+elif [ "$_t32f_missing" -eq 0 ]; then
     _saved_block="$RUN_BLOCK"; RUN_BLOCK="$MUT_T32"
     STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
         STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_ROW="ahead" run_gate "$T32_BODY"
     RUN_BLOCK="$_saved_block"
     if [ "$GATE_RC" = "0" ]; then
-        ok "(t32f) with the FIVE guards removed the SHORT row CARRIES — so the set is jointly load-bearing (each one alone is masked by a sibling)"
+        ok "(t32f) with the FIVE guards removed the SHORT row CARRIES — so the set is jointly load-bearing for THIS fixture (all five are masked here; four are pinned separately, the reviewed numeric presence is not)"
     else
         bad "(t32f) the mutant still refused (rc=$GATE_RC) — something else refuses this, so the rows above attribute nothing"
     fi

@@ -156,8 +156,9 @@ entry condition closes that path.
      `(t32d)` only, because a further guard still refuses), and the empty-parse arm, the
      branch-side numeric-presence check and `[ -z "$p_bside" ]` are SUBSUMED — the last one
      has no row of its own and is observable only inside `(t30)`'s joint mutation.
-     `(t32f)` strips five guards together for its own fixed fixture (two of which ARE
-     individually pinned), which is why a single deletion there LOOKS green. ⛔ The
+     `(t32f)` strips five guards together for its own fixed fixture — only the reviewed-side
+     numeric presence has no row that pins it alone; the other four are pinned separately —
+     which is why a single deletion there LOOKS green. ⛔ The
      ATTRIBUTION LIST quotes no tally and no PASS total — those drift as rows are added, so
      it names guards and the mutation is re-runnable. (Prose elsewhere may still mention the
      outcome of a specific one-off measurement; no such number is load-bearing here.)
