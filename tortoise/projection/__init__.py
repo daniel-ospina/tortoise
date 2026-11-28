@@ -18613,7 +18613,7 @@ class FalkorProjection(
                 key=lambda _item: (_item[0], _item[1]),
             )
 
-            # ── #8499 / A10 #1048: the CREATED leg of the stream ──────────
+            # ── #8499 / A10 #1048 / #8722: fold ``DirectEdgeCreated`` — the CREATED leg ──
             # The plain operator-less direct-edge BASE creation, journaled by
             # ``create_direct_edge`` on EVERY write (sdk.py — emitted
             # unconditionally, not on created-only, so the crash window between

@@ -1801,14 +1801,22 @@ class TestTheThirdDoorExists:
         lines = (REPO_ROOT / "tortoise" / "projection" / "__init__.py").read_text().splitlines()
         starts = [i for i, ln in enumerate(lines) if "fold ``DirectEdgeCreated``" in ln]
         assert len(starts) == 1, f"expected exactly one DirectEdgeCreated fold marker, found {len(starts)}"
-        # The window ENDS at the next leg: `DirectEdgeRepoint` reads `etype = ev.get("edge_type")`
-        # too, in the leg this bound below identifies by the same string it reads
-        # (`for ev in direct_repoint_events`). Cited by SIGN, never by line number: a `:<line>` here
-        # was 127 lines stale on the commit that introduced it and pointed INSIDE the window it claims
-        # to exclude (round-17 P2-2). Without this bound the assertion below could not fail — the copy
-        # it means to exclude satisfies it.
-        ends = [i for i in range(starts[0], len(lines)) if "for ev in direct_repoint_events" in lines[i]]
-        assert ends, "the DirectEdgeRepoint leg is gone — the window's end bound has to be re-derived"
+        # The window ENDS where the interleaved stream begins CONSUMING (#8722).
+        # The two direct-edge legs used to be adjacent blocks, so the bound was
+        # `for ev in direct_repoint_events`; after #8722 they are the `_kind ==
+        # 1` / `_kind == 0` branches of ONE `for … in direct_edge_replay` loop,
+        # so the loop header is the boundary that excludes the repoint branch
+        # (`etype = ev.get("edge_type")` occurs there too, and
+        # `MERGE (a)-[:{etype}]->(b)` in it as well). Cited by SIGN, never by
+        # line number: a `:<line>` here was 127 lines stale on the commit that
+        # introduced it and pointed INSIDE the window it claims to exclude
+        # (round-17 P2-2). Without this bound the assertion below could not
+        # fail — the copy it means to exclude satisfies it.
+        ends = [i for i in range(starts[0], len(lines))
+                if "for _seq, _kind, _ev in direct_edge_replay:" in lines[i]]
+        assert ends, (
+            "the seq-ordered direct-edge stream is gone — the window's end bound "
+            "has to be re-derived against whatever replays the two legs now")
         window = "\n".join(lines[starts[0]: ends[0]])
 
         assert "`ownedBy`/`hasPart`/" in window, (
