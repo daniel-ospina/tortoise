@@ -2302,6 +2302,15 @@ surfaces:
   # class). Dual-registered with `core`.
   - test_credential_store_mode_5109.py
   - test_key_write_pins_tripwire.py  # #2299: server-side session key-write ?org_id= pin parity tripwire
+  # #8694: delegated-key revocation. Every file it pins —
+  # `tortoise/hosted_api.py` (the revoke endpoint + the registry resolve lane),
+  # `tortoise/supabase_control.py` (`resolve_api_key`, `revoke_api_key`) — is an
+  # EXACT `api` SOURCE_PATTERN match, so an either-file-only diff REPLACES the
+  # `core` fallback and would skip this file entirely without this arm. The
+  # `core` arm below is the dual registration for `tortoise/auth.py`
+  # (`KEY_LINEAGE_MAX_DEPTH`, the shared bound the two lanes must not disagree
+  # on), which selects `core` on its own.
+  - test_key_revocation_cascade_8694.py
   - test_org_graph_open_tripwire.py  # #3645: bare-verdict-then-open silent-empty-graph tripwire (hosted_api org graph open)
   # #13205: the tenant-graph PROVISIONING class — the name composer's double
   # prefix (`team_team_…`), the hard-delete purge dropping only the org's
@@ -9418,6 +9427,14 @@ surfaces:
   - test_subjectadded_journal.py        # #2295 SubjectAdded journaling (docker lane)
   - test_suggest_entry_points.py
   - test_supabase_control.py
+  # #8694: dual registration. The `api` arm above is the LOAD-BEARING one
+  # (`tortoise/hosted_api.py` and `tortoise/supabase_control.py` are EXACT `api`
+  # SOURCE_PATTERNS matches, so an either-file-only diff REPLACES the `core`
+  # fallback). This arm covers the file the same test pins that selects `core`
+  # on its own: `tortoise/auth.py`, which declares `KEY_LINEAGE_MAX_DEPTH` —
+  # the single bound BOTH lanes' lineage walks read, so a change there must
+  # run these tests.
+  - test_key_revocation_cascade_8694.py
   # #10593: the pin on the CLI that applies migrations. It reads TWO files —
   # `.github/workflows/supabase-deploy.yml` (the `setup-cli` MAJOR ceiling) and
   # `supabase/config.toml` (the LOCAL-STACK config — the `[inbucket]` section is the shape v3
@@ -11877,6 +11894,12 @@ surfaces:
   - test_prior_bound_4509.py
   - test_sdk.py
   - test_sdk_dedup.py
+  # #8694: the SDK-side half of the delegated-key revocation pin —
+  # `TortoiseSDK._apikey_verify` (the MCP/selfhost resolve door) and
+  # `_apikey_revoke` (the registry cascade). `tortoise/sdk.py` is a
+  # SHARED_MODULE, so an sdk-only diff already takes the full matrix; this row
+  # keeps the ownership declared rather than implicit.
+  - test_key_revocation_cascade_8694.py
   # #6110: create_point(key=K, dedup=True) treats `key` as a PER-KIND identity —
   # a re-run folds, a pre-existing collision is warned, a content-dedup hit
   # never reassigns a key, and the ingest counter shares the writer's
