@@ -57,37 +57,56 @@ version: 1
 # ⛔ THAT IS A PER-TREE MEASUREMENT, not a constant — re-measured on the tree this block MERGES
 # INTO, never carried from the branch that first wrote it, and never spliced from BOTH parents: a
 # fold that keeps two re-derivations makes the guard read the clause twice, which is a red no
-# reader of the prose can see. On THIS tree the last `origin/main` fold brought in TWO rows that are
-# `main`'s, not this branch's — `tests/test_14691_structure_evidence.py` (#14723) and
-# `tests/test_relation_orientation_14304.py` (#14304), both `core` at the flat 2.0 s
-# `DEFAULT_FAST_WEIGHT` (#14587 review cycle 11, P2: the possessive spelling here credited a fold's
-# own row to this branch) — and this lane registers ONE row of its OWN,
-# `tests/test_14721_superseded_never_outranks.py` (`ep`, at the same flat weight). ⛔ NOT because
-# "the two manifests are byte-identical" — that is FALSE, and what makes it false is a DURABLE fact
-# rather than a head-bound figure (#14587 review cycle 15, P2: this sentence carried a numstat pair
-# for "this head", which kept moving as its own prose was rewritten, so a reader checking it got a
-# different number and distrusted the claim it supported — which is why no such pair is quoted here;
-# `git log --numstat` is the reading): the two manifests' DATA rows differ by ONE line in one row's
-# inline note, while the comment blocks account for the rest of the file's divergence — which is
-# exactly why "byte-identical" is the wrong test and ROW MEMBERSHIP is the right one.
-# ⛔ THE POOL DELTA IS RE-COUNTED ON THE RESOLVED TREE AND STATED AS THE OPERATION — never carried,
-# and never as a pair of counts (⛔ no pool size: it is a live census, and an earlier spelling of
-# this sentence stated `1343`, which was true the day it was written, unfenced, bound to no sha, and
-# invisible to `_POOL_CENSUS_RE` because `gives` is not one of the verbs it reads). Measured by
-# loading each tree's OWN manifest through `fast_pool()` (`git show origin/main:config/ci-surfaces.yml`
-# for the other side): `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
-# `tests/test_14721_superseded_never_outranks.py` — this lane's own `ep` row — and the reverse
-# difference is empty. So the delta here is that one row and nothing else; on the PRE-merge tree it
-# was empty, which is why an earlier spelling of this paragraph said there was none.
-# On THIS tree the verb packs three shards at 828.4 s (a, j, k) and eight at 828.3 s
-# (b, c, d, e, f, g, h, i), so `ceil(828.4/60 x 2)` = 28 m governs (a shard's job-level wall clock
-# is the SLOWEST shard's) — and the same emission prints `watchdog_minutes: 28` with
-# `watchdog_headroom: 2.03` (1680 / 828.4 = 2.0280) on every one of the eleven shards, so the two
-# agree by construction rather than by a hand re-read.
+# reader of the prose can see. On THIS tree — the LAST `origin/main` fold on this branch, which
+# ALREADY carries `tests/test_14691_structure_evidence.py` (`core`, at the flat 2.0 s
+# `DEFAULT_FAST_WEIGHT`) as #14723's row, not as this lane's (#14587 review cycle 11, P2: the
+# possessive spelling here credited the fold's own row to this branch. ⛔ NOT because "the two
+# manifests are byte-identical" — that is FALSE, and what makes it false is a DURABLE fact rather than
+# a head-bound figure (#14587 review cycle 15, P2: this sentence carried a numstat pair for "this
+# head", which kept moving as its own prose was rewritten, so a
+# reader checking it got a different number and distrusted the claim it supported — which is why no
+# such pair is quoted here; `git log --numstat` is the reading): the two manifests' DATA rows differ
+# by ONE line in one row's inline note, while the
+# comment blocks account for the rest of the file's divergence — which is exactly why "byte-identical"
+# is the wrong test and ROW MEMBERSHIP is the right one. Measured so: the fold's own two parents
+# differ by `124/118` (a stable pair — `git diff a01675b50c 344a1c086e --
+# config/ci-surfaces.yml` -> `124 118`, both endpoints named so the reading is reproducible), and
+# the row is present in `origin/main`'s
+# manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
+# BOTH `tests/test_14691_structure_evidence.py` (#14723) and
+# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
+# #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
+# top of them: `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s).
+# With `main`'s rows AND this PR's registration on the tree, the verb packs ten shards at
+# 828.7 s (a, b, d, e, f, g, h, i, j, k) and one at 828.6 s (c), so `ceil(828.7/60 x 2)` = 28 m
+# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
+# `watchdog_minutes: 28` with `watchdog_headroom: 2.03`
+# (1680 / 828.7 = 2.0273) on every one of the eleven shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
+# #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
+# pre-rebase cut measured three-and-eight — so the two sides do NOT share a figure, which is exactly
+# why neither spelling can be carried into a third tree. A row landing moves the bins, so two parents' re-derivations
+# must never be spliced into one sentence — that splice is what this re-derivation replaces.
+# ⛔ #14723 RE-DERIVED THIS SENTENCE ON `main` ITSELF, and the attribution is corrected here rather
+# than carried (#14587 review cycle 10, P2, MEASURED): `tests/test_14691_structure_evidence.py` is
+# `main`'s row — it is already in `git show 344a1c086e06:config/ci-surfaces.yml` — so it is NOT this
+# lane's delta, and the `nine-and-two -> seven-and-four` move that lane measured belongs to `main`'s
+# own commit. ⛔ THE POOL DELTA IS RE-COUNTED ON THE RESOLVED TREE AND STATED AS THE OPERATION —
+# never carried, and never as a pair of counts (⛔ no pool size: it is a live census, and this
+# sentence stated `1343` until #14587 review cycle 12, P2: true the day it was written, unfenced,
+# bound to no sha, and invisible to `_POOL_CENSUS_RE` because `gives` is not one of the verbs it
+# reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
+# origin/main:config/ci-surfaces.yml` for the other side:
+# `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry,
+# `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s) — the registration THIS PR
+# adds. `main`'s rows
+# are on both sides, so none is this delta — and
+# the reverse difference is empty. So the delta here is that one registration and nothing else.
 # ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `28 m`
-# cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic.
-# The minute and the headroom have been identical across the recent folds while the partition moved,
-# which is exactly the change the minute cannot show.
+# cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
+# same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE
+# and the headroom are identical on every spelling.
 # ⛔ No pool SIZE is restated BY THIS RE-DERIVATION, and the reason is a recorded ruling rather
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to
@@ -97,10 +116,9 @@ version: 1
 # COUNTS, and that is not the same claim: each is written in the past tense OF THE FOLD THAT
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
-# and a reader could grep three counts out of the block). ⛔ EVERY ROW THIS LANE DID NOT REGISTER IS
-# `main`'s at this head — #14723's and #14304's among them — so reading ANY of them as this branch's
-# delta would attribute a partition move to a row that did not cause it; the ONE row the difference
-# above names is this lane's own.
+# and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is `main`'s at this head — and so is that one, which is why
+# reading ANY of them as this lane's delta would attribute a partition move to a row that did not
+# cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
@@ -257,12 +275,15 @@ version: 1
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
 # nor the selector) and FALSE from the moment a lane that REGISTERS a row carried it: on this tree
-# the `core` surface list and the `durations` map each hold one entry `main` does not
-# (`tests/test_relation_orientation_14304.py`, this lane's), while `durations_floors` and `tier1`
-# still compare equal — so the blanket word is the defect here, and the per-key reading is the
+# `surfaces[ep]` holds exactly one entry `main` lacks
+# (`tests/test_14721_superseded_never_outranks.py`, this PR's registration, at the flat
+# `DEFAULT_FAST_WEIGHT`), and the `durations` map holds that same file's one row, while
+# `durations_floors`, `tier1`,
+# `slow_files`, `carve_out` and `on_demand` carry no entry `main` lacks and drop none `main` holds
+# — so the blanket word is the defect here, and the per-key reading is the
 # durable form, because it is what settles which of the two a given head is (measured at this head
 # with a per-key parse of the two manifests, #14587 review cycle 10, P2 — that cycle found the word
-# TRUE because the row registering it had since landed on `main`; #14304 registers a new one, so it
+# TRUE because the row registering it had since landed on `main`; this PR registers a new one, so it
 # is false again, which is exactly why the reading is re-done rather than remembered). ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
@@ -3309,6 +3330,16 @@ surfaces:
   # matrix would red afterwards. ⛔ Deleting the row again is caught, not silent:
   # `test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans` reds naming the tree.
   - test_14691_structure_evidence.py
+  # #14691 T1-T5 (new file, this PR): the noise bundle. Same reason as the T6 row above — an
+  # unregistered file is never selected on a `tortoise/`-only diff, and the unconditional
+  # `manifest-integrity` leg refuses a file with no row. What it covers, hermetically (no DB,
+  # no docker, no LLM, no network): the five verdicts out of the bundle's own `out/t1-t5-score.json`,
+  # T1's re-ingestion deltas and its restatement/dedup split, T2's two-wordings-two-points result,
+  # T3's orphan share WITH its population and the door's disagreeing read, T4's per-kind
+  # distribution, T5's three support tiers, the freshness guard's REFUSAL (driven with crafted
+  # overviews), the corpus's byte-identity to #14592's fixture for doc-01..doc-05, and the
+  # scorer staying artifact-only.
+  - test_14691_noise_evidence.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
@@ -7786,6 +7817,22 @@ surfaces:
   # (the durations-row case-count arm reads durations rows only).
   - test_14357_fallback_thinking.py
   - test_extractor_embed_coerce_5060.py  # #5060: execute_embed must not raise on a non-string name/content (whole-session payload loss)
+  # #14198: a DECLARED contradiction whose older side lives in a PRIOR capture
+  # CLOSES that claim's interval (CORRECTS + `validTo`/`expiredAt`, the claim
+  # RETAINED as terminal — §2.0, never deleted, never folded) instead of being
+  # dropped at `execute_embed`'s operator pass, where `_resolve` reads only
+  # THIS capture's ids. Its subject is `tortoise/extractor_v2.py` — the
+  # default `core` surface — and it sits beside the other `execute_embed`
+  # guards for the same reason. ⛔ It was in NO surface when the PR opened it
+  # (review P0, measured): `tools/ci_selection.py --integrity` reported
+  # `manifest drift: ['test_14198_contradiction_closure.py']`, which reds the
+  # REQUIRED `manifest-integrity` leg, and `select()` never emits the file for
+  # a diff — so the regression the PR fixes could return with no red. Hermetic:
+  # a fake model and the eval ingest path on a throwaway EMBEDDED graph — the
+  # fixture passes an explicit `db_path`, which wins over `TORTOISE_DB_URI`
+  # (#139), so the file needs the `TORTOISE_TEST_CARVE_OUT=1` lane and is not
+  # redirected to a live server; no network.
+  - test_14198_contradiction_closure.py
   # #10311: the S2/S4 prompt BODIES frame session text as untrusted DATA — the
   # clause, the body-derived boundary, and the parsing contract that must not
   # move. `core` for the same reason as the rest of the extractor guards: its
@@ -14288,7 +14335,7 @@ durations:
   test_index_restore.py: 2.6  # ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 3.1
   test_7846_index_safe_restore_guard.py: 0.5  # #7846/#8965: Locally re-measured on this host 2026-10-18 at the #8965 final head (the file now collects 38 tests; the 3.0 this row used to carry quoted "23 passed in 3.03s", i.e. a measurement of a revision FIFTEEN tests smaller — a stale figure in a manifest, which this repo treats as a defect rather than a cosmetic one): `TORTOISE_TEST_CARVE_OUT=1 PYTHONPATH=$PWD .venv/bin/python -m pytest tests/test_7846_index_safe_restore_guard.py -q` → "38 passed in 14.18s" and "38 passed in 14.90s" on a host under fleet load, against 4.25-6.71s for the same file at 35 tests on an idle one (so the figure moves with host load, not with the assertions). The file needs no server and takes no skip; its cost is the conftest import plus a handful of deliberate sub-second windows (a 0.2s caller bound with a witness join, a 0.3s simulated block). WHAT THE NUMBER IS: pytest's session total, NOT what the refresher computes — `--refresh-durations` reads the TEXTUAL `--durations=15` block out of the CI log, so a CI reading is a LOWER bound. Refresh from the first post-merge push run that includes it — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.4
   test_7846_restore_is_not_silent.py: 9.1  # #7846: Measured on this host 2026-10-17: `uv run pytest tests/test_7846_restore_is_not_silent.py -q` → "10 passed in 4.32s"; re-measured after the #8827 review added eight guards and two hermetic probe arms → "20 passed in 7.15s"; re-measured again after the #8827 cycle-9 review added three behavioural guards (a refused port outranking the caller-stall inference, an answered-but-slow overrun, and the caller-held-time tail) → "23 passed in 10.50s", then re-measured again after the #8827 cycle-10 review added two guards (the completed-vs-overrun account arm and the module's caller-held ceiling) → "25 passed in 13.94s", URI-less as well (`TORTOISE_TEST_CARVE_OUT=1`). The file needs no server and takes no skip, and its cost is dominated by deliberate sub-second windows (a 0.3 s simulated block, a 0.1 s caller bound, a sample the witness never records, an abandoned worker), which is why the row is 14.0 rather than 5.0, so the reading is a function of the assertions rather than of host load. WHAT THE NUMBER IS: pytest's session total, NOT what the refresher computes — `--refresh-durations` reads the TEXTUAL `--durations=15` block out of the CI log, so a CI reading is a LOWER bound. Refresh from the first post-merge push run that includes it — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 14.0
-  test_10000_turns_record_only.py: 6.3  # #10000: ONE count for ONE head — 66 tests at THIS head, RE-DERIVED rather than carried (`TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10000_turns_record_only.py --collect-only -q` → "66 tests collected"; `grep -c '^def test_'` → 66; the file has no parametrize, no pytestmark and no collect_ignore, so the count is static). This row previously carried FIVE counts for one file (25, which the file never collected, then 33, 31, 34 and 39 read at four earlier heads), then a `45 … 44 … 41 … 23+18` TRIPLE at a SINGLE head, and then a 48-test reading that #10067 left behind when it added three tests to this file — the same "a PAST state quoted as a current one" defect this row exists to stop (#10021 review P3, #10067 review P2). Then a 51-test reading that #10523 carried in from the pre-PR file, while its OWN five record-lane legs — `test_the_prior_read_carries_the_enriched_text_the_vector_describes`, `test_a_record_recapture_with_a_different_rewrite_clears_the_vector`, `test_the_record_preserve_arm_still_holds_when_BOTH_halves_are_unchanged`, `test_a_record_ON_to_OFF_recapture_journals_the_enriched_texts_REMOVAL`, `test_a_record_OFF_capture_emits_no_embeddingText_for_a_row_with_none` — took the file to 56; `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` caught it at that head, which is the instrument doing its job rather than a surprise. THIS PR then added two more — `test_an_unarmed_capture_puts_the_turn_text_in_the_graph` and `test_a_refused_record_write_puts_the_turn_text_in_the_graph_not_in_neither`, the text-population half of acceptance bullet 5 on the two arms the armed pin does not reach — plus `test_the_population_guard_reddens_when_the_writer_changes_shape`, which pins that the guard tying the scan to the writer can itself fire (a subset check over a regex-extracted population is vacuous when it extracts nothing: measured on the pre-equality version, respacing `SET t.content=turn.c` left the unarmed pin GREEN — #10616 review P2) — so the count the instrument now checks is 56 + 2 + 1 = 59, re-derived at the post-rebase head rather than carried from either side of the conflict; the SAME PR's round-6 review fixes then added three more — `test_the_demo_seed_writes_no_turn_text_into_the_graph`, `test_the_demo_seed_declares_NO_length_it_cannot_serve` and `test_the_shared_read_predicate_accepts_0_and_rejects_a_short_claim` — so the count at THIS head is 59 + 3 = 62; review round 8 then added ONE more — `test_the_repair_note_names_BOTH_halves_of_a_legacy_demo_graph`, the P2 pin that the "NOT RETROACTIVE" repair note names BOTH halves of the legacy repair (`DETACH DELETE` the `epi_turn*` nodes AND reset `s.turn_count=0`), because the node delete ALONE leaves `declared=3, served=0` and re-creates the exact 503 this PR removes — so the count is 62 + 1 = 63. Then #10528's projection pin added ONE more — `test_the_prior_read_PROJECTS_the_enriched_text_its_fixture_answers`, which pins the record prior read's SIXTH SELECT column (`props->>'embeddingText'`) rather than the dataclass that receives it: the fixture answers CANNED `prior_rows`, so replacing that projection with `NULL::text` left a 94-test run across this file's three adjacent suites GREEN while the record lane read no prior enriched text at all (#10528's preserve half silently back; measured, both mutations red the new pin and nothing else) — so the count at THIS head is 63 + 1 = 64. Then `#13971`'s review round added TWO — `test_the_graph_store_lane_keeps_the_turn_VECTOR` (the turn keeps its vector on the lanes where the record cannot hold it, so the graph write IS the store) and `test_a_refused_record_write_falls_back_to_the_graph_WITH_its_vector` (the `#10000` fallback rescues the transcript, so it must rescue the vector too), both P1 arms of that review — so the count at THIS head is 64 + 2 = 66. ⛔ The 59 this row carried for one head in between is exactly the drift the two guards exist to catch, and both did: `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` (run 41564527600 job 125709855988) and `tests/test_ci_timing.py::test_a_durations_note_states_ONE_count_for_the_head_it_was_read_at` (job 125709855953) each read `(test_10000_turns_record_only.py, 59, 62)` red at `d6b3c7007`. Re-derive rather than carry. One count, one head; the three #10067 adds are `test_an_armed_record_that_cannot_name_a_tenant_keeps_the_turns_in_the_graph`, `test_a_tenant_CARRIED_on_the_sdk_arms_the_record_only_lane` and `test_a_SCRATCH_log_is_not_a_journal_so_the_turns_stay_in_the_graph`. The duration is the BALANCER's number, not a stopwatch: 10.6 is the CI junit reading from run 40259128208, taken on a 23-test revision, so against the 66-test file it is a LOWER bound — kept rather than bumped because `tools/ci_timing.py --refresh-durations` reads the CI junit / `--durations=15` block and that is the reading the shard balancer should take. Re-timed on this host at THIS head, labelled as the different measurement it is: `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10000_turns_record_only.py -q -p no:cacheprovider` → "66 passed" (a loaded host, interpreter work and load alike included — NOT the CI weight, and not a claim about one). WHAT THE NUMBER IS: pytest's session total, which is what the shard balancer wants; a CI reading of the textual `--durations=15` block is a LOWER bound. The 0.1 this row originally carried was the refresher's own reading of a file it could not census — it made a 22-test file look free to the balancer. Refresh from the first post-merge push run that includes it; was 0.1 — ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 6.9
+  test_10000_turns_record_only.py: 6.3  # #10000: ONE count for ONE head — 67 tests at THIS head, RE-DERIVED rather than carried (`TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10000_turns_record_only.py --collect-only -q` → "67 tests collected"; `grep -c '^def test_'` → 67; the file has no parametrize, no pytestmark and no collect_ignore, so the count is static). This row previously carried FIVE counts for one file (25, which the file never collected, then 33, 31, 34 and 39 read at four earlier heads), then a `45 … 44 … 41 … 23+18` TRIPLE at a SINGLE head, and then a 48-test reading that #10067 left behind when it added three tests to this file — the same "a PAST state quoted as a current one" defect this row exists to stop (#10021 review P3, #10067 review P2). Then a 51-test reading that #10523 carried in from the pre-PR file, while its OWN five record-lane legs — `test_the_prior_read_carries_the_enriched_text_the_vector_describes`, `test_a_record_recapture_with_a_different_rewrite_clears_the_vector`, `test_the_record_preserve_arm_still_holds_when_BOTH_halves_are_unchanged`, `test_a_record_ON_to_OFF_recapture_journals_the_enriched_texts_REMOVAL`, `test_a_record_OFF_capture_emits_no_embeddingText_for_a_row_with_none` — took the file to 56; `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` caught it at that head, which is the instrument doing its job rather than a surprise. THIS PR then added two more — `test_an_unarmed_capture_puts_the_turn_text_in_the_graph` and `test_a_refused_record_write_puts_the_turn_text_in_the_graph_not_in_neither`, the text-population half of acceptance bullet 5 on the two arms the armed pin does not reach — plus `test_the_population_guard_reddens_when_the_writer_changes_shape`, which pins that the guard tying the scan to the writer can itself fire (a subset check over a regex-extracted population is vacuous when it extracts nothing: measured on the pre-equality version, respacing `SET t.content=turn.c` left the unarmed pin GREEN — #10616 review P2) — so the count the instrument now checks is 56 + 2 + 1 = 59, re-derived at the post-rebase head rather than carried from either side of the conflict; the SAME PR's round-6 review fixes then added three more — `test_the_demo_seed_writes_no_turn_text_into_the_graph`, `test_the_demo_seed_declares_NO_length_it_cannot_serve` and `test_the_shared_read_predicate_accepts_0_and_rejects_a_short_claim` — so the count at THIS head is 59 + 3 = 62; review round 8 then added ONE more — `test_the_repair_note_names_BOTH_halves_of_a_legacy_demo_graph`, the P2 pin that the "NOT RETROACTIVE" repair note names BOTH halves of the legacy repair (`DETACH DELETE` the `epi_turn*` nodes AND reset `s.turn_count=0`), because the node delete ALONE leaves `declared=3, served=0` and re-creates the exact 503 this PR removes — so the count is 62 + 1 = 63. Then #10528's projection pin added ONE more — `test_the_prior_read_PROJECTS_the_enriched_text_its_fixture_answers`, which pins the record prior read's SIXTH SELECT column (`props->>'embeddingText'`) rather than the dataclass that receives it: the fixture answers CANNED `prior_rows`, so replacing that projection with `NULL::text` left a 94-test run across this file's three adjacent suites GREEN while the record lane read no prior enriched text at all (#10528's preserve half silently back; measured, both mutations red the new pin and nothing else) — so the count at THIS head is 63 + 1 = 64. Then `#13971`'s review round added TWO — `test_the_graph_store_lane_keeps_the_turn_VECTOR` (the turn keeps its vector on the lanes where the record cannot hold it, so the graph write IS the store) and `test_a_refused_record_write_falls_back_to_the_graph_WITH_its_vector` (the `#10000` fallback rescues the transcript, so it must rescue the vector too), both P1 arms of that review — so the count at THIS head is 64 + 2 = 66. Then `#14746` added ONE more — `test_the_write_path_vocabulary_does_not_call_a_statement_failure_an_outage`, the pin that `status_vocabulary`'s `write_failed` bullet does not claim `degraded` for the STATEMENT half of the token: `degraded` is this same module's "configured but could not be REACHED", and a statement that ran proves the store WAS reached and refused the row, so that half is an impairment a replay re-refuses rather than an outage it heals — so the count at THIS head is 66 + 1 = 67. Then #14746's review round at `62809d69cc63` added ONE more — `test_the_armed_write_failure_warning_never_promises_a_replay_that_cannot_heal_it`, the sdk seam's P3 pin: `TortoiseSDK._record_write_failure` appended "a replay heals the record" to every reason, which is false for the `no_journal` and `malformed_dsn` callers it actually has — so the count was 67 + 1 = 68 at `62809d69cc63`. ⛔ THEN IT CAME BACK OUT, and this row is the record of why. The removal is SCOPE, NOT QUALITY: that sdk fix is PRE-EXISTING code outside #14746's diff, and the pin that came out — `test_the_armed_write_failure_warning_never_promises_a_replay_that_cannot_heal_it` — was MEASURED RED on its mutant at `62809d69cc63` (`1 failed`), which is what that commit's own table records. The half of that commit a later cycle on #14782 did find VACUOUS was a DIFFERENT assertion: the `assert "Refusal(s):" in line` added to `test_a_refused_record_write_falls_back_to_the_graph`, which cannot fail because every outcome reaching that WARN in this file is `_RecordSeam(None)` or the `empty` record, so the line always reads `unknown`. (An earlier revision of this row said "its pin was measured VACUOUS" without saying which one, which read as the removed test — the opposite of the measurement; corrected here rather than deleted, because a reader who saw that revision needs to know it was wrong.) Separately, inserting 38 lines into `sdk.py` rotted ~20 content-pinned `sdk.py:<line>` cites across six docs. So it moved to #14782 and the test came out, putting the count back to 67 — re-derived at `d54cbc173220` rather than subtracted, because this row's own history is a list of counts that were carried instead of read: `--collect-only -q` → "67 tests collected", `grep -c '^def test_'` → 67. ⛔ The 59 this row carried for one head in between is exactly the drift the two guards exist to catch, and both did: `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` (run 41564527600 job 125709855988) and `tests/test_ci_timing.py::test_a_durations_note_states_ONE_count_for_the_head_it_was_read_at` (job 125709855953) each read `(test_10000_turns_record_only.py, 59, 62)` red at `d6b3c7007`. Re-derive rather than carry. One count, one head; the three #10067 adds are `test_an_armed_record_that_cannot_name_a_tenant_keeps_the_turns_in_the_graph`, `test_a_tenant_CARRIED_on_the_sdk_arms_the_record_only_lane` and `test_a_SCRATCH_log_is_not_a_journal_so_the_turns_stay_in_the_graph`. The duration is the BALANCER's number, not a stopwatch: 6.3 is the reading of record, dated to the junit census below (run 43792641690, 2026-11-16); the EARLIER 10.6 is the CI junit reading from run 40259128208, taken on a 23-test revision, so against the 67-test file it is a LOWER bound. Not bumped here because `tools/ci_timing.py --refresh-durations` reads the CI junit / `--durations=15` block and that is the reading the shard balancer should take. Re-timed on this host at THIS head, labelled as the different measurement it is: `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10000_turns_record_only.py -q -p no:cacheprovider` → "67 passed" (a loaded host, interpreter work and load alike included — NOT the CI weight, and not a claim about one). WHAT THE NUMBER IS: pytest's session total, which is what the shard balancer wants; a CI reading of the textual `--durations=15` block is a LOWER bound. The 0.1 this row originally carried was the refresher's own reading of a file it could not census — it made a 22-test file look free to the balancer. Refresh from the first post-merge push run that includes it; was 0.1 — ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 6.9
   test_10017_cache_tier.py: 4.9  # new in #10017 (`7fc230a94`, R2's record half), and it is the #3400/#4348 trap verbatim: a file a PR ADDS can never carry a CI junit reading at first (the refresher samples push-to-main runs only), so its opening weight is not a reading of the file. The 2026-11-16 junit-census sweep measured it first, and the value beside this note is the 2026-11-23 census's reading rather than a default. It still has to EXIST: the `core` registration above (line ~1683) puts the file in `fast_pool()`, and `--integrity`'s `duration_coverage_issues` floor is measured against that pool's own size. ⚠️ MEASURED LOCALLY as context for a human, NOT as the weight, and never a shard-layout input (#2818/#3419), kept only so nobody re-derives it: `TORTOISE_TEST_CARVE_OUT=1 TORTOISE_SESSION_LLM_MOCK=1 pytest tests/test_10017_cache_tier.py tests/test_10017_record_carrier.py -q` read '25 passed in 136.25s' on this host, and virtually all of that is the hermetic egress guard (#4387) refusing the `BAAI/bge-small-en-v1.5` HEAD probes with 1+2+4+8+8 s backoff per config file — a property of THIS host having `--extra embeddings` and no model in the HF cache, not of the file. `tools/ci_timing.py --refresh-durations` replaces this from junit on every sweep — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.4
   test_capture_session.py: 73.6  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 75.8
   test_write_session_and_turns_3551.py: 8.6  # #3551: (10 tests, embedded carve-out lane; the hosted half drives POST /v1/sessions); the local figure counted container lifecycle, not the pytest session — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 3.3
@@ -16482,6 +16529,11 @@ durations:
   # being the artifacts' numbers. No graph, no docker, no network, no model call — it imports the
   # bundle's scorer by path and reads committed JSON.
   test_14691_structure_evidence.py: 2.0
+  # #14691 T1-T5 (new file, this PR): the ENTRY RULE applies — the value is the header's flat
+  # `DEFAULT_FAST_WEIGHT`, not a local reading (a hand-picked number is this host's wall clock,
+  # and `fast_pool()` feeds the shard balancer). `--integrity` cannot see a missing row, so this
+  # line is what records the weight.
+  test_14691_noise_evidence.py: 2.0
   test_embedding_boundary_8419_8430.py: 5.0
   test_extractor_cost_measure.py: 18.2
   test_longmem_ingest_profile.py: 0.1
