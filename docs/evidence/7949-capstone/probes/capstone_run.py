@@ -24,8 +24,8 @@ the corrected reading:
 1. **A single entry point DOES exist.** The body says *"whether any single
    entry point … can drive all eight in one pass"* is an open question. It can:
    ``TortoiseSDK.capture_session`` → ``sdk._extract_session_v2``
-   (the ``def`` at ``sdk.py:21138``, called at ``:20027``) →
-   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15115``) calls
+   (the ``def`` at ``sdk.py:21151``, called at ``:20027``) →
+   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15128``) calls
    ``_edus_from_conversation`` (S0, ``:15238``) and then ``_arm_extract`` — the
    S1→S2→S2.2 prefix, which it calls twice since `#11002`: the first arm and the
    retry — and that one function drives ``run_s1`` (S1, ``:18407``), ``run_s2``
