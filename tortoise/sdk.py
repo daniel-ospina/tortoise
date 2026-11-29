@@ -63694,8 +63694,18 @@ def _registry_stamp_revoked(reg, key_id: str, now: str, *,
     ``_apikey_revoke`` (the revoke primitive),
     :func:`_registry_revoke_key_descendants` (the cascade) and ``hosted_api``'s
     rotate compensation (``_force_revoke_key_row``), so a child is stamped by
-    exactly the statement that stamps a parent — one spelling of the write, so a
-    later change to it cannot be made in one place and forgotten in another.
+    exactly the function that stamps a parent — one PLACE for the write, so a
+    later change to it cannot be made in one branch and forgotten in another.
+
+    ⛔ The two statements are spelled out in FULL rather than assembled as
+    ``f"{match} SET k.revoked_at = $now"`` from a local. That is not
+    decoration: ``tests/tool_surface_capabilities.py`` reads a mutating
+    statement out of the SOURCE text, and a clause carried by a local name
+    unparses to a placeholder — the statement then reads as non-mutating, so
+    ``_apikey_revoke`` drops out of ``sdk_operator_only_mutators()`` (a
+    capability-model change: an operator-only registry write silently becoming
+    tenant-scoped). The `SET` clause also has to keep a Cypher hint in the same
+    literal (``_CYPHER_HINT``); both spellings below carry their own ``MATCH``.
 
     ``org_id`` adds the org predicate the compensation lane carries (it writes
     the row this process just minted, so it scopes the write rather than
@@ -63704,12 +63714,17 @@ def _registry_stamp_revoked(reg, key_id: str, now: str, *,
     org-checked the row.
     """
     if org_id is None:
-        match = "MATCH (k:APIKey {id:$id})"
-        params: dict = {"id": key_id, "now": now}
-    else:
-        match = "MATCH (k:APIKey {org_id:$tid, id:$id})"
-        params = {"tid": org_id, "id": key_id, "now": now}
-    reg.query(f"{match} SET k.revoked_at = $now", params=params)
+        reg.query(
+            "MATCH (k:APIKey {id:$id}) "
+            "SET k.revoked_at = $now",
+            params={"id": key_id, "now": now},
+        )
+        return
+    reg.query(
+        "MATCH (k:APIKey {org_id:$tid, id:$id}) "
+        "SET k.revoked_at = $now",
+        params={"tid": org_id, "id": key_id, "now": now},
+    )
 
 
 def _registry_key_lineage_live(reg, parent_key_id: str | None) -> bool:
