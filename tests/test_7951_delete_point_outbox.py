@@ -505,14 +505,23 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # mutant (contract word dropped AND `sdk.py`'s detail carrying it) stayed
     # green through that tail; bounding at `(#7209)` is what makes the pin read
     # only the contract.
-    contract = msg.split("THE REPAIR FOLLOWS THE GRAPH")[-1].split("(#7209)")[0]
+    contract = msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[1].split("(#7209)")[0]
+    # ⛔ THE NEGATIVE PIN BELOW STAYS ON THE WHOLE MESSAGE (#14846 R18, measured):
+    # narrowing it to `contract` in R16 removed real coverage for no gain — a
+    # negative assertion can never be tautological (one occurrence ANYWHERE
+    # falsifies it), so the "CUT-OVER is satisfied by `_cause`" reason does not
+    # apply to it. While the slice was unbounded it still reached the SDK
+    # `detail`; bounding it at `(#7209)` (R17) would have left
+    # `record_allocator_cli status` in that bracket unpinned (measured: with
+    # `not in contract` + the pair moved into `sdk.py:24941`, 4 passed GREEN).
+    # `split(MARKER, 1)` states the intent too: read the FIRST tail.
     assert "CUT-OVER" in contract and "RESURRECTS" in contract, (
         "the landed arm's repair must follow the graph: a rebuild on a cut-over "
         f"graph re-creates the Point this delete removed: {contract!r}")
     assert "record-restore" in contract, (
         "the cut-over remedy must be the record-sourced step that can write, "
         f"not a read-only diagnostic: {contract!r}")
-    assert "record_allocator_cli status" not in contract, (
+    assert "record_allocator_cli status" not in msg, (
         "`record_allocator_cli status` is read-only and answers the ordinal "
         f"divergence, not this arm's fault: {contract!r}")
     # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16). The
