@@ -1458,7 +1458,7 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # The rows below and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md`
     # §1 are ONE fact in TWO carriers: a repair that moves only one side leaves the
     # other citing a line that holds different text, and the arm below compares them.
-    # ⛔ AND A FOURTH TIME, from #8722 (this branch): its `rebuild_all` pass-2b
+    # ⛔ AND A FOURTH TIME, from #8722: its `rebuild_all` pass-2b
     # change interleaves the two direct-edge replay legs into ONE seq-ordered
     # stream, which is a net **+49** lines in `tortoise/projection/__init__.py`,
     # ALL of it ABOVE the three rows. Re-derived per row on the live file
@@ -1468,12 +1468,17 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE
     # fact in TWO carriers: a repair that moves only one side leaves the other
     # citing a line that holds different text.
-    ("tortoise/projection/__init__.py", 21272, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21272`"),
-    ("tortoise/projection/__init__.py", 21715, "def _create_fulltext_index(",
-     "`:21715`"),
-    ("tortoise/projection/__init__.py", 22157,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22157`"),
+    # ⛔ AND A FIFTH TIME, from this follow-up: its comment rewordings are a net
+    # **+17** ABOVE all three rows (on top of the #8722 +49 above), so
+    # `21272`/`21715`/`22157` are `21289`/`21732`/`22174` here. Still re-derived
+    # per row on the live file with `grep -nF`, never by adding to a previous
+    # number — the SYMBOLS are unchanged, only the lines.
+    ("tortoise/projection/__init__.py", 21289, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21289`"),
+    ("tortoise/projection/__init__.py", 21732, "def _create_fulltext_index(",
+     "`:21732`"),
+    ("tortoise/projection/__init__.py", 22174,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22174`"),
 )
 
 
