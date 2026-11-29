@@ -906,9 +906,16 @@ _ENDING_BASE = (
 #:   measurement it recorded was never reproducible here.) So the THREE paths over
 #:   those two doors fail DIFFERENTLY and only two silently: `search_knowledge`'s
 #:   `hybrid` arm serves the default population and its `full_text` arm serves zero
-#:   rows, while the MCP tool raises. ⚠️ The MCP half is no longer prose a reader has
+#:   rows, while the MCP tool raises. ⚠️ That last half is true of BOTH MCP doors and
+#:   the LIVE one is `tortoise_search_knowledge` (#14780 review, finding 6): its
+#:   declaration carries `include_retracted`, not `ended_scope`/`include_terminal`,
+#:   and its schema is `additionalProperties: False` too, so a caller who followed the
+#:   served note's advertised escape hatch was refused rather than served. The
+#:   silencer that DOES exist on it is `include_retracted=True`, which forwards as
+#:   `include_terminal` and so skips the router — the sentence the served note used to
+#:   get wrong. ⚠️ The MCP half is no longer prose a reader has
 #:   to trust: `tests/test_14033_state_cue_gap.py::test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword`
-#:   measures it against the built tool, so a FastMCP release that reverts to
+#:   measures it against the built tool ON THE LIVE DOOR, so a FastMCP release that reverts to
 #:   permissive keyword handling reds there instead of leaving this note stale. The
 #:   question router above is what makes the ended population reachable from every
 #:   door WITHOUT the flag.
@@ -1153,10 +1160,12 @@ claims were withdrawn`) when the records are named by ONE plain lowercase ASCII
 word, optionally behind a determiner (or `of` and one) and nothing else \u2014 so
 `which all-hands meetings were cancelled` and `which caf\u00e9 plans were archived`
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
-knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `fusion_*`,
-`time_aware`, \u2026) or `include_retracted=True` keeps the read it asked for \u2014
-un-routed and un-reported. (`ended_scope=` and `include_terminal=` are parameters
-of the SDK's own read, not of this tool, which forwards neither.)
+knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
+`relationship_filter`, `traversal_path`) or `include_retracted=True` keeps the read it
+asked for \u2014 un-routed and un-reported. \u26d4 `include_retracted` is this door's ONLY
+such switch (it forwards as `include_terminal`), while the read's other knobs
+(`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
+`ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
   ROUTES \u2014 rows from the ended population, each carrying how it ended:
     `has anything we relied on been withdrawn`
@@ -1551,6 +1560,15 @@ def detect_state_question(text: str | None) -> StateQuestion:
             # attempt unless that token is registered vocabulary. `continue` (not
             # `return`) so a declined `is_predicate` still lets a later shape match
             # — this rule may only ever DECLINE one shape, never suppress the others.
+            # ⛔ TWO SHAPES NOW RUN IT (PR #14780 review, finding 1): the head slot of
+            # `which_predicate` is the same guarded token class, so it inherits the same
+            # weld risk — measured on the widened cut, `which plans\u2014cancelled were
+            # archived`, `\u2026\u2014we-cancelled \u2026`, `\u2026\u2014legal-retracted \u2026` and
+            # `\u2026\u2014uncancelled \u2026` all reached the ended population, where the
+            # previous ASCII slot declined them because `-` was not in its class at all.
+            # The class's own dash arm holds only for the negator frame, so the
+            # closed-vocabulary backstop is what makes the widening SPELLING rather
+            # than a clause.
             if shape == "is_predicate" and not _admits_dash_joined_tokens(t):
                 continue
             return StateQuestion(ENDED, shape, m.group(0))

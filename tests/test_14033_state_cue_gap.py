@@ -217,7 +217,7 @@ def test_the_widening_does_not_admit_the_attributive_participle():
 
 
 def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
-    """The MCP door REFUSES `ended_scope`; it does not silently serve the default.
+    """The LIVE MCP door REFUSES `ended_scope`; it does not silently serve the default.
 
     This is the fact the `_ENDING_BASE` note in `tortoise/state_intent.py` rests on,
     and it has flipped twice in review because nobody measured it against the built
@@ -230,40 +230,234 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
     silently (`search_knowledge`'s `hybrid` arm serving the default population, its
     `full_text` arm serving zero rows) and this one loudly.
 
+    ⛔ AND THE DOOR IS THE LIVE ONE (PR #14780 review, finding 6). The row used to
+    build the tool from `tortoise_search` — the RETIRED shim — while this same file
+    asserts three hundred lines below that `tortoise_search` is retired and that the
+    served note rides `tortoise_search_knowledge`. So the guard measured a door a
+    caller is told not to use, and `git grep additionalProperties -- tests/` found
+    only that retired-door assertion: declaring `ended_scope` (or `include_terminal`)
+    on the LIVE door stayed green. The note is served on `tortoise_search_knowledge`,
+    so the refusal is pinned on `tortoise_search_knowledge`'s own handler.
+
     ⛔ Why a test rather than a sentence: the discrimination is about which DOOR
-    refuses. Declaring `ended_scope` on `tortoise_search` — the change a reviewer
-    would reach for to "fix" the asymmetry — flips both assertions here, and it is
-    an MCP surface change that needs owner approval first. A FastMCP release that
-    reverted to permissive keyword handling reds the same two lines.
+    refuses. Declaring `ended_scope` on either door — the change a reviewer would
+    reach for to "fix" the asymmetry — flips the assertions here, and it is an MCP
+    surface change that needs owner approval first. A FastMCP release that reverted
+    to permissive keyword handling reds the same lines.
     """
     import asyncio
 
     import pytest
     from fastmcp.tools.function_tool import FunctionTool
 
-    from tortoise.mcp_server import tortoise_search
+    from tortoise.mcp_server import tortoise_search, tortoise_search_knowledge
 
-    tool = FunctionTool.from_function(tortoise_search)
-    properties = tool.parameters.get("properties") or {}
-    assert "ended_scope" not in properties, (
-        "`tortoise_search` now DECLARES `ended_scope` — that is an MCP surface "
-        "change needing owner approval (#4282), and it makes the `_ENDING_BASE` "
-        "note's claim that the MCP door refuses it false")
-    assert tool.parameters.get("additionalProperties") is False, (
-        "the built tool schema is permissive about undeclared keywords "
-        f"(additionalProperties={tool.parameters.get('additionalProperties')!r}), "
-        "so an undeclared keyword would reach the handler instead of being refused "
-        "— the reading this note records as falsified")
+    for handler, name in ((tortoise_search_knowledge, "tortoise_search_knowledge"),
+                          (tortoise_search, "tortoise_search")):
+        tool = FunctionTool.from_function(handler)
+        properties = tool.parameters.get("properties") or {}
+        for refused in ("ended_scope", "include_terminal"):
+            assert refused not in properties, (
+                f"`{name}` now DECLARES `{refused}` — that is an MCP surface change "
+                "needing owner approval (#4282), and it makes the served note's "
+                "claim that this door refuses it false")
+        assert tool.parameters.get("additionalProperties") is False, (
+            f"`{name}`'s built schema is permissive about undeclared keywords "
+            f"(additionalProperties={tool.parameters.get('additionalProperties')!r}), "
+            "so an undeclared keyword would reach the handler instead of being refused "
+            "— the reading this note records as falsified")
 
-    with pytest.raises(Exception) as err:
-        asyncio.run(tool.run({
-            "query": "has anything we relied on been withdrawn",
-            "ended_scope": True,
-        }))
-    assert "ended_scope" in str(err.value), (
-        "the undeclared keyword did not raise a validation error naming it, so the "
-        f"call was accepted or dropped instead: {err.value!r}")
+        with pytest.raises(Exception) as err:
+            asyncio.run(tool.run({
+                "query": "has anything we relied on been withdrawn",
+                "ended_scope": True,
+            }))
+        assert "ended_scope" in str(err.value), (
+            f"`{name}` accepted or dropped the undeclared keyword instead of raising "
+            f"a validation error naming it: {err.value!r}")
 
+    # ⛔ AND THE ONE KEYWORD THAT *IS* ON THE LIVE DOOR IS THE ONE THE NOTE NAMES
+    # (finding 6): `include_retracted` is declared and forwards as the read's
+    # `include_terminal`, which is the gate term the router refuses on — so it is
+    # this door's real silencer, and the note says so. Two halves, then the gate.
+    live = FunctionTool.from_function(tortoise_search_knowledge)
+    assert "include_retracted" in (live.parameters.get("properties") or {}), (
+        "`tortoise_search_knowledge` no longer declares `include_retracted`, so the "
+        "served note names a switch this door does not have — which is the finding "
+        "this row exists to prevent recurring")
+
+    import inspect
+
+    from tortoise.sdk import TortoiseSDK
+
+    # The forwarding lives on the SDK method the door calls (`search_knowledge`),
+    # not on the MCP wrapper, so it is read there — inside the hybrid arm's own
+    # slice, because that is the only arm that reaches the router.
+    body = inspect.getsource(TortoiseSDK.search_knowledge)
+    hybrid = body.split('if mode == "hybrid":', 1)[1].split(
+        'if mode == "full_text":', 1)[0]
+    assert "include_terminal=include_retracted" in hybrid, (
+        "`search_knowledge`'s hybrid arm no longer forwards `include_retracted` as "
+        "`include_terminal`, so the note's claim that it silences the state route is "
+        "false and there is no way to silence it from this door")
+
+    gate = inspect.getsource(TortoiseSDK._tortoise_fts_query)
+    assert "not ended_scope and not include_terminal" in gate, (
+        "the state router no longer refuses on `include_terminal`, so "
+        "`include_retracted=True` would now ROUTE a state question instead of "
+        "keeping the caller's relevance read — the note would be false in the other "
+        "direction")
+
+
+def test_the_served_note_discloses_the_head_noun_bound_it_enforces():
+    """The note promises `which <records> were <ending word>`; the bound is ONE ASCII word.
+
+    PR #14780 review, finding 1. The note's ROWS and its key groups are parsed and
+    re-measured by the rows above, but its PROSE was pinned by nothing — so a
+    paragraph could promise a form the detector silently declined while every test in
+    this file stayed green. That is the false-PASS shape #14033 exists to close,
+    reproduced inside #14033's own pin.
+
+    ⛔ THE RESOLUTION IS TO STATE THE BREADTH, NOT TO WIDEN THE DETECTOR (this
+    branch's cycle-2 fix, F5). The head slot is ONE `[a-z]+` token, and the tempting
+    change is to make it admit accents and hyphens — measured, that also admits a
+    separator dash, so `which plans—cancelled were archived` and
+    `which plans—we-cancelled were archived` weld a participle or a clause
+    subject onto the head noun and serve the WHOLE ended population, which is the
+    hijack class the sibling shape's closed whitelist exists for. So the bound stays
+    and the served sentence carries it, which is what this row measures in both
+    directions. The declined spellings are not silent either: each fires a CUE and
+    reports `reason: shape`, so the caller learns the route declined rather than
+    reading an empty answer as "nothing has ended".
+    """
+    from tortoise.state_intent import (
+        ENDED,
+        ROUTING_NOTE,
+        detect_state_question,
+        missed_route_payload,
+        state_cue,
+    )
+
+    for routes in ("which claims were withdrawn",
+                   "which of our endpoints is deprecated"):
+        got = detect_state_question(routes)
+        assert got.population == ENDED and got.shape == "which_predicate", (
+            f"`{routes}` is the unqualified form the served note promises, and it "
+            f"returned {got.shape!r}/{got.population!r}")
+
+    for declined, why in (
+        ("which all-hands meetings were cancelled", "a MODIFIED head noun (two words)"),
+        ("which caf\u00e9 plans were archived", "a non-ASCII head noun, and two words"),
+        ("which r\u00e9sum\u00e9s were archived", "a non-ASCII head noun"),
+    ):
+        got = detect_state_question(declined)
+        assert got.population is None, (
+            f"`{declined}` ({why}) routed \u2014 the note states the bound, so the "
+            "detector and the served text must agree about it; widening the head slot "
+            "to admit it also admits the dash-weld class (see this row's docstring)")
+        cue = state_cue(declined)
+        assert cue, (
+            f"`{declined}` fires no cue, so its decline could not be reported at all "
+            "— and an unreported decline is the silent-empty defect #14033 exists to fix")
+        # …and the decline is REPORTED, not silent: the note's whole thesis.
+        report = missed_route_payload(cue, "shape")
+        assert report["routed"] is False and report["reason"] == "shape", (
+            f"`{declined}` produced {report!r} — a declined state question must "
+            "report `reason: shape`, which is what the note promises")
+        assert report["hint"], "the decline carries no remedy"
+
+    served = " ".join(ROUTING_NOTE.split())
+    assert "ONE plain lowercase ASCII" in served, (
+        "the served note no longer states the head-noun bound, so a caller cannot "
+        "predict that `which r\u00e9sum\u00e9s were archived` keeps the relevance read "
+        "\u2014 the acceptance-3 predictability surface is the note and nothing else")
+    assert "`which all-hands meetings were cancelled`" in served, (
+        "the note's own declined example is gone; the multi-word head is the measured "
+        "instance of the bound")
+    assert "keep the relevance read" in served, (
+        "the note must say what a declined spelling gets, not only that it is bounded")
+
+
+def test_the_served_note_names_only_arguments_the_live_door_declares():
+    """Every routing switch the note names must exist ON THE DOOR THAT SERVES IT.
+
+    PR #14780 review, finding 6. The note told a caller that `ended_scope=` or
+    `include_terminal=True` "keeps the read it asked for" while being served on
+    `tortoise_search_knowledge`, whose declaration has neither — so the advertised
+    escape hatch was REFUSED, not honoured, and the paragraph contradicted itself two
+    lines later ("This tool takes no argument that forces the ended read"). The
+    silencer that does exist there, `include_retracted`, was named nowhere.
+
+    Pinned as prose-against-schema, because that is the pair that drifted: the
+    refusal test above measures the door, this row measures what the note CLAIMS
+    about it. A note that names a keyword the live tool does not declare reds here
+    instead of at a caller's keyboard.
+    """
+    from fastmcp.tools.function_tool import FunctionTool
+
+    from tortoise.mcp_server import tortoise_search_knowledge
+    from tortoise.state_intent import ROUTING_NOTE
+
+    declared = set(
+        (FunctionTool.from_function(tortoise_search_knowledge).parameters.get(
+            "properties") or {}))
+    served = " ".join(ROUTING_NOTE.split())
+
+    # The switch the note advertises must be one this door declares.
+    assert "`include_retracted=True`" in served, (
+        "the note no longer names `include_retracted=True` as the switch that keeps "
+        "the caller's read — then it advertises no switch at all while claiming the "
+        "route can be avoided")
+    assert "include_retracted" in declared, (
+        "the note names `include_retracted` and the live door does not declare it")
+
+    # …and the two keywords it used to offer must stay OFF both the note's promise
+    # and the live schema: the note names them only to say they are REFUSED.
+    for absent in ("ended_scope", "include_terminal"):
+        assert absent not in declared, (
+            f"the live door now declares `{absent}` — an MCP surface change (#4282), "
+            "and the served note's sentence about it is now wrong in the other "
+            "direction")
+        assert f"`{absent}=`" in served or f"`{absent}=` " in served, (
+            f"the note should name `{absent}=` only to say the door refuses it")
+    assert "REFUSED" in served, (
+        "the note must say a call passing `ended_scope=`/`include_terminal=` is "
+        "refused — that is the fact the previous cut got backwards")
+    assert "keeps the read it asked for \u2014 un-routed and un-reported" in served, (
+        "the note no longer says a knob-bearing call keeps the read it asked for")
+
+    # ⛔ AND EVERY KNOB THE NOTE SAYS "KEEPS THE READ" IS ONE THIS DOOR DECLARES
+    # (#14780 review, cycle 2 finding 2): the first cut of this fix corrected the
+    # `ended_scope=` sentence but left the parenthetical naming `fusion_*` and
+    # `time_aware`, which the live door REFUSES exactly as it refuses `ended_scope`
+    # — measured, `ValidationError: ... Unexpected keyword argument`. The same defect
+    # one line above the sentence being fixed, so the list is PARSED, not eyeballed:
+    # the honoured names come from the parenthetical and each must be in the schema.
+    honoured = re.search(
+        r"retrieval knob at a value other than its default \(([^)]*)\)", served,
+        re.IGNORECASE)
+    assert honoured is not None, (
+        "the note no longer states which knobs keep the read, so the sentence this "
+        "row pins cannot be found")
+    named = re.findall(r"`([a-z_][a-z_0-9]*)`", honoured.group(1))
+    assert named, (
+        "the note's knob parenthetical names no keyword in backticks: "
+        f"{honoured.group(1)!r}")
+    for knob in named:
+        assert knob in declared, (
+            f"the note says `{knob}` keeps the read it asked for, and the live door "
+            f"does not declare it — a caller gets a refusal, not the read "
+            f"(declared: {sorted(declared)})")
+
+    # …and the SDK-only knobs stay OFF this door, so the note may name them only as
+    # refused. `fusion_*`/`time_aware` are the ones the first cut wrongly promised.
+    for sdk_only in ("fusion_weights", "fusion_k", "time_aware"):
+        assert sdk_only not in declared, (
+            f"the live door now declares `{sdk_only}`; the note files it under "
+            "SDK-only and that sentence would be wrong in the other direction")
+    assert "are SDK-only" in served, (
+        "the note must say the read's other knobs are SDK-only, so a caller knows "
+        "naming one here is not a way to keep their read")
 
 def test_the_adverb_tail_stays_out_until_the_docstring_moves_with_it():
     """`what has ended recently` is DEFERRED, not forgotten, and this is the pin.
