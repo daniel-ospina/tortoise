@@ -426,9 +426,13 @@ def test_a10_created_then_superseded_does_not_double_the_edge(a10):
 
     Live: create A→B, then supersede A→A' (which journals BOTH the snapshot
     transfer and a `DirectEdgeRepoint` descriptor). The rebuilt graph must hold
-    exactly ONE edge, A'→B — not A→B (the fold re-creating the phantom after
-    the repoint delete-leg cleaned it), and not both. The created-fold must
-    therefore replay at the FLAT endpoints and PRECEDE the repoint leg.
+    exactly ONE edge, A'→B — not A→B (nothing removes a direct-edge phantom
+    once it is written: this leg's direct arm has no DELETE), and not both.
+
+    The mechanism is the created-fold's GUARD, not leg order: #8722 replays the
+    two legs in ONE seq-ordered stream, and `_supersede_took_this_edge` skips
+    any creation whose endpoint a surviving supersede moved — either side, so
+    `src in succ or tgt in succ` for `IMPL`/`NAND`. Do not restore block order.
     """
     _, events, sdk = a10
     a = sdk._create_point("statement", "A implies B.")["id"]
@@ -441,7 +445,7 @@ def test_a10_created_then_superseded_does_not_double_the_edge(a10):
 
     assert _direct_edge_count(sdk, a, b) == 0, (
         "the rebuild left a direct edge at the SUPERSEDED source — the "
-        "created-fold ran after the repoint delete-leg re-created the phantom"
+        "created-fold's guard did not skip the moved edge"
     )
     assert _direct_edge_count(sdk, replacement, b) == 1, (
         "the transferred direct edge is missing from the successor"
