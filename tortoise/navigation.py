@@ -169,8 +169,6 @@ _HOP_ID_M = _HOP_ID.format(a="m")
 #: `direction`, relative to the anchored entity) is exact and derivable, which is
 #: what makes the two doors agree without a second vocabulary: `_from == <anchor>`
 #: is that door's "out", `_to == <anchor>` its "in".
-_HOP_FROM = _HOP_ID_N
-_HOP_TO = _HOP_ID_M
 
 
 #: Per-hop frontier-node match: label AND identity key on the SOURCE side in
