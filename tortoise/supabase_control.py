@@ -1756,9 +1756,23 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     #8694: revocation CASCADES — the row's delegated descendants are stamped in
     the same call, and the ids are returned so a caller can audit the blast
     radius. The cascade lives on this low-level primitive (not on one endpoint)
-    on purpose: every revoke path that WRITES a stamp funnels through here or
-    through :func:`claim_api_key_revocation`, so a future caller cannot forget
-    it. The load-bearing half is still :func:`key_lineage_live` at resolution —
+    on purpose: every revoke path on THIS (Supabase) lane — and the registry
+    lane's :func:`_claim_key_revocation` — funnels through here or through
+    :func:`claim_api_key_revocation`, so a future caller cannot forget it there.
+
+    ⛔ NOT UNIVERSAL — do not read the sentence above as "every writer". Four
+    per-key revoke paths write ``revoked_at`` WITHOUT a cascade today, so a
+    delegated child of such a row keeps ``revoked_at IS NULL`` and the listing
+    reports a key that resolution already refuses (an INVENTORY lie, not an
+    authority hole — ``key_lineage_live`` is the load-bearing half):
+      * ``hosted_api.py`` ``SET k.revoked_at`` — the ``session_key``
+        recovery-cap claim, the ``session_key`` rotate branch, and the
+        bootstrap-expiry sweep;
+      * ``sdk.py`` ``SET k.revoked_at`` — key-cap eviction on mint.
+    Routing those through the same primitive is the follow-up; naming them here
+    is so no reader takes this docstring as a proof of coverage.
+
+    The load-bearing half is still :func:`key_lineage_live` at resolution —
     a stamp only keeps the INVENTORY truthful.
 
     ⛔ NOT every revoke DOOR reaches this function: the SDK's ``revoke_key``
