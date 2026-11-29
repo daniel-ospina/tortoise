@@ -1,0 +1,279 @@
+{
+  "issue": 5058,
+  "rate_table": "tortoise.token_rates.PRICING_MAP",
+  "rate_table_version": "2026-10-25",
+  "note": "Rates come from the committed table. No price is invented, no credential is read, no live provider call is made: this box holds no DEEPSEEK_API_KEY / OPENROUTER_API_KEY (measured), so arm B/C drive the REAL extraction path with an adapter stub that sets exactly the attributes the production DeepSeek-direct adapter sets.",
+  "A_recorded_noise_run_repriced": {
+    "source_receipt": "docs/evidence/14691-noise-validation/out/ingest-receipt.json",
+    "source_run": "T1\u2013T5 noise validation (#14812)",
+    "calls": 47,
+    "tokens_in": 319274,
+    "tokens_out": 39106,
+    "cache_hit_tokens": 199547,
+    "before": {
+      "cost_usd": 0.0,
+      "calls_without_cost": 47,
+      "reading": "the receipt as merged: every call at zero"
+    },
+    "after": {
+      "cost_usd": 0.02827,
+      "calls_without_cost": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25",
+      "per_lane": [
+        {
+          "stage": "resolve",
+          "provider": "deepseek-direct",
+          "model": "deepseek-v4-flash",
+          "calls": 11,
+          "prompt_tokens": 13549,
+          "completion_tokens": 1208,
+          "prompt_cache_hit_tokens": 1408,
+          "cost_usd": 0.002042,
+          "recorded_cost_usd": 0.0,
+          "rate_entry_source": "api-docs.deepseek.com/quick_start/pricing + deepseek.com platform",
+          "estimated": false
+        },
+        {
+          "stage": "s1",
+          "provider": "deepseek-direct",
+          "model": "deepseek-v4-flash",
+          "calls": 12,
+          "prompt_tokens": 21658,
+          "completion_tokens": 2757,
+          "prompt_cache_hit_tokens": 18043,
+          "cost_usd": 0.001329,
+          "recorded_cost_usd": 0.0,
+          "rate_entry_source": "api-docs.deepseek.com/quick_start/pricing + deepseek.com platform",
+          "estimated": false
+        },
+        {
+          "stage": "s2",
+          "provider": "deepseek-direct",
+          "model": "deepseek-v4-flash",
+          "calls": 12,
+          "prompt_tokens": 120113,
+          "completion_tokens": 31997,
+          "prompt_cache_hit_tokens": 112512,
+          "cost_usd": 0.010338,
+          "recorded_cost_usd": 0.0,
+          "rate_entry_source": "api-docs.deepseek.com/quick_start/pricing + deepseek.com platform",
+          "estimated": false
+        },
+        {
+          "stage": "s4",
+          "provider": "deepseek-direct",
+          "model": "deepseek-v4-flash",
+          "calls": 12,
+          "prompt_tokens": 163954,
+          "completion_tokens": 3144,
+          "prompt_cache_hit_tokens": 67584,
+          "cost_usd": 0.014561,
+          "recorded_cost_usd": 0.0,
+          "rate_entry_source": "api-docs.deepseek.com/quick_start/pricing + deepseek.com platform",
+          "estimated": false
+        }
+      ]
+    },
+    "report_time_repricer": {
+      "cost_usd": 0.02827,
+      "priced": true,
+      "map_version": "2026-10-25",
+      "agrees_with_product": true
+    },
+    "rate_set_disagreement_14348": {
+      "note": "#14348 measured DeepSeek's published deepseek-flash table at these rates; the repo map above is the one the product now prices with. NOT resolved here (#14275 is the open decision) \u2014 shown so the size of the open question sits beside the number.",
+      "map_usd": 0.02827,
+      "off_peak_usd": 0.042021,
+      "peak_usd": 0.084043
+    }
+  },
+  "B_fresh_run_provider_silent_known_model": {
+    "model_id": "deepseek-v4-flash",
+    "provider": "deepseek-direct",
+    "provider_calls": 3,
+    "receipt_llm": {
+      "calls": 3,
+      "prompt_tokens": 73797,
+      "completion_tokens": 8676,
+      "prompt_cache_hit_tokens": 48768,
+      "prompt_cache_miss_tokens": 25029,
+      "cost_usd": 0.006069,
+      "calls_without_cost": 0,
+      "calls_without_usage": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+    },
+    "by_stage": {
+      "s1": {
+        "deepseek-direct": {
+          "deepseek-v4-flash": {
+            "calls": 1,
+            "prompt_tokens": 24599,
+            "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 8343,
+            "cost_usd": 0.002023,
+            "calls_without_cost": 0,
+            "calls_priced_from_table": 1,
+            "calls_without_usage": 0,
+            "calls_without_tokens": 0,
+            "usage_present": true
+          }
+        }
+      },
+      "s2": {
+        "deepseek-direct": {
+          "deepseek-v4-flash": {
+            "calls": 1,
+            "prompt_tokens": 24599,
+            "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 8343,
+            "cost_usd": 0.002023,
+            "calls_without_cost": 0,
+            "calls_priced_from_table": 1,
+            "calls_without_usage": 0,
+            "calls_without_tokens": 0,
+            "usage_present": true
+          }
+        }
+      },
+      "s4": {
+        "deepseek-direct": {
+          "deepseek-v4-flash": {
+            "calls": 1,
+            "prompt_tokens": 24599,
+            "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 8343,
+            "cost_usd": 0.002023,
+            "calls_without_cost": 0,
+            "calls_priced_from_table": 1,
+            "calls_without_usage": 0,
+            "calls_without_tokens": 0,
+            "usage_present": true
+          }
+        }
+      }
+    },
+    "emitted_capture_cost_row": {
+      "calls": 3,
+      "prompt_tokens": 73797,
+      "completion_tokens": 8676,
+      "cost_usd": 0.006069,
+      "calls_without_cost": 0,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+    },
+    "ledger_value_the_ceiling_reads": 0.006069,
+    "report_repricing": {
+      "source": "map",
+      "p50": 0.006069,
+      "unpriced_sessions": 0,
+      "n": 1
+    }
+  },
+  "C_fresh_run_unknown_model": {
+    "model_id": "deepseek-v9-unlisted",
+    "provider": "deepseek-direct",
+    "provider_calls": 3,
+    "receipt_llm": {
+      "calls": 3,
+      "prompt_tokens": 73797,
+      "completion_tokens": 8676,
+      "prompt_cache_hit_tokens": 48768,
+      "prompt_cache_miss_tokens": 25029,
+      "cost_usd": null,
+      "calls_without_cost": 3,
+      "calls_without_usage": 0,
+      "calls_priced_from_table": 0,
+      "calls_metered": 3,
+      "cost_source": "unknown",
+      "cost_complete": false,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+    },
+    "by_stage": {
+      "s1": {
+        "deepseek-direct": {
+          "deepseek-v9-unlisted": {
+            "calls": 1,
+            "prompt_tokens": 24599,
+            "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 8343,
+            "cost_usd": 0.0,
+            "calls_without_cost": 1,
+            "calls_priced_from_table": 0,
+            "calls_without_usage": 0,
+            "calls_without_tokens": 0,
+            "usage_present": true
+          }
+        }
+      },
+      "s2": {
+        "deepseek-direct": {
+          "deepseek-v9-unlisted": {
+            "calls": 1,
+            "prompt_tokens": 24599,
+            "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 8343,
+            "cost_usd": 0.0,
+            "calls_without_cost": 1,
+            "calls_priced_from_table": 0,
+            "calls_without_usage": 0,
+            "calls_without_tokens": 0,
+            "usage_present": true
+          }
+        }
+      },
+      "s4": {
+        "deepseek-direct": {
+          "deepseek-v9-unlisted": {
+            "calls": 1,
+            "prompt_tokens": 24599,
+            "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 8343,
+            "cost_usd": 0.0,
+            "calls_without_cost": 1,
+            "calls_priced_from_table": 0,
+            "calls_without_usage": 0,
+            "calls_without_tokens": 0,
+            "usage_present": true
+          }
+        }
+      }
+    },
+    "emitted_capture_cost_row": {
+      "calls": 3,
+      "prompt_tokens": 73797,
+      "completion_tokens": 8676,
+      "cost_usd": null,
+      "calls_without_cost": 3,
+      "cost_source": "unknown",
+      "cost_complete": false,
+      "calls_priced_from_table": 0,
+      "calls_metered": 3,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+    },
+    "ledger_value_the_ceiling_reads": null,
+    "report_repricing": {
+      "source": "provider",
+      "p50": 0.0,
+      "unpriced_sessions": 1,
+      "n": 1
+    }
+  }
+}
