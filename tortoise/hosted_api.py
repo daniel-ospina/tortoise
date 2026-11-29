@@ -19881,6 +19881,37 @@ async def register_user(request: Request, response: Response):
                 },
             )
 
+            # #14858: the register lane must seed the OWNER MEMBERSHIP, exactly
+            # as the Supabase lane does. `provision_org` is handed
+            # `p_identity=f"reg-{sha256(email)[:12]}"` below, and the migration
+            # upserts an OWNER membership anchored on it — so on Supabase an
+            # API-registered org HAS an owner (a signed-in session whose `sub`
+            # is that identity can administer, export and CLOSE it). The
+            # registry lane never wrote one, so a self-host org created through
+            # `/v1/register` had NO owner at all: `_require_owner` (export /
+            # delete) returned 403 to every principal alive, which made the org
+            # unclosable for its owner forever, and is why the hosted e2e
+            # suite's teardown could not delete what it created (it would
+            # 403 on the delete door in the CI/local registry lane).
+            # ⛔ This is PARITY with a lane that already does it, not a new
+            # policy: same anchor, same role, same cascade credit.
+            import hashlib as _hl_owner
+            _reg_identity = ("reg-" + _hl_owner.sha256(
+                email.lower().encode()).hexdigest()[:12])
+            sdk._get_registry().query(
+                """
+                CREATE (m:Membership {
+                    id: $mid, user_id: $uid, org_id: $tid,
+                    role: 'owner', status: 'active',
+                    joinedAt: $now, created_at: $now
+                })
+                """,
+                params={
+                    "mid": _short_id(), "uid": _reg_identity,
+                    "tid": org_id, "now": now,
+                },
+            )
+
             # Create APIKey node
             api_key_id = _short_id()
             sdk._get_registry().query(

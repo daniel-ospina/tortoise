@@ -257,6 +257,17 @@ def _build_server_env(db_path: str, jwks_url: str, *, bare: bool) -> dict:
         "TORTOISE_BACKUP_STORAGE": "memory",
         "BACKUP_WATCHER_DISABLED": "1",
         "TORTOISE_PRICING_PATH": str(PRICING_FIXTURE),
+        # #14858: the local target is a TEST target, so the retention grace a
+        # real deletion promises is 0 here. Two reasons, both about the suite
+        # reclaiming what it minted: (a) a tenant deleted at teardown is
+        # immediately PURGE-ELIGIBLE, so the org's graph (the default graph
+        # cannot be dropped through `DELETE /v1/graphs/{id}` — that door 403s
+        # on the default by design) is drop-able by the cascade instead of
+        # waiting out a 168 h restore window; (b) it keeps `test_06`'s
+        # delete-then-410 lifecycle honest on a target with no retention
+        # promise to keep. NOT set for a live target — a real customer's
+        # restore window is a product promise, not a test knob.
+        "TORTOISE_TEAM_DELETE_GRACE_HOURS": "0",
     })
     if not bare:
         env.update({
@@ -526,6 +537,17 @@ def tenant_factory(api, hosted_env):
 
     Local mode: fresh tenant per call (register limiter disabled). Remote
     mode: the server-side limit is 3/hr/IP — share a small pool instead.
+
+    ⛔ EVERY TENANT IS DELETED IN THIS FIXTURE'S FINALISATION (#14858). There
+    used to be no finalisation at all — `yield _register` — so a hosted-e2e
+    run signed up real orgs and left them behind, per run, forever. The
+    teardown runs on FAILED tests too (it is a fixture finaliser, not a
+    test-body call), and it FAILS the test when it cannot prove the delete
+    landed: a teardown that silently does nothing is the defect this closes.
+
+    ⛔ NOT THE REAPER'S JOB. `tools/reap_empty_test_graphs.py` (#14565) is
+    drift control for signups this suite never owned; it is not a test's
+    teardown, and a skipped CI run is a silent cost.
     """
     created: list[dict] = []
     pool: list[dict] = []
@@ -550,6 +572,85 @@ def tenant_factory(api, hosted_env):
         return tenant
 
     yield _register
+    _teardown_tenants(api, hosted_env, created)
+
+
+def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
+    """Delete every org `tenant_factory` created, and PROVE each delete (#14858).
+
+    The delete goes through the product's own door —
+    ``DELETE /v1/organizations/{org_id}`` — which is owner-session-only and,
+    since #13218, cascades to EVERY graph the org owns (the deprovision list is
+    built before the registry nodes go). That is why the teardown is a delete
+    and not a graph sweep: the graph is the cascade's problem, and the reaper
+    is not this test's janitor.
+
+    Auth: a register call creates no Supabase user, so the org's only possible
+    owner is the deterministic per-email anchor the product itself seeds the
+    membership with (``reg-<sha256(email.lower())[:12]>`` — the same value
+    ``hosted_api.register_user`` passes to ``provision_org`` as `p_identity`).
+    The local harness owns the JWKS key, so it can mint that session; a REMOTE
+    target's JWKS is not ours to sign with, which is why remote mode cannot
+    authenticate this door — see the failure text below rather than a silent
+    skip.
+
+    Raises ``pytest.fail`` (reported against the test that created the tenant)
+    when any delete is refused or the org is still resolvable afterwards.
+    """
+    if not created:
+        return
+    from tests._org_teardown import register_identity
+
+    failures: list[str] = []
+    for t in created:
+        org_id = t["org_id"]
+        if hosted_env["remote"] or hosted_env.get("jwks") is None:
+            failures.append(
+                f"{org_id}: cannot authenticate the delete door on a REMOTE "
+                f"target ({hosted_env['base_url']}). A register-created org's "
+                f"only owner is the `reg-<sha256(email)>` identity, whose "
+                f"session requires THIS deployment's JWKS signing key — the "
+                f"harness cannot mint it, so this suite would leave the org "
+                f"(and its graph) behind on a live instance (#14858). Refusing "
+                f"to run silently dirty: point E2E_BASE_URL at a local/staging "
+                f"target the harness boots, or add an owner credential seam. "
+                f"The drift reaper is NOT this test's teardown.")
+            continue
+        try:
+            # `_JWKSKeys.mint(url, user_id, email=…)` returns the TOKEN string —
+            # the `(uid, token)` pair belongs to the `session_jwt` fixture, not
+            # to this method.
+            tok = hosted_env["jwks"].mint(
+                hosted_env["supabase_url"], register_identity(t["email"]),
+                email=t["email"])
+            h = {"Authorization": f"Bearer {tok}"}
+            r = api.delete(f"/v1/organizations/{org_id}", headers=h)
+            if r.status not in (200, 202):
+                failures.append(
+                    f"{org_id}: DELETE /v1/organizations/{org_id} -> "
+                    f"{r.status} {r.text()[:300]}")
+                continue
+            # POST-CONDITION — the delete must have LANDED, not merely been
+            # accepted. A deleted org's export answers 410 (test_06 precedent);
+            # 403 also means "not resolvable" on the owner path.
+            r2 = api.get(f"/v1/organizations/{org_id}/export", headers=h)
+            if r2.status not in (410, 403, 404):
+                failures.append(
+                    f"{org_id}: delete accepted ({r.status}) but the export "
+                    f"still answers {r2.status} — org is still live")
+                continue
+            # POSITIVE EVIDENCE, so a run's log can be read for "the teardown
+            # actually ran" rather than only for the absence of a failure.
+            _live(f"teardown: org {org_id} deleted ({r.status}); "
+                  f"export -> {r2.status} (cascade owns the graphs)")
+        except Exception as exc:
+            failures.append(f"{org_id}: teardown raised {exc!r}")
+
+    if failures:
+        pytest.fail(
+            "hosted-e2e org teardown failed (#14858) — the suite created orgs "
+            "it did not delete; a failed teardown must not pass silently:\n  "
+            + "\n  ".join(failures))
 
 
 @pytest.fixture(autouse=True)
