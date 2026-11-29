@@ -428,8 +428,8 @@ def test_an_appended_write_the_door_calls_not_landed_is_an_internal_disagreement
     store for a state no store can be in, which is how the OR-ed text misled
     #14163 in the first place.
     """
-    from tortoise.sdk import _not_landed_arm_detail
+    from tortoise.live_write import not_landed_arm_detail
 
-    detail = _not_landed_arm_detail([_AppendedThenFailed()])
+    detail = not_landed_arm_detail([_AppendedThenFailed()])
     assert "internal disagreement" in detail, detail
     assert "refused this write" not in detail, detail

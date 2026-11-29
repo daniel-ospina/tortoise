@@ -838,3 +838,73 @@ def write(event: Mapping[str, Any], *,
                      record=outcome, folded=folded, refusal=refusal,
                      unprojected=unprojected, cache_fold=denial,
                      deferred=deferred)
+
+
+def not_landed_arm_detail(write_sink: list | None) -> str:
+    """WHICH store refused a write, for a door whose commit signal said "no" (#14163).
+
+    ``_emit_event`` answers the #7951 commit signal as ONE boolean, and the
+    refusal built from it — ``WriteNotLandedError``'s ``record_committed=False``
+    text — named BOTH journal arms ("the JSONL journal append FAILED … or this
+    SDK has no journal configured at all") while, since **#14002**, a THIRD
+    producer exists the text never mentioned: on a CUT-OVER graph the append is
+    SKIPPED by design (the record owns the graph's positions), so a ``False``
+    there means **the RECORD refused the row**.
+
+    Measured cost of leaving them OR-ed (#14163, 2026-11-21 → 2026-11-24): a P1
+    spent four turns and a self-correction establishing that the journal was NOT
+    the failing store — ``journal_write_failures`` stayed 0 across every sample
+    while ``record_write_failures.write_failed`` incremented per attempt. The
+    refusal text pointed every reader at the store that was healthy.
+
+    So the door hands over its ``write_sink`` (the chokepoint's own ``LiveWrite``,
+    appended only on the arm it actually took) and this names that arm:
+
+    * **empty sink** — the chokepoint RAISED before producing an outcome; the
+      append is the documented cause and the door counted it, so the RECORD was
+      never asked and the refusal is the JOURNAL's;
+    * **``appended=False``** — the record-only arm: no line exists, the RECORD
+      decided, and its ``refusal`` token is quoted;
+    * **``appended=True``** — unreachable through ``_emit_event`` (it answers
+      ``True`` there); reported as an internal disagreement rather than dressed
+      up as a store refusal.
+
+    Read-only and never raises: it runs on a path that has ALREADY failed, so a
+    second failure here would replace the refusal with a traceback.
+    """
+    try:
+        write = write_sink[-1] if write_sink else None
+    except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
+        write = None
+    if write is None:
+        return (
+            "the chokepoint raised before it produced an outcome — the JSONL "
+            "journal append is that arm (it is counted in "
+            "journal_write_failures), so the RECORD was never asked and this "
+            "refusal is the JOURNAL's")
+    if getattr(write, "appended", True):
+        return (
+            "the chokepoint reports this write as not-landed although a journal "
+            "line was appended — an internal disagreement, not a store refusal")
+    refusal = getattr(write, "refusal", None)
+    return (
+        f"the RECORD refused this write (refusal={refusal!r}); the journal "
+        f"append was SKIPPED because the record owns this graph's positions "
+        f"(#14002), so no line exists for the journal to have failed — the "
+        f"failure is the RECORD's, and journal_write_failures staying 0 is "
+        f"the healthy shape of that arm, not a false green")
+
+
+def raise_write_not_landed(point_id: str, graph: str | None,
+                           write_sink: list | None) -> None:
+    """Raise ``WriteNotLandedError`` naming the arm THIS write took (#14163).
+
+    Two lines of call site on purpose: ``sdk.py``'s line count is itself pinned
+    by the documentation corpus's ``sdk.py:<line>`` cites (the module says so at
+    its reserved-prop block), so a paragraph added there moves every one of them.
+    The arm's own explanation therefore lives here, beside the type it explains.
+    """
+    from .exceptions import WriteNotLandedError
+
+    raise WriteNotLandedError(point_id, graph,
+                              detail=not_landed_arm_detail(write_sink))
