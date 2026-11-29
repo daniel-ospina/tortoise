@@ -524,6 +524,56 @@ def test_the_scrubber_leaves_ordinary_english_alone():
             f"the scrubber rewrote prose: {ms._scrub_error(sentence)!r}")
 
 
+def test_the_scrub_helpers_are_bound_before_the_main_guard():
+    """⛔ DEFINITION ORDER IS THE CONTROL, not a style preference (#14846 R2 P1).
+
+    ``main()`` blocks in ``mcp.run(transport="stdio")``, so on
+    ``python -m tortoise.mcp_server`` (and ``python tortoise/mcp_server.py``) the
+    ``__main__`` guard runs BEFORE any statement below it: a helper defined under
+    the guard is never bound while the server serves, and the FIRST error through
+    ``_scrub_error`` — the last transform on every MCP error, via ``_safe`` —
+    raised ``NameError: name '_scrub_error_hosts' is not defined``, replacing that
+    door's entire error surface (this PR's own ``WriteNotLandedError`` refusal
+    included). Measured: a first cut of this fix put the block under the guard and
+    the suite stayed green, because the only subprocess test on that door asserts
+    ``tools/list`` and successful calls and never takes an error path.
+
+    So this row grades the ORDER itself, which is the mutant it must catch: move
+    the definitions back under the guard and it reddens, with no dependency on a
+    DB, a subprocess, or a tool call.
+    """
+    from pathlib import Path
+
+    src = Path(ms.__file__).read_text(encoding="utf-8")
+    guard = src.index('if __name__ == "__main__":')
+    for defined in ("_SCRUB_AFTER_PREP =", "_SCRUB_PROSE =",
+                    "def _scrub_error_hosts("):
+        assert defined in src, f"{defined!r} is gone"
+        assert src.index(defined) < guard, (
+            f"{defined.rstrip(' =(')!r} is defined BELOW the __main__ guard — under "
+            "`python -m tortoise.mcp_server` it is never bound, and every scrubbed "
+            "error raises NameError instead")
+
+
+def test_the_stoplist_exempts_prose_and_still_redacts_a_label():
+    """BOTH directions of the stoplist boundary are pinned (#14846 R2 P3).
+
+    Every member is a fail-OPEN exemption, so the set's boundary IS the control's
+    boundary. A reviewer found the comment claiming "no write/read" while the set
+    held both; the honest statement of the rule is "prose and message vocabulary,
+    never a service label", and an unpinned boundary rots into "the list is
+    function words only, so `db` belongs here" — which re-opens the leak
+    `docs/scoping/2026-10-11-5326-connection-url-redaction.md` rejected.
+    """
+    # ON the list: a moment in our messages, not a host.
+    assert ms._scrub_error("it failed at write time") == "it failed at write time"
+    assert ms._scrub_error("retry at startup") == "retry at startup"
+    # NOT on it: service labels stay redacted even though they are ordinary words.
+    for label in ("db", "cache", "redis", "falkordb", "disk", "run"):
+        assert ms._scrub_error(f"connect at {label} refused") == (
+            "connect at *** refused"), label
+
+
 def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():
     """⛔ The narrowing must not cost the case a pure shape rule loses (#14846 R1).
 

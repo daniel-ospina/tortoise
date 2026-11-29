@@ -3922,8 +3922,8 @@ def _scrub_error(msg: str) -> str:
     """#43 sanitize: strip hostnames, ports, passwords from error messages."""
     import re
     msg = re.sub(r'://[^@]*@', '://***@', msg)  # password in URI
-    # `host=…` (any token) and a bare host after `at `/`to ` — the rule itself,
-    return _scrub_error_hosts(msg)  # with its stoplist, is at this module's END.
+    # `host=…` (any token) and a bare host after `at `/`to ` — the rule, its
+    return _scrub_error_hosts(msg)  # stoplist and why they sit BELOW are below.
 
 
 class _SafeError(dict):
@@ -12566,22 +12566,29 @@ if not getattr(mcp, "_retired_tool_transform_registered", False):
 # `tortoise._embedded`, imported only when `main()` runs).
 _code_freshness.observe(deep=True)
 
-if __name__ == "__main__":
-    main()
-
-
-# ── bare-host redaction for `_scrub_error` (#43), defined at the END ──────────
+# ── bare-host redaction for `_scrub_error` (#43) ──────────────────────────────
 #
-# ⛔ WHY THESE LIVE HERE AND NOT BESIDE `_scrub_error` — the same reason
-# `live_write.py` carries the #14163 arm-naming helpers. This module's line count
-# is itself cited by the prose corpus: 187 `mcp_server.py:<line>` references under
-# `docs/` (measured 2026-11-29), addressed by NUMBER and re-derived by no test —
-# the cite suites grade `sdk.py` rows and symbol-anchored anchors, so a shift in
-# this file reddens nothing while every address past it silently points at
-# different code (fresh-context review of #14846, measured: a 19-line block here
-# moved 35 of them, e.g. the D10 retirement prose cited as `:4543` and
-# living at `:4561`). So the rule, its commentary and its stoplist grow BELOW
-# every address that names this file, and `_scrub_error` calls one function.
+# ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
+# the same reason `live_write.py` carries the #14163 arm-naming helpers. This
+# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
+# references under `docs/`, the highest being `:10879` (measured 2026-11-29),
+# addressed by NUMBER and re-derived by no test — the cite suites grade `sdk.py`
+# rows and symbol-anchored anchors, so a shift in this file reddens nothing while
+# every address past it silently points at different code (fresh-context review of
+# #14846, measured: a 19-line block at `_scrub_error` moved 35 of them, e.g. the
+# D10 retirement prose cited as `:4543` and living at `:4561`). Every line above
+# `:12569` is therefore byte-identical to `main`, so every address still names
+# what it did.
+#
+# ⛔ AND BELOW THE GUARD IS NOT AN OPTION (finding P1, same review, verified):
+# `main()` blocks in `mcp.run(transport="stdio")`, so on `python -m
+# tortoise.mcp_server` / `python tortoise/mcp_server.py` the guard runs FIRST and
+# anything defined after it is never bound while the server serves — the first
+# error through `_scrub_error` (the LAST transform on every MCP error, `_safe`)
+# raised `NameError: name '_scrub_error_hosts' is not defined`, replacing the whole
+# error surface of that door, this PR's own headline refusal included. The block
+# sat there in the first cut of this fix. `test_the_scrub_helpers_are_bound_before
+# _the_main_guard` is the instrument: it grades the ORDER, which is the control.
 #
 # The rule they replace was `(host=|at |to )[\w.-]+`, which has NO word boundary
 # before `at`/`to` and no notion of what a host looks like, so it rewrote ordinary
@@ -12607,10 +12614,20 @@ _SCRUB_AFTER_PREP = r'\b(at |to )([\w.-]+(?::\d+)?)'
 #: ("deliberately no dotted-host gate"). So every token IS redacted unless it is
 #: on this list: redundancy over recall.
 #:
-#: Deliberately FUNCTION WORDS and adverbs that cannot be hostnames — no
-#: `db`/`cache`/`redis`/`falkordb`/`disk`/`run`/`write` (each is a plausible
-#: service label, and a leak costs more than a mangled word). A word missing from
-#: here reads as a host and is redacted, which is the fail-SAFE direction.
+#: Deliberately PROSE AND MESSAGE VOCABULARY — the words a refusal's own
+#: instruction uses (`at all`, `at build time`, `to the record`, `at scale`) —
+#: never a service label. `write`/`read`/`build`/`deploy`/`compile` are here
+#: because they name a MOMENT in our messages (`at write time`), not a host; the
+#: boundary is enforced by the direction of the miss, not by the word's class: a
+#: word missing from here reads as a host and IS redacted (fail-SAFE), so adding
+#: `db`/`cache`/`redis`/`falkordb`/`disk`/`run` to this list is the one edit that
+#: re-opens the leak `docs/scoping/2026-10-11-5326-connection-url-redaction.md`
+#: rejected — do not make it.
+#:
+#: ⛔ Every member is a fail-OPEN exemption, so this set IS the control's
+#: boundary; both directions are pinned (`at write time` unchanged, `to db`
+#: redacted), because an unpinned boundary rots into "the list is function words
+#: only, so `db` belongs here".
 _SCRUB_PROSE = frozenset({
     'a', 'an', 'any', 'all', 'also', 'least', 'most', 'more',
     'less', 'both', 'each', 'some', 'no', 'not', 'now', 'then',
@@ -12642,3 +12659,7 @@ def _scrub_error_hosts(msg: str) -> str:
                 else m.group(1) + "***")
 
     return re.sub(_SCRUB_AFTER_PREP, _redact, msg)
+
+
+if __name__ == "__main__":
+    main()
