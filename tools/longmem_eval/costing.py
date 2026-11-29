@@ -833,8 +833,23 @@ def cost_by_stage(rows: list[dict] | None) -> dict:
                     bucket["calls"] += calls
                     bucket["prompt_tokens"] += ptoks
                     bucket["completion_tokens"] += ctoks
-                    bucket["provider_reported_usd"] = round(
-                        bucket["provider_reported_usd"] + reported, 6)
+                    # #5058 review P2: the SAME rule the per-session block
+                    # applies (see ``cost_per_session_distribution``) — a lane
+                    # whose every call was priced from the committed rate book
+                    # carries this map's arithmetic in ``cost_usd``, and calling
+                    # that a PROVIDER-reported figure credits a provider that
+                    # never invoiced it. The lane's own counter decides; a mixed
+                    # lane keeps the stored total, the same convention the
+                    # session block states. Measured before this guard, one
+                    # provider-silent known-route call reported
+                    # ``provider_reported_usd 0.000168`` at the stage level while
+                    # the session level correctly read ``0.0``.
+                    lane_from_table = _as_int(
+                        lane.get("calls_priced_from_table"))
+                    table_only = calls > 0 and lane_from_table >= calls
+                    if not table_only:
+                        bucket["provider_reported_usd"] = round(
+                            bucket["provider_reported_usd"] + reported, 6)
                     bucket["map_priced_usd"] = round(
                         bucket["map_priced_usd"] + lane_map_usd, 6)
                     if not lane_priced:

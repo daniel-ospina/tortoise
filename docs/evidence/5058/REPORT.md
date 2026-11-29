@@ -176,7 +176,7 @@ not a re-derivation from a shaped number.
 
 ## 6. Tests
 
-`tests/test_5058_provider_silent_cost.py` (13 tests) asserts both halves on the
+`tests/test_5058_provider_silent_cost.py` (14 tests) asserts both halves on the
 real functions. On the parent commit they red — measured with
 `docs/evidence/5058/prefix_probe.py` against a clean worktree of `1d950e84ec4df`:
 

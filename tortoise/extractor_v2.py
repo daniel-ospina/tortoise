@@ -17422,16 +17422,24 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
     # than the stage's attempt count, and that is not an incompleteness.
     #
     # ⛔ #5058 review P2: the denominator is BILLABLE attempts, so RETRIES are
-    # subtracted. ``calls`` accumulates every stage's ``attempts``, and a retry
-    # is an attempt whose successor produced the billable call — counting it
-    # left a fully-priced capture reading ``cost_complete: false`` on any 429 or
-    # parse-retry, which fires ``_emit_capture_ledger``'s cost-FLOOR warning on
-    # a complete row. A deadline abort is NOT subtracted (it carries no retry),
-    # so the case this term exists for — attempts with no meterable response —
-    # still reads incomplete.
+    # subtracted — ``calls`` accumulates every stage's ``attempts``, and an
+    # adapter-level retry (429, transport) is an attempt whose successor produced
+    # the billable call, so counting it left a fully-priced capture reading
+    # ``cost_complete: false`` and firing ``_emit_capture_ledger``'s cost-FLOOR
+    # warning. A deadline abort is NOT subtracted: it was BILLED upstream with no
+    # meterable response, so it grades the row incomplete on its own — which is
+    # also why the retry subtraction cannot absorb it. ⛔ MEASURED (cycle-3
+    # review, P2): the classify lane folds PARSE re-prompts into ``retries`` and a
+    # parse re-prompt is itself a billable call, so a row with
+    # ``attempts=2, retries=1, metered=1, deadline_aborts=1`` was reading COMPLETE
+    # under the subtraction alone — the deadline term is what stops that, and it
+    # is asserted by ``test_a_deadline_abort_is_never_absorbed_by_a_retry``.
     _retries = int(llm_stats.get("retries", 0) or 0)
+    _deadline_aborts = int(llm_stats.get("deadline_aborts", 0) or 0)
     llm_stats["cost_complete"] = (
-        _unpriced == 0 and _metered >= (_attempts - _retries))
+        _unpriced == 0
+        and _deadline_aborts == 0
+        and _metered >= (_attempts - _retries))
     if _source == "unknown":
         # ⛔ NOT ``0.0``. Nothing on this row could be priced, so the total is
         # UNKNOWN: a zero is what a genuinely free call costs (no billable

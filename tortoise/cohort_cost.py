@@ -80,7 +80,10 @@ provider-SILENT call on a route the committed rate book carries is priced from
 that book at the accumulate seam, so it is no longer part of this residual. The
 under-read is now bounded to calls the product could not price at all, and the
 analytics row says which: ``cost_source: "unknown"`` with
-``cost_complete: false`` (and ``calls_without_cost`` on the token block). A
+``cost_complete: false`` (plus the row's own top-level ``calls_without_cost``
+counter, which the report renders in its disclosure block — ⛔ NOT in the
+``tokens`` block, which carries the token percentiles and the
+``partial_captures`` / ``tokenless_captures`` disclosures only). A
 generation deadline-killed before it can be priced (``deadline_aborts``) still
 records 0.0, as does a capture whose row carries no rate entry. So the ceiling
 UNDER-reads by exactly those calls and can fire later than a perfect measurement

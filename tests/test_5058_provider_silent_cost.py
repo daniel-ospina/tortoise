@@ -428,3 +428,84 @@ def test_the_m2_sink_forwards_the_cache_split():
     # the sink also counts the attempt it accumulated, so a single call is
     # complete rather than a permanent FLOOR
     assert llm["cost_complete"] is True
+
+
+# ── regressions the fixes for the fixes could reintroduce ─────────────────
+
+def test_a_rejected_token_count_is_not_priced_from_the_surviving_field():
+    """#5058 review P2: a call whose prompt count was REJECTED (#5854: a
+    fraction) but whose completion count survived must NOT be priced from the
+    surviving field — half a measurement rendered as a complete-looking total
+    is this issue's ambiguity on a NON-zero number.
+
+    Reds if `and not tokens_rejected` is dropped from the table-price guard:
+    then the call is priced, `calls_without_cost` stays 0 and `cost_complete`
+    reads True over tokens we know we could not read.
+    """
+    llm = _rollup(dict(prompt_tokens=100.5, completion_tokens=50, cost_usd=None,
+                       provider=_DIRECT[0], model=_DIRECT[1],
+                       cache_hit_tokens=0))
+
+    assert llm["calls_without_tokens"] == 1     # the rejection is disclosed
+    assert llm["calls_without_cost"] == 1       # and the call is DECLARED unpriced
+    assert llm["calls_priced_from_table"] == 0
+    assert llm["cost_source"] == "unknown"
+    assert llm["cost_usd"] is None              # never a confident total
+    assert llm["cost_complete"] is False
+
+
+def test_a_retry_is_not_an_incompleteness_but_a_deadline_abort_always_is():
+    """#5058 review P2 (cycle 3): the two arms are separate.
+
+    An adapter retry (429/transport) is an attempt whose successor produced the
+    billable call, so subtracting `retries` keeps a retried capture complete.
+    A deadline abort was BILLED with no meterable response, so it must grade the
+    row incomplete on its own — and it must NOT be absorbed by the retry
+    subtraction, which is what the classify lane's parse re-prompts measure
+    (attempts=2, retries=1, metered=1, deadline_aborts=1 read COMPLETE before
+    the deadline term was added).
+    """
+    def _row(*, retries, aborts):
+        stats: dict = {}
+        v2._accumulate_call_cost(stats, prompt_tokens=1000, completion_tokens=100,
+                                 cost_usd=None, provider=_DIRECT[0],
+                                 model=_DIRECT[1], cache_hit_tokens=0)
+        llm: dict = {"calls": 0, "retries": 0, "truncated": 0,
+                     "deadline_aborts": 0}
+        v2._rollup_llm(llm, dict(stats, attempts=2, retries=retries,
+                                 deadline_aborts=aborts), "s1")
+        return llm
+
+    retried = _row(retries=1, aborts=0)
+    assert retried["calls_metered"] == 1
+    assert retried["cost_complete"] is True, (
+        "a retried capture whose billable call WAS metered is complete")
+
+    aborted = _row(retries=1, aborts=1)
+    assert aborted["calls_metered"] == 1
+    assert aborted["cost_complete"] is False, (
+        "a billed-but-unmetered generation must not be absorbed by the retry "
+        "subtraction")
+
+
+def test_the_stage_report_does_not_credit_table_money_to_the_provider():
+    """#5058 review P2 (cycle 3): `cost_by_stage` credited each lane's stored
+    `cost_usd` to `provider_reported_usd`, and since the accumulator now writes
+    TABLE prices there, `tools/capture_cost_report.py` printed the map's own
+    arithmetic on its "reported=" stage lines while the session line correctly
+    read 0.0. The lane's own counter decides, as it already did per session."""
+    table_lane = {"calls": 1, "prompt_tokens": 1000, "completion_tokens": 100,
+                  "cost_usd": 0.000168, "calls_priced_from_table": 1}
+    out = costing.cost_by_stage([{"properties": {
+        "by_stage": {"s1": {_DIRECT[0]: {_DIRECT[1]: table_lane}}}}}])
+    stage = out["by_stage"]["s1"]
+    assert stage["provider_reported_usd"] == 0.0, (
+        "a table-priced lane is not a provider invoice")
+    assert stage["map_priced_usd"] > 0.0        # the money is still reported
+
+    # the counter-arm: a lane the provider actually charged still credits it
+    provider_lane = {"calls": 1, "prompt_tokens": 1000, "completion_tokens": 100,
+                     "cost_usd": 0.000168, "calls_priced_from_table": 0}
+    out = costing.cost_by_stage([{"properties": {
+        "by_stage": {"s1": {_DIRECT[0]: {_DIRECT[1]: provider_lane}}}}}])
+    assert out["by_stage"]["s1"]["provider_reported_usd"] == 0.000168
