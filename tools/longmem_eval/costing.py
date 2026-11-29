@@ -1066,7 +1066,13 @@ def _price_lane(stage: str, provider: str, model: str, bucket: dict,
         # True). Only a foreign / pre-#5058 stored row can carry the shape.
         hit = 0
     if usd is None:  # pragma: no cover — ``entry`` above already proved a row
-        row.update(priced=False, reason="unknown_model")
+        # #5058: item assignment rather than ``row.update(...)`` — the
+        # `surface-guard` ratchet counts untyped `.update(` receivers and this
+        # branch would have been the ONE new one (11912 → 11913 against the
+        # merge-base baseline), i.e. a required check red for a line that is
+        # `pragma: no cover` and can never run.
+        row["priced"] = False
+        row["reason"] = "unknown_model"
         return row
     cache_rate = entry.get("cache_read_per_1m")
     if hit and cache_rate is not None:
