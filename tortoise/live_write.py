@@ -879,7 +879,7 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
     if write is None:
         return (
             "the chokepoint raised before it produced an outcome — the JSONL "
-            "journal append is that arm (it is counted in "
+            "journal append is this arm (it is counted in "
             "journal_write_failures), so the RECORD was never asked and this "
             "refusal is the JOURNAL's")
     if getattr(write, "appended", True):
@@ -890,9 +890,9 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
     return (
         f"the RECORD refused this write (refusal={refusal!r}); the journal "
         f"append was SKIPPED because the record owns this graph's positions "
-        f"(#14002), so no line exists for the journal to have failed — the "
-        f"failure is the RECORD's, and journal_write_failures staying 0 is "
-        f"the healthy shape of that arm, not a false green")
+        f"(#14002), so no journal line exists that the record could have "
+        f"failed — the failure is the RECORD's, and journal_write_failures "
+        f"staying 0 is the healthy shape of this arm, not a false green")
 
 
 def raise_write_not_landed(point_id: str, graph: str | None,

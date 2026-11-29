@@ -574,6 +574,43 @@ def test_the_stoplist_exempts_prose_and_still_redacts_a_label():
             "connect at *** refused"), label
 
 
+def test_the_refusals_own_words_survive_the_scrubber():
+    """⛔ THIS PR'S OWN REFUSAL TEXT MUST PASS THROUGH THIS PR'S OWN SCRUBBER.
+
+    #14163 was reported THROUGH the MCP surface, and `_safe` scrubs every error
+    there: the message that names the store is rendered by ``_scrub_error``. A
+    fresh-context review found the first wording of it mangled by the fixed rule
+    itself — ``that arm`` → ``that ***`` (the `at ` fused inside ``that``) and
+    ``the journal to have failed`` → ``the journal to *** failed``, which reads as
+    a JOURNAL failure in the sentence whose whole purpose is to say the journal did
+    NOT fail. Both are the workaround signature this file's header names, so the
+    text is now written to survive the rule and this row pins it: every arm of
+    ``not_landed_arm_detail`` must come back BYTE-IDENTICAL.
+
+    Do NOT widen ``_SCRUB_PROSE`` to make a sentence pass here — reword it. A
+    stoplist entry exempts a real host whose name happens to be that word.
+    """
+    from tortoise.live_write import not_landed_arm_detail
+
+    class _Refused:
+        appended = False
+        refusal = "write_failed"
+
+    class _Appended:
+        appended = True
+
+    arms = {
+        "journal (the chokepoint raised)": [],
+        "record (refused)": [_Refused()],
+        "internal disagreement": [_Appended()],
+    }
+    for name, sink in arms.items():
+        detail = not_landed_arm_detail(sink)
+        assert ms._scrub_error(detail) == detail, (
+            f"the {name} arm's refusal is mangled by the MCP scrubber — reword "
+            f"it, do not widen the stoplist: {ms._scrub_error(detail)!r}")
+
+
 def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():
     """⛔ The narrowing must not cost the case a pure shape rule loses (#14846 R1).
 
