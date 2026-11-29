@@ -598,12 +598,22 @@ class WriteNotLandedError(RuntimeError):
 
     #7951 — and the delete door's ``record_committed=False`` arm gets its own
     three clauses too (#7951 review round 3). On THAT door's signal ``False``
-    means the journal ``append`` RAISED — this door still OR-s the two arms,
-    because `_journal_entity_mutation` forwards the signal verbatim and no
-    delete branch reads a measured arm — and an append can land the
-    record and then raise (a partial `write(2)` stopped by ENOSPC/EIO, or a
-    write whose close failed — #5612 removed the buffered flush that used to be
-    the common case), so the shared create-shaped text was wrong
+    names NO store: this door still OR-s the two producers, because
+    `_journal_entity_mutation` forwards the signal verbatim and no delete
+    branch reads a measured arm (#14846 review round 11 — the text here used to
+    say the signal ``means the journal append RAISED`` and then, in the same
+    breath, that the arms are OR-ed; it said both and could be true of
+    neither). So its cause clause names BOTH producers and claims neither. On
+    a journal-backed graph an append can land the record and then raise (a
+    partial `write(2)` stopped by ENOSPC/EIO, or a write whose close failed —
+    #5612 removed the buffered flush that used to be the common case); on a
+    CUT-OVER graph the append is SKIPPED BY DESIGN (#14002, the record owns the
+    graph's positions), so `journal_write_failures: 0` is that arm's healthy
+    shape and the store which COULD have taken the row is the RECORD — a refusal
+    names its own token, while a seam OUTAGE or an UNARMED record leaves `armed`
+    unmeasured, so nothing here claims a decline (#14846 review round 12).
+    Either way the shared
+    create-shaped text was wrong
     twice over on this door: "no rebuild record was committed for it" when the
     record may be durably on disk, and "the write was not applied, so re-issue
     it" when a blind re-issue appends a SECOND delete record for one intent.
@@ -767,15 +777,33 @@ class WriteNotLandedError(RuntimeError):
             # longer holds the Point — either this statement applied and the
             # reply was lost, or the Point was already gone`). What is true on
             # BOTH paths is the destroy: it landed.
+            # ⛔ THIS CAUSE MAY NOT NAME A STORE (#14846 review round 11, P2).
+            # `False` reaches this branch from TWO producers and the door
+            # measures neither: a journal append that RAISED (on a
+            # journal-backed graph), and — since #14002 — a RECORD that
+            # declined the row on a CUT-OVER graph, where the append is skipped
+            # by design. The pre-review text said "the JSONL journal append …
+            # did not confirm (it raised)" flatly, which is #14163's own defect
+            # (a reader sent to the healthy store) on this door. So: name both
+            # arms, and let the reader measure which one it is.
             _cause = (
                 "the destroy LANDED in the cache (the statement returned, or it "
                 "reported a failure after the write had already applied and the "
-                "read-back proved the Point gone), and the JSONL journal append "
-                "for its record did not confirm (it raised) — the op=delete "
-                "record MAY have landed anyway: the journal write can land "
+                "read-back proved the Point gone), and the record for it is "
+                "UNCONFIRMED — WHICH store this names depends on the graph, "
+                "because this door OR-s two producers: on a JOURNAL-BACKED "
+                "graph the JSONL journal append raised, and the op=delete "
+                "record MAY have landed anyway (the journal write can land "
                 "partially and then raise (ENOSPC/EIO), or land and then fail "
-                "on close. Nothing was written by this door that asserts more "
-                "than the cache state it read"
+                "on close); on a CUT-OVER graph the append never ran — #14002 "
+                "skips it because the record owns the graph's positions — so "
+                "journal_write_failures staying 0 is the healthy shape of this "
+                "arm, and the store which COULD have taken the row is the "
+                "RECORD — a refusal names its own token, while a seam OUTAGE or "
+                "an UNARMED record leaves `armed` unmeasured, so nothing here "
+                "claims a decline. Nothing was "
+                "written by this door which asserts more than the cache state "
+                "it read"
             )
             _contract = (
                 f"The {self.record} record's landing is UNCONFIRMED rather "
@@ -784,11 +812,17 @@ class WriteNotLandedError(RuntimeError):
                 "holds this Point (or it was already absent when the statement "
                 "ran) while the TRUTH still does, and NOTHING repairs that by "
                 "itself — `recover_from_log` rebuilds only an EMPTY graph, and "
-                "`reconcile` only counts the divergence. The repair is a "
-                "DESTRUCTIVE `rebuild_all`, which re-creates the Point from the "
-                "journal; the delete must then be re-issued (a re-issue before "
-                "one returns `False` for the absent node and records nothing). "
-                "Do not treat this call as a completed delete."
+                "`reconcile` only counts the divergence. ⛔ THE REPAIR FOLLOWS "
+                "THE GRAPH, NOT THIS MESSAGE (#14846 review round 11): on a "
+                "JOURNAL-BACKED graph it is a DESTRUCTIVE `rebuild_all`, which "
+                "re-creates the Point from the journal — but on a CUT-OVER "
+                "graph the journal holds no delete record for a replay, so a "
+                "rebuild RESURRECTS the Point this call removed, and the remedy "
+                "there is the RECORD itself (`record_allocator_cli status`, "
+                "then a re-emit of the delete). Either way the delete must then "
+                "be re-issued (a re-issue before one returns `False` for the "
+                "absent node and records nothing). Do not treat this call as a "
+                "completed delete."
             )
         else:
             _headline = f"the Point {point_id!r} was not committed{_where}"

@@ -454,6 +454,18 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
         "the `DETACH DELETE` DID raise on this path — the clause is false here "
         f"even though it is true when the statement returns: {msg!r}")
     assert ".." not in msg, f"a doubled period in a caller-facing message: {msg!r}"
+    # ⛔ AND THE WHOLE MESSAGE IS A FIXED POINT OF THE MCP SCRUBBER (#14846 R11).
+    # The T3c arm's test below pins its own message with this same assertion; THIS
+    # arm did not, which is how "Nothing was written by this door that asserts
+    # more…" shipped and reached tenants as "…that *** more…". `_scrub_error`
+    # redacts whatever follows ANY `at `/`to ` — the `at` fused inside "that"
+    # included — unless the token is on its prose stoplist, and this refusal is
+    # rendered through `_safe` on every MCP error. Reword the sentence; do NOT
+    # widen the stoplist, whose members are fail-OPEN exemptions.
+    from tortoise.mcp_server import _scrub_error
+    assert _scrub_error(msg) == msg, (
+        f"the landed-destroy refusal is mangled by the MCP scrubber: "
+        f"{_scrub_error(msg)!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"

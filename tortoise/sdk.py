@@ -24936,9 +24936,9 @@ class TortoiseSDK:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(
                 id, getattr(proj, "graph_name", None),
-                "the destroy landed in the cache, and the journal append for "
-                "its record then did not confirm; if the record did not land "
-                "the TRUTH still holds this Point",
+                "the destroy landed in the cache and its record did not confirm —"
+                " on a cut-over graph the RECORD did not take it (declined, outaged or unarmed), otherwise the journal"
+                " append raised; if the record did not land the TRUTH still holds this Point",
                 operation="delete_point",
                 record="EntityMutated op=delete",
                 destroy_verified=True)
