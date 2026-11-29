@@ -897,7 +897,7 @@ def _successor_depths(succ_of: list[str | None],
     ``A <- B <- C`` gives ``{C: 0, B: 1, A: 2}``. The walk is iterative and each
     row is visited once, so the whole thing is ``O(n)``; the placement pass in
     :func:`_superseded_below_successor` then needs one move per row, never
-    ``n·(n-1)`` passes.
+    ``n·(n-1)`` moves.
 
     Returns ``(depth, in_cycle)``. A row in a CYCLE is named in the second
     element and is NEVER placed: no order satisfies every edge of a cycle, so

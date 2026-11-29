@@ -143,7 +143,7 @@ decision sits at rank 7 and its successor at rank 3, §5).
 
 **Which doors this constraint reaches — stated, because it is not every door** (final-review P2):
 the shipped constraint is called from exactly two places — `StateRanker.rerank`
-(`ranking.py:2137`, the pool-level pass with `page_limit`) and `_recall_state`'s served page
+(`ranking.py:2138`, the pool-level pass with `page_limit`) and `_recall_state`'s served page
 (`sdk.py:50815`). So it holds for `recall(mode="state")`, and that is the door §5's numbers are
 measured through. It does **not** reach `search_knowledge(mode="hybrid")` /
 `_tortoise_fts_query`, the default fused branch, `GraphRanker`, or `GapsRanker` (`_recall_gaps`).

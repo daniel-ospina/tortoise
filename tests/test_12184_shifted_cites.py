@@ -170,7 +170,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_M3_BRIEF, "search_engine.py:2791", _SE, 2791, "def recency_tie_clause"),
     (_M3_BRIEF, "tortoise/search_engine.py:5078", _SE, 5078, "for rank, (pid, _score) in enumerate(ranked)"),
     (_M3_BRIEF, "`search_engine.py:4997`", _SE, 4997, "def rrf_fusion("),
-    # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point into §6.1/later prose — while the
+    # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point EARLIER, into §3 (which spans
+    # `:222`-`:271`: the `jsonb` cost bullet, then a walk-seeds bullet's §1.5 headroom tail; §6.1
+    # opens at `:294`, §6.2 at `:306`) — while the
     # sentences it quotes are at `:315` ("…is *unmeasured* — that is what M3's score distributions
     # are for") and `:336` ("the text index **stays** until **M3** measures …"). `#14721`'s conflict
     # resolution on this file was merged with a message claiming every cite re-verified; these two were
