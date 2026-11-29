@@ -622,10 +622,17 @@ def test_the_refusals_own_words_survive_the_scrubber():
     class _Appended:
         appended = True
 
+    class _Unarmed:
+        appended = False
+        refusal = None
+        record = None
+        armed = False   # READ, not inferred: no record answered for this row
+
     arms = {
         "journal (the chokepoint raised)": [],
         "record (refused)": [_Refused()],
         "record OUTAGE (the seam raised, never answered)": [_Outage()],
+        "unarmed (no record answered)": [_Unarmed()],
         "internal disagreement": [_Appended()],
     }
     for name, sink in arms.items():
@@ -644,6 +651,16 @@ def test_the_refusals_own_words_survive_the_scrubber():
     assert outage != refused
     assert "never answered" in outage and "refused" not in outage, outage
     assert "refused" in refused and "never answered" not in refused, refused
+    # ⛔ AND "NO DECISION" IS A THIRD THING (#14846 review round 11). The arm is
+    # keyed on the MEASURED `armed` flag, never on `record is None` (the class
+    # forbids that inference in as many words), and it may not call a write in
+    # NEITHER store "healthy" — round 10's text did both.
+    unarmed = not_landed_arm_detail([_Unarmed()])
+    assert unarmed not in (outage, refused)
+    assert "took no decision" in unarmed and "refused" not in unarmed, unarmed
+    assert "armed=False" in unarmed, unarmed
+    assert "healthy" not in unarmed, unarmed
+    assert "NEITHER store" in unarmed, unarmed
 
 
 def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():
@@ -690,5 +707,36 @@ def test_the_scrubber_still_redacts_an_explicit_host_and_a_uri_password():
     # `host=` names a host whatever it looks like — no shape requirement applies.
     assert ms._scrub_error("host=db refused") == "host=*** refused"
     assert ms._scrub_error("host=db.internal refused") == "host=*** refused"
+    # ⛔ AND A BRACKETED LITERAL RIDES WHOLE (#14846 review round 11). The plain
+    # `host=` token class stops at `]`, so the first shipped rule returned
+    # `host=***]:6379` — address gone, bracket and port left dangling. A `[`
+    # group is its own alternative where `host=` is explicit; `host=` also
+    # redacts any OTHER token outside `[\w.-]` (`bolt/db`), which the first rule
+    # did and nothing pinned.
+    assert ms._scrub_error("host=[::1]:6379 refused") == "host=*** refused"
+    assert ms._scrub_error("host=bolt/db refused") == "host=*** refused"
     assert ms._scrub_error("redis://user:pw@host:6379/0") == (
         "redis://***@host:6379/0")
+
+
+def test_the_scrubber_redacts_a_bracketed_ipv6_and_keeps_a_bracket_of_prose():
+    """⛔ BOTH DIRECTIONS OF THE BRACKETED ALTERNATIVE (#14846 review round 11).
+
+    The first cut was `\\[[0-9a-fA-F:]+\\]`, which under- AND over-redacted: an
+    IPv4-mapped address (`[::ffff:192.0.2.1]` — dots inside the brackets) and a
+    zone id (`[fe80::1%eth0]`) both came back UNCHANGED, which is the fail-OPEN
+    direction the 5326 decision exists to close, while `at [a]` / `at [0]` were
+    redacted as if prose were a host. A bracketed token is host-shaped only when
+    it is an IPv6 literal, and a literal always carries a colon — that colon is
+    the whole control, so it is pinned in both directions here rather than
+    described.
+    """
+    for host in ("[::1]:6379", "[::ffff:192.0.2.1]:6379", "[fe80::1%eth0]:6379",
+                 "[2001:db8::1]"):
+        assert ms._scrub_error(f"connect at {host} refused") == (
+            "connect at *** refused"), host
+    # The other direction: brackets around prose are prose.
+    for prose in ("at [a] rate", "at [0]", "at [x] times"):
+        assert ms._scrub_error(prose) == prose, (
+            f"a bracketed non-literal was redacted as a host: "
+            f"{ms._scrub_error(prose)!r}")

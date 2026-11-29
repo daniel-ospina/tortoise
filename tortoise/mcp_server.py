@@ -12570,9 +12570,13 @@ _code_freshness.observe(deep=True)
 #
 # ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
 # the same reason `live_write.py` carries the #14163 arm-naming helpers. This
-# module's line count is itself cited by the prose corpus: 214 `mcp_server.py:<line>`
-# references under `docs/`, the highest `:8137` (measured 2026-11-29; the repo-wide
-# highest is `:10879`, in a TEST row — the cite suites grade neither, they grade
+# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
+# references under `docs/` (measured 2026-11-29 at this head AND at `origin/main`,
+# which agree: `git grep -oh -E 'mcp_server\.py:[0-9]+' <rev> -- docs` → 187
+# occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
+# is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
+# address is `:8137` (the repo-wide highest is `:10879`, in a TEST row —
+# `tests/test_capture_session.py:6833` — the cite suites grade neither, they grade
 # `sdk.py` rows and symbol-anchored anchors), addressed by NUMBER and re-derived
 # by no test, so a shift in this file reddens NOTHING while every address past it
 # silently points at different code (fresh-context review of #14846, measured: a
@@ -12610,6 +12614,18 @@ _code_freshness.observe(deep=True)
 #: block's contract, on the last transform before a caller reads the text
 #: (#14846 review round 6).
 #:
+#: ⛔ THE BRACKETED ALTERNATIVE IS SHAPED, NOT "ANYTHING IN BRACKETS" (#14846
+#: review round 11). A bracketed token is host-shaped only when it is an IPv6
+#: literal, and an IPv6 literal always carries a colon: `[::1]`, `[::ffff:192.0.2.1]
+#: (an IPv4-mapped address — dots inside the brackets) and `[fe80::1%eth0]` (a
+#: zone id) are addresses, while `at [a] rate` and `at [0]` are prose and must
+#: survive. The first cut of this alternative was `\[[0-9a-fA-F:]+\]`, which
+#: leaked the dotted and zone-id forms (fail-OPEN, the direction this rule exists
+#: to close) while redacting `[a]` and `[0]` (prose eaten). The 5326 decision
+#: already counts "a bracketed IPv6 literal" as host-shaped
+#: (`docs/scoping/2026-10-11-5326-connection-url-redaction.md:115`), so this is
+#: that shape test applied, not a new rule.
+#:
 #: ⛔ THERE IS NO `\b` HERE, DELIBERATELY (#14846 review round 3, measured). A
 #: boundary is tempting — ``treat this`` matches the `at ` fused inside
 #: ``treat`` — but it also stops the rule matching ANY preposition fused to a
@@ -12622,7 +12638,8 @@ _code_freshness.observe(deep=True)
 #: boundary dropped, every prose row is still unchanged and every host row is
 #: still redacted; with it kept, three leak rows returned unchanged.
 _SCRUB_AFTER_PREP = (r'(at |to )'
-                    r'(\[[0-9a-fA-F:]+\](?::\d+)?|[\w-]+(?:\.[\w-]+)*(?::\d+)?)')
+                    r'(\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?::\d+)?'
+                    r'|[\w-]+(?:\.[\w-]+)*(?::\d+)?)')
 
 #: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
 #:
@@ -12669,14 +12686,18 @@ def _scrub_error_hosts(msg: str) -> str:
     """Redact ``host=<any token>`` and a bare host after `at `/`to ` (#43).
 
     ``host=`` is EXPLICIT — whatever follows it is a host, so ``host=db`` stays
-    redacted with no shape requirement at all. After `at `/`to ` the token is
-    redacted unless `_SCRUB_PROSE` says it is prose. Split out of `_scrub_error`
-    for the line-count reason stated at the block above; behaviour is the same
-    one call later.
+    redacted with no shape requirement at all. ⛔ AND SO IS A BRACKETED LITERAL
+    (#14846 review round 11): the plain token class stops at `]`, so
+    ``host=[::1]:6379`` came back ``host=***]:6379`` — the address redacted, the
+    bracket and port left dangling in the operator's text. A bracketed group is
+    therefore its own alternative when `<host=` is explicit. After `at `/`to `
+    the token is redacted unless `_SCRUB_PROSE` says it is prose. Split out of
+    `_scrub_error` for the line-count reason stated at the block above;
+    behaviour is the same one call later.
     """
     import re
 
-    msg = re.sub(r'host=[^\s,;)\]}"\']+', 'host=***', msg)
+    msg = re.sub(r'host=(?:\[[^\]]*\](?::\d+)?|[^\s,;)\]}"\']+)', 'host=***', msg)
 
     def _redact(m: re.Match) -> str:
         return (m.group(0) if m.group(2).lower() in _SCRUB_PROSE

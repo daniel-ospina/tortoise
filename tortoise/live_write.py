@@ -869,12 +869,16 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
       append is the documented cause and the door counted it, so the RECORD was
       never asked and the refusal is the JOURNAL's;
     * **``appended=False``** — the record-only arm: no line exists. This arm has
-      TWO producers and they are not the same fact: the seam **declined** the
-      row (``record`` present, its ``refusal`` token a decision) or the seam
+      THREE producers and they are not the same fact: the seam **declined** the
+      row (``record`` present, its ``refusal`` token a decision); the seam
       **RAISED / never answered** (``record is None``, refusal
       ``projection_raised``, ``armed`` ``None`` — the module says so at
-      ``LiveWrite``). The outage is named as an outage, with the remedy the
-      chokepoint's own log names;
+      ``LiveWrite``), named as an outage with the remedy the chokepoint's own
+      log names; or ``armed`` is ``False`` with ``refusal=None`` — nothing
+      answered for the row at all (an unarmed deployment, or a ``project=``
+      that returned ``None``), where no store is named and ``armed`` is the
+      measurement rather than an inference from ``record is None``
+      (#14846 review round 12 — this list said TWO until the third arrived);
     * **``appended=True``** — unreachable through ``_emit_event`` (it answers
       ``True`` there); reported as an internal disagreement rather than dressed
       up as a store refusal.
@@ -897,17 +901,29 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
             "the chokepoint reports this write as not-landed although a journal "
             "line was appended — an internal disagreement, not a store refusal")
     refusal = getattr(write, "refusal", None)
-    if getattr(write, "record", None) is None and refusal is None:
-        # ⛔ AND AN UNARMED SEAM IS NOT A REFUSAL EITHER (#14846 R10). An
-        # unarmed deployment and a healthy-armed DECLINE both leave
-        # `record is None` with no refusal token, so "the RECORD refused this
-        # write (refusal=None)" asserted a decision nobody can point at.
+    # ⛔ NO DECISION WAS TAKEN, SO THERE IS NOTHING TO CALL A REFUSAL (#14846
+    # R10, corrected in R11). `armed` is READ here — never inferred from
+    # `record is None`, which the class forbids in as many words (:attr:`armed`
+    # is the three-state answer) — because that pair is also the shape of a door
+    # whose own ``project=`` returned ``None``, where the record was never
+    # asked. An earlier revision keyed this arm on `record is None and refusal
+    # is None` and then ASSERTED "the seam is UNARMED on this deployment" from
+    # it: a fact the object it already holds can answer, claimed by inference.
+    if getattr(write, "armed", None) is False and refusal is None:
+        # And it is NOT "the healthy shape of this arm": when the append was
+        # skipped, `appended=False` together with `applied=False` means the write
+        # is in NEITHER store — the one shape this module refuses to report as a
+        # disagreement, and not a shape to call healthy.
         return (
-            "the RECORD took no decision on this write (refusal=None) — the "
-            "seam is UNARMED on this deployment, so it neither declined the "
-            "row nor answered for it, and the append was SKIPPED because the "
-            "record owns this graph's positions (#14002); "
-            "journal_write_failures staying 0 is the healthy shape of this arm")
+            "the RECORD took no decision on this write (refusal=None, "
+            f"armed={getattr(write, 'armed', None)!r}) — no record answered "
+            "for this row, so there is no refusal and no store is named. "
+            "`armed`, not `record is None`, is the measurement: it answers "
+            "False for an UNARMED deployment and for a door whose own "
+            "`project=` returned None. No journal line exists on this arm "
+            "either (#14002 skips the append when the record owns the graph's "
+            "positions), so this write is in NEITHER store — re-emit it once "
+            "the record is armed or its project answers")
     if getattr(write, "record", None) is None and refusal == PROJECTION_RAISED:
         # ⛔ AN OUTAGE IS NOT A REFUSAL (#14163 review round 8, measured). Both
         # producers set `appended=False`, but only one is a decision: here the
