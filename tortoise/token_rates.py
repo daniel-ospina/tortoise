@@ -38,7 +38,11 @@ PRICING MAP (USD per 1M tokens; verified 2026-09):
   openrouter / deepseek/deepseek-v4-pro         in 0.435 out 0.87  (ESTIMATED)
   deepseek-direct / deepseek-v4-pro             in 0.87  out 1.74  (ESTIMATED)
   openai / gpt-4o-2024-08-06                    in 2.50  out 10.00
+  openrouter / gpt-4o-2024-08-06                in 2.625 out 10.50 (ESTIMATED: OpenAI list + ~5% platform fee)
   venice / deepseek-v4-flash                    in 0.138 out 0.275 (ESTIMATED)
+
+(The block above summarises; ``PRICING_MAP`` is the authority — if the two ever
+disagree, the map is what prices and this header is the defect.)
 
 ⛔ KNOWN DISAGREEMENT WITH THE VENDOR PAGE — FLAGGED, NOT RESOLVED (#14348).
 The DeepSeek-direct rows above are the rates ``#14295`` published and
@@ -230,8 +234,11 @@ def price_tokens(provider: str | None, model: str, *,
     * ``(amount, entry)`` — the call is priced.  ``amount`` is
       ``(miss × prompt_rate + hit × cache_rate + completion × out_rate) / 1e6``
       rounded to 6dp, exactly the arithmetic the report-time repricer
-      (``tools/longmem_eval/costing.py::price_usage_envelope``) applies, so a
-      stored number and the report's recomputation are the SAME number;
+      (``tools/longmem_eval/costing.py::price_usage_envelope``) applies — same
+      formula, same table. It is a PER-CALL figure: summed across calls, the
+      accumulator's per-call rounding bounds how far a row can drift from one
+      rounding of the aggregated tokens (N × 5e-7), and the raw tokens stay on
+      the row for an exact recomputation;
     * ``(None, None)`` — **declared unknown**: the route/model has no row.
       ⛔ Never ``0.0``. A zero is what a genuinely free call costs (no
       billable tokens); an unpriced call is a price we do not have, and the

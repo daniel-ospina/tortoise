@@ -47581,9 +47581,21 @@ def _capture_cost_props(session_id: str, meta: dict,
         # — which is how a $0.00 spend ceiling stayed silently disarmed. The
         # ``cost_source`` value is one of provider / table / mixed / unknown /
         # none (see ``extractor_v2._rollup_llm``); ``rate_table(_version)``
-        # names the price book the number was computed against.
-        "cost_complete": bool(llm.get("cost_complete", True)),
-        "cost_source": llm.get("cost_source") or "none",
+        # names the price book in force for the row (``calls_priced_from_table``
+        # says whether it actually priced anything).
+        #
+        # #5058 review P1: the #3824 F2 row — calls WERE made and no roll-up
+        # survived them (``unattributed > 0``, so ``llm`` is ``{}`` here) — is
+        # the definition of an unknown price, and the plain defaults stamped it
+        # ``cost_complete: True`` / ``cost_source: "none"`` next to its own
+        # ``unattributed: 2``: "nothing spent, and we know it" over a capture we
+        # could not measure. It declares UNKNOWN instead. ``cost_usd`` stays
+        # 0.0 on that row (the F2 contract is "every measured field zeroed"),
+        # which the declaration beside it makes readable: the zero is an
+        # absence, not a bill of zero.
+        "cost_complete": bool(llm.get("cost_complete", True)) and not unattributed,
+        "cost_source": (llm.get("cost_source")
+                        or ("unknown" if unattributed else "none")),
         "calls_priced_from_table": (
             int(llm.get("calls_priced_from_table", 0) or 0)),
         # the denominator of ``cost_complete``: calls that reached the

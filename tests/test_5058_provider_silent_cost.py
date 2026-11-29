@@ -192,6 +192,46 @@ def test_a_call_with_no_measurement_is_never_priced():
     assert llm["calls_without_cost"] == 1
 
 
+def test_a_billed_attempt_with_no_meterable_response_is_unknown():
+    """A generation can be BILLED and produce no meterable response — a
+    deadline kill is the documented case, and ``run_s1`` bumps ``attempts``
+    before it can raise, so a stage can hold attempts with no accumulator entry.
+
+    REDs on the pre-review version of this fix: it derived completeness from
+    METERED calls only, so 2 attempts with 0 metered calls stamped
+    ``cost_source: "none"`` / ``cost_complete: True`` / ``$0.00`` — the #5058
+    ambiguity on a new field (``deadline_aborts`` documents that class as
+    billed upstream)."""
+    stats: dict = {}
+    llm: dict = {"calls": 0, "retries": 0, "truncated": 0,
+                 "deadline_aborts": 0}
+    llm["deadline_aborts"] = 2
+    v2._rollup_llm(llm, {"attempts": 2, "deadline_aborts": 2}, "s1")
+    llm["calls"] = 2                      # what _rollup_llm does from attempts
+    v2._rollup_llm(llm, {"attempts": 0}, "s2")
+
+    assert llm["calls"] == 2
+    assert llm["calls_metered"] == 0
+    assert llm["cost_source"] == "unknown"
+    assert llm["cost_complete"] is False
+    assert llm["cost_usd"] is None        # not $0.00 over a billed run
+
+
+def test_the_f2_row_declares_an_unknown_price():
+    """#3824 F2: calls were made and no roll-up survived them. The emitted row
+    must not read as "nothing spent, and we know it"."""
+    from tortoise import hosted_api as ha
+
+    props = ha._capture_cost_props("sess-f2", {"stats": {"unattributed": 2}})
+    assert props is not None
+    assert props["unattributed"] == 2
+    assert props["cost_complete"] is False
+    assert props["cost_source"] == "unknown"
+    # the F2 shape keeps its zeroed measured fields; the declaration is what
+    # makes the zero readable as an absence
+    assert props["cost_usd"] == 0.0
+
+
 def test_a_capture_with_no_calls_is_free_not_unknown():
     """The other side of the same coin: nothing was sent, so nothing was
     spent — ``0.0`` with ``cost_source: none`` is the HONEST zero."""
@@ -296,8 +336,10 @@ def test_the_recorded_noise_run_is_priced_by_the_product():
     assert breakdown["unpriced"] == []
     assert total > 0.0
 
-    # …and the PRODUCT's own per-call pricer agrees, lane by lane, so a stored
-    # number and the report's recomputation can never be two prices.
+    # …and the PRODUCT's own per-call pricer agrees, lane by lane. It is the
+    # same formula over the same table, so any difference is the per-call 6dp
+    # rounding the accumulator applies (bounded by N × 5e-7, not a rate
+    # disagreement) — asserted here rather than assumed.
     product_total = 0.0
     for stage, providers in lanes.items():
         for provider, models in providers.items():
@@ -310,3 +352,35 @@ def test_the_recorded_noise_run_is_priced_by_the_product():
                 assert usd is not None and usd > 0.0
                 product_total = round(product_total + usd, 6)
     assert product_total == pytest.approx(total, abs=1e-6)
+
+
+# ── 5. the stored total vs the report's recomputation ─────────────────────
+
+def test_a_multi_call_row_stays_within_the_rounding_bound_of_the_repricer():
+    """The stored total is the sum of PER-CALL 6dp charges; the report rounds
+    the AGGREGATE once. Same formula, same table — so the only permitted
+    difference is the rounding, bounded by N × 5e-7. This drives real calls
+    through the accumulator (not two computations of the same aggregate, which
+    would be a tautology) and pins the bound, so a rate/formula divergence
+    cannot hide inside a loose tolerance.
+    """
+    calls = [dict(prompt_tokens=101, completion_tokens=13, cost_usd=None,
+                  provider=_DIRECT[0], model=_DIRECT[1],
+                  cache_hit_tokens=0) for _ in range(47)]
+    llm = _rollup(*calls)
+    repriced, priced, _ = costing.price_usage_envelope(
+        {"by_stage": llm["by_stage"]})
+    assert priced is True
+    assert llm["cost_usd"] > 0.0
+    assert abs(llm["cost_usd"] - repriced) <= len(calls) * 5e-7
+
+
+def test_a_contradictory_cache_split_is_full_priced_not_over_charged():
+    """``hit > prompt`` cannot be true; the pricer treats it as no cache hit
+    (the accumulator's own clamp), so the input is full-priced exactly once."""
+    usd, entry = token_rates.price_tokens(
+        _DIRECT[0], _DIRECT[1], prompt_tokens=1000, completion_tokens=0,
+        cache_hit_tokens=5000)
+    assert entry is not None
+    assert usd == pytest.approx(round(1000 * entry["prompt_per_1m"] / 1e6, 6),
+                                abs=1e-9)

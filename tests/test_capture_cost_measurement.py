@@ -2818,9 +2818,11 @@ def test_m2_capture_makes_calls_so_it_is_counted_not_absent(
         "calls_without_tokens": 0,
         "deadline_aborts": 0, "by_stage": {},
         "route_cost_overflows": 0,
-        # #5058: the pricing provenance of a capture with no priced call at
-        # all — nothing metered, so nothing to price and nothing unknown.
-        "cost_complete": True, "cost_source": "none",
+        # #5058: calls WERE made and no roll-up survived them (F2), so the
+        # price is UNKNOWN — ``unattributed >= 1`` is exactly that fact. The
+        # zeroed ``cost_usd`` above is the F2 shape, and this declaration is
+        # what keeps it from reading as "nothing was spent, and we know it".
+        "cost_complete": False, "cost_source": "unknown",
         "calls_priced_from_table": 0, "calls_metered": 0,
         "rate_table": None, "rate_table_version": None,
         "unattributed": props["unattributed"],

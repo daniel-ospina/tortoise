@@ -24,7 +24,7 @@ uv run pytest tests/test_5058_provider_silent_cost.py -q
 Line numbers are the PARENT commit `1d950e84ec4df` (the code that produced the
 zero); the fix moves them.
 
-```
+```text
 tortoise/model_adapters.py:444-447    DeepSeekDirectModel.complete:
     _provider_cost = usage.get("cost")            # api.deepseek.com sends none
     self.last_cost_usd = None if _provider_cost is None else float(...)
@@ -106,8 +106,14 @@ The T1–T5 receipt's own 47 calls over 358,380 tokens:
 | rate table | *(none consulted)* | `tortoise.token_rates.PRICING_MAP` v`2026-10-25` |
 
 The report-time repricer (`costing.price_usage_envelope`) recomputes
-`0.028270` for the same envelope — `agrees_with_product: true` — because it is
-now literally the same formula over the same table.
+`0.028270` for the same envelope (`matches_bucket_pricing: true`) because it is
+now literally the same formula over the same table. That equality is a check on
+the envelope plumbing, not evidence about the accumulator path: the accumulator
+prices per CALL and rounds each to 6dp, so its session total can differ from one
+rounding of the aggregate by up to N × 5e-7 (2.4e-5 on this run — under 0.1 %).
+`tests/test_5058_provider_silent_cost.py::test_a_multi_call_row_stays_within_the_rounding_bound_of_the_repricer`
+drives 47 real calls through the accumulator and pins that bound, so a
+formula/rate divergence cannot hide inside a loose tolerance.
 
 ## 4. A fresh run on the production path (arms B and C)
 
@@ -120,8 +126,19 @@ now literally the same formula over the same table.
 | C | `some-unlisted-model` | 3 | **`null`** | `unknown` | `false` | `3` |
 
 Arm C is the "declared unknown" half: the JSON carries `null`, not `0.0`, and
-`cost_per_session_distribution` reports the session as `unpriced_sessions: 1`
-with `fully_priced: false` instead of admitting it as a $0 sample.
+`cost_per_session_distribution` reports it as `unpriced_sessions: 1` with
+`fully_priced: false`. ⚠️ It still contributes its `$0` lower bound to the
+percentiles (`n: 1`, and the `source` falls back to `"provider"` on a window with
+no provider figure at all) — that is the reader's pre-existing contract, and
+excluding unpriced sessions is a separate behaviour change, not part of this fix.
+The declaration is what stops the zero being read as a measured spend.
+
+Also declared unknown: a stage whose calls were ATTEMPTED but never metered (a
+deadline kill is billed upstream and produces no response), and the #3824 F2
+capture (calls made, no roll-up survived). Both previously stamped
+`cost_complete: true` / `cost_source: "none"` / `$0.00` — the same ambiguity on a
+new field, found in review and fixed (the emitted F2 row now says
+`cost_source: "unknown"`, `cost_complete: false`).
 
 No live provider call was made: this box holds no `DEEPSEEK_API_KEY` /
 `OPENROUTER_API_KEY` (measured), so the arms drive the real extraction path with
@@ -163,7 +180,7 @@ not a re-derivation from a shaped number.
 real functions. On the parent commit they red — measured with
 `docs/evidence/5058/prefix_probe.py` against a clean worktree of `1d950e84ec4df`:
 
-```
+```text
 PRE-FIX known route  -> cost_usd= 0.0 calls_without_cost= 1 cost_source= None
 PRE-FIX unknown route-> cost_usd= 0.0 calls_without_cost= 1 cost_source= None
 ```

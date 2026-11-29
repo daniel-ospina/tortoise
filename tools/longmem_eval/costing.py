@@ -99,17 +99,32 @@ import math
 # measured DeepSeek's published deepseek-flash table at 2.1x this map's input
 # rate and 4.3x its peak output rate, and which rate set is authoritative is
 # the OPEN decision #14275 / #14348. See ``tortoise/token_rates.py``.
-from tortoise.token_rates import (  # noqa: E402
-    CACHE_KEY as _CACHE_KEY,
-    MISS_KEY as _MISS_KEY,
-    PRICING_MAP,
-    RATE_TABLE as PRICING_TABLE_NAME,
-    RATE_TABLE_VERSION as PRICING_MAP_VERSION,
-    bare_model as _bare_model,
-    lookup_rate,
-    normalize_provider as _normalize_provider,
-    price_tokens,
-)
+from tortoise import token_rates as _rates
+
+# The re-export CONTRACT, declared as bindings rather than as `import X as Y`
+# statements. Every name below is what this module published before #5058 moved
+# the rate book into the product (`report.py`, `spend_guard.py` and the cost
+# tests still import them from HERE), so removing one is a breaking change and
+# not a tidy-up — `_MISS_KEY` in particular is read through the module
+# (`costing._MISS_KEY`) by tests/test_capture_cost_measurement.py.
+_CACHE_KEY = _rates.CACHE_KEY
+_MISS_KEY = _rates.MISS_KEY
+PRICING_MAP = _rates.PRICING_MAP
+PRICING_TABLE_NAME = _rates.RATE_TABLE
+PRICING_MAP_VERSION = _rates.RATE_TABLE_VERSION
+lookup_rate = _rates.lookup_rate
+price_tokens = _rates.price_tokens
+
+__all__ = [
+    "PRICING_MAP",
+    "PRICING_MAP_VERSION",
+    "PRICING_TABLE_NAME",
+    "_CACHE_KEY",
+    "_MISS_KEY",
+    "lookup_rate",
+    "price_tokens",
+    "price_usage_envelope",
+]
 
 
 def price_usage_envelope(envelope: dict | None
@@ -525,11 +540,18 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
             sess["cost"] += provider_usd
             sess["used_provider"] = True
         elif priced or (table_priced and provider_reported):
-            # ``table_priced`` with no priceable tokens left (a map row that
-            # was dropped between versions) still honours the STORED number:
-            # it was produced by this same map, and re-deriving it as
-            # unpriced would discard a charge that was actually measured.
-            sess["cost"] += provider_usd if table_priced else map_usd
+            # ``table_priced`` means the STORED number is this map's own
+            # arithmetic (the product priced the call at the accumulate seam),
+            # so it is honoured as the map's money — never re-derived, which
+            # would discard a charge that was actually measured. ⚠️ It is only
+            # honoured when it EXISTS: a row stamped ``table`` whose
+            # ``cost_usd`` is null/missing carries no stored price at all, so
+            # it falls through to ``map_usd`` (0.0 only if the tokens cannot be
+            # priced either, which the ``priced`` arm has already excluded).
+            if table_priced and provider_reported:
+                sess["cost"] += provider_usd
+            else:
+                sess["cost"] += map_usd
             sess["used_map"] = True
         else:
             # No usable provider total AND nothing priceable from the map:
@@ -932,10 +954,19 @@ def _price_lane(stage: str, provider: str, model: str, bucket: dict,
     row["estimated"] = bool(entry.get("estimated"))
     # #5058: the ARITHMETIC is ``tortoise.token_rates.price_tokens``'s, not a
     # second copy of it. The product prices a call at the accumulate seam from
-    # the same table, so a stored cost and this recomputation must be the SAME
-    # number for the same call — and cannot drift into two if the formula is
-    # written once. The cache FLAGS below stay here: they are report-time
-    # disclosures about a stored row, not part of the price.
+    # the same table, so a stored cost and this recomputation cannot disagree
+    # about a RATE — the formula is written once. (A multi-call stored total is
+    # still the sum of per-call 6dp charges, so it can differ from one rounding
+    # of the aggregate by up to N × 5e-7; the raw tokens are kept.) The cache
+    # FLAGS below stay here: they are report-time disclosures about a stored
+    # row, not part of the price.
+    #
+    # ⚠️ ``hit > prompt`` (a bucket that contradicts itself): ``price_tokens``
+    # prices it as NO cache hit, matching ``extractor_v2._accumulate_call_cost``'s
+    # clamp, so the input is full-priced and ``cache_discount_applied`` below
+    # stays False. The pre-#5058 reader instead applied ``prompt × rate`` AND
+    # ``hit × cache_rate`` (``miss = max(0, prompt - hit)``), which over-charged
+    # such a row; no accumulator-produced row can carry the shape.
     usd, _ = price_tokens(provider, model,
                           prompt_tokens=prompt, completion_tokens=completion,
                           cache_hit_tokens=hit)

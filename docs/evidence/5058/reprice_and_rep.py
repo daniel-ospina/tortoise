@@ -183,9 +183,9 @@ def arm_a() -> dict:
         {"by_stage": envelope})
 
     # the same tokens at the vendor's published table (#14348) — flagged only
-    tin = sum(l["prompt_tokens"] for l in lanes.values())
-    tout = sum(l["completion_tokens"] for l in lanes.values())
-    thit = sum(l["prompt_cache_hit_tokens"] for l in lanes.values())
+    tin = sum(lane["prompt_tokens"] for lane in lanes.values())
+    tout = sum(lane["completion_tokens"] for lane in lanes.values())
+    thit = sum(lane["prompt_cache_hit_tokens"] for lane in lanes.values())
 
     return {
         "source_receipt": str(NOISE_RECEIPT.relative_to(REPO)),
@@ -210,7 +210,16 @@ def arm_a() -> dict:
             "cost_usd": report_total,
             "priced": priced,
             "map_version": breakdown.get("map_version"),
-            "agrees_with_product": abs(report_total - product_total) < 1e-6,
+            # Both sides here are the SAME formula over the SAME bucket, so this
+            # is a consistency check on the envelope plumbing, NOT evidence
+            # about the accumulator path. The accumulator prices per CALL (and
+            # rounds each to 6dp), so its session total can differ from one
+            # rounding of the aggregate by up to N x 5e-7 — pinned by
+            # tests/test_5058_provider_silent_cost.py::
+            # test_a_multi_call_row_stays_within_the_rounding_bound_of_the_repricer.
+            "matches_bucket_pricing": abs(report_total - product_total) < 1e-6,
+            "not_a_claim_about": ("the per-call accumulator path — see the "
+                                  "multi-call rounding-bound test"),
         },
         "rate_set_disagreement_14348": {
             "note": ("#14348 measured DeepSeek's published deepseek-flash table "
@@ -254,7 +263,10 @@ def _run(model) -> dict:
                 "calls_priced_from_table", "calls_metered", "rate_table",
                 "rate_table_version")
         },
-        "ledger_value_the_ceiling_reads": props.get("cost_usd"),
+        # the value the durable ledger actually receives: a float column, so an
+        # UNKNOWN total lands as 0.0 (the declared residual — the row beside it
+        # carries cost_complete/source).
+        "ledger_value_the_ceiling_reads": float(props.get("cost_usd") or 0.0),
         "report_repricing": {
             "source": dist.get("source"), "p50": dist.get("p50"),
             "unpriced_sessions": dist.get("unpriced_sessions"),
@@ -301,7 +313,8 @@ def main() -> int:
           f"after=${a['after']['cost_usd']:.6f} "
           f"(calls_without_cost={a['after']['calls_without_cost']}); "
           f"repricer=${a['report_time_repricer']['cost_usd']:.6f} "
-          f"agrees={a['report_time_repricer']['agrees_with_product']}")
+          f"matches_bucket_pricing="
+          f"{a['report_time_repricer']['matches_bucket_pricing']}")
     for label, arm in (("B", b), ("C", c)):
         r = arm["receipt_llm"]
         print(f"{label} model={arm['model_id']} calls={r['calls']} "

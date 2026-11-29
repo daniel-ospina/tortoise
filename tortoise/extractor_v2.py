@@ -193,20 +193,25 @@ from . import vet_gate as _vet_gate  # #5005: S2.2 VET (stdlib-only module)
 from ._gate_memo import GateMemo
 from .entity_resolver import normalize_entity_name  # #12296: the alias fold
 from .env_truthy import env_flag, is_truthy  # #4097: the declared truthy contract
-# #5058: the committed rate book. Imported at module level (stdlib-only
-# module, no service pulled in) because the cost accumulator on the success
-# path of every extraction call prices through it.
-from .token_rates import (
-    RATE_TABLE as _RATE_TABLE,
-    RATE_TABLE_VERSION as _RATE_TABLE_VERSION,
-    price_tokens,
-)
 
 # #5006: D12/O4's FUSION half — the union of both sides' attachments, executed
 # at S3 after the S2.2b verdict. Stdlib-only, so importing it costs nothing on
 # the capture path.
 from .near_dup_merge import MERGE as _MERGE_DECISION
 from .near_dup_merge import near_dup_merge as _near_dup_merge
+
+# #5058: the committed rate book. Imported at module level (stdlib-only
+# module, no service pulled in) because the cost accumulator on the success
+# path of every extraction call prices through it.
+from .token_rates import (
+    RATE_TABLE as _RATE_TABLE,
+)
+from .token_rates import (
+    RATE_TABLE_VERSION as _RATE_TABLE_VERSION,
+)
+from .token_rates import (
+    price_tokens,
+)
 
 #: The ONE VET section whose candidates are Points, and therefore the only
 #: section a point fusion may be authorised for (#5006 review F2). `MERGE` is a
@@ -17169,9 +17174,17 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
     # So: when the provider reports no charge AND the call reported usable token
     # counts, price it here from the ONE committed rate book
     # (``tortoise/token_rates.py``) and stamp the row with the book's name and
-    # version. The number is therefore the SAME one the report-time repricer
-    # recomputes for the same tokens, and a later rate-set correction is a
-    # recomputation against a versioned price book, not a re-derivation.
+    # version. The formula is the report-time repricer's own and the table is
+    # the same one, so a stored number and a recomputation cannot disagree about
+    # a RATE — and a later rate-set correction is a recomputation against a
+    # versioned price book, not a re-derivation.
+    #
+    # ⚠️ Known and bounded: each call's charge is rounded to 6dp as it is added
+    # (the accumulator's existing behaviour, unchanged for provider charges),
+    # so a multi-call row can differ from one rounding of the aggregated tokens
+    # by up to N × 5e-7 — 2.4e-5 on a 47-call run that costs ~$0.03, i.e. under
+    # 0.1 %. The tokens are stored beside the charge, so the exact figure is a
+    # recomputation away whenever that matters.
     #
     # ⛔ A provider charge, when the provider gives one, is AUTHORITATIVE and is
     # never replaced by a table estimate (the map is a list price; the invoice
@@ -17185,14 +17198,13 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
         _table_usd, _table_entry = price_tokens(
             provider, model or "", prompt_tokens=ptoks,
             completion_tokens=ctoks, cache_hit_tokens=_hit)
+        # ``_table_entry`` is unused here on purpose: the per-lane ``estimated``
+        # flag surfaces an approximated rate at report time
+        # (``costing._price_lane``), and a counter with no reader is not a
+        # disclosure — the row's ``rate_table`` names the book either way.
         if _table_usd is not None:
             cost_val = _table_usd
             priced_from_table = True
-            if _table_entry.get("estimated"):
-                # a single-source/cross-check-conflicting rate is surfaced, not
-                # silently asserted as an invoice-grade number.
-                acc["calls_priced_at_estimated_rate"] = (
-                    int(acc.get("calls_priced_at_estimated_rate", 0)) + 1)
     if cost_val is None:
         acc["calls_without_cost"] = int(acc.get("calls_without_cost", 0)) + 1
     else:
@@ -17379,7 +17391,16 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
     _unpriced = int(llm_stats.get("calls_without_cost", 0) or 0)
     _priced = max(0, _metered - _unpriced)
     _from_table = int(llm_stats.get("calls_priced_from_table", 0) or 0)
-    if _metered <= 0:
+    # ATTEMPTS, not just metered calls. A generation can be BILLED and produce
+    # no meterable response — a deadline kill is the documented case
+    # (``deadline_aborts``), and ``run_s1`` bumps ``attempts`` before it can
+    # raise, so a stage can hold attempts with no accumulator entry at all. A
+    # completeness test that only looked at metered calls would then stamp
+    # ``cost_source: "none"`` / ``cost_complete: True`` / ``$0.00`` over exactly
+    # the calls whose price is unknown — the #5058 ambiguity, reintroduced on a
+    # new field (#5058 review P1).
+    _attempts = int(llm_stats.get("calls", 0) or 0)
+    if _metered <= 0 and _attempts <= 0:
         _source = "none"
     elif _priced <= 0:
         _source = "unknown"
@@ -17390,7 +17411,10 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
     else:
         _source = "provider"
     llm_stats["cost_source"] = _source
-    llm_stats["cost_complete"] = _unpriced == 0
+    # ``>=`` not ``==``: a kind_classifier merge can leave MORE metered calls
+    # than the stage's attempt count, and that is not an incompleteness.
+    llm_stats["cost_complete"] = (
+        _unpriced == 0 and _metered >= _attempts)
     if _source == "unknown":
         # ⛔ NOT ``0.0``. Nothing on this row could be priced, so the total is
         # UNKNOWN: a zero is what a genuinely free call costs (no billable

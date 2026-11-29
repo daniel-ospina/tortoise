@@ -16,9 +16,16 @@ exist. ``tests/test_5058_provider_silent_cost.py`` asserts ``> 0.0`` for the
 first and ``is None`` for the second, so both assertions red on this commit.
 """
 import sys
+
+# The probe must import the PARENT commit's tree, so the path is inserted
+# before the import that depends on it (E402 is the point here, not an
+# oversight).
 sys.path.insert(0, "/tmp/prefix-5058")
-from tortoise import extractor_v2 as v2
+
+from tortoise import extractor_v2 as v2  # path inserted above
+
 print("module:", v2.__file__)
+
 
 def rollup(*calls):
     stats = {}

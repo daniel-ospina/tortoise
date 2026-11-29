@@ -79,7 +79,8 @@
       "cost_usd": 0.02827,
       "priced": true,
       "map_version": "2026-10-25",
-      "agrees_with_product": true
+      "matches_bucket_pricing": true,
+      "not_a_claim_about": "the per-call accumulator path \u2014 see the multi-call rounding-bound test"
     },
     "rate_set_disagreement_14348": {
       "note": "#14348 measured DeepSeek's published deepseek-flash table at these rates; the repo map above is the one the product now prices with. NOT resolved here (#14275 is the open decision) \u2014 shown so the size of the open question sits beside the number.",
@@ -268,7 +269,7 @@
       "rate_table": "tortoise.token_rates.PRICING_MAP",
       "rate_table_version": "2026-10-25"
     },
-    "ledger_value_the_ceiling_reads": null,
+    "ledger_value_the_ceiling_reads": 0.0,
     "report_repricing": {
       "source": "provider",
       "p50": 0.0,
