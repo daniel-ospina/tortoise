@@ -12599,7 +12599,12 @@ _code_freshness.observe(deep=True)
 # (measured 2026-11-29 on the hosted graph's own refusal text).
 
 #: The preposition and the token that follows it, with the token's optional port
-#: so `10.0.1.5:6379` is redacted whole.
+#: so `10.0.1.5:6379` is redacted whole — and NOT a trailing full stop, which the
+#: old `[\w.-]+` class swallowed: `at all.` tokenised as `all.`, missed the
+#: stoplist, and came back `at ***` with the sentence's own terminator
+#: deleted — a redaction of prose that IS on the list, contradicting this
+#: block's contract, on the last transform before a caller reads the text
+#: (#14846 review round 6).
 #:
 #: ⛔ THERE IS NO `\b` HERE, DELIBERATELY (#14846 review round 3, measured). A
 #: boundary is tempting — ``treat this`` matches the `at ` fused inside
@@ -12612,7 +12617,7 @@ _code_freshness.observe(deep=True)
 #: (`into` ends in `to`, so `into falkordb` → `into ***`). Measured: with the
 #: boundary dropped, every prose row is still unchanged and every host row is
 #: still redacted; with it kept, three leak rows returned unchanged.
-_SCRUB_AFTER_PREP = r'(at |to )([\w.-]+(?::\d+)?)'
+_SCRUB_AFTER_PREP = r'(at |to )([\w-]+(?:\.[\w-]+)*(?::\d+)?)'
 
 #: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
 #:

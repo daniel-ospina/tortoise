@@ -519,6 +519,14 @@ def test_the_scrubber_leaves_ordinary_english_alone():
         "the record was configured at build time",
         "it failed at scale",
         "the point was stored to the graph",
+        # ⛔ SENTENCE-FINAL, which is where the token class used to fail
+        # (#14846 R6): `[\w.-]+` swallowed the full stop, so the token became
+        # `all.` — not on the stoplist — and the sentence came back `at ***`
+        # with its own terminator DELETED. The word is on the list; the
+        # tokeniser was wrong. These rows are the boundary that pins it.
+        "the write was not applied at all.",
+        "it failed at scale.",
+        "Not applied at all.",
     ):
         assert ms._scrub_error(sentence) == sentence, (
             f"the scrubber rewrote prose: {ms._scrub_error(sentence)!r}")
