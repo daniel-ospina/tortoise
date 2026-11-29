@@ -18559,8 +18559,11 @@ class FalkorProjection(
         #
         # #2489 STRUCTURAL replay: supersede's 2b transfer (structural edges —
         # extractedFrom + about*) journals the SAME flat descriptor type for
-        # the snapshot-derivable rel set. The pass-2b branch below routes on
-        # edge_type ∈ the derivable set BEFORE the Point→Point direct-leg
+        # `STRUCTURAL_REPOINT_RELS` — the derivable set ∪ #9836's ID-addressed
+        # pair, which #9836 widened from the derivable set alone precisely so
+        # those descriptors would not reach the direct-leg consumer (it hops
+        # the target through `_final` where live does not). The pass-2b branch
+        # below routes on edge_type ∈ `STRUCTURAL_REPOINT_RELS` BEFORE that
         # consumer: a structural descriptor's tgt is a bare ENTITY KEY (or,
         # delete_only, the direct successor's LOGICAL id) — running it through
         # _final(tgt) + (b:Point{id:key}) would corrupt on a superseded-
