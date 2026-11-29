@@ -336,26 +336,17 @@ class TestTheGovernanceDoorAnswers:
         about, lost silently at the cap. Measured on the private lane before the fix
         and pinned here: 101 declared + 3 inverted must report the 3.
 
-        Setup is raw Cypher (a fixture, not a door) so the arm costs one statement
-        rather than 200 write calls; the READ under test is the product's.
+        Setup is the same write door every other arm uses (`link_entities`), so
+        the arm measures the READ against data no fixture can reshape.
         """
         sdk = sdk_mcp
         owner = _subject(sdk, "Busy owner")
-        proj = sdk._get_proj()
-        proj.g.query(
-            "UNWIND range(1, 105) AS i "
-            "CREATE (e:Object {id: 'bulk-' + toString(i) + '-' + toString(timestamp()), "
-            "               name: 'bulk ' + toString(i), objectKind: 'product-strategy:feature'}) "
-            "WITH e MATCH (s:Subject {id:$sid}) CREATE (e)-[:ownedBy]->(s)",
-            params={"sid": owner},
-        )
-        proj.g.query(
-            "UNWIND range(1, 3) AS i "
-            "CREATE (e:Object {id: 'bulkinv-' + toString(i) + '-' + toString(timestamp()), "
-            "               name: 'bulk inv ' + toString(i), objectKind: 'product-strategy:feature'}) "
-            "WITH e MATCH (s:Subject {id:$sid}) CREATE (s)-[:ownedBy]->(e)",
-            params={"sid": owner},
-        )
+        # Written through the product's own doors, like every other arm: `103`
+        # edges either way, which is what the bound has to survive.
+        for i in range(105):
+            sdk.link_entities("ownedBy", _object(sdk, f"bulk {i}"), owner)
+        for i in range(3):
+            sdk.link_entities("ownedBy", owner, _object(sdk, f"bulk inv {i}"))
 
         rows = ms.tortoise_get(owner, type="governance")
         counts: dict[str, int] = {}
