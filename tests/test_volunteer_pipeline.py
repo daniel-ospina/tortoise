@@ -440,9 +440,9 @@ def test_explicit_re_ask_refires_after_surfacing():
     assert claim["claim"] in ids  # explicit re-ask re-fires
 
 
-# ── Contentiousness participation (contested-but-relevant boost) ───────────
+# ── Contentiousness participation (the window-touched dispute admit) ──────
 
-def test_contested_but_relevant_boost_clears_gate_only_when_touched():
+def test_contested_claim_clears_the_gate_only_when_the_window_touches_it():
     sdk = _fresh_sdk()
     # Balanced-but-contested dispute (mean .5, variance .05): the claim and
     # its counterargument both live; neither clears the 0.7 floor.
@@ -478,9 +478,12 @@ def test_contested_but_relevant_boost_clears_gate_only_when_touched():
     assert [p["id"] for p in r2["pointers"]] == [claim["id"]]
 
 
-def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
+def test_window_touched_contested_claim_fires_regardless_of_floor():
     sdk = _fresh_sdk()
-    # α=2 β=1.2 → mean .625 (≥ max(.5, .6)), variance .056 → contested.
+    # α=2 β=1.2 → mean .625, variance .056 → contested. #14857: .625 is BELOW
+    # the shipped .7 floor, so this arm is admitted by the mean-free dispute
+    # branch and not by the floor — it fires at any floor, which is why the
+    # name no longer speaks of a "boost floor" (the boost is gone).
     planted = _plant_contested(
         sdk,
         "Harborlight wants a larger allocation in the round",
@@ -496,7 +499,7 @@ def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
 
     from tortoise.volunteer import run_volunteer_pipeline
     # Window touches the dispute (counterargument content tokens) → the
-    # contested-but-relevant state clears the gate with the boost.
+    # contested-but-relevant claim is admitted by the dispute branch.
     r = run_volunteer_pipeline(
         proj, [{"role": "user", "content": "Orlando opposes Harborlight "
                                            "allocation — what's the claim?"}],

@@ -40,8 +40,10 @@ Contract invariants honored here (plan §3.2.3 / §5.4 / §5.6 / §6.8):
   flagged ``superseded`` (status + "see what changed" dig-deeper pointer).
 * **EP confidence + contentiousness participate in the gate** — the gate
   reads the canonical persisted posterior mean (α/(α+β), single-node reads,
-  never full propagation); contested-but-relevant states get a bounded boost
-  (documented on ``_eligible``); contested flags ride flag-first on output.
+  never full propagation); a contested-but-relevant state is admitted by a
+  SECOND, MEAN-FREE rule beside the floor rather than by a discount off it
+  (documented on ``_eligible`` — #14857); contested flags ride flag-first on
+  output.
 * **Zero LLM on the hot path** — graph reads only; no provider key required.
 * **Stateless + deterministic** — pure function of the window/args; the same
   input yields the same output and performs ZERO graph writes (re-POST with
@@ -454,8 +456,8 @@ def _eligible(block: dict, *, min_confidence: float,
     CANNOT opt out of dispute admission at any floor: a contested claim at mean
     0.05 is admitted at ``min_confidence=1.0``. That is deliberate (the floor
     answers a question a dispute does not pose) and it is pinned at floors
-    0.9/1.0 in ``tests/test_volunteer_contract.py``, but the request surface
-    does not say it — see the note on ``VolunteerContextRequest`` in
+    0.9/1.0 in ``tests/test_volunteer_contract.py``, and it is stated on the
+    request surface — see the note on ``VolunteerContextRequest`` in
     ``hosted_api`` (#14857 review).
 
     The counterargument requirement is what keeps the widened door honest: the
@@ -476,11 +478,15 @@ def _eligible(block: dict, *, min_confidence: float,
       residual is the pre-existing mark-vs-words defect (#14893), not a
       property of this admission, and it is NOT closed by the condition below.
     - ``conflict_relevant`` is true when the window's tokens meet the
-      candidate's OWN content or its NANDs' content (stage 4), so a candidate
-      that was retrieved for this window satisfies it by construction. The
-      load-bearing guard on this branch is the ACTIVE NAND, not the relevance
-      test: "touches the dispute" means "touches the claim or a
-      counterargument to it".
+      candidate's OWN content or its NANDs' content (stage 4). The candidate's
+      own tokens therefore COUNT — relevance does not require overlap with the
+      counterargument specifically — but retrieval alone does NOT imply it:
+      ``_significant_tokens`` is literal ≥4-char token overlap with no
+      stemming, so a dense/semantic hit whose text shares nothing literal with
+      the window is not relevant (``tests/test_volunteer_pipeline.py``'s
+      unrelated-window arm is exactly that shape). The test is NOT inert, and
+      it must keep being passed: it is what keeps an unrelated contested claim
+      silent. On this branch the OTHER load-bearing guard is the ACTIVE NAND.
 
     ⛔ **This change is NOT monotone — it also REMOVES an admission.** Before
     #14857 a variance-contested, NAND-LESS claim whose mean sat in
