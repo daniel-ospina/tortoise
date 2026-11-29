@@ -327,6 +327,47 @@ class TestTheGovernanceDoorAnswers:
 
         assert govern == rest == {owned: "in", owner_of_her: "out"}
 
+    def test_a_busy_declared_side_does_not_starve_the_inverted_one(self, sdk_mcp):
+        """⛔ ONE WINDOW OVER THE UNION LETS THE FIRST BRANCH SPEND IT.
+
+        The read's bound is per orientation (`LIMIT 100` inside each branch). With a
+        single window over the UNION, 100 declared rows beside 1 inverted row
+        returned `100 × "in"` and dropped the `"out"` — the inversion this issue is
+        about, lost silently at the cap. Measured on the private lane before the fix
+        and pinned here: 101 declared + 3 inverted must report the 3.
+
+        Setup is raw Cypher (a fixture, not a door) so the arm costs one statement
+        rather than 200 write calls; the READ under test is the product's.
+        """
+        sdk = sdk_mcp
+        owner = _subject(sdk, "Busy owner")
+        proj = sdk._get_proj()
+        proj.g.query(
+            "UNWIND range(1, 105) AS i "
+            "CREATE (e:Object {id: 'bulk-' + toString(i) + '-' + toString(timestamp()), "
+            "               name: 'bulk ' + toString(i), objectKind: 'product-strategy:feature'}) "
+            "WITH e MATCH (s:Subject {id:$sid}) CREATE (e)-[:ownedBy]->(s)",
+            params={"sid": owner},
+        )
+        proj.g.query(
+            "UNWIND range(1, 3) AS i "
+            "CREATE (e:Object {id: 'bulkinv-' + toString(i) + '-' + toString(timestamp()), "
+            "               name: 'bulk inv ' + toString(i), objectKind: 'product-strategy:feature'}) "
+            "WITH e MATCH (s:Subject {id:$sid}) CREATE (s)-[:ownedBy]->(e)",
+            params={"sid": owner},
+        )
+
+        rows = ms.tortoise_get(owner, type="governance")
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row["direction"]] = counts.get(row["direction"], 0) + 1
+
+        assert counts.get("out") == 3, (
+            "the inverted edges were starved by the declared side's window: "
+            f"{counts} — an inversion the caller cannot see is the defect #14852 "
+            "exists to remove")
+        assert counts.get("in") == 100, counts
+
     def test_a_self_loop_is_reported_once(self, sdk_mcp):
         """Both arms match `(s)-[:ownedBy]->(s)`; the row must not double-count.
 
