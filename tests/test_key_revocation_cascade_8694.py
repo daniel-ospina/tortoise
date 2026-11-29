@@ -542,6 +542,34 @@ class TestRegistryLane:
         detail = revoke_ev[0]["detail"]
         assert detail["cascade_failed"] is True, detail
         assert detail["cascaded"] is None, detail
+        # The THIRD field of the triplet: without this, `cascaded_key_ids` could
+        # regress to `[]` ("nothing was delegated") with every suite green.
+        assert detail["cascaded_key_ids"] is None, detail
+
+    def test_a_failed_convergence_sweep_on_the_registry_already_revoked_arm_is_not_a_500(
+            self, reg_client, reg, monkeypatch):
+        """The REGISTRY retry arm — the last unguarded sweep, now pinned.
+
+        Without the ``try`` on this arm, revoking an already-revoked registry key
+        answers 500 and every retry does too (stable, not transient). The retry
+        goes through ANOTHER live key: the revoked key no longer authenticates,
+        which is the only way this arm is reachable.
+        """
+        import tortoise.sdk as sdk_mod
+
+        tc = reg_client
+        chain = _reg_chain(reg)
+        assert _revoke(tc, chain["parent"]["id"],
+                       as_token=chain["parent"]["api_key"]).status_code == 200
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("registry convergence sweep blew up")
+
+        monkeypatch.setattr(sdk_mod, "_registry_revoke_key_descendants", _boom)
+        r = _revoke(tc, chain["parent"]["id"],
+                    as_token=chain["direct"]["api_key"])
+        assert r.status_code == 200, r.text
+        assert r.json().get("already") is True, r.json()
 
     def test_registry_resolve_gate_is_load_bearing(self, reg_client, reg):
         """MUTATION leg on the registry lane, built WITHOUT touching a stamp.
