@@ -110,7 +110,9 @@ overlap.
 ## 3. Mechanism chosen, and the alternatives rejected
 
 **Chosen — a pairwise order constraint: a row whose `superseded_by` names another row in the same
-result set is placed immediately after it.** Nothing else moves.
+result set is placed **below** it — order, never adjacency.** The shipped pass resolves chains by
+depth (`_successor_depths`), one placement per row in a single walk, so a later move may land
+rows in between; nothing else moves.
 
 | alternative | verdict |
 |---|---|
@@ -125,18 +127,37 @@ the incoming `CORRECTS` edge (`search_engine.fetch_point_epistemic_state`), the 
 which direction time points.
 
 **What it does when the user genuinely asks about history**: nothing is dropped and nothing is
-hidden — the replaced claim is still served, still labelled, ranked immediately below the claim that
-replaced it (`test_a_history_read_keeps_the_replaced_claim`).
+hidden — the replaced claim is still served, still labelled, ranked **below** the claim that replaced
+it, not adjacent to it (`test_a_history_read_keeps_the_replaced_claim`; in the evidence the replaced
+decision sits at rank 7 and its successor at rank 3, §5).
 
 ## 4. The change
 
 | file | change |
 |---|---|
-| `tortoise/ranking.py` | `_superseded_below_successor()` — the pairwise constraint, applied after `StateRanker`'s score sort. The move budget is `n·(n-1)` MOVES (not passes): every move strictly increases a row's index, so that is a proof of termination, and it is what a `k`-link chain actually needs (`k(k-1)/2` moves). Rows whose id is empty or shared are not indexable and are left alone. A cycle in the data has no valid order; the budget runs out and a deterministic order is returned rather than looping. |
+| `tortoise/ranking.py` | `_superseded_below_successor()` — the pairwise constraint, applied after `StateRanker`'s score sort. **Chains are resolved by DEPTH in one walk, with no move budget and no pass count** (`_successor_depths`): each row's depth is its number of links to a terminal successor, rows are placed shallowest-first, so every row is placed once — `O(n²)` including re-indexing — and a `k`-link chain resolves in one pass. The earlier shapes (a pass count, then an `n·(n-1)` move budget) are gone: the budget was `O(n⁴)` and spent 146 s on a cycle (§5.3). Rows whose id is empty or shared are not indexable and are left alone. A cycle in the data has no valid order, so its members keep their positions and are skipped by the placement pass — stated, not left to a budget running out. |
 | `tortoise/ranking.py` (signature) | `rerank(..., page_limit=None)` — a pair whose successor falls at or beyond the page edge is left alone, because moving the replaced row there would push it out of the page too and hide **both**. |
 | `tortoise/sdk.py` | `_recall_state` passes `page_limit=limit`. |
 | `tortoise/search_engine.py` | `superseded_by` gains `superseded_at` (the `validTo` bound the supersede closes) and `source` (`coalesce(new.sessionId, new.session_id)` — both spellings, the rule `ended._SUCCESSOR_PROPS` states). Present-only, so legacy decorations stay byte-identical. |
 | `config/surface-manifest.yml` | the two additive label keys recorded as `response_fields` rows (the "must still be recorded" rule in `CONTRIBUTING.md`). |
+
+**Which doors this constraint reaches — stated, because it is not every door** (final-review P2):
+the shipped constraint is called from exactly two places — `StateRanker.rerank`
+(`ranking.py:2137`, the pool-level pass with `page_limit`) and `_recall_state`'s served page
+(`sdk.py:50815`). So it holds for `recall(mode="state")`, and that is the door §5's numbers are
+measured through. It does **not** reach `search_knowledge(mode="hybrid")` /
+`_tortoise_fts_query`, the default fused branch, `GraphRanker`, or `GapsRanker` (`_recall_gaps`).
+⛔ **On the search door the requirement is met by exclusion, not demotion, and the coverage is
+partial — not free**: `out/after.json`'s `currency_rank` carries 0 rows with
+`status == "superseded"` (0 of 16 `currency` + `history` rows carry a non-null `superseded_by` in
+that recorded read, while `recall_state` rows do). ⚠️ That is a property of **this corpus's read**,
+not of the door: `_tortoise_fts_query` DOES read `fetch_point_epistemic_state` for point searches
+(`sdk.py:49283-49286`) and populates the carrier on every hit (`sdk.py:49363-49364` →
+`SearchResult.to_dict`), so a superseded row that IS served there still outranks its successor. The
+constraint is simply not applied on that path, so the residual risk is a live defect on an
+uncovered door, not an inert call. The remainder is filed rather than implied — **`#14853`** carries
+the uncovered doors and their acceptance criteria; `#14721`'s scope is not door-qualified, so this
+is a partial coverage stated plainly, not a complete one.
 
 ⛔ **One deliberate inversion, stated rather than hidden**: applying this constraint after the score
 sort can place a belief-carrying row below an absent-belief successor, which inverts the `#11702`
@@ -347,6 +368,41 @@ empty, so no row of theirs is a statement about the fold.
 One body-level consequence, fixed with this pass: the PR body's Tests block quoted
 `tools/sdk_privatise.py --check → OK (11912 vs 11912 baseline)`, a reading this artifact has never
 carried (§5.1 has said `11911 vs 11912` since `696114811f`) — the body now states the measured value.
+
+## 5.6 Final review round — the instrument, and which doors the constraint reaches
+
+PR #14737's final recorded review (`not-clean` @ `ee8156979f`, 4 findings) named two report claims and
+two evidence instruments. The dispositions:
+
+| # | finding | disposition |
+|---|---|---|
+| 1 (P2) | §3/§4 still described the rejected mechanism — "immediately after" and an `n·(n-1)` move budget — contradicting §5 and the shipped function (§5.2's table records that same P2 as *fixed*) | **fixed** — §3 and the §4 `ranking.py` row now state the shipped **depth placement** (one walk, `O(n²)` including re-indexing, no pass count and no move budget; cycle members keep their positions) and "below, never adjacency" |
+| 2 (P2) | the pairwise constraint is reachable from one door only — the search door `#14721` was measured on applies none, and §5's "every replaced claim sits below…" holds for `recall(mode="state")` only, unqualified | **stated + filed** — §4 and the function docstring now name the two call sites and the uncovered doors, and record that on the search door the requirement is met by *exclusion* on this corpus (0 superseded rows served) — while the door DOES populate `superseded_by` (`sdk.py:49283-49286`, `:49363-49364`), so a superseded row that is served there today still outranks its successor. The remainder is **`#14853`** (with the correction posted there) |
+| 3 (P3) | `probe.py`'s `STALE_EXPECT` needle was non-discriminating — `landed()` took the first substring hit, so `verdict.stale_in_currency` named the doc-02 licence row that merely *quotes* the phrase instead of the doc-01 claim | **fixed** — the expectation is now `(needle, source)` and `landed()` requires **both**; `_brief` carries the row's `sessionId` (the corpus's `doc-01`/`doc-05`). `CURRENT_EXPECT`'s needle was also wrong (`we reverted to NordicFreight` occurs nowhere in the corpus — it reads *We revert to NordicFreight*), so `current_in_*` was structurally always `null`; corrected in the same edit |
+
+### The recorded `verdict` blocks predate the instrument fix — the corrected values
+
+`out/before.json` and `out/after.json` were written by the pre-fix matcher, so their `verdict` blocks
+are **not** the corrected instrument's output. ⚠️ The corrected matcher **cannot be applied to their
+`rank_order` rows at all**: those rows were built before `probe.py` captured the source (they carry
+`rank`/`id`/`content`/`status`/`superseded_by`, no `source`), so `landed()` over them returns
+`{"rank": None}` for every field. What IS re-derivable is the same measurement from the **raw
+recorded replies** each file holds (`currency.reply` / `history.reply`, whose rows carry
+`sessionId`) — and that is what the table below is derived from, applying the same needle-AND-source
+rule the shipped `landed()` implements:
+
+| field | `before` | `after` |
+|---|---|---|
+| `stale_in_currency` (doc-01 claim) | **rank 1** — "ColdPath Logistics holds a validated cold-chain certificate" | **rank `null`** — the doc-01 claim is not served on this door at all (it is excluded once superseded) |
+| `current_in_currency` (doc-05 "revert to NordicFreight") | rank `null` — that sentence lives in the history read, not the currency page | rank `null` |
+| `current_in_history` | rank 1 | rank 1 |
+| `stale_in_history` | rank `null` | rank `null` |
+
+That is the report's story stated by the instrument itself: before, the replaced claim **led** the
+currency read; after, it is not served there, and the successor's decision sentence leads the history
+read in both. Re-writing the two `out/*.json` artifacts would require the corpus graph
+(`TORTOISE_DB_URI`, see §8) — not reachable from this lane — so the recorded files are left as they
+were measured and the correction is stated here rather than silently backfilled.
 
 ## 6. Proof the tests fail on the pre-fix code
 

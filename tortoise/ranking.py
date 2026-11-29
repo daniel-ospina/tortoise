@@ -819,6 +819,19 @@ def _superseded_below_successor(ann: list[dict], *,
     between a ``limit=8`` history read returning the labelled stale claim and
     returning nothing. So a pair whose successor falls at or beyond the page
     edge is left alone. ``None`` (the default) means "no page is being cut".
+
+    ⛔ WHICH DOORS THIS REACHES — NOT ALL OF THEM, AND IT SAYS SO. The two
+    call sites are ``StateRanker.rerank`` (the pool pass, with ``page_limit``)
+    and ``_recall_state``'s served page (``sdk.py``). So the invariant holds
+    for ``recall(mode="state")``. It does NOT reach
+    ``search_knowledge(mode="hybrid")`` / ``_tortoise_fts_query``, the default
+    fused branch, ``GraphRanker`` or ``GapsRanker`` — and that is a REAL gap,
+    not an inert one: ``_tortoise_fts_query`` does read
+    ``fetch_point_epistemic_state`` for point searches and populates
+    ``superseded_by`` on every hit, so a superseded row that IS served there
+    still outranks its successor today. This function is simply not applied
+    on that path. Stated here rather than left to be re-derived; the uncovered
+    doors are ``#14853``.
     """
     n = len(ann)
     if n < 2:
