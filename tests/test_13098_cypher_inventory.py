@@ -1029,7 +1029,7 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     # `sites = 1332`, so the day the census legitimately re-cut that pin the `replace` below
     # matched nothing, the copy carried NO duplicate, and the arm redded on a `1` that was the
     # appendix comparison — a test about duplicate pins failing over a number no pin carries
-    # (#8694 re-cut it to 1330). The measured pin is what gets duplicated, whatever it is.
+    # (#8694 re-cut it to 1331). The measured pin is what gets duplicated, whatever it is.
     live = re.search(r"<!-- cypher-inventory:sites = (\d+) -->", src)
     assert live, "the real source no longer declares a `sites` pin at all"
     pin = live.group(0)

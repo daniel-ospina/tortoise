@@ -21240,6 +21240,27 @@ async def _key_created_analytics(org: dict, kid: str, key_prefix: str) -> None:
     )
 
 
+def _key_lineage_live(parent_key_id: str) -> bool:
+    """#8694: does ``parent_key_id``'s ANCESTRY still authorize at resolution?
+
+    The lane-agnostic seam for the two twins the resolve doors already read —
+    ``supabase_control.key_lineage_live`` (REST ``resolve_api_key``) and
+    ``sdk._registry_key_lineage_live`` (the registry/selfhost door). Exists so
+    the rotate endpoint can ask the SAME question its own mint's consumer will
+    ask, instead of minting a replacement and discovering the answer as a 401.
+    """
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+        key_lineage_live,
+    )
+    if is_supabase_enabled():
+        return key_lineage_live(get_control_plane(), parent_key_id)
+    from tortoise.sdk import _registry_key_lineage_live
+    return _registry_key_lineage_live(
+        _make_sdk(namespace="registry")._get_registry(), parent_key_id)
+
+
 def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     """#4355: read the displaceable row's CLASS + label (both auth lanes).
 
@@ -21858,6 +21879,28 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         caller_key_id = (row.get("created_by_key_id")
                          if key_id == org.get("key_id")
                          else org.get("key_id"))
+    # ── #8694: never INHERIT a dead chain ──
+    # Resolution makes inherited authority load-bearing (`key_lineage_live`
+    # walks `created_by_key_id` and fails closed), so a replacement parented
+    # onto a revoked-or-absent ancestor is minted DEAD: a 200 whose revealed
+    # plaintext 401s forever — the same failure the SELF-rotate re-parenting
+    # above closes, one branch over. The shape is real data, not a contrivance:
+    # `revoke_api_key`'s own note names it (a parent revoked before this rule
+    # existed, or revoked out of band), and an owner rotating such a child is
+    # exactly who needs it repaired. A dead chain grants nothing to inherit, so
+    # the replacement is minted with NO lineage: its class is unchanged (the
+    # delegated depth and scopes are still the target's, so it is not laundered
+    # into an owner-class key), it simply stops pointing at a credential that
+    # no longer authorizes anything.
+    inherited_lineage_dropped = False
+    if caller_key_id is not None and not await asyncio.to_thread(
+            _key_lineage_live, caller_key_id):
+        inherited_lineage_dropped = True
+        _logger.info(
+            "rotate: dropping the dead inherited lineage %s of %s (org %s) — "
+            "inheriting it would mint a replacement resolution rejects",
+            caller_key_id, key_id, org["org_id"])
+        caller_key_id = None
     if target_graph is not None:
         _ensure_graph_exists(org["org_id"], target_graph)
     # Inherited metadata — a body-omitted value must never WIDEN the replacement
@@ -21978,7 +22021,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     await _async_audit(
         request, org["org_id"], "api_key_rotate",
         resource_type="api_key", resource_id=kid,
-        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked},
+        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked,
+                "inherited_lineage_dropped": inherited_lineage_dropped},
     )
     # #308 (R2): a rotate is a mint — the velocity evaluation must run here
     # exactly as it does on the mint path (its own comment names rotation).

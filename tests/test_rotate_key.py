@@ -547,11 +547,45 @@ def test_rotate_inherits_the_targets_graph_binding(client, fake, monkeypatch):
     )
 
 
+def _seed_api_key_row(fake, org_id: str, **row) -> dict:
+    """Append one api_keys row (tombstone-free unless the caller says otherwise).
+
+    Seeded rather than minted where the SHAPE could not be produced by a mint
+    surface today (a child of a parent that is revoked, or of one that no
+    longer exists) — the same reason the 8694 suite seeds its rows.
+    """
+    base = {
+        "org_id": org_id,
+        "lookup_hash": f"hash_{row['id']}",
+        "key_prefix": "tk_seeded",
+        "created_via": "provisioned",
+        "created_by": "api",
+        "created_at": datetime.now(UTC).isoformat(),
+        "revoked_at": None,
+        "expires_at": None,
+        "name": row["id"],
+        "graph_id": None,
+        "scopes": [],
+        "delegation_depth": None,
+        "created_by_key_id": None,
+    }
+    base.update(row)
+    fake.tables.setdefault("api_keys", []).append(base)
+    return base
+
+
 def test_rotate_preserves_a_child_targets_delegation_and_lineage(client, fake, monkeypatch):
     """T6 (lineage half): a deleg=0 CHILD target is replaced by a deleg=0 child
-    of the SAME parent — rotate must not launder a delegated credential into an
-    owner-class one, nor drop the lineage that makes the child revocable with
-    its parent.
+    of the SAME LIVE parent — rotate must not launder a delegated credential
+    into an owner-class one, nor drop the lineage that makes the child
+    revocable with its parent.
+
+    ⛔ #14832 review: this test used to seed `created_by_key_id` pointing at a
+    row that DOES NOT EXIST and assert only the envelope — i.e. it pinned a
+    lineage that resolution rejects, so the replacement it produced could never
+    authenticate. The parent is now a real LIVE row (the shape the assertion is
+    actually about) and the replacement's usability is asserted too; the
+    dead-chain shapes are the next test's.
 
     Non-vacuity: the owner-class branch's `delegation_depth = row.get(...)` and
     `caller_key_id = row.get('created_by_key_id')` are the guards; nulling
@@ -559,22 +593,16 @@ def test_rotate_preserves_a_child_targets_delegation_and_lineage(client, fake, m
     """
     org = _claimed_session_org(client, fake, monkeypatch)
     gid = _seed_graph(fake, org["org_id"], "g_rot4355_child")
-    fake.tables.setdefault("api_keys", []).append({
-        "id": "key_child_target_4355",
-        "org_id": org["org_id"],
-        "lookup_hash": "hash_child_target_4355",
-        "key_prefix": "tk_child4355",
-        "created_via": "provisioned",
-        "created_by": "api",
-        "created_at": datetime.now(UTC).isoformat(),
-        "revoked_at": None,
-        "expires_at": None,
-        "name": "child",
-        "graph_id": gid,
-        "scopes": ["graphs:read"],
-        "delegation_depth": 0,
-        "created_by_key_id": "key_parent_4355",
-    })
+    # created_via="bootstrap" is what keeps this row out of the max_api_keys
+    # count (free org = 2): the parent must be LIVE for the lineage to resolve,
+    # and the rotate's own slot credit only covers the target it displaces.
+    _seed_api_key_row(fake, org["org_id"], id="key_parent_4355",
+                      delegation_depth=None, scopes=[],
+                      created_via="bootstrap")
+    _seed_api_key_row(fake, org["org_id"], id="key_child_target_4355",
+                      graph_id=gid, scopes=["graphs:read"],
+                      delegation_depth=0,
+                      created_by_key_id="key_parent_4355")
     r = _rotate(client, "key_child_target_4355", org["headers"])
     assert r.status_code == 200, r.text
     body = r.json()
@@ -586,6 +614,88 @@ def test_rotate_preserves_a_child_targets_delegation_and_lineage(client, fake, m
         "the child's parent lineage must survive the rotation"
     )
     assert row["graph_id"] == gid
+    assert row["revoked_at"] is None
+    probe = client.get("/v1/capabilities", headers=_auth(body["key"]))
+    assert probe.status_code == 200, (
+        "a replacement inheriting a LIVE parent must authenticate; got "
+        f"{probe.status_code}"
+    )
+
+
+def test_rotate_drops_a_DEAD_inherited_chain_instead_of_minting_a_dead_key(
+        client, fake, monkeypatch):
+    """#14832 review, P1: resolution makes inherited authority load-bearing
+    (#8694's `key_lineage_live`), so inheriting a REVOKED-or-ABSENT ancestor
+    mints a credential that 401s — a 200 whose revealed plaintext is dead. Both
+    shapes are real data: `revoke_api_key`'s own note names a parent revoked
+    before this rule existed or out of band, and a row can outlive a parent
+    that was never written.
+
+    The rotate REPAIRS such a target: the replacement is minted with NO lineage
+    (a dead chain grants nothing to inherit), while the target's CLASS is still
+    inherited — deleg=0 and the target's scopes — so nothing is laundered.
+
+    Non-vacuity: the `_key_lineage_live` guard is what reddens this test; drop
+    it and both probes below come back 401 with `inherited_lineage_dropped`
+    False in the audit detail.
+    """
+    org = _claimed_session_org(client, fake, monkeypatch)
+    _seed_api_key_row(fake, org["org_id"], id="key_parent_revoked_14832",
+                      delegation_depth=None, scopes=[],
+                      revoked_at=datetime.now(UTC).isoformat())
+    _seed_api_key_row(fake, org["org_id"],
+                      id="key_child_revoked_parent_14832",
+                      scopes=["graphs:read"], delegation_depth=0,
+                      created_by_key_id="key_parent_revoked_14832")
+    # ONE live target per case, deliberately: the free org's `max_api_keys` is 2,
+    # and a rotate's slot credit covers only the row it displaces — a second live
+    # seeded row would 402 before the guard under test ever ran.
+    for target in ("key_child_revoked_parent_14832",):
+        r = _rotate(client, target, org["headers"])
+        assert r.status_code == 200, (target, r.text)
+        body = r.json()
+        assert body["delegation_depth"] == 0, (
+            f"{target}: the target's class must be inherited, not laundered"
+        )
+        assert body["scopes"] == ["graphs:read"], (target, body)
+        row = _row_by_id(fake, body["id"])
+        assert row["created_by_key_id"] is None, (
+            f"{target}: a DEAD chain must not be inherited — resolution would "
+            f"reject the replacement (lineage {row['created_by_key_id']})"
+        )
+        assert row["revoked_at"] is None, (target, row["revoked_at"])
+        probe = client.get("/v1/capabilities", headers=_auth(body["key"]))
+        assert probe.status_code == 200, (
+            f"{target}: the revealed replacement must authenticate; got "
+            f"{probe.status_code}"
+        )
+
+
+def test_rotate_drops_a_lineage_whose_parent_ROW_IS_ABSENT(
+        client, fake, monkeypatch):
+    """#14832 review, the second shape of the same P1: the parent ROW is gone
+    entirely (never written, or purged by an out-of-band repair).
+
+    `key_lineage_live` fails closed on a MISSING ancestor exactly as on a
+    revoked one, so the replacement would 401 just the same; the rotate must
+    therefore drop that lineage too. Separate from the revoked case only because
+    the free org's `max_api_keys` is 2 and each case needs its own live target.
+    """
+    org = _claimed_session_org(client, fake, monkeypatch)
+    _seed_api_key_row(fake, org["org_id"], id="key_child_missing_parent_14832",
+                      scopes=["graphs:read"], delegation_depth=0,
+                      created_by_key_id="key_parent_absent_14832")
+    r = _rotate(client, "key_child_missing_parent_14832", org["headers"])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["delegation_depth"] == 0
+    row = _row_by_id(fake, body["id"])
+    assert row["created_by_key_id"] is None, (
+        "an ABSENT ancestor must not be inherited either — resolution fails "
+        f"closed on it (lineage {row['created_by_key_id']})"
+    )
+    probe = client.get("/v1/capabilities", headers=_auth(body["key"]))
+    assert probe.status_code == 200, probe.status_code
 
 
 def test_rotate_inherits_expiry_when_the_body_omits_it(client, fake, monkeypatch):
@@ -1027,7 +1137,11 @@ def test_rotate_emits_the_rotate_audit_event(client, fake, monkeypatch):
     assert ev["org_id"] == org["org_id"]
     assert ev["resource_id"] == r.json()["id"]
     assert ev["detail"] == {"replaced_key_id": org["key_id"],
-                            "replaced_revoked": True}
+                            "replaced_revoked": True,
+                            # #14832: wrote the blast-radius fact down, so an
+                            # operator can see a dead inherited chain was dropped
+                            # rather than inferring it from a 401 later.
+                            "inherited_lineage_dropped": False}
 
 
 def test_rotate_stores_only_the_hash_and_reveals_once(client, fake):

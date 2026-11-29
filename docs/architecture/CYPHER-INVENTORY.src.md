@@ -1074,21 +1074,26 @@ one.
 
 **The cut this reconciliation (#14624, `cy-14610`) makes — ONE added non-Cypher door call, TWO pins move, and NO statement moves.** Re-cut by RUNNING the tool on the merged tree with the index RESOLVED (`origin/main` `ff10fb328891` folded in), never by arithmetic on the markers. This branch adds no scanned product module and no Cypher statement, so `sites` **1332**, `files` **103**, `files_scanned` **318**, `unresolved` **105**, `candidates` **594**, `partial` **324** and every shape and shape-role pin hold. `tortoise/record_allocator.py::provision_graph_record`'s derived-floor read (`cur.execute(JOURNAL_COUNT_SQL, (org_id, graph_id))`, #14582's arm) opens ONE non-Cypher door, so `non_cypher_door_calls` 267→**268** and `ast_door_calls` 1599→**1600** (= 1332 + 268) — the `+1` is ATTRIBUTED rather than assumed: `git diff origin/main...HEAD -- 'tortoise/' | grep '^+' | grep -cE '\.(query|ro_query|execute)\('` reads **1**, and the one hit is that call. `--check` printed DRIFT for exactly those two pins before this re-cut. ⛔ **The re-cut moved the ANCHORS and this paragraph but NOT the three other PUBLICATIONS of the same pair, which is the false PASS `differential` caught (#14624): §0's `non-Cypher door calls` table row and `AST door calls` row, §1's decomposition line, and §1's door-predicate deck all still read `267` / `1,599` while the anchors read `268` / `1,600` — `tools/cypher_inventory.py --check` was GREEN over that tree, because it grades the anchor comments and nothing else.** All four are re-cut here to the measured pair (`--json` → `rg_totals`: `lines_door_calls` **1,655** across `files_door_calls` **113**, `door_occurrences_without_a_call` **55**, `door_occurrences_on_call_lines` **1,600**; a bare `rg -o` over `tortoise/` reads **1,661 / 114**, still the same 6-occurrence one-test-module gap), so the reconciliation now closes as `1,655 − 55 = 1,600 = 1332 + 268`. ⚠️ Over the UNRESOLVED index the same tool read `files_scanned` **320** — the conflicted-path double-count this section records — so every figure above was taken only after `git add` resolved the tree, and `git ls-tree -r --name-only HEAD tortoise | grep '\.py$' | grep -v '^tortoise/test_' | wc -l` and `git ls-files` both read **318** against the tool's own 318.
 
-**The cut this conflict resolution makes — ONE added non-Cypher door call, TWO pins move, and NO
-statement moves.** `tortoise/record_writer.py::_bound_provision_statements` scopes the creation hook's
-statement half over the transaction (`cursor.execute("SELECT set_config('statement_timeout', %s, true)",
-…)`), which the census folds to `non_cypher_door_calls` — a SQL call, not a Cypher statement — so
-`non_cypher_door_calls` 268→**269** and `ast_door_calls` 1600→**1601** (= 1332 + 269). `sites` **1332**,
-`files` **103**, `files_scanned` **318**, `unresolved` **105**, `candidates` **594**, `partial` **324** and
-every shape and shape-role pin hold: no statement was added, removed, re-classified or re-shaped, so
-§0's migration metric does not move. ⛔ ALL FOUR publications of the pair are re-cut together, which is
-the `#14624` paragraph's lesson rather than a preference: §0's two table rows, §1's decomposition
-(`1,654 occurrences` / `− 55` / `= 1,599` / `1330 + 269`), §1's door-predicate deck, and the anchors
-below. §1's rubric moves with exactly the two occurrences: `lines_door_calls` **1,654** across
-`files_door_calls` **113** with `door_occurrences_without_a_call` **55**, so the reconciliation closes as
-`1,654 − 55 = 1,599 = 1,330 + 269`; a bare `rg -o` over `tortoise/` reads **1,660 / 114**, the same
-6-occurrence one-test-module gap. Measured with the tool's own `--json` on the merged tree with the
-index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithmetic on the markers.
+**The cut this conflict resolution makes — `main`'s door figures arrive verbatim, this PR's own
+statement consolidation is the only statement-class move, and all FOUR publications of the door pair
+are re-stated as ONE reading.** `tortoise/record_writer.py::_bound_provision_statements` scopes the
+creation hook's statement half over the transaction
+(`cursor.execute("SELECT set_config('statement_timeout', %s, true)", …)`), which the census folds to
+`non_cypher_door_calls` — a SQL call, not a Cypher statement — and that call is `main`'s own, so
+`non_cypher_door_calls` stands at **269** through this resolution (`main` pins 269; an earlier cut of
+this paragraph carried a 268→269 move that belongs to `#14624`). `ast_door_calls` **1600** = **1331** +
+269: `main` pins **1332** / **1601**, and the ONE net statement this PR's own cut removes (derived in
+the paragraph below) is what takes both down by one. `sites` **1331**, `files` **103**,
+`files_scanned` **318**, `unresolved` **105**, `candidates` **594**, `partial` **324** and every shape
+and shape-role pin hold, so §0's migration metric does not move for the resolution itself. ⛔ ALL FOUR
+publications of the pair are one reading, which is the `#14624` paragraph's lesson rather than a
+preference: §0's two table rows, §1's decomposition (`1,655 occurrences` / `− 55` / `= 1,600` /
+`1331 + 269`), §1's door-predicate deck, and the anchors below. §1's rubric is `lines_door_calls`
+**1,655** across `files_door_calls` **113** with `door_occurrences_without_a_call` **55**, so the
+reconciliation closes as `1,655 − 55 = 1,600 = 1,331 + 269`; a bare `rg -o` over `tortoise/` reads
+**1,661 / 114**, the same 6-occurrence one-test-module gap. Measured with the tool's own `--json` on
+the merged tree with the index RESOLVED (`--check` prints `25 pinned counts match`), never by
+arithmetic on the markers.
 
 **The cut this PR (#8694, `feat/8694-tm`) makes — TWO `plain` WRITE sites LEAVE the census, ONE stamp enters as TWO `plain` WRITE calls, and nothing else moves.** Re-cut by RUNNING the tool on the merged tree (`origin/main` `a95c82aab365` folded in), never by arithmetic on the markers. The delegated-key revocation cascade needs the SAME row read and the SAME revoke stamp in four places, so they became three shared helpers — `docs`… rather: `sdk.py::_registry_api_key_row` (the row read), `sdk.py::_registry_stamp_revoked` (one stamp, spelled as TWO full statements — the by-id form and the org-scoped form the rotate compensation needs — because a `SET` clause carried by a local name is invisible to `tests/tool_surface_capabilities.py::_scan_body`, which reads the mutating statement out of the literal text and would silently drop `_apikey_revoke` from `sdk_operator_only_mutators()`; so the statement stays `plain` and NOTHING joins this census's `???`/`partial` class) and `sdk.py::_registry_revoke_key_descendants` (one descendant sweep) — replacing FIVE inline `.query(` sites across `sdk.py` (2) and `hosted_api.py` (3) with THREE, which the diff states directly: `git diff origin/main...HEAD -- tortoise/sdk.py tortoise/hosted_api.py | grep -E '^[+-].*\.(query|ro_query|execute)\('` prints five removed and four added (three helpers; one of them carries two spelled-out statements). So `sites` 1332→**1331**, `shape_plain` 880→**879** (write 286→**285**, read **594** unchanged), `partial` 324→**324** (the stamp is spelled out, so its statement is not `partial`), and `ast_door_calls` 1601→**1600** (= 1331 + the unchanged 269 non-Cypher calls). `files` **103**, `files_scanned` **318**, `unresolved` **105**, `candidates` **594**, `non_cypher_door_calls` **269**, `adjacency` **293**, `ep` **32**, `ddl` **17**, `traversal` **3**, `fulltext` **2** and every other shape and shape-role pin hold — no statement was re-classified, and exactly one was re-spelled (`partial`→`plain`) rather than re-shaped. §1's door rubric moves with those occurrences: `lines_door_calls` **1,655** across `files_door_calls` **113**, `door_occurrences_without_a_call` **55**, so the reconciliation closes as `1,655 − 55 = 1,600 = 1,331 + 269`; a bare `rg -o` over `tortoise/` reads **1,661 / 114**, the same 6-occurrence one-test-module gap, and the verb predicate `lines_match_or_merge` reads **2,415 / 153** (measured with the tool's own `--json` at this head; `--check` prints `25 pinned counts match`). Appendix A is regenerated with `--render` at this merged tree — it loses those rows and re-derives every `sdk.py` row after them, because this branch also moves `sdk.py` lines.
 
