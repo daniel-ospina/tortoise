@@ -21341,7 +21341,7 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
         from tortoise.sdk import _registry_revoke_key_descendants
         try:
             _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
-        except Exception:  # noqa: BLE001
+        except Exception:
             _logger.exception(
                 "#8694: the registry revoke cascade for %s failed AFTER the "
                 "claim — the row is revoked and the claim stands; the "

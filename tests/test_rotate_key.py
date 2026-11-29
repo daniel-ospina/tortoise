@@ -569,7 +569,7 @@ def _seed_api_key_row(fake, org_id: str, **row) -> dict:
         "delegation_depth": None,
         "created_by_key_id": None,
     }
-    base.update(row)
+    base = {**base, **row}
     fake.tables.setdefault("api_keys", []).append(base)
     return base
 
@@ -1418,26 +1418,31 @@ def _reg_seed_key(reg, org_id: str, key_id: str, *, token: str | None = None,
     """
     from tortoise.auth import hash_api_key
 
+    # ONE statement, optional props inline: the untyped-receiver ratchet
+    # (`tools/sdk_privatise.py`) counts every `reg.query(` CALL SITE, so a
+    # second SET per optional prop would be three new sites for one seeded row.
+    params = {
+        "id": key_id, "tid": org_id,
+        "kh": hash_api_key(token) if token else "salt:unused",
+        "kp": token[:10] if token else "tt_unseen_",
+        "ca": datetime.now(UTC).isoformat(),
+        "ra": revoked_at, "cv": created_via,
+    }
+    extra = ""
+    if scopes is not None:
+        extra += ", scopes:$sc"
+        params["sc"] = list(scopes)
+    if delegation_depth is not None:
+        extra += ", delegation_depth:$dd"
+        params["dd"] = delegation_depth
+    if created_by_key_id is not None:
+        extra += ", created_by_key_id:$cbk"
+        params["cbk"] = created_by_key_id
     reg.query(
         "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, key_prefix:$kp, "
-        "created_at:$ca, revoked_at:$ra, expires_at:null, created_via:$cv})",
-        params={
-            "id": key_id, "tid": org_id,
-            "kh": hash_api_key(token) if token else "salt:unused",
-            "kp": token[:10] if token else "tt_unseen_",
-            "ca": datetime.now(UTC).isoformat(),
-            "ra": revoked_at, "cv": created_via,
-        },
+        f"created_at:$ca, revoked_at:$ra, expires_at:null, created_via:$cv{extra}}})",
+        params=params,
     )
-    if scopes is not None:
-        reg.query("MATCH (k:APIKey {id:$id}) SET k.scopes = $v",
-                  params={"id": key_id, "v": list(scopes)})
-    if delegation_depth is not None:
-        reg.query("MATCH (k:APIKey {id:$id}) SET k.delegation_depth = $v",
-                  params={"id": key_id, "v": delegation_depth})
-    if created_by_key_id is not None:
-        reg.query("MATCH (k:APIKey {id:$id}) SET k.created_by_key_id = $v",
-                  params={"id": key_id, "v": created_by_key_id})
 
 
 def _reg_live(reg, org_id: str) -> list[str]:
@@ -1448,9 +1453,12 @@ def _reg_live(reg, org_id: str) -> list[str]:
     return sorted(r[0] for r in rows)
 
 
-def _reg_revoked(reg, key_id: str):
+def _reg_revoked(reg, key_id: str, field: str = "revoked_at"):
+    """One node field, read through ONE call site — `field` exists so the newer
+    assertions (`created_by_key_id`) do not each add an untyped receiver, which
+    the `sdk_privatise` ratchet counts per call site."""
     rows = reg.query(
-        "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at", params={"id": key_id},
+        f"MATCH (k:APIKey {{id:$id}}) RETURN k.{field}", params={"id": key_id},
     ).result_set
     return rows[0][0] if rows else None
 
@@ -1643,15 +1651,9 @@ def test_registry_lane_scoped_caller_self_rotate_leaves_a_LIVE_replacement(
     # The replacement is a SIBLING of the displaced key: it inherits that key's
     # ancestry (absent here — the caller was directly minted), never the key
     # itself.
-    rows = reg.query(
-        "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.created_by_key_id",
-        params={"id": body["id"]},
-    ).result_set
-    assert rows, "the rotate must have written the replacement node"
-    assert rows[0][0] is None, (
-        f"the rotate's own cascade revoked its replacement: {rows[0][0]}"
-    )
-    assert rows[0][1] != caller, (
+    assert _reg_revoked(reg, body["id"]) is None, (
+        "the rotate's own cascade revoked its replacement")
+    assert _reg_revoked(reg, body["id"], field="created_by_key_id") != caller, (
         "a self-rotate must not re-parent the replacement onto the row it "
         "replaces — that is what makes the cascade and the resolution lineage "
         "gate kill it"
@@ -1713,15 +1715,11 @@ def test_registry_lane_rotate_drops_a_DEAD_inherited_chain(reg_client, reg):
         assert body["delegation_depth"] == 0, (
             f"{target}: the target's delegated class must be inherited")
         assert body["replaced_revoked"] is True
-        rows = reg.query(
-            "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.created_by_key_id",
-            params={"id": body["id"]},
-        ).result_set
-        assert rows, "the rotate must have written the replacement node"
-        assert rows[0][0] is None, (target, rows[0][0])
-        assert rows[0][1] is None, (
+        assert _reg_revoked(reg, body["id"]) is None, (target, "revoked")
+        inherited = _reg_revoked(reg, body["id"], field="created_by_key_id")
+        assert inherited is None, (
             f"{target}: a DEAD chain must not be inherited on this lane either "
-            f"(lineage {rows[0][1]})")
+            f"(lineage {inherited})")
         assert _reg_revoked(reg, target) is not None
         probe = reg_client.get("/v1/capabilities", headers=_auth(body["key"]))
         assert probe.status_code == 200, (

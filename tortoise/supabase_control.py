@@ -1817,7 +1817,7 @@ def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
         # do that.
         try:
             revoke_key_descendants(cp, key_id, stamp)
-        except Exception:  # noqa: BLE001
+        except Exception:
             _logger.exception(
                 "#8694: the revoke cascade for %s failed AFTER the claim — the "
                 "row is revoked and the claim stands; the descendants' "
