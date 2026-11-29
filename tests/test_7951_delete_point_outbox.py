@@ -487,15 +487,26 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # `test_mcp_safe_error_telemetry_8135.py`. The cut-over half must name what a
     # rebuild does there, and a remedy that can write — not the read-only
     # `record_allocator_cli status` pair round 13 prescribed.
-    assert "CUT-OVER" in msg and "RESURRECTS" in msg, (
+    # ⛔ ALL OF IT IS SCOPED TO THE CONTRACT, NOT THE WHOLE MESSAGE (#14846 R16,
+    # measured): this arm's own `_cause` already contains "on a CUT-OVER graph
+    # the append never ran", so an unscoped `"CUT-OVER" in msg` is true whatever
+    # the contract says — a probe inside the mutant run reported
+    # `cut_over=True resurrects=False`, i.e. only `RESURRECTS` was doing the
+    # work. Splitting on the contract's own marker keeps every word meaningful,
+    # and the marker assertion keeps this from silently degrading back to the
+    # whole message if that heading is reworded.
+    assert "THE REPAIR FOLLOWS THE GRAPH" in msg, (
+        f"the contract marker moved — rescope this pin to the new one: {msg!r}")
+    contract = msg.split("THE REPAIR FOLLOWS THE GRAPH")[-1]
+    assert "CUT-OVER" in contract and "RESURRECTS" in contract, (
         "the landed arm's repair must follow the graph: a rebuild on a cut-over "
-        f"graph re-creates the Point this delete removed: {msg!r}")
-    assert "record-restore" in msg, (
+        f"graph re-creates the Point this delete removed: {contract!r}")
+    assert "record-restore" in contract, (
         "the cut-over remedy must be the record-sourced step that can write, "
-        f"not a read-only diagnostic: {msg!r}")
-    assert "record_allocator_cli status" not in msg, (
+        f"not a read-only diagnostic: {contract!r}")
+    assert "record_allocator_cli status" not in contract, (
         "`record_allocator_cli status` is read-only and answers the ordinal "
-        f"divergence, not this arm's fault: {msg!r}")
+        f"divergence, not this arm's fault: {contract!r}")
     # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16). The
     # recommended verb WIPES the cache graph, and #2944's L2 guard REFUSES that
     # wipe on every production name (`org_<org_id>`), so a remedy that omitted
@@ -503,8 +514,9 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # `RestoreRefused` — the same "remedy that cannot complete" defect one layer
     # down (`tortoise/record_restore.py::_ask_the_wipe_guard` →
     # `_assert_test_graph`). Reverting the caveat reddens here.
-    assert "#2944" in msg and "REFUSES" in msg, (
-        f"the record-restore remedy must name #2944's pre-wipe refusal: {msg!r}")
+    assert "#2944" in contract and "REFUSES" in contract, (
+        f"the record-restore remedy must name #2944's pre-wipe refusal: "
+        f"{contract!r}")
     # ⛔ AND THE SIBLING DESTRUCTIVE STEP CARRIES IT TOO (#14846 R17). The
     # journal-backed half prescribes `rebuild_all`, and L2 refuses THAT verb
     # pre-wipe on every production name as well
@@ -513,9 +525,9 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # taught the reader that one destructive step was guarded while the adjacent
     # one looked available — the same "remedy that cannot complete" one clause
     # up. Deleting the parenthetical drops the count to 1 and reddens here.
-    assert msg.count("#2944") >= 2, (
+    assert contract.count("#2944") >= 2, (
         "both destructive remedies must name #2944's pre-wipe refusal — the "
-        f"journal-backed `rebuild_all` is refused too: {msg!r}")
+        f"journal-backed `rebuild_all` is refused too: {contract!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"

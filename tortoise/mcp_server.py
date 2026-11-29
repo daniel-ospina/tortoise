@@ -12576,11 +12576,11 @@ _code_freshness.observe(deep=True)
 # occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
 # is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
 # address is `:8137` (the highest LINE-NUMBER address anywhere in the tree is
-# `:10879`, in a TEST row — `tests/test_capture_session.py:6833` — and the two
-# larger matches the same command returns are `served_from:` git shas in
-# `config/surface-manifest.yml`, not line numbers; the cite suites grade neither,
-# they grade `sdk.py` rows and symbol-anchored anchors), addressed by NUMBER and
-# re-derived
+# `:10879`, in a TEST row — `tests/test_capture_session.py:6833` — and the SAME
+# PATTERN RUN OVER THE WHOLE TREE returns two larger hits, both `served_from:`
+# git shas at `config/surface-manifest.yml:2002,2270`, not line numbers; the cite
+# suites grade neither, they grade `sdk.py` rows and symbol-anchored anchors),
+# addressed by NUMBER and re-derived
 # by no test, so a shift in this file reddens NOTHING while every address past it
 # silently points at different code (fresh-context review of #14846, measured: a
 # 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
