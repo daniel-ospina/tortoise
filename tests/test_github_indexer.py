@@ -3377,18 +3377,19 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56728`, the admission arm
-    # this row pins, and `56767`, a hint-message expression, which is NOT an arm), so its row is
-    # located by its own `continue` terminator (`56737`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56737`, the admission arm
+    # this row pins, and `56776`, a hint-message expression, which is NOT an arm), so its row is
+    # located by its own `continue` terminator (`56746`) — never by the start text alone, which
     # would admit either occurrence. ⛔ The triplet this sentence carried for ONE revision
     # (`56700`/`56716`/`56709`) was written into a sentence that claims "this head", and it
     # contradicted the row below it. Two of the three were this BRANCH-ALONE's (`56700` the arm
     # start, `56709` its `continue`); the third, `56716`, was NOT an address of that occurrence in
     # ANY tree — at the branch head `0fb36e2ee4a2` the hint sits at `56739` (measured: `grep -n`
     # on `git show <sha>:tortoise/sdk.py`), 39 lines below the arm, never 16. At `1b3f1c9a` the
-    # three named a comment, a comment and a `for` header; every later commit that inserts lines in
-    # `tortoise/sdk.py` above these addresses re-points all three at EARLIER content, so at this head
-    # all three name comments (re-grepped, not re-inferred). Their CONTENT therefore says nothing
+    # three named a comment, a `for` header and a comment (measured in that order); every later
+    # commit that inserts lines in `tortoise/sdk.py` above these addresses re-points all three at
+    # EARLIER content, so at this head all three name comments (re-grepped, not re-inferred). Their
+    # CONTENT therefore says nothing
     # about the arm — which is exactly why the row below pins the arm by its own `continue`. Marked
     # rather than deleted, for the same
     # reason as every other superseded reading above.
