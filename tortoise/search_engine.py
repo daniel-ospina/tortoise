@@ -2031,6 +2031,18 @@ class SearchResult:
     # reader that must skip non-current Points). Additive in ``to_dict``
     # (emitted only when true), so live hits stay byte-identical.
     outdated: bool = False
+    # #14796: the POSITION axis — the durable `isClosed` marker and the
+    # `pipelineSlot` the row sits in, carried from the SAME state map the two
+    # keys above come from (`fetch_point_epistemic_state` projects them; see
+    # `sdk._tortoise_fts_query`'s construction). Additive and emitted only when
+    # the producing query PROJECTED the axis (`None` ⇒ absent from the wire), so
+    # a hit from a query that did not ask for it stays byte-identical.
+    # ⛔ Without these two fields the markers stopped at the state-map boundary:
+    # the ask lane's D8 gate asked `live.is_terminal_status` for an axis no hit
+    # dict carried, so it answered from the word alone on EVERY production hit —
+    # a conversion that could not fire (measured at 5fc92e3, review round 8).
+    is_closed: bool | None = None
+    pipeline_slot: str | None = None
     # #14721 (R3): `superseded_at` (the OLD row's `validTo` — when it stopped
     # being current) and `source` (the successor's `sessionId` — which document
     # the correction came from) are additive, PRESENT-ONLY keys on this block;
@@ -2168,6 +2180,16 @@ class SearchResult:
         # never render a terminal hit as current.
         if self.outdated:
             d["outdated"] = True
+        # #14796: the POSITION axis, same additive rule (emitted only when the
+        # producing query projected it, so an unprojected hit is unchanged).
+        # `is_closed` is normalised with `bool()` — the read every other consumer
+        # of the marker makes (`live.is_position_ended`: a truthy non-boolean
+        # legacy value is an ending) — while the slot rides as stored, because
+        # the shared predicate compares the SLOT's value, not its truthiness.
+        if self.is_closed is not None:
+            d["isClosed"] = bool(self.is_closed)
+        if self.pipeline_slot is not None:
+            d["pipelineSlot"] = self.pipeline_slot
         if self.superseded_by:
             d["superseded_by"] = self.superseded_by
         if self.supersedes:

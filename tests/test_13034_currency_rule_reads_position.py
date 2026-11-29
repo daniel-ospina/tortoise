@@ -910,6 +910,22 @@ def _currency_comparisons(path: str) -> list[str]:
         # reddening a module this PR does not own.
         if isinstance(node, ast.Name) and node.id == "status":
             return "status"
+        # #14796 (review round 8): the CONTAINER arm. A membership is written
+        # against a literal collection — `status in ('retracted', 'superseded')`
+        # — whose comparator is an `ast.Tuple` / `ast.Set` / `ast.List`, NEVER an
+        # `ast.Constant`. Without this arm `_name` answered "" for exactly the
+        # shape the `ast.In` branch below documents, so that arm measured ZERO
+        # hits while its comment claimed the coverage: measured at 5fc92e3,
+        # `status in ('retracted','superseded')` → no hit and `status ==
+        # 'retracted'` → one. The element that would have been the right-hand
+        # word is returned, so the report keeps naming the terminal word rather
+        # than the container.
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for elt in node.elts:
+                named = _name(elt)
+                if named and _PY_COMPARISON.match(named):
+                    return named
+            return ""
         return ""
 
     for node in ast.walk(tree):
@@ -967,6 +983,77 @@ class TestNoReaderRespellsThePredicate:
         )
         hits = _currency_comparisons(str(scratch))
         assert any("status vs 'retracted'" in hit for hit in hits), hits
+
+    def test_the_census_sees_a_membership_against_a_literal_collection(
+            self, tmp_path):
+        """Non-vacuity pin for `_name`'s container arm (#14796, review round 8).
+
+        The `ast.In`/`ast.NotIn` arm's own comment claims it catches
+        `status in ('retracted', 'superseded')`. It did NOT: the comparator is an
+        `ast.Tuple`, `_name` had no container arm, and the arm measured ZERO hits
+        on exactly the spelling it advertised (measured at 5fc92e3). The arm is
+        therefore asserted on a scratch module — a detector that advertises a
+        coverage it does not have is the fail-open shape this class exists to
+        prevent, and silence is indistinguishable from soundness.
+        """
+        scratch = tmp_path / "scratch_membership.py"
+        scratch.write_text(
+            "def _decide(status):\n"
+            "    if status in ('retracted', 'superseded'):\n"
+            "        return True\n"
+            "    return False\n",
+            encoding="utf-8",
+        )
+        hits = _currency_comparisons(str(scratch))
+        assert any("status in 'retracted'" in hit for hit in hits), hits
+
+        scratch_set = tmp_path / "scratch_membership_set.py"
+        scratch_set.write_text(
+            "def _decide(status):\n"
+            "    return status not in {'retracted', 'deprecated'}\n",
+            encoding="utf-8",
+        )
+        set_hits = _currency_comparisons(str(scratch_set))
+        assert any("status in 'deprecated'" in hit
+                   or "status in 'retracted'" in hit
+                   for hit in set_hits), set_hits
+
+    def test_the_hit_wire_carries_the_position_axis(self):
+        """The PRODUCER half of the ask lane's D8 gate (#14796, round 8).
+
+        `ask_lane._ask_d8_decoration_unavailable` reads `isClosed` /
+        `pipelineSlot` off the HIT dict, and only
+        `tests/test_2294_ask_degradation_gate.py` covered it — by BUILDING the
+        dict itself, so the gate was green while no production hit carried the
+        keys and the conversion was INERT (measured at 5fc92e3). This pins the
+        wire: `to_dict()` emits both when the producing query projected them,
+        normalising the marker the way every reader reads it, and emits NEITHER
+        when it did not (the additive rule that keeps an unprojected hit
+        byte-identical).
+        """
+        from tortoise.search_engine import SearchResult
+
+        projected = SearchResult(
+            id="pt_x", content="c", point_kind="Point",
+            status="live", is_closed=1, pipeline_slot="terminal",
+        ).to_dict()
+        assert projected["isClosed"] is True, projected
+        assert projected["pipelineSlot"] == "terminal", projected
+        # ⛔ The integer must read as an ENDING, not as its identity: the Cypher
+        # twin tests `coalesce(n.isClosed, false) <> false` and
+        # `live.is_position_ended` reads the marker by `bool()`, so `isClosed=1`
+        # is ended on both. A wire that shipped `1` as-is would let a consumer
+        # that reads `is True` disagree with every other reader (the audit
+        # defect of the same round).
+        assert SearchResult(
+            id="pt_y", content="c", point_kind="Point", is_closed=0,
+        ).to_dict()["isClosed"] is False
+
+        unprojected = SearchResult(
+            id="pt_z", content="c", point_kind="Point", status="live",
+        ).to_dict()
+        assert "isClosed" not in unprojected, unprojected
+        assert "pipelineSlot" not in unprojected, unprojected
 
     def test_no_module_outside_live_spells_a_terminal_currency_filter(self):
         offenders = []
@@ -1154,7 +1241,7 @@ class TestEveryCurrencyCallHandsItBothAxes:
         # ⛔ NON-VACUITY: a census that scanned nothing would also report no
         # offenders, which is the fail-open shape this class exists to prevent.
         # The floor is the measured population at #14796's head (25 calls across
-        # 15 modules, 21 of them carrying the axis), stated as a FLOOR rather
+        # 14 modules, 21 of them carrying the axis), stated as a FLOOR rather
         # than an equality so a conversion that REMOVES a call (by deleting the
         # read) is still allowed while a scan that silently stopped seeing the
         # tree reds.

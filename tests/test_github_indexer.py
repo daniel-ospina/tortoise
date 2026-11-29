@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:56718-56727`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:56728-56737`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:56718-56727`) — so each poll minted another `-reopened`
+    `sdk.py:56728-56737`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:56566-56568`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:56576-56578`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3377,9 +3377,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56718`, the admission arm
-    # this row pins, and `56757`, a hint-message expression, which is NOT an arm), so its row is
-    # located by its own `continue` terminator (`56727`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56728`, the admission arm
+    # this row pins, and `56767`, a hint-message expression, which is NOT an arm), so its row is
+    # located by its own `continue` terminator (`56737`) — never by the start text alone, which
     # would admit either occurrence. ⛔ The triplet this sentence carried for ONE revision
     # (`56700`/`56716`/`56709`) was written into a sentence that claims "this head", and it
     # contradicted the row below it. Two of the three were this BRANCH-ALONE's (`56700` the arm
@@ -3435,12 +3435,23 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # tortoise/sdk.py` at this merge reads `31  8` (this branch's side), which is the consistency
     # check on that reading, never its input. ⛔ RE-RUN THIS MEASUREMENT rather than reusing these
     # values: a further hunk above these rows moves them again.
-    ("sdk.py", 56566, 56568): (
+    # ⛔ AND +10 AT #14796 REVIEW ROUND 8, which is why the rows read `56576`/`56728`/`57243`
+    # and the arm's `continue` `56737`. The F1 fix that made the ask lane's position-axis gate
+    # reachable added TEN lines to `tortoise/sdk.py` at the `SearchResult` construction inside
+    # `_tortoise_fts_query` (`:~49397`: the two kwargs and their comment), i.e. BELOW
+    # `update_knowledge` (`23126`, UNMOVED) and ABOVE all three rows below it — so those three
+    # rotate together by +10 while the fourth does not move at all. Re-measured by CONTENT at this
+    # tree (`grep -n` on each row's own FIRST-line text, and on the arm's `continue`), never by
+    # adding a constant; every SPAN is unchanged (176, 3, 10 and 1 lines), so the addresses moved
+    # WITH the statements. `git diff --numstat origin/main HEAD -- tortoise/sdk.py` reads `41  8`
+    # here (31/8 from the merge plus the 10 added lines), which is the consistency check on that
+    # reading, never its input.
+    ("sdk.py", 56576, 56578): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 56718, 56727): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 56728, 56737): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
     ("sdk.py", 23126, 23301): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57233, 57233): (
+    ("sdk.py", 57243, 57243): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 

@@ -1058,22 +1058,32 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             # — and that comparison is strict too, so the mirror is handed a real
             # bool rather than a value whose truthiness may not be its comparison.
             "carrier_outdated": carrier_outdated is True,
-            # #14796: the POSITION marker is handed on as a real bool too, for
-            # the same reason — and the slot as stored, compared exactly by the
-            # shared predicate.
-            "carrier_closed": carrier_closed is True,
+            # #14796: the POSITION marker is handed on as a real bool too, but
+            # read the way the SHARED RULE reads it — `bool()`, never `is True`.
+            # ⛔ The position axis is NOT the `is_operator` case beside this one:
+            # the Cypher twin tests it with `coalesce(n.isClosed, false) <> false`
+            # (`live.py` `_terminal_expression` / `_terminal_excluded`), so a
+            # stored INTEGER `1` IS an ending there (`1 <> false` → true), and
+            # `live.is_position_ended` says the same by `bool()`. `is True` said
+            # the opposite, so a successor closed by `isClosed=1` (a shape the
+            # props passthrough really stores, `SET n += $props`) read as a LIVE
+            # head here while every other reader called it ENDED — and the repair
+            # emitted from that reading targeted a node EP excludes. `outdated`
+            # keeps its strict test above because it is a server-managed boolean
+            # (`live.py`), which `isClosed` is not.
+            "carrier_closed": bool(carrier_closed),
             "carrier_slot": carrier_slot,
             "carrier_terminal": is_terminal_status(carrier_status,
                                                    carrier_outdated is True,
-                                                   is_closed=carrier_closed is True,
+                                                   is_closed=carrier_closed,
                                                    stage_slot=carrier_slot),
             "next_count": next_count, "next_status": next_status,
             "next_outdated": next_outdated is True,
-            "next_closed": next_closed is True,
+            "next_closed": bool(next_closed),
             "next_slot": next_slot,
             "next_terminal": is_terminal_status(next_status,
                                                 next_outdated is True,
-                                                is_closed=next_closed is True,
+                                                is_closed=next_closed,
                                                 stage_slot=next_slot),
             # ...and the same pair one hop out (see the carrier note above).
             "next_is_operator": next_is_operator is not False,

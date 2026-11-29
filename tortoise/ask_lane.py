@@ -862,10 +862,17 @@ def _ask_d8_decoration_unavailable(hits: list[dict]) -> bool:
         # stage in the resolved `terminal` slot) with its status still `live` is
         # terminal to every other reader, and its missing supersession markers
         # are exactly the decoration failure this gate reports — reading the word
-        # alone let it through as a silent success. The markers ride the hit's
-        # state map (`fetch_point_epistemic_state` carries them), so `.get()` is
-        # the honest read: a hit that carries no position key was written before
-        # the axis existed, which is the same answer as an unstored marker.
+        # alone let it through as a silent success. The markers ARRIVE on the hit
+        # dict: `fetch_point_epistemic_state` projects them into the state map,
+        # `_tortoise_fts_query` carries them onto `SearchResult`, and
+        # `SearchResult.to_dict()` emits `isClosed` / `pipelineSlot` only when the
+        # producing query projected them — so `.get()` is the honest read, and a
+        # hit that carries no position key is a hit whose query did not ask for
+        # the axis (the same answer as an unstored marker). ⛔ This read is INERT
+        # if that chain breaks at the wire boundary; `tests/
+        # test_13034_currency_rule_reads_position.py::
+        # test_the_hit_wire_carries_the_position_axis` pins the producer half, not
+        # just this consumer.
         if (is_terminal_status(h.get("status"), bool(h.get("outdated")),
                                is_closed=h.get("isClosed"),
                                stage_slot=h.get("pipelineSlot"))

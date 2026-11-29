@@ -49386,6 +49386,16 @@ class TortoiseSDK:
                 # decoration gate included) can apply the shared
                 # ``live.is_terminal_status``. Additive in ``to_dict``.
                 outdated=bool(point_state.get(pid, {}).get("outdated")),
+                # #14796: the POSITION axis, from the SAME state map as the keys
+                # above. `None` (not projected / absent) keeps `to_dict` additive;
+                # a projected marker rides through as the query read it, and
+                # `to_dict` normalises it the way every consumer reads it. This is
+                # the wiring the ask lane's D8 gate was missing: the gate asks the
+                # hit dict for these two keys, and until this line NOTHING wrote
+                # them onto a hit, so the gate answered from the word axis alone
+                # on every production hit (review round 8, #14796).
+                is_closed=point_state.get(pid, {}).get("isClosed"),
+                pipeline_slot=point_state.get(pid, {}).get("pipelineSlot"),
                 # E6 (#1538) D7: promoted window fields (additive — empty
                 # string when undated ⇒ no marker, byte-identical output).
                 # #9741 review P3-2: PRESENT, not truthy — ``x or pt.get(k) or
