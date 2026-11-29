@@ -173,6 +173,92 @@ def test_teardown_is_strict_when_a_drop_does_not_land(uri_shaped_sdk, monkeypatc
     assert team["graph_name"] in str(exc.value)
 
 
+def test_a_REGISTRY_READ_FAILURE_refuses_to_tear_down(uri_shaped_sdk, monkeypatch):
+    """Fail CLOSED: an unreadable registry must not delete the naming rows.
+
+    The ``:Graph`` rows are the ONLY place a custom graph's namespace is
+    recorded, and the cascade deletes them moments later. Swallowing a query
+    error (returning ``[]``) would therefore orphan every custom graph
+    *permanently* while the teardown reported success — the #13205 leak made
+    irreversible by its own fix (#14858 review round 2, reproduced).
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+
+    import tests._org_teardown as teardown_mod
+
+    real = teardown_mod._registry_graph_rows
+    calls = {"n": 0}
+
+    def _boom_once(inner_sdk, org_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OrgTeardownError("registry unreadable")
+        return real(inner_sdk, org_id)
+
+    monkeypatch.setattr(teardown_mod, "_registry_graph_rows", _boom_once)
+    with pytest.raises(OrgTeardownError):
+        teardown_org(sdk, team["id"], namespace=namespace,
+                     team_graph_name=team["graph_name"])
+    assert calls["n"] == 1, "the refused teardown issued further registry reads"
+    # Nothing may have been dropped: refusing means NOT HALF-DOING IT.
+    still_there = teardown_mod.org_graph_names(
+        sdk, team["id"], namespace=namespace,
+        team_graph_name=team["graph_name"])
+    assert team["graph_name"] in still_there, (
+        "the refused teardown dropped a graph anyway")
+    assert sum(teardown_mod.org_nodes_present(sdk, team["id"]).values()) > 0, (
+        "the refused teardown deleted registry rows — the custom graphs' only names")
+
+    monkeypatch.undo()
+    teardown_org(sdk, team["id"], namespace=namespace,
+                 team_graph_name=team["graph_name"])
+
+
+def test_one_raising_drop_does_not_abort_the_OTHERS(uri_shaped_sdk):
+    """A mid-list raise must not leave every LATER graph resident AND unreported.
+
+    Measured in round 2: a transient ``GRAPH.LIST`` error inside the presence
+    read aborted the per-graph loop, so all three graphs of the org survived and
+    the ``:Graph`` rows (already deleted by then) no longer named them.
+
+    The contract now: the remaining graphs are still dropped, and the one that
+    could not be dropped is NAMED in the raised error (a leaked graph that
+    nothing names is unrecoverable).
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+
+    import tests._org_teardown as teardown_mod
+
+    real = teardown_mod._drop_graph
+    seen: list[str] = []
+
+    def _explode_on_the_first(db, name, **kwargs):
+        seen.append(name)
+        if len(seen) == 1:
+            raise TimeoutError("transient GRAPH.LIST failure")
+        return real(db, name, **kwargs)
+
+    teardown_mod._drop_graph = _explode_on_the_first
+    try:
+        with pytest.raises(OrgTeardownError) as exc:
+            teardown_org(sdk, team["id"], namespace=namespace,
+                         team_graph_name=team["graph_name"])
+    finally:
+        teardown_mod._drop_graph = real
+
+    assert len(seen) > 1, "one raise aborted the remaining drops"
+    assert seen[0] in str(exc.value), (
+        "the graph that could not be dropped is not named in the error — "
+        "a leaked graph nothing names is unrecoverable")
+    # The retry after the injected fault disposes whatever the first drop missed.
+    teardown_org(sdk, team["id"], namespace=namespace,
+                 team_graph_name=team["graph_name"])
+    assert not any(teardown_mod.org_nodes_present(sdk, team["id"]).values()), (
+        "registry nodes survived the follow-up teardown")
+
+
 def test_teardown_drops_a_CUSTOM_graph_named_by_its_registry_node(uri_shaped_sdk):
     """A custom graph is named ``org_{org_id}_{gid}`` — NOT by the namespace.
 
@@ -224,13 +310,20 @@ def test_a_transient_lock_refusal_is_RETRIED_not_red(uri_shaped_sdk, monkeypatch
     sdk, namespace = uri_shaped_sdk
     team = _make_org(sdk)
 
+    import tests._org_teardown as teardown_mod
     import tortoise.graph_delete_guard as guard
 
     real = guard.safe_graph_delete
-    calls = {"n": 0}
+    calls = {"n": 0, "waits": []}
 
     def _refuse_once(db, name, **kwargs):
         calls["n"] += 1
+        # ⛔ PIN THE WAIT SCHEDULE, not just "it retried". The round-2 finding was
+        # that three DEFAULT attempts cost ~30 s per graph because each call is
+        # itself a full lock wait. `**kwargs` alone would absorb either form, so
+        # the schedule is asserted here: every attempt must carry an explicit
+        # `wait_s` from the short-then-long constant.
+        calls["waits"].append(kwargs.get("wait_s", "<default>"))
         if calls["n"] == 1:
             return False  # a peer holds the lock: nothing transmitted
         return real(db, name, **kwargs)
@@ -242,6 +335,13 @@ def test_a_transient_lock_refusal_is_RETRIED_not_red(uri_shaped_sdk, monkeypatch
     assert calls["n"] > 1, (
         "the refusal was not retried — one contention would red an innocent "
         "test with no defect behind it")
+    assert calls["waits"][:2] == list(teardown_mod._DELETE_WAIT_S[:2]), (
+        f"the retry does not use the short-then-long schedule: {calls['waits']}. "
+        f"Default waits per attempt would cost ~30 s per graph (a full lock "
+        f"wait each), ~90 s per fixture finalisation, on the shared instance "
+        f"the retry exists for (#14858 review 2)")
+    assert sum(teardown_mod._DELETE_WAIT_S) <= 12.0, (
+        "the delete-attempt schedule can block a finalisation for too long")
     assert dropped, "teardown reported nothing dropped"
 
 
