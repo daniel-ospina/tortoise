@@ -12626,6 +12626,18 @@ _code_freshness.observe(deep=True)
 #: (`docs/scoping/2026-10-11-5326-connection-url-redaction.md:115`), so this is
 #: that shape test applied, not a new rule.
 #:
+#: ⛔ THE COLON TEST IS A LOOKAHEAD, NOT A SECOND QUANTIFIED CLASS (#14846 review
+#: round 12, measured). Written as `[0-9A-Fa-f:.]*` `:` `[0-9A-Fa-f:.]*`, the
+#: SAME class sits on both sides of a required literal, so every colon in a run
+#: is a split point and each split rescans the tail: on the shipped
+#: `_scrub_error` with `"at [" + ":"*n` and no closing bracket, n=2000 took
+#: 108 ms and n=8000 took 1,977 ms — quadratic, where `main`'s rule and round
+#: 11's both answered in well under 1 ms. `_scrub_error` is the LAST transform on
+#: every MCP error (`_safe`) and message text interpolates caller-supplied
+#: strings, so a crafted `at [` + a long colon run stalls the error path. The
+#: lookahead asks the colon question once, then consumes linearly; the pin is
+#: `test_the_bracketed_alternative_does_not_backtrack_quadratically`.
+#:
 #: ⛔ THERE IS NO `\b` HERE, DELIBERATELY (#14846 review round 3, measured). A
 #: boundary is tempting — ``treat this`` matches the `at ` fused inside
 #: ``treat`` — but it also stops the rule matching ANY preposition fused to a
@@ -12638,7 +12650,7 @@ _code_freshness.observe(deep=True)
 #: boundary dropped, every prose row is still unchanged and every host row is
 #: still redacted; with it kept, three leak rows returned unchanged.
 _SCRUB_AFTER_PREP = (r'(at |to )'
-                    r'(\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?::\d+)?'
+                    r'(\[(?=[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?::\d+)?'
                     r'|[\w-]+(?:\.[\w-]+)*(?::\d+)?)')
 
 #: Prose that may follow `at `/`to ` in a message and must NOT be redacted.

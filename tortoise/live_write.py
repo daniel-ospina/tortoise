@@ -946,15 +946,23 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
 
 
 def raise_write_not_landed(point_id: str, graph: str | None,
-                           write_sink: list | None) -> None:
+                           write_sink: list | None, *,
+                           operation: str = "create_point") -> None:
     """Raise ``WriteNotLandedError`` naming the arm THIS write took (#14163).
 
     Two lines of call site on purpose: ``sdk.py``'s line count is itself pinned
     by the documentation corpus's ``sdk.py:<line>`` cites (the module says so at
     its reserved-prop block), so a paragraph added there moves every one of them.
     The arm's own explanation therefore lives here, beside the type it explains.
+
+    ``operation`` exists because more than one door reads the same signal: the
+    create door and — since #14846 review round 12 — the revision door. It
+    defaults to ``create_point`` so the original call site is unchanged, and a
+    door that omits it on another verb would name the wrong door in a message
+    whose whole purpose is telling the caller which door refused (#7209).
     """
     from .exceptions import WriteNotLandedError
 
     raise WriteNotLandedError(point_id, graph,
-                              detail=not_landed_arm_detail(write_sink))
+                              detail=not_landed_arm_detail(write_sink),
+                              operation=operation)

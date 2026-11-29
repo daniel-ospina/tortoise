@@ -422,6 +422,38 @@ def test_the_not_landed_refusal_names_the_RECORD_when_the_record_refused(tmp_pat
             sdk.close()
 
 
+def test_the_update_door_names_the_RECORD_when_the_record_refused(tmp_path):
+    """#14163 on the REVISION door — the second door this PR converts.
+
+    `_update_point` reads the same `_emit_event` signal as `_create_point`, and
+    `_emit_event` answers `bool(write.record.applied)` on the record-only arm
+    (`sdk.py:16578`), so on a cut-over graph a RECORD refusal arrived as "the
+    JSONL journal append FAILED" — the #14163 defect verbatim, one door over
+    (round-12 review, P3). The door now hands its sink over and the arm is named.
+
+    MUTATION: drop `write_sink=(_ws := [])` from the `PointRevised` emit and
+    restore `WriteNotLandedError(...)`; the RECORD text disappears and the
+    journal text returns.
+    """
+    sdk = _sdk(tmp_path, "updaterecordrefused")
+    try:
+        pid = sdk._create_point("observation",
+                                "a revision the record would not take")["id"]
+        sdk._emit_event = _emit_returning(_RefusedByRecord("write_failed"))
+
+        with pytest.raises(WriteNotLandedError) as ei:
+            sdk._update_point(pid, custom_field="the record would not take it")
+
+        msg = str(ei.value)
+        assert ei.value.operation == "update_point", msg
+        assert "the RECORD refused this write" in msg, msg
+        assert "refusal='write_failed'" in msg, msg
+        assert "the JSONL journal append FAILED" not in msg, msg
+    finally:
+        with contextlib.suppress(Exception):
+            sdk.close()
+
+
 def test_the_not_landed_refusal_names_the_JOURNAL_when_the_chokepoint_raised(tmp_path):
     """The other arm: no chokepoint outcome exists, so the append is the failed store."""
     sdk = _sdk(tmp_path, "journalraised")

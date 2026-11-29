@@ -740,3 +740,32 @@ def test_the_scrubber_redacts_a_bracketed_ipv6_and_keeps_a_bracket_of_prose():
         assert ms._scrub_error(prose) == prose, (
             f"a bracketed non-literal was redacted as a host: "
             f"{ms._scrub_error(prose)!r}")
+
+
+def test_the_bracketed_alternative_does_not_backtrack_quadratically():
+    """⛔ THE COLON TEST MUST BE A LOOKAHEAD (#14846 review round 12, measured).
+
+    Written as `[0-9A-Fa-f:.]*` `:` `[0-9A-Fa-f:.]*`, the same class sits on both
+    sides of a required literal, so every colon in a run is a split point and
+    each split rescans the tail. Measured on the shipped `_scrub_error` with
+    `"at [" + ":"*n` and no closing bracket: n=2000 took 108 ms, n=8000 took
+    1,977 ms, n=16000 took 6,074 ms (4x per doubling), against 0.035 ms for
+    `main`'s rule. `_scrub_error` is the LAST transform on every MCP error
+    (`_safe`) and some message text interpolates caller-supplied strings, so a
+    crafted colon run stalled the error path for seconds.
+
+    The bound below is deliberately loose — this is a shape probe, not a
+    benchmark: the linear form answers this input in ~1 ms, so a 1 s ceiling is
+    ~1000x headroom on a loaded box and still catches a quadratic reintroduction
+    by three orders of magnitude.
+    """
+    import time
+
+    payload = "at [" + ":" * 16000
+    started = time.perf_counter()
+    ms._scrub_error(payload)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, (
+        "the bracketed alternative backtracks quadratically: 16k colons took "
+        f"{elapsed:.2f}s (linear is ~0.001s). Use a lookahead for the colon "
+        "test instead of a second quantified class.")

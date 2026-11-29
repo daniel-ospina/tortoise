@@ -24141,15 +24141,15 @@ class TortoiseSDK:
             # `_journal_write_failures` counter, which a CONCURRENT writer on
             # the same instance can move (#5612).
             _record_committed = self._emit_event(
-                "PointRevised", id=id,
+                "PointRevised", id=id, write_sink=(_ws := []),
                 new_content=props.get("content"), **emit_props)
             if _record_committed is False:
                 # No record ⇒ NO cache write: the revision is not applied, and
                 # the caller is told so rather than handed a silent success.
-                from .exceptions import WriteNotLandedError
-                raise WriteNotLandedError(
-                    id, getattr(proj, "graph_name", None),
-                    operation="update_point")
+                # The ARM is NAMED, not OR-ed (#14846 R12) — same signal.
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       _ws, operation="update_point")
 
         # ⛔ #13829 (review P2, PR #13835) — THE CACHE DECLINES HERE TOO.
         # The verdict published for this write had two holes on the DEFAULT MCP
