@@ -478,6 +478,24 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
         f"the `armed` clause must name the measurement arm: {msg!r}")
     assert "UNARMED record leaves" not in msg, (
         f"an unarmed deployment can sit in the unmeasured arm too: {msg!r}")
+    # ⛔ AND THIS ARM'S CUT-OVER REPAIR IS PINNED TOO (#14846 R15, mutation-proven).
+    # Until this pin existed the sibling T3c arm's clause was guarded and THIS one
+    # was not: reverting it to the unconditional "The repair is a DESTRUCTIVE
+    # `rebuild_all` … the delete must then be re-issued" (the exact P2 text round
+    # 11 filed, on the arm that CAN resurrect a deleted Point) left 58/58 green
+    # across this file, `test_7209_write_landing.py` and
+    # `test_mcp_safe_error_telemetry_8135.py`. The cut-over half must name what a
+    # rebuild does there, and a remedy that can write — not the read-only
+    # `record_allocator_cli status` pair round 13 prescribed.
+    assert "CUT-OVER" in msg and "RESURRECTS" in msg, (
+        "the landed arm's repair must follow the graph: a rebuild on a cut-over "
+        f"graph re-creates the Point this delete removed: {msg!r}")
+    assert "record-restore" in msg, (
+        "the cut-over remedy must be the record-sourced step that can write, "
+        f"not a read-only diagnostic: {msg!r}")
+    assert "record_allocator_cli status" not in msg, (
+        "`record_allocator_cli status` is read-only and answers the ordinal "
+        f"divergence, not this arm's fault: {msg!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
@@ -599,6 +617,20 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     assert "the repair just restored" not in absent_branch, (
         "on the cut-over branch the repair is a re-emit, which restores nothing "
         f"to the cache: {absent_branch!r}")
+    # ⛔ AND THE CUT-OVER REMEDY NAMES A STEP THAT CAN ACTUALLY WRITE (#14846 R15).
+    # `record_allocator_cli status` is READ-ONLY and answers the ORDINAL-divergence
+    # fault (`tools/record_allocator_cli.py`), and a re-emit of the delete records
+    # nothing on an absent node — every delete door probes the cache first — so the
+    # round-13 pair ended on "do not treat this call as a completed delete" with no
+    # step that could complete it. The executable, record-sourced step is
+    # `record-restore` (record → cache, the cut-over sibling of `rebuild_all`'s
+    # journal replay), then a re-issue. Reverting to the read-only pair reddens here.
+    assert "record-restore" in absent_branch, (
+        "the cut-over remedy must be a step that can write, not a read-only "
+        f"diagnostic: {absent_branch!r}")
+    assert "record_allocator_cli status" not in absent_branch, (
+        "`record_allocator_cli status` is read-only and answers a different "
+        f"fault; it is not this arm's remedy: {absent_branch!r}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (
