@@ -12621,7 +12621,8 @@ _code_freshness.observe(deep=True)
 #: (`into` ends in `to`, so `into falkordb` → `into ***`). Measured: with the
 #: boundary dropped, every prose row is still unchanged and every host row is
 #: still redacted; with it kept, three leak rows returned unchanged.
-_SCRUB_AFTER_PREP = r'(at |to )([\w-]+(?:\.[\w-]+)*(?::\d+)?)'
+_SCRUB_AFTER_PREP = (r'(at |to )'
+                    r'(\[[0-9a-fA-F:]+\](?::\d+)?|[\w-]+(?:\.[\w-]+)*(?::\d+)?)')
 
 #: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
 #:

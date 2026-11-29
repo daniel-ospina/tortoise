@@ -531,6 +531,16 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     # that branch, `bool(detail)` would swallow this bracket and nothing else
     # would notice — so the bracket is asserted here, on the door that uses it.
     assert "the destruction is UNVERIFIED and no record was written]" in msg, msg
+    # ⛔ AND THE WHOLE MESSAGE IS A FIXED POINT OF THE MCP SCRUBBER (#14846 R10).
+    # `_safe` runs every error through `_scrub_error` before a tenant sees it, and
+    # that rule redacts whatever follows ANY `at `/`to ` — the `at` fused inside
+    # "that" counts — unless the token is on its prose stoplist. Three clauses of
+    # this door's own prose lost their action that way ("that claims more…",
+    # "before that returns `False`…", "if that record did not land…"), so the
+    # wording is written around the rule and pinned here rather than re-derived.
+    from tortoise.mcp_server import _scrub_error
+    assert _scrub_error(msg) == msg, (
+        f"the delete refusal is mangled by the MCP scrubber: {_scrub_error(msg)!r}")
     present_branch = msg.split("PRESENT")[-1].split("ABSENT")[0]
     # SCOPED to `present_branch` and CASED to the ARM under test: the ABSENT
     # branch is SUPPOSED to say `the cache is BEHIND the TRUTH` (uppercase, in

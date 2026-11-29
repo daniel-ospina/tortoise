@@ -164,7 +164,12 @@ from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 
-__all__ = ["LiveWrite", "write"]
+__all__ = [
+    "LiveWrite",
+    "not_landed_arm_detail",
+    "raise_write_not_landed",
+    "write",
+]
 
 #: The append a caller hands this module. It MUST return the record's journal
 #: position (1-based) or ``None`` when the append succeeded but could not PROVE
@@ -892,6 +897,17 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
             "the chokepoint reports this write as not-landed although a journal "
             "line was appended — an internal disagreement, not a store refusal")
     refusal = getattr(write, "refusal", None)
+    if getattr(write, "record", None) is None and refusal is None:
+        # ⛔ AND AN UNARMED SEAM IS NOT A REFUSAL EITHER (#14846 R10). An
+        # unarmed deployment and a healthy-armed DECLINE both leave
+        # `record is None` with no refusal token, so "the RECORD refused this
+        # write (refusal=None)" asserted a decision nobody can point at.
+        return (
+            "the RECORD took no decision on this write (refusal=None) — the "
+            "seam is UNARMED on this deployment, so it neither declined the "
+            "row nor answered for it, and the append was SKIPPED because the "
+            "record owns this graph's positions (#14002); "
+            "journal_write_failures staying 0 is the healthy shape of this arm")
     if getattr(write, "record", None) is None and refusal == PROJECTION_RAISED:
         # ⛔ AN OUTAGE IS NOT A REFUSAL (#14163 review round 8, measured). Both
         # producers set `appended=False`, but only one is a decision: here the

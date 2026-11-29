@@ -598,8 +598,9 @@ class WriteNotLandedError(RuntimeError):
 
     #7951 — and the delete door's ``record_committed=False`` arm gets its own
     three clauses too (#7951 review round 3). On THAT door's signal ``False``
-    means the journal ``append`` RAISED — the record arm below answers from the
-    RECORD instead — and an append can land the
+    means the journal ``append`` RAISED — this door still OR-s the two arms,
+    because `_journal_entity_mutation` forwards the signal verbatim and no
+    delete branch reads a measured arm — and an append can land the
     record and then raise (a partial `write(2)` stopped by ENOSPC/EIO, or a
     write whose close failed — #5612 removed the buffered flush that used to be
     the common case), so the shared create-shaped text was wrong
@@ -773,7 +774,7 @@ class WriteNotLandedError(RuntimeError):
                 "for its record did not confirm (it raised) — the op=delete "
                 "record MAY have landed anyway: the journal write can land "
                 "partially and then raise (ENOSPC/EIO), or land and then fail "
-                "on close. Nothing was written by this door that claims more "
+                "on close. Nothing was written by this door that asserts more "
                 "than the cache state it read"
             )
             _contract = (
@@ -786,7 +787,7 @@ class WriteNotLandedError(RuntimeError):
                 "`reconcile` only counts the divergence. The repair is a "
                 "DESTRUCTIVE `rebuild_all`, which re-creates the Point from the "
                 "journal; the delete must then be re-issued (a re-issue before "
-                "that returns `False` for the absent node and records nothing). "
+                "one returns `False` for the absent node and records nothing). "
                 "Do not treat this call as a completed delete."
             )
         else:
