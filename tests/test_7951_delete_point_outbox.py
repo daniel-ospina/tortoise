@@ -497,14 +497,25 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # whole message if that heading is reworded.
     assert "THE REPAIR FOLLOWS THE GRAPH" in msg, (
         f"the contract marker moved — rescope this pin to the new one: {msg!r}")
-    # ⛔ AND THE SLICE IS BOUNDED AT THE CLASS'S OWN TAG (#14846 R17, measured):
-    # the class renders `f"{_cause}. {_contract} (#7209)"` and the SDK appends its
-    # `detail` as a bracketed suffix AFTER that (delete's `_detail_is_cause` is
-    # False), so an unbounded `split(...)[-1]` is 16% NOT the contract — measured
-    # 1,422 chars sliced, 1,200 contract, `(#7209)` at 1,517+1,200. A two-file
-    # mutant (contract word dropped AND `sdk.py`'s detail carrying it) stayed
-    # green through that tail; bounding at `(#7209)` is what makes the pin read
-    # only the contract.
+    # ⛔ AND IT OCCURS EXACTLY ONCE (#14846 R19, measured). A second occurrence —
+    # e.g. the phrase copied into the SDK `detail` or this arm's `_cause` — makes
+    # `split(MARKER, 1)[1]` read an AMBIGUOUS tail, measured to re-admit `_cause`
+    # prose into the slice and let the positive pins PASS on a contract that had
+    # lost its own `CUT-OVER` (1 passed under `split(...,1)[1]`, 1 failed under
+    # `split(...)[-1]`). Either split form is only luck without this count.
+    assert msg.count("THE REPAIR FOLLOWS THE GRAPH") == 1, (
+        "the contract marker must be unique, or the slice below is ambiguous: "
+        f"count={msg.count('THE REPAIR FOLLOWS THE GRAPH')}")
+    # ⛔ AND THE SLICE IS BOUNDED AT THE CLASS'S OWN TAG (#14846 R17; the figures
+    # re-measured at R19): the class renders `f"{_cause}. {_contract} (#7209)"`
+    # and the SDK appends its `detail` as a bracketed suffix AFTER that (delete's
+    # `_detail_is_cause` is False), so an unbounded `split(...)[-1]` carries text
+    # that is NOT the contract — measured on this arm's rendered message: 2,996
+    # chars total, 1,422 sliced, 1,172 contract, `(#7209)` at offset 2,746 and
+    # 243 non-contract chars beyond it (17.1% of the slice). A two-file mutant
+    # (contract word dropped AND `sdk.py`'s detail carrying it) stayed green
+    # through that tail; bounding at `(#7209)` is what makes the pin read only
+    # the contract.
     contract = msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[1].split("(#7209)")[0]
     # ⛔ THE NEGATIVE PIN BELOW STAYS ON THE WHOLE MESSAGE (#14846 R18, measured):
     # narrowing it to `contract` in R16 removed real coverage for no gain — a
