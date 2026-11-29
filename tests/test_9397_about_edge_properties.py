@@ -1120,6 +1120,29 @@ def _query_calls_containing(body: str, needle: str) -> list[str]:
     return out
 
 
+def _query_calls_containing_nested(
+    module: str, symbol: str, needle: str
+) -> list[str]:
+    """EVERY `.query(...)` in `symbol` carrying `needle`, NESTED defs INCLUDED.
+
+    ⛔ ONE SCOPE PER COMPARISON (`#8722`). `_function_body` blanks nested
+    definitions on purpose — a helper's statements are not the enclosing
+    function's — while `_setter_gate_premises` walks the AST and DOES descend
+    into them. `#8722` lifted the created fold into `_replay_created_edge`
+    inside `_rebuild_all_replay`, and the two readings then reported `1
+    statement` against `2 gate premise(s)` about a function that still carries
+    both `SET r += $attrs` folds. That is an ASYMMETRY between the two readers,
+    not a lost statement: any leg that compares a statement count against the
+    gate premises must count in the GATE's own scope, which is this one.
+    """
+    text = (ROOT / module).read_text(encoding="utf-8")
+    for name, node in _qualified(ast.parse(text)):
+        if name.split(".")[-1] == symbol:
+            return _query_calls_containing(
+                ast.get_source_segment(text, node) or "", needle)
+    raise AssertionError(f"{module}::{symbol} no longer exists")
+
+
 def _nearest_map_assignment(
     func: ast.AST, call: ast.AST, text: str
 ) -> str:
@@ -7877,7 +7900,12 @@ def test_the_rebuild_half_carries_what_the_live_half_carries():
     # The gated `SET r += $attrs` folds beside it are still gated PER STATEMENT —
     # the protection that bounds what an INTERPOLATED `etype` can receive.
     setter_needle = "SET r += $attrs"
-    setters = _query_calls_containing(body, setter_needle)
+    # ⛔ NESTED-INCLUSIVE, because `gates` is (`#8722`): the created fold now
+    # lives in `_replay_created_edge`, which `_function_body` blanks and
+    # `_setter_gate_premises` walks. Counting `body` here compared two scopes and
+    # reported "1 statement, 2 gate premise(s)" over a function that still
+    # carries BOTH folds — this page's own docstring says it carries TWO.
+    setters = _query_calls_containing_nested(module, symbol, setter_needle)
     assert setters, (
         f"`{module}::{symbol}` lost its `{setter_needle}` folds, so the census "
         "row this file records no longer describes the code"
