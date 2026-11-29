@@ -245,6 +245,47 @@ def _measured_calls(props: dict) -> int:
     return total
 
 
+def _provider_reported_from_lanes(props: dict) -> float:
+    """The provider's OWN money inside a ``cost_source: "mixed"`` row.
+
+    A mixed row's top-level ``cost_usd`` is a BLEND: the lanes whose every call
+    was priced from the committed rate book carry this map's arithmetic, the
+    rest carry a charge the provider actually reported. Reading the blended
+    total into ``provider_reported_usd`` credits a provider with money it never
+    invoiced (#5058 review, cycle 4), so the split is taken at the LANE, where
+    ``_accumulate_call_cost`` records it — the same predicate ``cost_by_stage``
+    applies.
+
+    ⛔ A lane that is ITSELF mixed keeps its blended ``cost_usd``: an exact
+    split there needs a per-lane stored table amount beside the count, which is
+    the follow-up this leaves STATED rather than implied.
+    """
+    total = 0.0
+    by_stage = props.get("by_stage") or {}
+    if not isinstance(by_stage, dict):
+        return 0.0
+    for providers in by_stage.values():
+        if not isinstance(providers, dict):
+            continue
+        for models in providers.values():
+            if not isinstance(models, dict):
+                continue
+            for lane in models.values():
+                lane = lane if isinstance(lane, dict) else {}
+                calls = _as_int(lane.get("calls"))
+                from_table = _as_int(lane.get("calls_priced_from_table"))
+                if calls > 0 and from_table >= calls:
+                    continue        # the whole lane is this map's arithmetic
+                raw = lane.get("cost_usd")
+                if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                        or abs(raw) > 1e300
+                        or (isinstance(raw, float)
+                            and not math.isfinite(raw))):
+                    continue
+                total += float(raw)
+    return round(total, 6)
+
+
 def _as_int(value, default: int = 0) -> int:
     """Poison-tolerant integer read, mirroring ``_price_lane._tok``: a
     tampered/foreign value (bool, non-finite, absurd magnitude, junk type)
@@ -476,6 +517,11 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
         # own arithmetic as an invoice — the exact rule the per-session block
         # below enforces. The aggregate now enforces it too; the figure is
         # still reported, under ``map_priced_usd``.
+        # ⛔ A ``"mixed"`` row is a BLEND, so the whole of it must not land in
+        # the provider arm either: the provider's part is read at the lane
+        # (``_provider_reported_from_lanes``), which is where the provenance is
+        # recorded. Measured before this: session ``provider_reported_usd``
+        # 0.000368 against a per-stage sum of 0.000200 for the same row.
         stored_source = props.get("cost_source")
         table_priced_row = stored_source == "table"
         map_usd, priced, _ = price_usage_envelope(
@@ -488,7 +534,9 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
         # even where a single row cannot be priced) — but the PROVIDER arm
         # takes only money a provider actually reported (#5058 review P2).
         if not table_priced_row:
-            provider_total += provider_usd
+            provider_total += (
+                provider_usd if stored_source != "mixed"
+                else _provider_reported_from_lanes(props))
         map_total += map_usd
         without_cost_total += without
         without_usage_total += without_usage
@@ -542,15 +590,19 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
         # invoice — it is this map applied to the row's own tokens. Reading
         # that as ``provider_reported_usd`` would credit the map's arithmetic
         # to the provider, so the row's own stamp decides: ``"table"`` is the
-        # map, ``"mixed"`` keeps the stored total (its provider-charged calls
-        # legitimately differ from a full-map reprice) and is counted under
-        # the provider arm it partially is.
+        # map, and ``"mixed"`` is BOTH — its ``cost_usd`` is the session's real
+        # total, but its ATTRIBUTION is not wholly the provider's, so it is
+        # labelled ``mixed`` rather than ``provider`` (the blended total stays
+        # in ``sess["cost"]``, which is a total, not an attribution).
         # (``stored_source`` is read once, above, where it also keeps the map's
         # money out of the aggregate provider arm.)
         table_priced = table_priced_row
         if without == 0 and provider_reported and not table_priced:
             sess["cost"] += provider_usd
             sess["used_provider"] = True
+            if stored_source == "mixed":
+                # part of this total is the rate book's arithmetic — say so
+                sess["used_map"] = True
         elif priced or (table_priced and provider_reported):
             # ``table_priced`` means the STORED number is this map's own
             # arithmetic (the product priced the call at the accumulate seam),

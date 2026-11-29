@@ -547,3 +547,36 @@ def test_a_contradictory_cache_split_does_not_claim_a_discount_it_did_not_take()
         round(1000 * entry["prompt_per_1m"] / 1e6, 6), abs=1e-9)
     assert row["cache_discount_applied"] is False, (
         "the money took no cache discount, so the flag must not claim one")
+
+
+def test_a_mixed_row_reports_only_the_providers_money_as_provider_reported():
+    """#5058 review P2 (cycle 4): a `cost_source: "mixed"` row is a BLEND — one
+    lane table-priced, another provider-charged — and the whole blended total
+    was landing in `provider_reported_usd` at both the aggregate and the session
+    arm, so the session figure (0.000368) disagreed with the per-stage sum
+    (0.000200) and the map's arithmetic read as an invoice.
+
+    Reds if the mixed arm reverts to the blended `cost_usd`, and if the session
+    is labelled `provider` instead of `mixed` (its total is real; its
+    attribution is not wholly the provider's)."""
+    table_lane = {"calls": 1, "prompt_tokens": 1000, "completion_tokens": 100,
+                  "cost_usd": 0.000168, "calls_priced_from_table": 1}
+    provider_lane = {"calls": 1, "prompt_tokens": 1000, "completion_tokens": 100,
+                     "cost_usd": 0.000200, "calls_priced_from_table": 0}
+    row = {"properties": {
+        "session_id": "sess-mixed", "calls": 2,
+        "prompt_tokens": 2000, "completion_tokens": 200,
+        "cost_usd": 0.000368, "cost_source": "mixed",
+        "by_stage": {
+            "s1": {_DIRECT[0]: {_DIRECT[1]: table_lane}},
+            "s2": {"openrouter": {"deepseek-v4-pro": provider_lane}},
+        },
+    }}
+    dist = costing.cost_per_session_distribution([row])
+    assert dist["provider_reported_usd"] == pytest.approx(0.000200, abs=1e-9), (
+        "the map's 0.000168 is not the provider's money")
+    assert dist["total_usd"] == pytest.approx(0.000368, abs=1e-9), (
+        "the session total is still the real blended spend")
+    sess = dist["heaviest"][0]
+    assert sess["source"] == "mixed", (
+        "a blended row is not a provider-only row")
