@@ -84,14 +84,14 @@ MAX_POINTERS_CAP = 5
 DEFAULT_MAX_POINTERS = 3
 DEFAULT_MIN_CONFIDENCE = 0.7
 BLOCK_MAX_BYTES = 8 * 1024
-# A FLOOR for the contested-relevance boost in `_eligible` (0.5), never an
-# absent-belief value. #11702 deleted the "repo convention" this constant used
-# to name: an unmeasured claim answers ``confidence_mean: None`` (state
-# ``absent``), and substituting a Beta(1,1) mean for it is the defect that
-# issue removes — see ``ranking.py``'s note where its own copy was deleted.
-# This 0.5 only bounds how far below the caller's floor a CONFLICT-RELEVANT
-# claim may sit while still being boosted; it is compared against a real mean.
-NEUTRAL_CONFIDENCE = 0.5
+# #14857: the contested-relevance boost used to bound itself 0.1 under the
+# caller's floor via a ``NEUTRAL_CONFIDENCE`` 0.5 constant (deleted with that
+# arithmetic). A floor ANCHORED to the caller's ``min_confidence`` can never
+# reach the band the boost exists for — a birth-contested claim sits 0.21-0.27
+# BELOW it — so the rule is mean-free now (see ``_eligible``'s
+# "Contentiousness" paragraph). ⛔ Do not reintroduce a mean term here; a
+# bounded boost reads as "safe" and silently re-closes the one case the
+# branch was built for.
 SNIPPET_MAX = 160               # privacy-safe synopses (ux-research ≤ 160 chars)
 RESOLVE_POOL_MIN = 8            # bounded resolve pool floor
 RESOLVE_POOL_MAX = 24           # bounded resolve pool cap (never unbounded)
@@ -426,11 +426,34 @@ def _eligible(block: dict, *, min_confidence: float,
     belief" — and one indexing ``ep["measured"]`` raises ``KeyError`` on the
     fallback entry.
 
-    Contentiousness participates: a CONTESTED state (persisted variance >
-    threshold) whose dispute the window actually touches may cross the floor
-    with a bounded boost (mean ≥ max(neutral, floor − 0.1)), so a live,
+    Contentiousness participates — as a SEPARATE ADMISSION, not a discount off
+    the caller's floor. A CONTESTED state (persisted variance > threshold) that
+    carries an ACTIVE counterargument (``conflicts.nands``) and whose dispute
+    the window actually touches is admitted at ANY measured mean, so a live,
     window-touched dispute is surfaced flag-first rather than silenced by a
-    pure belief floor. Balanced-coinflip disputes (mean ≈ 0.5) never fire.
+    pure belief floor.
+
+    ⛔ #14857: this used to be "floor − 0.1" (0.6 at the shipped 0.7 default),
+    and that arithmetic could not reach the ONE case it exists for. A
+    contradiction the write path has just detected leaves both points
+    contested FROM BIRTH, and contention's own down-weighting is what puts
+    their posterior at 0.33–0.39 (measured 2026-11-29: 0.3948 and 0.3294) —
+    0.21–0.27 BELOW the boosted floor. So the documented intent ("a live,
+    window-touched dispute is surfaced flag-first rather than silenced by a
+    pure belief floor") described a state no freshly-detected dispute could
+    reach, and a backtick-fenced demo loop ran "write silently, detect, and
+    then say nothing". The size of the discount was never the question: a
+    belief floor answers "is this claim well supported", and for a DISPUTE
+    that question is not the one worth asking — the dispute's own relevance is.
+    ``min_confidence`` therefore still governs every SETTLED claim, and the
+    dispute branch is a second, mean-free rule beside it.
+
+    The counterargument requirement is what keeps the widened door honest: the
+    pointer's flag is literally "contested — read the counterargument", and
+    ``ep.contested`` is a VARIANCE test that a wobbly posterior with NOTHING
+    attacking it also passes (#11702's own false-flag class). A mean-free
+    admission over a variance-only state would have emitted that flag with no
+    counterargument to read.
     """
     ep = (block or {}).get("ep") or {}
     # #11702: an ABSENT belief has no mean. This used to substitute the neutral
@@ -445,10 +468,29 @@ def _eligible(block: dict, *, min_confidence: float,
         mean = None
     if mean is not None and mean >= min_confidence:
         return True
-    if mean is not None and conflict_relevant and ep.get("contested"):
-        boost_floor = max(NEUTRAL_CONFIDENCE, min_confidence - 0.1)
-        return mean >= boost_floor
-    return False
+    return _admitted_dispute(block, mean=mean,
+                             conflict_relevant=conflict_relevant)
+
+
+def _admitted_dispute(block: dict, *, mean: float | None,
+                      conflict_relevant: bool) -> bool:
+    """#14857 — the dispute branch of the stage-4 gate: mean-free on purpose.
+
+    Three conditions, and each one is load-bearing (see ``_eligible``'s
+    "Contentiousness" paragraph for why there is no fourth, belief-valued one):
+
+    1. a MEASURED mean — an absent belief is not a dispute, and it clears no
+       floor at any threshold (#11702);
+    2. the window actually TOUCHES the dispute (``conflict_relevant``) — the
+       reflex stays silent on an unrelated dispute;
+    3. there is an ACTIVE counterargument (``conflicts.nands``) — the flag the
+       pointer will carry says "read the counterargument", so one must exist.
+    """
+    if mean is None or not conflict_relevant:
+        return False
+    if not ((block or {}).get("ep") or {}).get("contested"):
+        return False
+    return bool(((block or {}).get("conflicts") or {}).get("nands"))
 
 
 # Pointer-id / label helpers (deterministic, content-derived).

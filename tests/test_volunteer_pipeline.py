@@ -466,13 +466,16 @@ def test_contested_but_relevant_boost_clears_gate_only_when_touched():
         proj, [{"role": "user", "content": "How is the weather in Paris?"}],
         why=False, _search_fn=stub_search)
     assert r["pointers"] == []
-    # Same mean .5 — the floor stays closed even for contested states; the
-    # boost only spans floor−0.1 → .5 is never boosted (documented bound).
+    # Same mean .5, window now TOUCHING the dispute → it fires. #14857: the
+    # boost carries no mean term at all, so a window-touched disputed claim is
+    # admitted wherever its posterior sits — a coinflip is the archetypal
+    # dispute, not the exception. (Before #14857 the boost was "floor − 0.1",
+    # which silenced this arm AND the birth-contested one.)
     r2 = run_volunteer_pipeline(
         proj, [{"role": "user", "content": "Orion rollout slipped quarter "
                                            "targets end month"}],
         why=False, _search_fn=stub_search)
-    assert r2["pointers"] == []
+    assert [p["id"] for p in r2["pointers"]] == [claim["id"]]
 
 
 def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
@@ -508,6 +511,66 @@ def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
         proj, [{"role": "user", "content": "What is the weather in Oslo?"}],
         why=False, _search_fn=stub_search)
     assert r2["pointers"] == []
+
+
+def test_born_contested_dispute_surfaces_at_the_default_threshold():
+    """#14857 — the end-to-end half of the read path, at the SHIPPED default.
+
+    A contradiction the write path just detected (#14794) leaves BOTH points
+    contested from birth: the NAND is attached at creation, and contention's
+    own down-weighting is what puts the pair's posterior at ~0.33–0.39. The
+    boost used to be bounded at ``floor − 0.1`` = 0.6 at the 0.7 default, so
+    the exact case it exists for could not reach it: nothing cleared, the
+    block was empty, and the loop ran "write silently, detect, and then say
+    nothing".
+
+    Pins the issue's INDICATOR through the pipeline a caller actually gets
+    (no ``min_confidence`` / ``max_pointers`` overrides — the shape the
+    installed pi seam sends): the claim is returned, its pointer line carries
+    the contested flag, and the rival is NAMED on its relations line.
+    """
+    sdk = _fresh_sdk()
+    # α=1.5 β=2.5 → mean .375, variance .0469 > CONTESTED_VARIANCE_THRESHOLD:
+    # the measured birth-contested band from the issue (0.3948 / 0.3294),
+    # which no floor of the old shape could reach.
+    planted = _plant_contested(
+        sdk,
+        "the Zephyr retention window is 30 days",
+        "the Zephyr retention window is 90 days, not 30 days",
+        alpha=1.5, beta=2.5,
+    )
+    proj = sdk._get_proj()
+
+    def stub_search(query, **kwargs):
+        return [{"id": planted["claim"],
+                 "content": "the Zephyr retention window is 30 days",
+                 "point_kind": "statement"}]
+
+    from tortoise.volunteer import (
+        DEFAULT_MAX_POINTERS,
+        DEFAULT_MIN_CONFIDENCE,
+        run_volunteer_pipeline,
+    )
+    r = run_volunteer_pipeline(
+        proj,
+        [{"role": "user", "content": "How long is the Zephyr retention "
+                                       "window?"}],
+        min_confidence=DEFAULT_MIN_CONFIDENCE,
+        max_pointers=DEFAULT_MAX_POINTERS,
+        why=True, _search_fn=stub_search)
+    assert r["degraded_reason"] is None
+    assert planted["claim"] in [p["id"] for p in r["pointers"]], (
+        "#14857: a birth-contested dispute must survive the shipped default "
+        f"threshold; pointers={[p['id'] for p in r['pointers']]!r}")
+    # Flag-first: the pointer line says WHY it is worth reading, and the rival
+    # that contradicts it is named on the relations line — the whole point of
+    # surfacing a dispute rather than the belief.
+    line = next(ln for ln in r["block"].splitlines()
+                if f"point/{planted['claim']}" in ln)
+    assert "contested — read the counterargument" in line, line
+    relations = next(ln for ln in r["block"].splitlines()
+                     if "relations:" in ln and "NAND" in ln)
+    assert "90 days" in relations, relations
 
 
 # ── Fail-open degraded mappings ────────────────────────────────────────────

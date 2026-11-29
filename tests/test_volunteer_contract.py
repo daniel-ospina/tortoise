@@ -12,6 +12,7 @@ import pytest
 
 from tortoise.volunteer import (
     BLOCK_MAX_BYTES,
+    DEFAULT_MIN_CONFIDENCE,
     DEGRADED_ASSEMBLY,
     DEGRADED_BREAKER,
     DEGRADED_REASONS,
@@ -20,6 +21,7 @@ from tortoise.volunteer import (
     MAX_WINDOW_BYTES,
     MAX_WINDOW_TURNS,
     VolunteerValidationError,
+    _eligible,
     build_block,
     decide,
     degraded_response,
@@ -182,8 +184,102 @@ def test_block_builder_renders_pointer_flags_flag_first():
         line for line in short.splitlines() if "point/pt_b" in line)
 
 
-# ── Pointer grammar (prior-context suppression set) ────────────────────────
+# ── Stage-4 gate: the belief floor vs the dispute admission (#14857) ──────
 
+def _gate_block(mean, *, variance=0.0469, contested=True, with_nand=True,
+                conflicts_absent=False):
+    """The why-block shape `_eligible` actually receives.
+
+    `ep` is the block `why.assemble_why_blocks` folds in (mean, variance,
+    contested); `conflicts` is `_materialize_conflicts`' fold of the active
+    NANDs, and it is ABSENT — not empty — on a point with neither a conflict
+    nor a contested state.
+    """
+    block = {"ep": {"confidence_mean": mean, "variance": variance,
+                     "contested": contested, "ep_state": "measured"}}
+    if conflicts_absent:
+        return block
+    block["conflicts"] = {
+        "contested": contested,
+        "nands": ([{"point_id": "pt_counter",
+                    "content_snippet": "the window is 90 days, not 30"}]
+                  if with_nand else []),
+    }
+    return block
+
+
+def test_a_birth_contested_dispute_clears_the_default_floor():
+    """#14857 — the reason this gate has a second branch at all.
+
+    A contradiction the write path has just detected leaves both points
+    contested from birth, and contention's own down-weighting is what puts
+    their posterior at ~0.33-0.39 (measured: 0.3948 / 0.3294). The old boost
+    was bounded at ``max(0.5, floor − 0.1)`` — 0.6 at the shipped 0.7 default
+    — so it could not reach the one case it exists for, and the documented
+    intent ("a live, window-touched dispute is surfaced flag-first rather than
+    silenced by a pure belief floor") described an unreachable state.
+
+    The boost now carries NO mean term: whether a disputed claim is worth
+    volunteering is a question about the DISPUTE's relevance to the window,
+    not about where its posterior happens to sit. Both measured means are
+    pinned here, at the default floor and at a stricter one.
+    """
+    for mean in (0.3948, 0.3294):
+        for floor in (DEFAULT_MIN_CONFIDENCE, 0.9, 1.0):
+            assert _eligible(_gate_block(mean), min_confidence=floor,
+                             conflict_relevant=True) is True, (mean, floor)
+
+
+def test_the_dispute_admission_still_needs_the_window_to_touch_it():
+    """Notability is the PAIR (a live dispute AND the window's interest).
+
+    Without relevance the reflex is looking at an unrelated dispute, which is
+    the noise class the gate exists to keep out — no mean makes that fire.
+    """
+    assert _eligible(_gate_block(0.3948),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=False) is False
+
+
+def test_the_dispute_admission_needs_a_counterargument_to_read():
+    """The pointer's flag promises "read the counterargument".
+
+    ``ep.contested`` is a VARIANCE test (persisted width > threshold) — it is
+    true of a wobbly posterior with nothing attacking it. Before #14857 that
+    state could only reach the flag through the boost's high arm, so the
+    false flag was rare; a mean-free admission would make it common. So the
+    admission requires an ACTIVE NAND: there must be a counterargument.
+    """
+    # conflicts.nands EMPTY (a contested state with no NAND at all)
+    assert _eligible(_gate_block(0.3948, with_nand=False),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    # conflicts block ABSENT entirely (the other shape `why` emits)
+    assert _eligible(_gate_block(0.3948, conflicts_absent=True),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+
+
+def test_the_plain_belief_floor_still_governs_settled_claims():
+    """The dispute branch must not become a hole under the floor.
+
+    A settled claim (contested False, or a live NAND on a settled posterior)
+    is decided by `min_confidence` alone — that knob still means what it says
+    for every claim that is not disputed.
+    """
+    settled = _gate_block(0.62, variance=0.001, contested=False)
+    assert _eligible(settled, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    assert _eligible(settled, min_confidence=0.6,
+                     conflict_relevant=True) is True
+    # …and an ABSENT mean never clears any floor, boost or not (#11702).
+    assert _eligible(_gate_block(None), min_confidence=0.0,
+                     conflict_relevant=True) is False
+    assert _eligible(_gate_block(None), min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+
+
+# ── Pointer grammar (prior-context suppression set) ────────────────────────
 def test_pointer_ids_in_text_parses_canonical_grammar():
     text = ("- **Acme review** → point/pt_abc12345 — due May 1 "
             "(read supports before relying on details)\n"
