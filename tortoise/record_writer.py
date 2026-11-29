@@ -2665,7 +2665,7 @@ def _bounded_text(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else f"{flat[:limit]}…({len(text)} chars)"
 
 
-def _count_write_failure(reason: str) -> None:
+def _count_write_failure(reason: str, *, lost: bool | None = None) -> None:
     """Count one lost record write. **Never raises** (#5148's rule, one frame on).
 
     The caller's journal append is already committed, so nothing here may hand
@@ -2673,10 +2673,35 @@ def _count_write_failure(reason: str) -> None:
     ``monitoring`` (a failing import hook) and not the metrics call itself. The
     bare-``except`` swallow is deliberate and narrow: the RETURN VALUE of a
     counter is nothing a caller can use.
+
+    ``lost`` is the DURABILITY class, and it is answered HERE because this is
+    the one place that can see the whole write (#14860): ``True`` — this
+    record's write reached neither store (a cut-over graph: the caller did not
+    append, so no journal line exists and NO replay can heal it); ``False`` —
+    the journal holds the record and a replay heals it; ``None`` — this call
+    site cannot say, which is a fact worth publishing as its own class rather
+    than guessing (see :data:`monitoring.RECORD_WRITE_DURABILITIES`).
     """
+    durability = (
+        _durability_label(lost)
+    )
     with contextlib.suppress(Exception):
         from . import monitoring
-        monitoring.record_record_write_failure(reason)
+        monitoring.record_record_write_failure(reason, durability=durability)
+
+
+def _durability_label(lost: bool | None) -> str:
+    """Map the door's ``lost`` fact onto the counter's closed label set.
+
+    A separate function so it is importable WITHOUT the monitoring module (the
+    seam may fail to import — that is one of the reasons this counter exists),
+    and so the mapping has one home rather than one per call site.
+    """
+    if lost is True:
+        return "lost"
+    if lost is False:
+        return "lagging"
+    return "unstated"
 
 
 def _count_non_journal_skip(reason: str = NON_DURABLE_JOURNAL_REFUSAL) -> None:
@@ -3740,7 +3765,8 @@ def record_holds_turns(*, journal_configured: bool, durable: bool = True,
 
 
 def _report_live_write_refusal(reason: str, record_type: Any,
-                              detail: Any = None) -> None:
+                              detail: Any = None,
+                              *, lost: bool | None = None) -> None:
     """Count and log ONE pre-write refusal — the door's whole observable half.
 
     Extracted from :func:`write_live_record` so :func:`_live_write_verdict` can
@@ -3748,9 +3774,14 @@ def _report_live_write_refusal(reason: str, record_type: Any,
     attempt a write, so it must not move the metrics. The door in turn must
     report exactly what it reported before this refactor — same counters, same
     sentences, same counters' names.
+
+    ``lost`` is threaded from the door's ``journal_skipped`` (#14860): a refusal
+    on a cut-over write has no journal line behind it either, so it is LOST by
+    the same rule as the write-failure arms — the classification is the WRITE's,
+    not the arm's.
     """
     if reason == "malformed_dsn":
-        _count_write_failure("malformed_dsn")
+        _count_write_failure("malformed_dsn", lost=lost)
         _logger.warning("the record write did not happen (malformed_dsn): %s", detail)
         return
     if reason == NON_DURABLE_JOURNAL_REFUSAL:
@@ -3766,7 +3797,7 @@ def _report_live_write_refusal(reason: str, record_type: Any,
         )
         return
     if reason == "no_tenant_carried":
-        _count_write_failure("no_tenant")
+        _count_write_failure("no_tenant", lost=lost)
         _logger.warning(
             "the record write did not happen (no_tenant) — a CARRIED tenant "
             "was not a (org_id, graph_id) pair of non-empty strings: %r",
@@ -3774,7 +3805,7 @@ def _report_live_write_refusal(reason: str, record_type: Any,
         )
         return
     if reason == "no_tenant":
-        _count_write_failure("no_tenant")
+        _count_write_failure("no_tenant", lost=lost)
         _logger.warning(
             "the record write did not happen (no_tenant) — the record is armed "
             "but no tenant could be named for this write.%s",
@@ -3782,7 +3813,7 @@ def _report_live_write_refusal(reason: str, record_type: Any,
         )
         return
     if reason == "circuit_open":
-        _count_write_failure("circuit_open")
+        _count_write_failure("circuit_open", lost=lost)
         _logger.warning(
             "the record write did not happen (circuit_open) — a connect to the "
             "record failed within the last %.0fs, so this write is refused "
@@ -3999,6 +4030,157 @@ def _plan_refusal_cause(
         exc = exc.__cause__ or exc.__context__
         depth -= 1
     return None
+
+
+#: Attempts the live door makes for ONE record, and the pause between them
+#: (#14860). Three = the write plus TWO retries.
+#:
+#: Why a retry exists at all: the door's own remedy text for the
+#: ``40001``/``40P01``/``57014`` population says *"retry it"* — the server
+#: ABORTED the transaction and rolled the counter back WITH it, so a retry is
+#: idempotent by construction — and until this bound nothing retried it, so on a
+#: cut-over graph (#14002: the caller does not append, so there is no journal
+#: line) the refusal was a PERMANENT hole with a log line that told a caller who
+#: does not exist to re-emit the record.
+#:
+#: Why THREE and not more: the two retryable classes that a retry actually heals
+#: are contention deadlocks and one-shot cancels, and a third attempt that has
+#: lost two deadlocks in a row is reporting CONTENTION, not a lost race — the
+#: population this bound must not hide. The cost is bounded by construction: at
+#: most two extra transactions per record, each of which the server aborted.
+LIVE_WRITE_MAX_ATTEMPTS = 3
+
+#: Pause before the second attempt, multiplied by the attempt number (#14860).
+#: Deliberately tiny: the live door sits on a capture's write path, so the bound
+#: is a de-contention nudge, not a backoff policy. The one case a longer pause
+#: would help (an operator-held lock, a ``statement_timeout`` the write does not
+#: fit) is exactly the case this bound cannot fix, and the counter says so as
+#: ``exhausted`` rather than silently waiting longer.
+LIVE_WRITE_RETRY_BACKOFF_SECONDS = 0.05
+
+
+def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
+    """The RETRYABLE abort buried in this failure, or ``None`` (#14860).
+
+    Looked up through the ``from exc`` chain and by the DRIVER's own ``pgcode``
+    (:func:`record_allocator.classify`), never by message text — the same rule
+    :func:`_journal_collision_cause` and :func:`_allocator_refusal_cause`
+    state, and for the same reason: this runs inside the failure path, where a
+    mis-classification would RETRY a statement failure that can never succeed
+    (twice, invisibly) instead of reporting it once.
+
+    The three members are ``40001`` (serialization), ``40P01`` (deadlock) and
+    ``57014`` (query cancelled). All three leave the transaction ABORTED with
+    the counter increment rolled back with it, which is what makes a retry of
+    the WHOLE write safe rather than a renumbering risk.
+    """
+    from . import record_allocator as ra
+
+    seen = 0
+    while exc is not None and seen <= depth:
+        named = ra.classify(exc)
+        if named is not None:
+            return named[1]
+        if isinstance(exc, ra.RetryableAllocationFailure):
+            # Belt and braces: `classify` answers from the SQLSTATE the class
+            # carries, so this arm fires only for a subclass that lost it.
+            return getattr(exc, "metric", None) or "retryable"
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return None
+
+
+def _note_write_retry(reason: str, outcome: str) -> None:
+    """Count one bounded retry. **Never raises** — same rule as its siblings.
+
+    The caller's write has already been decided (retried, recovered or
+    exhausted), so a metrics failure may never become the answer to it (#5148).
+    """
+    with contextlib.suppress(Exception):
+        from . import monitoring
+        monitoring.record_write_retry(reason, outcome)
+
+
+def _write_records_with_retry(
+    record: Mapping[str, Any],
+    *,
+    org_id: str,
+    graph_id: str,
+    position: bool,
+    first_seq: int,
+    allocate: bool,
+    lost: bool,
+) -> Any:
+    """One record, written with a BOUNDED retry of an aborted transaction (#14860).
+
+    THE HOLE THIS CLOSES. The door's remedy text already tells its reader what
+    to do when the server abortes the transaction: *"retry it"*. Nothing did.
+    Before #14002 that was survivable — the journal held the record and a replay
+    healed it — but on a cut-over graph the caller does not append, so a refused
+    retryable write reaches NEITHER store and the sentence "re-emit the record"
+    addresses a caller that does not exist. A refusal that can never be repaired
+    is not a refusal, it is data loss with a log line, which is #14860 verbatim.
+
+    WHAT IS RETRIED, AND WHAT IS NOT. Only a failure the SERVER aborted
+    (:func:`_retryable_cause`): the transaction is gone and the counter
+    increment rolled back WITH it, so the next attempt starts from the same
+    number and cannot renumber or double-apply anything. Every other failure —
+    a CHECK over the record's own data, a missing migration, a refused role, a
+    plan build that cannot serialize the value — is re-raised on the FIRST
+    attempt, because retrying it would only cost two more transactions to reach
+    the same refusal.
+
+    BOUNDED AND OBSERVABLE. ``LIVE_WRITE_MAX_ATTEMPTS`` caps the work; every
+    retry, every recovery and every exhaustion is counted on
+    ``monitoring.metrics()["record_write_retries"]``. A recovered write is NOT
+    counted as a failure (nothing was lost), and an exhausted one falls through
+    to the door's normal reporting exactly once — so ``record_write_failures``
+    still counts ONE refused record, never one per attempt.
+
+    ``lost`` only labels the exhaustion warning: the durability class of this
+    write is the caller's fact (``journal_skipped``), not this helper's.
+    """
+    retried: str | None = None
+    for attempt in range(1, LIVE_WRITE_MAX_ATTEMPTS + 1):
+        try:
+            write = write_records(
+                [record], org_id=org_id, graph_id=graph_id,
+                position=position, first_seq=first_seq, allocate=allocate)
+        except Exception as exc:
+            reason = _retryable_cause(exc)
+            if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
+                if reason is not None:
+                    # The bound is spent on a class that was expected to clear —
+                    # that is CONTENTION, and the door's own message below names
+                    # the record. This line says the part the door cannot: how
+                    # many attempts it took to get here.
+                    _note_write_retry(reason, "exhausted")
+                    _logger.warning(
+                        "the record write stayed RETRYABLE-failing for %d "
+                        "attempt(s) (%s) — the transaction was aborted every "
+                        "time, so the counter rolled back with it each time and "
+                        "nothing was renumbered or double-applied. This is "
+                        "CONTENTION (a lock holder, a statement budget this "
+                        "write does not fit) or a cancel that outlived the "
+                        "bound, not a record-shape defect%s",
+                        attempt, reason,
+                        " — and on this write there is no journal line to "
+                        "replay, so the record is LOST" if lost else "",
+                    )
+                raise
+            retried = retried or reason
+            _note_write_retry(reason, "retrying")
+            time.sleep(LIVE_WRITE_RETRY_BACKOFF_SECONDS * attempt)
+            continue
+        if retried is not None:
+            # A recovered write is a write that HAPPENED: it is not counted on
+            # the failure channel at all, only here.
+            _note_write_retry(retried, "recovered")
+        return write
+    # Unreachable: the loop returns or raises on its last iteration.
+    raise AssertionError(  # pragma: no cover - guarded by the loop's bound
+        f"the retry loop ended without an outcome ({LIVE_WRITE_MAX_ATTEMPTS} "
+        f"attempts)")
 
 
 def write_live_record(record: Mapping[str, Any], *,
@@ -4332,7 +4514,8 @@ def write_live_record(record: Mapping[str, Any], *,
         # §2.0: the unarmed deployment is byte-identical — no counter, no log.
         return None
     if refusal is not None:
-        _report_live_write_refusal(refusal, record.get("type"), detail)
+        _report_live_write_refusal(refusal, record.get("type"), detail,
+                                   lost=journal_skipped)
         return _refused(refusal, seq)
     assert tenant is not None  # the verdict only clears with a resolved pair
     # ⛔ THE SWITCH (#12894). Read AFTER the refusals above, so an unarmed or
@@ -4380,7 +4563,7 @@ def write_live_record(record: Mapping[str, Any], *,
         # why the chokepoint forwards it and why
         # `tools/record_wiring_check.py::live_call_sites_forward_the_journal_skip`
         # holds every door to it.
-        _count_write_failure("write_failed")
+        _count_write_failure("write_failed", lost=journal_skipped)
         _logger.warning(
             "the record write was REFUSED (position_unverifiable) — the journal "
             "holds the record but the append could not PROVE its position, so "
@@ -4412,11 +4595,12 @@ def write_live_record(record: Mapping[str, Any], *,
         # write — all three production sites pass a real `seq` from `log.append`
         # — while the wiring gate blessed the body. So the arm passes the one
         # value the plan accepts and reports the ALLOCATED block back.
-        write = write_records([record], org_id=org_id, graph_id=graph_id,
-                              position=True if allocate else seq is not None,
-                              first_seq=(1 if allocate
-                                         else (seq if seq is not None else 1)),
-                              allocate=allocate)
+        write = _write_records_with_retry(
+            record, org_id=org_id, graph_id=graph_id,
+            position=True if allocate else seq is not None,
+            first_seq=(1 if allocate
+                       else (seq if seq is not None else 1)),
+            allocate=allocate, lost=journal_skipped)
         _close_live_breaker()
         connection = write.connection
         # ⛔ THE CUTOVER INVARIANT (#12894): while BOTH allocators exist they must
@@ -4542,7 +4726,7 @@ def write_live_record(record: Mapping[str, Any], *,
                             type(rollback_exc).__name__,
                             _bounded_cause(rollback_exc),
                         )
-                _count_write_failure("write_failed")
+                _count_write_failure("write_failed", lost=journal_skipped)
                 # ⛔ FLAG-CONDITIONED, not exempt — and the WHOLE message, not
                 # just its first clause: `live_write` never passes this
                 # combination, but a DIRECT caller can (`seq=9` with
@@ -4656,7 +4840,7 @@ def write_live_record(record: Mapping[str, Any], *,
             # WARNING, one `RecordWrite(refusal=…)`) with its own reason token,
             # so an operator can tell it from `write_failed`. It does NOT trip
             # the breaker: the connection was fine.
-            _count_write_failure("journal_collision")
+            _count_write_failure("journal_collision", lost=journal_skipped)
             _logger.warning(
                 "the record write was REFUSED (journal_collision) — the "
                 "journal holds the record but the record's position row "
@@ -4682,7 +4866,7 @@ def write_live_record(record: Mapping[str, Any], *,
             # over — a replay neither arms a cursor nor gets past #9318's
             # collision refusal. Named and counted the same way (one counter, the
             # closed `write_failed` token), but with the READING that applies.
-            _count_write_failure("write_failed")
+            _count_write_failure("write_failed", lost=journal_skipped)
             # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
             # F3). On a cut-over graph `journal_skipped` is set and the caller
             # did NOT append, so "the journal holds the record" is false here
@@ -4724,7 +4908,7 @@ def write_live_record(record: Mapping[str, Any], *,
             # `write_failed` is a store fact. Same counter, own label, own
             # remedy; the specific column/statement attribution rides the
             # exception text below, never this token.
-            _count_write_failure("plan_refused")
+            _count_write_failure("plan_refused", lost=journal_skipped)
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the
             # rule the sibling module states at `live_write.py:709`).
             # `journal_skipped` means the CALLER did not append — a cut-over
@@ -4789,7 +4973,7 @@ def write_live_record(record: Mapping[str, Any], *,
                 projection_cause,
             )
             return _refused("plan_refused", seq)
-        _count_write_failure("write_failed")
+        _count_write_failure("write_failed", lost=journal_skipped)
         # ⛔ THE REMEDY MUST MATCH THE ARM (#12894 review). On the ALLOCATED arm
         # (`TORTOISE_RECORD_ALLOCATE=1`, which this change makes reachable in
         # production) a plain enumerated replay is REFUSED by

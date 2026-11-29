@@ -5202,7 +5202,16 @@ jobs:
           # is DB-FREE by construction and its own registration says the DB-level
           # half belongs to this lane, so plan → refusal → apply → no-op is
           # executed against the real server instead of described in a PR body.
+          # #14860: the non-ULID `pt_<sha>` id's TWO-STORE proof. It SKIPS without
+          # this job's DSN (both legs drive the record-only arm against a real
+          # cut-over cursor), and its assertion is the acceptance sentence — a
+          # capture Point with a content-addressed id is in the record AND in the
+          # graph, or the leg reds. Registered on `core` for the fast matrix (where
+          # it collects and skips) AND named here, the DUAL registration the
+          # `#14002` entry above describes; this job's leg gate fails on ANY skip,
+          # which is what makes it RUN rather than pass by absence (#9551).
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
+            tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_7879_record_chain.py \
             tests/test_9318_journal_collision.py \

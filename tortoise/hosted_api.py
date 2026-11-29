@@ -8700,6 +8700,8 @@ def _record_health() -> dict:
             record_refusing,
             record_write_applied_count,
             record_write_failure_counts,
+            record_write_failure_durability_counts,
+            record_write_retry_outcome_counts,
         )
     except Exception as exc:  # liveness must answer, always
         # NOTHING could be evaluated — the seam itself did not import. So `error`
@@ -8710,6 +8712,10 @@ def _record_health() -> dict:
         return {"armed": False, "ok": False, "dsn": None,
                 "single_tenant_declared": False,
                 "record_write_failures": None,
+                # #14860: present-and-null for the same reason as every key
+                # above — a missing key must not read as "nothing was lost".
+                "record_write_failures_durability": None,
+                "record_write_retries": None,
                 "record_non_journal_skips": None,
                 "record_position_unproven": None,
                 # #14582: present-and-null for the same reason as every key above
@@ -8751,6 +8757,29 @@ def _record_health() -> dict:
         "dsn": None,
         "single_tenant_declared": False,
         "record_write_failures": None,
+        # ⛔ #14860: THE SAME REFUSALS, SPLIT BY WHETHER ANYTHING CAN HEAL THEM.
+        # `record_write_failures` above is the HISTORY (reason → total, the shape
+        # every existing reader keys on); this is the ANSWER an operator needs
+        # first — `lost` means no journal line exists for those records, so no
+        # replay will ever write them (data loss), and `lagging` means a line
+        # exists and a replay owns it. #14002 made the difference structural and
+        # nothing said it: the hosted app carried `{write_failed: 23}` over 23
+        # records that were GONE, and the same reading covered a mere lag.
+        #
+        # ⛔ ALERT ON THE `lost` MAP AT A RATE, NOT AT ZERO (#14860 ask 3): the
+        # counter is cumulative and never resets, so `any(lost) ⇒ page` would pin
+        # a deployment red for the life of the process (#10185's forbidden fold).
+        # A non-zero DELTA over N minutes is the paging rule; `degraded_durability`
+        # below is the "right now" reading of the same fact.
+        #
+        # Seeded ``None`` for the #9548 missing-key class: a key assigned only in
+        # the ``else`` arm is ABSENT exactly when the snapshot failed, and an
+        # absent key reads as "nothing was lost".
+        "record_write_failures_durability": None,
+        # #14860 ask 2: the BOUNDED RETRY's own channel. `recovered` is writes the
+        # bound SAVED from the map above; `exhausted` is writes that spent it and
+        # are counted as lost/lagging like any other refusal.
+        "record_write_retries": None,
         "record_non_journal_skips": None,
         "record_position_unproven": None,
         # #12943: seeded ``None`` for the same reason as the three above — this
@@ -8851,6 +8880,13 @@ def _record_health() -> dict:
         # as a current fact (#9548 review cycles 3-4). The published shape is
         # therefore all-read or all-``None``, and ``counters_error`` names which.
         failures = record_write_failure_counts()
+        # #14860: the durability split, read in the SAME snapshot so the block
+        # stays all-read or all-``None``. Its shape is monitoring's closed,
+        # zero-padded set (`{"lost": {}, "lagging": {}, "unstated": {}}`), so a
+        # class with no refusals is a real empty dict and never an absent key.
+        failures_by_durability = record_write_failure_durability_counts()
+        # #14860: the bounded retry's outcomes, same snapshot.
+        retries = record_write_retry_outcome_counts()
         # The sibling keys, not folded into the counter above: a
         # `no_durable_journal` decline is the HEALTHY M2 lane and a
         # `position_unproven` append is healed by a replay, so neither may
@@ -8893,6 +8929,11 @@ def _record_health() -> dict:
         block["ok"] = False
     else:
         block["record_write_failures"] = failures
+        # #14860: published TOGETHER with the total above, in the same `else`
+        # arm — a split published on a different arm than its total is exactly
+        # the half-read snapshot this block refuses (#9548 cycles 3-4).
+        block["record_write_failures_durability"] = failures_by_durability
+        block["record_write_retries"] = retries
         block["record_non_journal_skips"] = skips
         block["record_position_unproven"] = unproven
         block["record_writes_applied"] = applied
@@ -9019,6 +9060,22 @@ def _record_health() -> dict:
             block["refusing"] = refusing
             reason = refusing["reason"] if refusing else None
             block["degraded"] = bool(refusing)
+            # #14860: WHICH CLASS the newest refusal is — `lost` (no journal
+            # line: nothing will ever write this record), `lagging` (a line
+            # exists; a replay owns it) or `unstated` (the counting site could
+            # not say, which the SDK's three reasons are today). Published BESIDE
+            # the bool so an operator reading a red deployment never has to
+            # guess whether the rows are recoverable — and so a `lagging`-only
+            # page can be routed differently from a `lost` one.
+            # ``None`` when nothing is refusing: the documented absence, not a
+            # third state (#10648 review P3's rule for `refusing`). ⛔ READ WITH
+            # ``.get``, never indexed: this block is fed by a seam a test can
+            # stand in for, and a stand-in that answers the pre-#14860 shape
+            # (`{"reason", "age_s"}`) must not turn a monitoring read into a
+            # KeyError on the endpoint Fly probes — the same "liveness must
+            # answer, always" contract every sibling read here keeps.
+            block["degraded_durability"] = (
+                refusing.get("durability") if refusing else None)
             block["degraded_reasons"] = (
                 {reason: failures.get(reason, 0)}
                 if isinstance(reason, str) else {})

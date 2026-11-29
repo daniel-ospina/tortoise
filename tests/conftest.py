@@ -860,7 +860,6 @@ def _no_ambient_record_refusal():
 
 def _clear_record_refusal_state() -> None:
     """Clear the record seam's process-global refusal state (both facts)."""
-    import contextlib
     import sys
 
     monitoring = sys.modules.get("tortoise.monitoring")
@@ -872,13 +871,14 @@ def _clear_record_refusal_state() -> None:
     # Isolation hygiene must never be the thing that errors: this teardown runs
     # before a later-created `monkeypatch` is undone, and a raise here would
     # report that leg as an ERROR for a reason unrelated to what it asserts.
+    # ⛔ ONE CALL, NOT A PER-REASON `remove()` LOOP (#14860): the family carries
+    # TWO labels now, and `Counter.remove` takes the full label set — removing by
+    # reason alone raises ``ValueError: Incorrect label count``, which this
+    # teardown would have surfaced as an ERROR on a leg that had just passed.
     try:
-        reasons = list(monitoring.record_write_failure_counts())
+        monitoring.clear_record_write_failure_counters()
     except Exception:  # a snapshot this test broke on purpose
         return
-    for reason in reasons:
-        with contextlib.suppress(KeyError):  # already gone — nothing to do
-            monitoring.RECORD_WRITE_FAILURE_COUNT.remove(reason)
 
 
 @pytest.fixture(autouse=True)
