@@ -612,6 +612,12 @@ def test_the_refusals_own_words_survive_the_scrubber():
     class _Refused:
         appended = False
         refusal = "write_failed"
+        record = object()   # the seam DECLINED the row (a decision exists)
+
+    class _Outage:
+        appended = False
+        refusal = "projection_raised"   # the seam RAISED and never answered
+        record = None
 
     class _Appended:
         appended = True
@@ -619,6 +625,7 @@ def test_the_refusals_own_words_survive_the_scrubber():
     arms = {
         "journal (the chokepoint raised)": [],
         "record (refused)": [_Refused()],
+        "record OUTAGE (the seam raised, never answered)": [_Outage()],
         "internal disagreement": [_Appended()],
     }
     for name, sink in arms.items():
@@ -626,6 +633,17 @@ def test_the_refusals_own_words_survive_the_scrubber():
         assert ms._scrub_error(detail) == detail, (
             f"the {name} arm's refusal is mangled by the MCP scrubber — reword "
             f"it, do not widen the stoplist: {ms._scrub_error(detail)!r}")
+    # ⛔ AN OUTAGE MUST NOT READ AS A REFUSAL (#14163 R8). Both producers set
+    # `appended=False`; only the declined one is a DECISION, and the other leaves
+    # `armed` unmeasured. Sending an operator to refusals/policy for an outage
+    # costs them the arm's documented remedy (a re-emit after
+    # `record_allocator_cli status`), so the two texts must differ and each must
+    # say its own nature.
+    outage = not_landed_arm_detail([_Outage()])
+    refused = not_landed_arm_detail([_Refused()])
+    assert outage != refused
+    assert "never answered" in outage and "refused" not in outage, outage
+    assert "refused" in refused and "never answered" not in refused, refused
 
 
 def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():

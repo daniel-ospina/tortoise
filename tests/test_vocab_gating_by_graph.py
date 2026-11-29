@@ -1464,9 +1464,11 @@ class TestMCPEntityDoors5475:
         assert isinstance(out, dict) and out.get("error"), (
             f"{tool} accepted an unapproved kind: {out!r}")
         # The refusal must arrive at an MCP client INTACT. `_safe` runs every
-        # exception message through `_scrub_error`, whose rule rewrites any
-        # ``at ``/``to `` SUBSTRING — which silently ate the remedy heading and
-        # the pack clause when the message was worded naively (review finding).
+        # exception message through `_scrub_error`, which redacts whatever
+        # follows any ``at ``/``to `` — SUBSTRING included, so the `at` inside
+        # "that" counts — unless that token is on its prose stoplist. It silently
+        # ate the remedy heading and the pack clause when the message was worded
+        # naively (review finding).
         # The assertion is EQUALITY with the refusal the SDK raises for the same
         # write, so a scrubbed word cannot pass: re-scrubbing ``out["error"]``
         # would prove nothing (it is already scrubbed).

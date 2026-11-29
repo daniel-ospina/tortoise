@@ -12570,15 +12570,19 @@ _code_freshness.observe(deep=True)
 #
 # ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
 # the same reason `live_write.py` carries the #14163 arm-naming helpers. This
-# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
-# references under `docs/`, the highest being `:10879` (measured 2026-11-29),
-# addressed by NUMBER and re-derived by no test — the cite suites grade `sdk.py`
-# rows and symbol-anchored anchors, so a shift in this file reddens nothing while
-# every address past it silently points at different code (fresh-context review of
-# #14846, measured: a 19-line block at `_scrub_error` moved 35 of them, e.g. the
-# D10 retirement prose cited as `:4543` and living at `:4561`). Every line above
-# `:12569` is therefore byte-identical to `main`, so every address still names
-# what it did.
+# module's line count is itself cited by the prose corpus: 214 `mcp_server.py:<line>`
+# references under `docs/`, the highest `:8137` (measured 2026-11-29; the repo-wide
+# highest is `:10879`, in a TEST row — the cite suites grade neither, they grade
+# `sdk.py` rows and symbol-anchored anchors), addressed by NUMBER and re-derived
+# by no test, so a shift in this file reddens NOTHING while every address past it
+# silently points at different code (fresh-context review of #14846, measured: a
+# 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
+# cited as `:4543` and living at `:4561`).
+#
+# ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
+# `_scrub_error`'s own body IS rewritten (two lines for two, at `:3925-3926`),
+# which is exactly why the COUNT is what has to hold — and nothing mechanically
+# checks it, so a comment claiming more than that would read as if something did.
 #
 # ⛔ AND BELOW THE GUARD IS NOT AN OPTION (finding P1, same review, verified):
 # `main()` blocks in `mcp.run(transport="stdio")`, so on `python -m

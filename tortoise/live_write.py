@@ -863,8 +863,13 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
     * **empty sink** — the chokepoint RAISED before producing an outcome; the
       append is the documented cause and the door counted it, so the RECORD was
       never asked and the refusal is the JOURNAL's;
-    * **``appended=False``** — the record-only arm: no line exists, the RECORD
-      decided, and its ``refusal`` token is quoted;
+    * **``appended=False``** — the record-only arm: no line exists. This arm has
+      TWO producers and they are not the same fact: the seam **declined** the
+      row (``record`` present, its ``refusal`` token a decision) or the seam
+      **RAISED / never answered** (``record is None``, refusal
+      ``projection_raised``, ``armed`` ``None`` — the module says so at
+      ``LiveWrite``). The outage is named as an outage, with the remedy the
+      chokepoint's own log names;
     * **``appended=True``** — unreachable through ``_emit_event`` (it answers
       ``True`` there); reported as an internal disagreement rather than dressed
       up as a store refusal.
@@ -887,6 +892,19 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
             "the chokepoint reports this write as not-landed although a journal "
             "line was appended — an internal disagreement, not a store refusal")
     refusal = getattr(write, "refusal", None)
+    if getattr(write, "record", None) is None and refusal == PROJECTION_RAISED:
+        # ⛔ AN OUTAGE IS NOT A REFUSAL (#14163 review round 8, measured). Both
+        # producers set `appended=False`, but only one is a decision: here the
+        # seam RAISED and never answered, so `armed` is UNMEASURED (`None`) and
+        # nothing declined anything. Telling an operator "the record refused"
+        # sends them to refusals and policy for a failure whose documented
+        # remedy is a re-emit after `record_allocator_cli status`.
+        return (
+            "the RECORD never answered for this write — the record seam RAISED "
+            "(it did not decline the row) and the append was SKIPPED because "
+            "the record owns this graph's positions (#14002), so this write is "
+            "in NEITHER store and no journal replay can heal it; the remedy is "
+            "the record itself (record_allocator_cli status, then a re-emit)")
     return (
         f"the RECORD refused this write (refusal={refusal!r}); the journal "
         f"append was SKIPPED because the record owns this graph's positions "
