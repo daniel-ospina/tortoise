@@ -3381,10 +3381,13 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # this row pins, and `56757`, a hint-message expression, which is NOT an arm), so its row is
     # located by its own `continue` terminator (`56727`) — never by the start text alone, which
     # would admit either occurrence. ⛔ The triplet this sentence carried for ONE revision
-    # (`56700`/`56716`/`56709`) was this BRANCH-ALONE's address of those same three, written into
-    # a sentence that claims "this head": measured here, they name a comment, a comment and a
-    # `for` header, and the row below it pins `56718`/`56727`, so it contradicted itself. Marked
-    # rather than deleted, for the same reason as every other superseded reading above.
+    # (`56700`/`56716`/`56709`) was written into a sentence that claims "this head", and it
+    # contradicted the row below it. Two of the three were this BRANCH-ALONE's (`56700` the arm
+    # start, `56709` its `continue`); the third, `56716`, was NOT an address of that occurrence in
+    # ANY tree — at the branch head `0fb36e2ee4a2` the hint sits at `56739` (measured: `grep -n`
+    # on `git show <sha>:tortoise/sdk.py`), 39 lines below the arm, never 16. At this head the
+    # three name a comment, a comment and a `for` header. Marked rather than deleted, for the same
+    # reason as every other superseded reading above.
     # Re-measured with `grep -n` on this tree; the
     # `56529`/`56568`/`56538` triple this sentence used to carry was the `bbe54363ad65`-era address
     # of the same two occurrences and the same terminator, and it names unrelated lines both here

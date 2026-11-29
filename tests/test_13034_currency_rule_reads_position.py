@@ -537,6 +537,7 @@ class TestTheEpEvidenceSet:
 # ══════════════════════════════════════════════════════════════════════════
 
 
+@_needs_db
 class TestAnEndedOnPositionRecordIsNotServedAsMeasured:
     """#14796 — the reader sites, on a record ended ONLY by the position axis.
 
