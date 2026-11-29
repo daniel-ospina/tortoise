@@ -497,7 +497,15 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # whole message if that heading is reworded.
     assert "THE REPAIR FOLLOWS THE GRAPH" in msg, (
         f"the contract marker moved — rescope this pin to the new one: {msg!r}")
-    contract = msg.split("THE REPAIR FOLLOWS THE GRAPH")[-1]
+    # ⛔ AND THE SLICE IS BOUNDED AT THE CLASS'S OWN TAG (#14846 R17, measured):
+    # the class renders `f"{_cause}. {_contract} (#7209)"` and the SDK appends its
+    # `detail` as a bracketed suffix AFTER that (delete's `_detail_is_cause` is
+    # False), so an unbounded `split(...)[-1]` is 16% NOT the contract — measured
+    # 1,422 chars sliced, 1,200 contract, `(#7209)` at 1,517+1,200. A two-file
+    # mutant (contract word dropped AND `sdk.py`'s detail carrying it) stayed
+    # green through that tail; bounding at `(#7209)` is what makes the pin read
+    # only the contract.
+    contract = msg.split("THE REPAIR FOLLOWS THE GRAPH")[-1].split("(#7209)")[0]
     assert "CUT-OVER" in contract and "RESURRECTS" in contract, (
         "the landed arm's repair must follow the graph: a rebuild on a cut-over "
         f"graph re-creates the Point this delete removed: {contract!r}")
