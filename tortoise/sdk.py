@@ -62791,10 +62791,29 @@ class TortoiseSDK:
           answer this door gives on a correctly-written graph plus rows it can
           now identify as inverted instead of silence.
 
+        ⛔ EACH ORIENTATION HAS ITS OWN ``LIMIT 100``, and that is not decoration.
+        A single window over the UNION let the FIRST branch spend it: measured on
+        this engine, 100 declared rows beside 1 inverted row returned the 100 and
+        dropped the inverted one — the exact signal this change exists to surface,
+        lost silently at the cap, i.e. the "absence read as an answer" defect one
+        level down. With a bound inside each branch, a busy declared side cannot
+        starve the reverse (measured: 105 declared + 3 inverted → 100 `in` and 3
+        `out`). The bound is per orientation and the reply carries no truncation
+        marker — a pre-existing property of this door (it was 100 before, with the
+        same silence), unchanged in kind and now symmetric across the two
+        directions instead of one-sided.
+
         ``direction`` is relative to the SUBJECT the caller asked about — the
         same rule (and the same two tokens) `entity_reads.entity_relations`
         publishes for `GET /v1/entities/{id}/relations`, relative to the entity
-        that request names, so the two doors can be compared row for row.
+        that request names, so the two doors can be compared row for row. (Row for
+        row WHERE both doors resolve the same identity: this read resolves a
+        neighbour's identity in this module's order — ``id`` then ``url`` then
+        ``eventId`` — while `entity_relations` resolves ``id``, ``eventId``,
+        ``url``. A node carrying both ``url`` and ``eventId`` and no ``id`` would
+        therefore be named differently by the two doors; no writer in this tree
+        sets that shape, and the two orders are stated here rather than assumed
+        equal.)
         ⛔ It is deliberately the ONLY new key: the remaining fields are the
         entity's own stored properties, unrenamed, so a caller that reads them
         positionally is unaffected. A node carrying a stored property literally
@@ -62827,12 +62846,12 @@ class TortoiseSDK:
             "CALL { "
             "  MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
             "  WHERE id(e) <> id(s) "
-            "  RETURN e, 'in' AS direction "
+            "  RETURN e, 'in' AS direction LIMIT 100 "
             "  UNION ALL "
             "  MATCH (s:Subject {id:$sid})-[:ownedBy]->(e) "
-            "  RETURN e, 'out' AS direction "
+            "  RETURN e, 'out' AS direction LIMIT 100 "
             "} "
-            "RETURN properties(e) AS props, direction LIMIT 100",
+            "RETURN properties(e) AS props, direction",
             params={"sid": resolved_sid},
         )
         return [{**dict(row[0]), "direction": row[1]}

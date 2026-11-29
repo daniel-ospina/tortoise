@@ -8581,10 +8581,12 @@ surfaces:
   # #14852: the structural reads' DIRECTION — `navigation._hop_query`'s per-hop
   # edge endpoints (`explore_connections`' `_from`/`_to`, `tortoise_traverse`'s
   # `from`/`to`) and the ownership door's two-orientation read
-  # (`sdk._get_owned_entities`). Both subjects are `sdk.py`/`navigation.py`, so
-  # a diff to either resolves through the `tortoise/` fallback to `core`; the
-  # arms drive the MCP handlers themselves, so they also cover
-  # `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
+  # (`sdk._get_owned_entities`). ⚠️ The two subjects resolve DIFFERENTLY, measured
+  # with `--changed-files`: `navigation.py` matches no `SOURCE_PATTERNS` row and
+  # resolves through the `tortoise/` fallback to `core` (this row), while `sdk.py`
+  # is a `SHARED_MODULES` path — a diff to it selects the FULL matrix, so no row
+  # can contain that half. The arms drive the MCP handlers themselves, so they also
+  # cover `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
   - test_14852_edge_direction.py
   # #5080: the D12/O4 never-across boundary. Both write-path fold sites — the
   # against-store classifier and the in-capture band — resolve it from one

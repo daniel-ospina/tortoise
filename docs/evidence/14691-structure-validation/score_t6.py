@@ -1370,7 +1370,7 @@ def _door_findings() -> list[dict]:
                          "code_path": "mcp_server.tortoise_get(type='governance') "
                                       "-> sdk._get_owned_entities: "
                                       "MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
-                                      "(sdk.py:62762-62839, at the head this bundle "
+                                      "(sdk.py:62762-62858, at the head this bundle "
                                       "measured), i.e. the DECLARED orientation — "
                                       "the edges point the other way"},
         })

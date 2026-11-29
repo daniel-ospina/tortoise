@@ -147,9 +147,14 @@ def _resolve_root(
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-#: The identity expression a hop binds for a node, in the ONE order every read
-#: path resolves it (``id`` | ``url`` | ``eventId`` — `_parse_node_with_identity`,
-#: `get_entity` and `sdk._fetch_endpoint_info` share it).
+#: The identity expression a hop binds for a node: ``id`` | ``url`` | ``eventId``,
+#: the order `_parse_node_with_identity`, `_resolve_root` and
+#: `sdk._fetch_endpoint_info` all resolve a neighbour by. ⛔ It is THIS module's
+#: order, not a global one: `projection.entities` (`get_entity`) resolves
+#: ``id`` | ``eventId`` | ``url`` and `entity_reads.entity_relations` coalesces
+#: ``id``, ``eventId``, ``url``. A node carrying both ``url`` and ``eventId`` and
+#: no ``id`` would be named differently here than there; no writer in this tree
+#: sets that shape, and the three orders are stated rather than assumed equal.
 _HOP_ID = "coalesce({a}.id, {a}.url, {a}.eventId)"
 _HOP_ID_N = _HOP_ID.format(a="n")
 _HOP_ID_M = _HOP_ID.format(a="m")
@@ -164,9 +169,10 @@ _HOP_ID_M = _HOP_ID.format(a="m")
 #: ANY depth, with nothing left to a second query.
 #:
 #: The correspondence to the REST door (`entity_reads.entity_relations`'s
-#: `direction`, relative to the anchored entity) is exact and derivable, which is
-#: what makes the two doors agree without a second vocabulary: `_from == <anchor>`
-#: is that door's "out", `_to == <anchor>` its "in".
+#: `direction`, relative to the anchored entity) is what makes the two doors agree
+#: without a second vocabulary: `_from == <anchor>` is that door's "out",
+#: `_to == <anchor>` its "in" — for every edge whose endpoints both doors resolve
+#: to the same identity (see `_HOP_ID` on the one order where they would not).
 #:
 #: Per-hop frontier-node match: label AND identity key on the SOURCE side in
 #: BOTH directions. (Verified: `MATCH (n:Point)<-[r]-(m)` -> Index Scan; the
