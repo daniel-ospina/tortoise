@@ -16634,7 +16634,7 @@ class TortoiseSDK:
             # #5148's rule, applied to this seam too: the graph write and the
             # journal append already happened, so a failing import hook must
             # not hand the caller an ImportError for a write that SUCCEEDED.
-            self._record_write_failure("seam_unimportable", exc, lost=False)
+            self._record_write_failure("seam_unimportable", exc, lost=journal_skipped)
             return None
         # DURABILITY IS READ, not assumed (#9231 review P1): no log at all is
         # NOT durable, and a log that declares itself a scratch buffer is not

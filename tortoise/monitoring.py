@@ -819,11 +819,14 @@ AUDIT_FALLBACK_DROP_COUNT = Counter(
 #                   refused on a cut-over graph). Recoverable, so it must never
 #                   page at the same severity as ``lost``.
 #   ``unstated``  — the counting site cannot answer the question, and saying
-#                   either would be a guess. Today: the three SDK-side reasons
-#                   (``#14782`` owns those messages). ⛔ NOT a synonym for
-#                   ``lagging``: ``no_journal`` is LOST by definition, so folding
-#                   unstated into lagging would hide exactly the class this
-#                   label exists to expose.
+#                   either would be a guess. ⛔ NO production site needs it any
+#                   more: the SDK's three reasons all state their class now
+#                   (``no_journal``/``malformed_dsn`` → LOST on the journal-less
+#                   lane, ``seam_unimportable`` → whatever the write knows).
+#                   The class stays in the CLOSED set because a future counting
+#                   site that cannot answer must land somewhere honest rather
+#                   than guess — and ⛔ it is NOT a synonym for ``lagging``: that
+#                   reading hides exactly the loss this label exists to expose.
 #
 # ⚠️ The REASON label is unchanged, and ``record_write_failure_counts()`` still
 # answers reason → TOTAL across durability (the history an operator already

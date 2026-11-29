@@ -186,9 +186,11 @@ def test_the_history_still_answers_reason_to_TOTAL_across_durability(armed,
 def test_the_class_is_NOT_guessed_when_the_site_cannot_answer():
     """Unstated is its own class — never folded into ``lagging``.
 
-    Folding it would be the one direction that hides loss: the SDK's
-    ``no_journal`` reason is LOST by definition, and it is counted without a
-    class today (#14782 owns those messages).
+    Folding it would be the one direction that hides loss: a site that says
+    nothing has not said "recoverable". No production site needs the class today
+    — the SDK's three reasons all state theirs (``no_journal`` and a journal-less
+    ``malformed_dsn`` are LOST) — but the set stays CLOSED so the next site that
+    cannot answer has an honest home instead of a guess.
     """
     monitoring.record_record_write_failure("no_journal")
     assert monitoring.record_write_failure_durability_counts()["unstated"], (
