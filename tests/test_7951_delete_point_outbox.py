@@ -496,6 +496,15 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     assert "record_allocator_cli status" not in msg, (
         "`record_allocator_cli status` is read-only and answers the ordinal "
         f"divergence, not this arm's fault: {msg!r}")
+    # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16). The
+    # recommended verb WIPES the cache graph, and #2944's L2 guard REFUSES that
+    # wipe on every production name (`org_<org_id>`), so a remedy that omitted
+    # the refusal sends an operator on a production graph straight into
+    # `RestoreRefused` — the same "remedy that cannot complete" defect one layer
+    # down (`tortoise/record_restore.py::_ask_the_wipe_guard` →
+    # `_assert_test_graph`). Reverting the caveat reddens here.
+    assert "#2944" in msg and "REFUSES" in msg, (
+        f"the record-restore remedy must name #2944's pre-wipe refusal: {msg!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
@@ -631,6 +640,14 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     assert "record_allocator_cli status" not in absent_branch, (
         "`record_allocator_cli status` is read-only and answers a different "
         f"fault; it is not this arm's remedy: {absent_branch!r}")
+    # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16): the verb
+    # WIPES the graph, and #2944's L2 guard REFUSES that wipe on every production
+    # name (`org_<org_id>`) — omit the refusal and the "remedy that can write"
+    # becomes a remedy that raises `RestoreRefused` on the deployment #14163 was
+    # filed against. Reverting the caveat reddens here.
+    assert "#2944" in absent_branch and "REFUSES" in absent_branch, (
+        f"the record-restore remedy must name #2944's pre-wipe refusal: "
+        f"{absent_branch!r}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (
