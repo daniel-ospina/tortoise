@@ -99,27 +99,42 @@ def _graph_exists(db, name: str) -> bool:
         return True
 
 
-def _drop_graph(db, name: str) -> None:
-    """Drop ONE graph through the product's guarded door.
+def _drop_graph(db, name: str, *, attempts: int = 3) -> None:
+    """Drop ONE graph through the product's guarded door, tolerating lock contention.
 
     ``safe_graph_delete`` returning False is AMBIGUOUS by its own contract
-    ("already absent" or "a lock refusal, nothing transmitted"), so the caller
-    re-checks presence rather than trusting the return value — the same
-    re-check ``tests/_live_utils.drop_test_graph`` documents.
+    ("already absent" or "a lock refusal, nothing transmitted" — the latter is
+    REAL on a shared ``TORTOISE_DB_URI`` instance, where a peer lane may hold
+    ``tortoise:graph-delete-lock`` for up to ``_GRAPH_DELETE_LOCK_WAIT_S``).
+    Treating the first refusal as a leak would red an innocent test that merely
+    used `test_user`, so the delete is RETRIED a bounded number of times before
+    the caller's presence check is allowed to call it a survivor.
     """
-    from tortoise.graph_delete_guard import safe_graph_delete
+    import time
 
-    try:
-        safe_graph_delete(db, name, detach=False, drop=True)
-    except Exception as exc:
-        logger.warning("[#14858] GRAPH.DELETE of %r raised (%r)", name, exc)
+    from tortoise.graph_delete_guard import graph_exists, safe_graph_delete
+
+    for attempt in range(1, attempts + 1):
+        try:
+            if safe_graph_delete(db, name, detach=False, drop=True):
+                return
+        except Exception as exc:
+            logger.warning("[#14858] GRAPH.DELETE of %r raised (%r) on attempt %d",
+                           name, exc, attempt)
+        if not graph_exists(db, name):
+            return  # absent already, or the delete landed
+        if attempt < attempts:
+            time.sleep(0.25 * attempt)  # a peer's lock TTL / a slow delete
+    logger.warning("[#14858] GRAPH.DELETE of %r refused %d times; it is still "
+                   "present and will be reported as a survivor", name, attempts)
 
 
 def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
                     team_graph_name: str | None = None) -> list[str]:
     """Every graph ONE fixture call can have minted, before anything is dropped.
 
-    Two independent sources, because the fixture spans two naming worlds:
+    THREE sources, because one org spans three naming worlds — and the third is
+    the one a namespace-only enumeration MISSES:
 
     1. ``namespace`` — a per-call RANDOM string (``test_e2e_<hex>``). The SDK's
        redirect names the data graph and its control plane from it, so a prefix
@@ -127,9 +142,21 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
        which is why this can never reach another fixture's graph.
     2. ``team_graph_name`` — the org's own default graph (``org_<name>``), the
        name the product's cascade would drop.
+    3. **the registry's ``:Graph`` nodes for this org** — the CUSTOM graphs.
+       ``sdk._graph_create`` writes ``:Graph {id, org_id, name, kind,
+       namespace, status}`` with ``namespace = org_{org_id}_{gid}``
+       (``sdk.py::_graph_create``), so a custom graph's PHYSICAL name is
+       neither the default graph nor anything derived from the fixture's
+       namespace. Enumerating only 1 and 2 drops nothing for it while the node
+       cascade deletes the very row that could still name it — a silent leak
+       of exactly the shape #13205 measured. A candidate is kept ONLY when it
+       provably belongs to this org (its stored/default name, or the
+       ``org_{org_id}`` / ``team_{org_id}`` family), mirroring
+       ``hosted_api._org_graph_names``'s ownership filter (#13218) — the
+       enumerator supplies candidates; ownership decides.
 
-    MUST run before the registry nodes are deleted: the product's enumerator
-    (``hosted_api._org_graph_names``) reads them, and a list built after the
+    MUST run before the registry nodes are deleted: the ``:Graph`` rows are
+    where the custom namespaces live, and a list built after the
     ``DETACH DELETE`` is the default graph alone (#13205).
     """
     names: list[str] = []
@@ -138,6 +165,33 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
                      if isinstance(g, str) and g.startswith(namespace))
     if team_graph_name and team_graph_name not in names:
         names.append(team_graph_name)
+
+    owned_prefixes = (f"org_{org_id}", f"team_{org_id}")
+    try:
+        rows = sdk._get_registry().query(
+            "MATCH (g:Graph {org_id:$tid}) "
+            "RETURN g.namespace, g.name",
+            params={"tid": org_id},
+        ).result_set
+    except Exception as exc:
+        # reported by the caller's node check as -1, never as "clean".
+        logger.warning("[#14858] could not enumerate :Graph nodes for %s (%r)",
+                       org_id, exc)
+        rows = []
+    for row in rows:
+        ns_candidate = row[0] if row else None
+        if not isinstance(ns_candidate, str) or not ns_candidate.strip():
+            continue
+        if (ns_candidate in owned_prefixes
+                or ns_candidate.startswith(tuple(p + "_" for p in owned_prefixes))
+                or ns_candidate == team_graph_name
+                or (namespace and ns_candidate.startswith(namespace))):
+            names.append(ns_candidate)
+        else:
+            logger.warning(
+                "[#14858] :Graph %r names a namespace that is NOT this org's "
+                "(%s) — leaving it alone", ns_candidate, org_id)
+
     # De-dupe, order-stable.
     seen: set[str] = set()
     return [n for n in names if not (n in seen or seen.add(n))]
@@ -157,6 +211,7 @@ def _purge_registry_org_nodes(sdk, org_id: str) -> None:
         "MATCH (m:Membership {org_id:$tid}) DETACH DELETE m",
         "MATCH (k:APIKey {org_id:$tid}) DETACH DELETE k",
         "MATCH (i:Invitation {org_id:$tid}) DETACH DELETE i",
+        "MATCH (g:Graph {org_id:$tid}) DETACH DELETE g",
         "MATCH (t:Team {id:$id}) DETACH DELETE t",
     ):
         try:
@@ -173,6 +228,7 @@ def org_nodes_present(sdk, org_id: str) -> dict[str, int]:
         ("membership", "MATCH (m:Membership {org_id:$tid}) RETURN count(m)"),
         ("apikey", "MATCH (k:APIKey {org_id:$tid}) RETURN count(k)"),
         ("invitation", "MATCH (i:Invitation {org_id:$tid}) RETURN count(i)"),
+        ("graph", "MATCH (g:Graph {org_id:$tid}) RETURN count(g)"),
         ("team", "MATCH (t:Team {id:$id}) RETURN count(t)"),
     ):
         try:

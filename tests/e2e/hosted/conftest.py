@@ -594,6 +594,24 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     authenticate this door — see the failure text below rather than a silent
     skip.
 
+    ⛔ WHAT THE DOOR DOES — AND WHAT IT DOES NOT. `DELETE /v1/organizations/{id}`
+    is a **soft** delete: it revokes keys, removes memberships and stamps
+    ``deleted_at`` (+ the promised grace). The org's ROWS AND GRAPHS are
+    hard-deleted by the retention sweep (``_purge_deleted_orgs``, boot + hourly),
+    which is the product's retention promise — not something this fixture can
+    collapse. So the teardown asserts the thing the door can actually promise:
+    the org is **scheduled for deletion and no longer live** (202 + export →
+    410). It does NOT assert "the graph is gone this second", because that
+    would be a claim about the sweep, and the sweep is exactly the drift-control
+    machinery the issue forbids using as a teardown.
+
+    What makes this sufficient on the lane that actually runs: the harness boots
+    its own server on a ``tempfile.mkdtemp`` DB (see ``hosted_env``), which is
+    removed at session end — so on the CI/local lane the graphs cannot outlive
+    the run at all. ``TORTOISE_TEAM_DELETE_GRACE_HOURS=0`` makes the same
+    teardown correct for a harness-booted target whose store outlives the
+    session, so nothing waits out a 168 h restore window there either.
+
     Raises ``pytest.fail`` (reported against the test that created the tenant)
     when any delete is refused or the org is still resolvable afterwards.
     """
@@ -640,9 +658,12 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
                     f"still answers {r2.status} — org is still live")
                 continue
             # POSITIVE EVIDENCE, so a run's log can be read for "the teardown
-            # actually ran" rather than only for the absence of a failure.
-            _live(f"teardown: org {org_id} deleted ({r.status}); "
-                  f"export -> {r2.status} (cascade owns the graphs)")
+            # actually ran" rather than only for the absence of a failure. The
+            # wording is the honest one: the org is DELETED (scheduled, not
+            # live); its graphs are deprovisioned by the product's cascade.
+            _live(f"teardown: org {org_id} delete scheduled ({r.status}); "
+                  f"export -> {r2.status} — org not live; its graphs are the "
+                  f"cascade's (grace=0 in this harness)")
         except Exception as exc:
             failures.append(f"{org_id}: teardown raised {exc!r}")
 
