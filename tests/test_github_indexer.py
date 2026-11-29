@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:56695-56704`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:56708-56717`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:56695-56704`) — so each poll minted another `-reopened`
+    `sdk.py:56708-56717`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:56543-56545`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:56556-56558`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3423,12 +3423,25 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # reusing `+41`: a fourth hunk above these rows moves them again, and two lanes have already
     # pushed one apiece. The prose citations in this file and in
     # `tortoise/indexer/github_indexer.py` are re-cut to the same values.
-    ("sdk.py", 56543, 56545): (
+    # ⛔ RE-DERIVED AGAIN on #14855 (+13, ALL FOUR ROWS): that PR's single sdk.py hunk is
+    # 13 INSERTED lines at `:1482` (`_session_llm_usage_sink` forwards `cache_hit_tokens`),
+    # which is ABOVE every one of these rows, so all four move by the same +13 and no span
+    # changes (176, 3, 10, 1 lines). Derived by CONTENT on this tree, not by the delta:
+    #   grep -n 'def update_knowledge('                                  → 23130
+    #   grep -n 'return self._update_entity_any(id, \*\*props)'          → 23305
+    #   grep -n 'A row that ALREADY holds a non-scalar'                  → 56556
+    #   grep -n 'be REFUSED, not raised at.'                             → 56558
+    #   grep -n 'if (_np_dead == \[_SUPERSEDED_STATUS\]'                  → 56708
+    #   sed -n '56708,56725p' → the arm's own `continue`                   → 56717
+    #   grep -n 'SET n += $props' in the per-label `_update_entity`       → 57223
+    # The +13 was then CONFIRMED against each figure; a mismatch on any row would have meant
+    # a second mover, and the note above says to re-run the measurement rather than assume.
+    ("sdk.py", 56556, 56558): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 56695, 56704): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
-    ("sdk.py", 23117, 23292): (
+    ("sdk.py", 56708, 56717): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 23130, 23305): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57210, 57210): (
+    ("sdk.py", 57223, 57223): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 
