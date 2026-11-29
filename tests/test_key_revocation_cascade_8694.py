@@ -278,6 +278,35 @@ class TestSupabaseLane:
         assert ev["detail"]["cascaded"] == 1, ev["detail"]
         assert ev["detail"]["cascaded_key_ids"] == ["k-child-8694"], ev["detail"]
 
+    def test_a_cascade_failure_does_not_mask_a_completed_revoke(
+            self, sb, monkeypatch):
+        """#8694: the STAMP is the revoke; the sweep is inventory.
+
+        If the descendant sweep raises AFTER the parent row was stamped, the
+        caller must still be told the revoke happened. Otherwise the DELETE
+        lane's ``except Exception -> 500`` reports "could not revoke" about a
+        row this very call revoked, and a retry answers ``already: true`` — the
+        operator loses the ability to tell a failed revoke from a done one.
+        Delete the ``try`` in ``supabase_control.revoke_api_key`` and this test
+        goes red with a 500 (mutation leg).
+        """
+        tc, fake = sb
+        _org(tc, fake)
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("cascade transport blew up")
+
+        monkeypatch.setattr(sc, "revoke_key_descendants", _boom)
+        r = _revoke(tc, "k-parent-8694", as_token=_PARENT_TOKEN)
+        assert r.status_code == 200, r.text
+        assert r.json().get("revoked") is True, r.json()
+        assert _key_row(fake, "k-parent-8694")["revoked_at"] is not None, (
+            "the parent stamp must have landed before the sweep failed"
+        )
+        # Authority is resolution's, so the child is dead even though the
+        # inventory stamp was never written.
+        assert _probe(tc, _CHILD_TOKEN) == 401
+
     def test_the_same_gate_is_the_mcp_seam(self, sb):
         """REST and MCP resolve through the SAME function in hosted mode
         (``tortoise/mcp_auth.py`` calls ``supabase_control.resolve_api_key``),

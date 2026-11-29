@@ -1756,14 +1756,37 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str]:
     #8694: revocation CASCADES — the row's delegated descendants are stamped in
     the same call, and the ids are returned so a caller can audit the blast
     radius. The cascade lives on this low-level primitive (not on one endpoint)
-    on purpose: every revoke path funnels through here or through
-    :func:`claim_api_key_revocation`, so a future caller cannot forget it. The
-    load-bearing half is still :func:`key_lineage_live` at resolution — a stamp
-    only keeps the INVENTORY truthful.
+    on purpose: every revoke path that WRITES a stamp funnels through here or
+    through :func:`claim_api_key_revocation`, so a future caller cannot forget
+    it. The load-bearing half is still :func:`key_lineage_live` at resolution —
+    a stamp only keeps the INVENTORY truthful.
+
+    ⛔ NOT every revoke DOOR reaches this function: the SDK's ``revoke_key``
+    (supabase arm) and ``_apikey_revoke`` (registry arm) answer ``already: true``
+    on a row that is already revoked and return BEFORE the stamp, so a parent
+    revoked before this rule existed is converged only through the REST DELETE
+    lane (``hosted_api.revoke_api_key``), which re-sweeps on its already-revoked
+    arm. Those arms are no-ops for INVENTORY; authority does not depend on them,
+    because resolution refuses the children of a dead ancestor anyway.
     """
     stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
     _stamp_key_revoked(cp, key_id, stamp)
-    return revoke_key_descendants(cp, key_id, stamp)
+    # ⛔ BEST-EFFORT ON PURPOSE (the same choice as :func:`claim_api_key_revocation`,
+    # and for the same reason). The stamp above IS the revoke; the sweep only
+    # keeps the descendants' inventory truthful, and resolution is the
+    # load-bearing half. Letting a sweep failure escape would answer 500 to a
+    # caller about a row this very call just revoked, and a retry would then
+    # reply `already: true` — an operator told "could not revoke" holding a
+    # revoke that in fact happened.
+    try:
+        return revoke_key_descendants(cp, key_id, stamp)
+    except Exception:
+        _logger.exception(
+            "#8694: the revoke cascade for %s failed AFTER the stamp — the row "
+            "is revoked and the revoke stands; the descendants' inventory stamp "
+            "is stale (resolution still refuses them)",
+            key_id)
+        return []
 
 
 def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
