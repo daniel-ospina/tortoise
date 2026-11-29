@@ -505,6 +505,17 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # `_assert_test_graph`). Reverting the caveat reddens here.
     assert "#2944" in msg and "REFUSES" in msg, (
         f"the record-restore remedy must name #2944's pre-wipe refusal: {msg!r}")
+    # ⛔ AND THE SIBLING DESTRUCTIVE STEP CARRIES IT TOO (#14846 R17). The
+    # journal-backed half prescribes `rebuild_all`, and L2 refuses THAT verb
+    # pre-wipe on every production name as well
+    # (`projection/__init__.py::_rebuild_all_replay` → `_assert_test_graph`
+    # unconditionally, before `_wipe_all_nodes`). Omitting the caveat there
+    # taught the reader that one destructive step was guarded while the adjacent
+    # one looked available — the same "remedy that cannot complete" one clause
+    # up. Deleting the parenthetical drops the count to 1 and reddens here.
+    assert msg.count("#2944") >= 2, (
+        "both destructive remedies must name #2944's pre-wipe refusal — the "
+        f"journal-backed `rebuild_all` is refused too: {msg!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
@@ -648,6 +659,14 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     assert "#2944" in absent_branch and "REFUSES" in absent_branch, (
         f"the record-restore remedy must name #2944's pre-wipe refusal: "
         f"{absent_branch!r}")
+    # ⛔ AND SO DOES THE JOURNAL-BACKED HALF (#14846 R17): `rebuild_all` is
+    # refused pre-wipe by the same L2 guard on every production name, so naming
+    # it without the caveat left one destructive remedy looking available while
+    # the other was disclosed as blocked. Deleting either caveat drops the count
+    # below 2 and reddens here.
+    assert absent_branch.count("#2944") >= 2, (
+        "both destructive remedies must name #2944's pre-wipe refusal — "
+        f"`rebuild_all` is refused too: {absent_branch!r}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (
