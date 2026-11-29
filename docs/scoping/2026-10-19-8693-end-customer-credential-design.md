@@ -270,7 +270,8 @@ isolation claim ("a stolen child key = one end-user space") is only true for the
 provisioning-side child enumeration; a builder-side child enumeration; and §9.1's lifecycle
 authority. The fallback runbook until then is **not** "N cross-team revoke calls issued from the
 builder's own record" — that runbook carries the same 403 as the Replace button; it is "the owner
-revokes the parent, and the children die with it" once `#8694` lands. Recorded as preconditions
+revokes the parent, and the children die with it" — `#8694` has landed, so this runbook is
+now the measured behaviour rather than a plan. Recorded as preconditions
 (§10), not silently assumed. The one shape that needs no cross-team reach is named in §9.1 (an
 in-team manager credential), and it is a fallback, not the recommendation.
 
@@ -337,7 +338,7 @@ The issue's indicator, answered without hedging:
 | 4 | The "leaked" affordance (button, copy, flow) | **all of it** — the UI, the wording, the re-issue of its own session | `rotate`: atomic, cap-neutral, class-inheriting, reveal-once (**shipped**, `#4355`); `DELETE` for terminal revoke (**shipped**) — **but both only within the caller's own team** (`_ensure_key_in_pinned_org`, §5.2). Reaching an end-user credential from the builder's org is a surface request (§9.1), **not shipped** |
 | 5 | Isolation guarantee | nothing | the namespace boundary + scope resolution + (recommended) graph binding — **shipped** (§6.1) |
 | 6 | Rate limiting / abuse | the login-time mint cadence it drives | `abuse.py` key-create velocity evaluation on mint **and** rotate (`#308` R2, `_abuse_evaluate_keys`); per-embedder provisioning rate limit is `#557` S1 (D2/Q6) |
-| 7 | Audit | reads it, keeps its own copy of the end-user map | append-only, RLS-tenant-scoped `audit_events`; `api_key_create` / `api_key_rotate` rows (**shipped**); **revoke is NOT audited — measured gap, §8, filed as #9177**; `keys.audit.read` has no read surface (`#2427` §4.1) |
+| 7 | Audit | reads it, keeps its own copy of the end-user map | append-only, RLS-tenant-scoped `audit_events`; `api_key_create` / `api_key_rotate` rows (**shipped**); `api_key_revoke` rows (**shipped, `#8694`** — the DELETE handler names the cascade; the auto-revoke lanes still write none, so `#9177` stays open for them, §8); `keys.audit.read` has no read surface (`#2427` §4.1) |
 | 8 | Containment of a leaked *provisioning* credential | issues N per-end-user revokes from its own map — which itself needs §9.1's lifecycle reach | `#8694` (cascade) + child enumeration + cross-team revoke — **all three missing** (§5.3) |
 | 9 | Metering into its bill | sees the aggregate | per-team ledger **shipped**; parent-link roll-up specified for `#557` S3 (§6.2) |
 
@@ -366,8 +367,8 @@ the builder provides the identity, the affordance, and the containment runbook.*
 | A minted (`deleg=0`) credential cannot rotate anything, itself included | `hosted_api.py::_reject_minted_delegated_key(org, "rotate API keys")`, called from `rotate_api_key` |
 | `api_key_create` and `api_key_rotate` are audited | `hosted_api.py::create_api_key` (audits `api_key_create`), `hosted_api.py::rotate_api_key` (audits `api_key_rotate`) |
 | The member self-service / recovery lanes audit a **third** action, `api_key_mint` — not evidence for create/rotate | `_async_audit(…, "api_key_mint", …)` inside `hosted_api.py::session_key` and `hosted_api.py::_session_key_supabase` (the two `#2446` lanes, resolved by symbol — no line numbers, see §0); named here so the three action names are not conflated |
-| **Key revoke writes NO audit row** | `hosted_api.py::revoke_api_key` (handler body, zero `_async_audit`); `supabase_control.revoke_api_key:1377` is a bare PATCH — **gap, filed as #9177** |
-| Parent revocation does not cascade to children | `#8694` OPEN (`#2427` §2.4) |
+| **Key revoke writes ONE audit row — naming the cascade** | `hosted_api.py::revoke_api_key` audits `api_key_revoke` on both lanes, with `detail.cascaded` / `detail.cascaded_key_ids` (`#8694`); the SDK registry primitive `sdk.py::_apikey_revoke` audits the same action with the same detail. ⚠️ **Not the whole of `#9177`**: the paths that revoke WITHOUT this handler — graph-delete (`_revoke_graph_keys`), the recovery-cap auto-revoke, and an out-of-band `revoked_at` UPDATE — still write no audit row, so the gap stays OPEN for them |
+| Parent revocation **cascades** to children | `supabase_control.revoke_key_descendants` / `_registry_revoke_key_descendants`, called from every revoke path; the load-bearing half is the lineage gate at `supabase_control.resolve_api_key`, `hosted_api.py::get_current_org` (registry branch) and `sdk.py::_apikey_verify` — a child whose ancestor is revoked fails to RESOLVE, not merely to list (`#8694`) |
 | `#524` OAuth machinery shipped | `tortoise/oauth.py`; `@app.get("/.well-known/oauth-protected-resource")`, `@app.get("/oauth/authorize")`, `@app.post("/oauth/consent")`, `@app.post("/oauth/token")`, `@app.post("/oauth/revoke")`, `@app.post("/register")` (DCR) |
 
 ---
@@ -424,8 +425,9 @@ cost of a provisioning path that lives in the hosted control plane rather than t
    org (§5.2, §5.3), so the tier's headline UX is unimplementable.
 3. `#8694` (revocation cascade) **or** a provisioning-side child enumeration — otherwise the
    provisioning-credential compromise is unbounded in N (§5.3).
-4. An audit row on **revoke** (`#9177`, §8) — the compromise story's "old credential dead" must be
-   *checkable* afterwards, not merely true.
+4. An audit row on **every** revoke path (`#9177`, §8) — the DELETE handler now writes one naming the
+   cascade (`#8694`), so the compromise story's "old credential dead" is checkable there; the
+   auto-revoke lanes (graph-delete, recovery-cap, out-of-band `revoked_at`) still are not.
 5. `keys.audit.read`-equivalent read surface (`#2427` §4.1) — without it the builder cannot *see* the
    trail it is accountable for.
 
@@ -456,7 +458,8 @@ grants (phase 4 of `#2427`); an end-user Tortoise account; federation.
 4. **Isolation + metering mapping** — three shipped locks, per-team ledger free, roll-up contract
    handed to `#557` S3 (§6) ✔
 5. **Abuse + audit** — velocity evaluation shipped; per-embedder provisioning limit in S1; builder-
-   readable audit with its two measured gaps named and filed (§7, §8 — revoke audit: `#9177`) ✔
+   readable audit with its remaining gap named and filed (§7, §8 — the auto-revoke lanes write no
+   audit row: `#9177`; the DELETE handler does, and names the cascade: `#8694`) ✔
 6. **Builder vs Tortoise** — the nine-row split in §7 ✔
 
 ---
@@ -471,6 +474,7 @@ grants (phase 4 of `#2427`); an end-user Tortoise account; federation.
   `OVERRIDES:`), §5
 - Code: `tortoise/hosted_api.py`, `tortoise/quota.py`, `tortoise/metering.py`,
   `tortoise/supabase_control.py`, `product/pricing.json`, `supabase/migrations/0006_teams.sql`
-- Open gaps filed/owned elsewhere: `#8694` (cascade), `#9177` (revoke writes no audit row),
+- Open gaps filed/owned elsewhere: `#9177` (the auto-revoke lanes write no audit row; the DELETE handler does, `#8694`),
+  `#8694` **landed** (revocation cascades to delegated children),
   `#8692` (vocabulary + holder field), `#2446`
   (member self-service), `#557` (sub-tenancy provisioning)

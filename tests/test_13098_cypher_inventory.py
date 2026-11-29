@@ -1025,13 +1025,16 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     assert '<!-- cypher-inventory:sites = ' in src, (
         "the premise: the real source declares the `sites` pin this arm duplicates")
     dup = tmp_path / "dup.md"
+    # ⛔ THE DUPLICATED LITERAL IS READ FROM THE SOURCE, never typed: this arm used to spell
+    # `sites = 1332`, so the day the census legitimately re-cut that pin the `replace` below
+    # matched nothing, the copy carried NO duplicate, and the arm redded on a `1` that was the
+    # appendix comparison — a test about duplicate pins failing over a number no pin carries
+    # (#8694 re-cut it to 1330). The measured pin is what gets duplicated, whatever it is.
+    live = re.search(r"<!-- cypher-inventory:sites = (\d+) -->", src)
+    assert live, "the real source no longer declares a `sites` pin at all"
+    pin = live.group(0)
     dup.write_text(
-        src.replace(
-            "<!-- cypher-inventory:sites = 1332 -->",
-            "<!-- cypher-inventory:sites = 1339 -->\n"
-            "<!-- cypher-inventory:sites = 1332 -->",
-            1,
-        ),
+        src.replace(pin, f"<!-- cypher-inventory:sites = {int(live.group(1)) + 7} -->\n{pin}", 1),
         encoding="utf-8",
     )
     monkeypatch.setattr(census, "census", lambda *_a, **_k: _stub_census([]))

@@ -524,18 +524,45 @@ def test_the_doc_cites_the_oauth_routes_as_the_decorators_they_are():
         )
 
 
-def test_revoke_writes_no_audit_row_until_the_doc_is_updated():
-    """Pins #9177's measured premise: no ``_async_audit`` in the DELETE handler.
+def test_revoke_audits_the_cascade_and_the_doc_says_so():
+    """Pins the POST-#8694 invariant: the DELETE handler audits, naming the cascade.
 
-    This is a doc pin, not a requirement: when somebody fixes #9177 the §8 row
-    ("Key revoke writes NO audit row") and §7 row 7 become false, and this
-    assertion is the reminder to update them in the same PR.
+    ⛔ THIS ARM WAS THE INVERSE UNTIL #8694. It used to assert *no* ``_async_audit``
+    in the handler, pinning #9177's measured premise ("Key revoke writes NO audit
+    row") and reminding whoever fixed it to update §8 / §7 row 7 / §10 precondition
+    4 in the same PR. #8694 fixed it FOR THIS HANDLER — the revoke now names the
+    children it took down — so the pin is flipped rather than deleted: a lane that
+    quietly drops the audit row again must red here, exactly as the old arm redded
+    the lane that added one.
+
+    ⚠️ Scoped on purpose. It grades the DELETE handler's action literal, never the
+    gap as a whole: the paths that revoke OUTSIDE this handler (graph-delete, the
+    recovery-cap auto-revoke, an out-of-band ``revoked_at`` UPDATE) still write no
+    audit row, which is why the doc keeps `#9177` open for them and §10's
+    precondition 4 is narrowed rather than closed.
     """
     revoke = _function("revoke_api_key")
-    assert not _calls(revoke, "_async_audit"), (
-        "revoke_api_key now writes an audit row — #9177 appears fixed. Update the design doc's "
-        "§8 row ('Key revoke writes NO audit row'), §7 row 7, and §10 precondition 4, then "
-        "delete this assertion (it exists so the doc cannot go stale silently)."
+    actions = _audit_actions(revoke)
+    assert actions, (
+        "revoke_api_key writes NO audit row — #8694's cascade audit was dropped, and §8's row "
+        "('Key revoke writes ONE audit row — naming the cascade'), §7 row 7 and §10 "
+        "precondition 4 are false without it. Restore the `api_key_revoke` call (with "
+        "`detail.cascaded`) or re-open the doc claim in the same commit."
+    )
+    assert set(actions) == {"api_key_revoke"}, (
+        f"revoke_api_key audits {actions!r} — the DELETE handler's action is exactly "
+        "`api_key_revoke` (§8 keeps the three audit action names apart: create, rotate, "
+        "mint; a fourth name here would conflate them). Two call sites, one action: the "
+        "Supabase lane and the registry lane each audit it, and neither may invent a name"
+    )
+    rows = _doc_lines_matching("api_key_revoke", "hosted_api.py")
+    assert rows, (
+        "§8/§7 must state that revoke IS audited (the `api_key_revoke` action) now that "
+        "#8694 writes the row — the doc cannot go stale silently in either direction"
+    )
+    assert not _doc_lines_matching("Key revoke writes NO audit row"), (
+        "§8 still carries the pre-#8694 row 'Key revoke writes NO audit row' — the DELETE "
+        "handler writes one now, naming the cascade"
     )
 
 
