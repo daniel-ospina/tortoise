@@ -517,6 +517,17 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # through that tail; bounding at `(#7209)` is what makes the pin read only
     # the contract.
     contract = msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[1].split("(#7209)")[0]
+    # ⛔ AND THE TAG THAT BOUNDS IT IS PINNED TOO (#14846 R18, measured): the
+    # bound above is only as good as the tag. Reword it (`(#7209-fixed)`) or move
+    # it before the contract and `split("(#7209)")[0]` finds nothing and returns
+    # the WHOLE tail — the pre-R17 slice, silently. Measured under the two-file
+    # mutant (contract word dropped AND `sdk.py`'s detail carrying it): tag
+    # reworded → 23 passed GREEN, tag moved before the contract → 23 passed GREEN,
+    # tag intact → 1 failed / 22 passed. This assertion is what makes the first
+    # two red (`msg.count("(#7209)") == 1` measured on the rendered message).
+    assert msg.count("(#7209)") == 1, (
+        "the class's tag moved — rescope this pin: without it the split falls "
+        f"back to the whole tail, the pre-R17 slice: {msg!r}")
     # ⛔ THE NEGATIVE PIN BELOW STAYS ON THE WHOLE MESSAGE (#14846 R18, measured):
     # narrowing it to `contract` in R16 removed real coverage for no gain — a
     # negative assertion can never be tautological (one occurrence ANYWHERE
