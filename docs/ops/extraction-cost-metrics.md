@@ -38,19 +38,19 @@ time. The bundled DeepSeek-direct route publishes no `usage.cost`, so before
 the T1–T5 run — and the row, the capture ledger and the cohort spend ceiling all
 read a hard zero.
 
-* The rates live in **`tortoise/token_rates.py`** (`PRICING_MAP`, stamped with
+- The rates live in **`tortoise/token_rates.py`** (`PRICING_MAP`, stamped with
   `RATE_TABLE_VERSION`). That module is the ONLY copy: `costing.py` imports it,
   so a stored price and the report's recomputation are the same formula over the
   same table.
-* A provider-reported charge is authoritative when one exists. Only a
+- A provider-reported charge is authoritative when one exists. Only a
   provider-silent call is priced from the table, over its reported tokens
   (cache-hit input at the cache rate, the remainder at the prompt rate).
-* Every priced row carries `rate_table` + `rate_table_version`, so a rate-set
+- Every priced row carries `rate_table` + `rate_table_version`, so a rate-set
   change is a recomputation against a named price book, not a silent re-total.
   ⛔ The repo map disagrees with DeepSeek's published peak table by 2.1× (input)
   and 4.3× (output) — measured in `#14348`, decided in `#14275`. Unresolved here
   on purpose.
-* **An unpriced call is DECLARED, never zeroed**: when a route/model has no rate
+- **An unpriced call is DECLARED, never zeroed**: when a route/model has no rate
   row, `cost_usd` is `None` with `cost_source: "unknown"` and
   `calls_without_cost > 0`. A `0.0` is reserved for a run that genuinely bought
   nothing.
