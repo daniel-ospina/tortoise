@@ -496,3 +496,44 @@ def test_safe_outside_a_dispatch_is_unchanged():
 
     assert isinstance(result, ms._SafeError)
     assert result == {"error": "points quota exceeded", "code": ms.ERR_QUOTA}
+
+
+# ── the SCRUBBER must redact hosts, not prose ────────────────────────────────
+#
+# `_scrub_error` is the last thing a caller sees of a refusal (`_safe` runs every
+# error through it). Its bare-host rule was `(host=|at |to )[\w.-]+`, which has no
+# word boundary, so it rewrote ordinary ENGLISH: a refusal's own instruction came
+# back as ``configured at ***`` (``at all``) and ``treat *** call`` (the tail of
+# ``treat this``). Two repo tests exist only to keep message wording out of those
+# forms — the workaround signature — while every message that did not know about
+# it was mangled silently. Measured live 2026-11-29 on the hosted graph's own
+# refusal text.
+
+
+def test_the_scrubber_leaves_ordinary_english_alone():
+    for sentence in (
+        "the write was not applied at all, so re-issue it",
+        "The caller must not treat this call as successful",
+        "what next",
+        "it was written to the record",
+    ):
+        assert ms._scrub_error(sentence) == sentence, (
+            f"the scrubber rewrote prose: {ms._scrub_error(sentence)!r}")
+
+
+def test_the_scrubber_still_redacts_a_bare_host_and_port():
+    assert ms._scrub_error("connect at api.premiselabs.co failed") == (
+        "connect at *** failed")
+    assert ms._scrub_error("connect at 10.0.1.5:6379 failed") == (
+        "connect at *** failed")
+    # A dotless host is still a host when it carries an EXPLICIT port.
+    assert ms._scrub_error("connect to localhost:6379 failed") == (
+        "connect to *** failed")
+
+
+def test_the_scrubber_still_redacts_an_explicit_host_and_a_uri_password():
+    # `host=` names a host whatever it looks like — no shape requirement applies.
+    assert ms._scrub_error("host=db refused") == "host=*** refused"
+    assert ms._scrub_error("host=db.internal refused") == "host=*** refused"
+    assert ms._scrub_error("redis://user:pw@host:6379/0") == (
+        "redis://***@host:6379/0")

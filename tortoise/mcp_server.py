@@ -3918,11 +3918,29 @@ def maybe_record_mcp_read(name: str, org_id: str, limits: dict | None,
         pass
 
 
+#: A token that is worth redacting as a bare host after `at `/`to `. It must
+#: LOOK like one — a DOTTED name/IP (``api.premiselabs.co``, ``10.0.1.5``), or any
+#: token carrying an explicit ``:port`` (``localhost:6379``). ``[\w.-]+`` alone
+#: matched ordinary ENGLISH: the rule fired on ``at all``/``at once`` and, because
+#: there is no word boundary, on the tail of ``tre**at this**`` — so a refusal's
+#: own instruction came back as ``configured at ***`` / ``treat *** call``. Two
+#: tests exist only to keep message wording OUT of the broken forms
+#: (``test_supersede_refusal_message_survives_scrub``,
+#: ``test_a_refused_write_names_what_was_not_stored_and_why``), which is the
+#: workaround signature: prose was being written around the regex, and every
+#: message that did not know about it was silently mangled.
+_SCRUB_BARE_HOST = r"(?:[A-Za-z0-9_.-]*\.[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+:\d+)(?::\d+)?"
+
+
 def _scrub_error(msg: str) -> str:
     """#43 sanitize: strip hostnames, ports, passwords from error messages."""
     import re
     msg = re.sub(r'://[^@]*@', '://***@', msg)  # password in URI
-    msg = re.sub(r'(host=|at |to )[\w.-]+(:\d+)?', r'\1***', msg)  # host:port
+    # ``host=<token>`` is explicit, so ANY token is a host here (no dotted/port
+    # requirement — ``host=db`` must stay redacted).
+    msg = re.sub(r'host=[^\s,;)\]}"\']+', 'host=***', msg)
+    # A BARE host after ``at ``/``to `` keeps the shape requirement above.
+    msg = re.sub(r'(at |to )' + _SCRUB_BARE_HOST, r'\1***', msg)  # host:port
     return msg
 
 

@@ -329,3 +329,107 @@ def test_a_deleted_graph_abort_on_a_followup_write_stays_loud(tmp_path):
     finally:
         with contextlib.suppress(Exception):
             sdk.close()
+
+
+# ── (3) NAME THE STORE THAT REFUSED (#14163) ─────────────────────────────────
+
+
+class _RefusedByRecord:
+    """The chokepoint outcome of a CUT-OVER graph whose RECORD declined (#14002).
+
+    ``appended=False`` is a measurement, not a failure: no journal line exists
+    because the record owns the graph's positions, so the record's own verdict is
+    the commit signal.
+    """
+
+    appended = False
+
+    def __init__(self, refusal: str = "write_failed") -> None:
+        self.refusal = refusal
+
+    @property
+    def applied(self) -> bool:
+        return False
+
+
+class _AppendedThenFailed:
+    """Unreachable through ``_emit_event``; here so the arm is reported, not dressed up."""
+
+    appended = True
+    refusal = None
+
+
+def _emit_returning(false_arm):
+    """A ``_emit_event`` stand-in that fills the caller's ``write_sink`` and answers False."""
+
+    def _emit(_type, _payload=None, **kwargs):
+        sink = kwargs.get("write_sink")
+        if sink is not None and false_arm is not None:
+            sink.append(false_arm)
+        return False
+
+    return _emit
+
+
+def test_the_not_landed_refusal_names_the_RECORD_when_the_record_refused(tmp_path):
+    """#14163 — a record refusal must not be reported as a journal failure.
+
+    The refusal text ORs three producers (an append that raised, a deployment
+    with no journal, and — since #14002 — a RECORD that declined a cut-over
+    graph's write). It named only the first two, so a record refusal read as a
+    journal fault: on #14163 four turns went into establishing that
+    ``journal_write_failures`` staying 0 meant the append was never attempted,
+    while the message said the append had FAILED. The door now passes the
+    chokepoint's own outcome, and the arm is named from it.
+    """
+    sdk = _sdk(tmp_path, "recordrefused")
+    try:
+        expected = _RefusedByRecord("write_failed")
+        sdk._emit_event = _emit_returning(expected)
+
+        with pytest.raises(WriteNotLandedError) as ei:
+            sdk._create_point("observation", "a finding the record would not take")
+
+        msg = str(ei.value)
+        assert "the RECORD refused this write" in msg, msg
+        assert "refusal='write_failed'" in msg, msg
+        assert "#14002" in msg, msg
+        # The wrong owner must be gone from an arm where it never ran.
+        assert "the JSONL journal append FAILED" not in msg, msg
+        assert ei.value.record_committed is False
+    finally:
+        with contextlib.suppress(Exception):
+            sdk.close()
+
+
+def test_the_not_landed_refusal_names_the_JOURNAL_when_the_chokepoint_raised(tmp_path):
+    """The other arm: no chokepoint outcome exists, so the append is the failed store."""
+    sdk = _sdk(tmp_path, "journalraised")
+    try:
+        sdk._emit_event = _emit_returning(None)
+
+        with pytest.raises(WriteNotLandedError) as ei:
+            sdk._create_point("observation", "a finding with no reachable journal")
+
+        msg = str(ei.value)
+        assert "the chokepoint raised before it produced an outcome" in msg, msg
+        assert "journal_write_failures" in msg, msg
+        assert "the RECORD was never asked" in msg, msg
+        assert "the RECORD refused this write" not in msg, msg
+    finally:
+        with contextlib.suppress(Exception):
+            sdk.close()
+
+
+def test_an_appended_write_the_door_calls_not_landed_is_an_internal_disagreement():
+    """``appended=True`` cannot produce ``False`` — if it does, say so plainly.
+
+    Pinned directly on the helper: the alternative is a message that blames a
+    store for a state no store can be in, which is how the OR-ed text misled
+    #14163 in the first place.
+    """
+    from tortoise.sdk import _not_landed_arm_detail
+
+    detail = _not_landed_arm_detail([_AppendedThenFailed()])
+    assert "internal disagreement" in detail, detail
+    assert "refused this write" not in detail, detail

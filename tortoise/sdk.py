@@ -542,6 +542,65 @@ def _baseline_create_params(baseline: tuple[float, float, str]) -> dict:
     return {"ba": baseline[0], "bb": baseline[1], "bsrc": baseline[2]}
 
 
+def _not_landed_arm_detail(write_sink: list | None) -> str:
+    """WHICH store refused a write, for a door whose commit signal said "no" (#14163).
+
+    ``_emit_event`` answers the #7951 commit signal as ONE boolean, and the
+    refusal built from it (``WriteNotLandedError``'s ``record_committed=False``
+    text) names BOTH of the arms that can produce ``False`` — "the JSONL journal
+    append FAILED … or this SDK has no journal configured at all". Those two have
+    different owners (journal I/O vs. deployment config) and, since #14002, there
+    is a THIRD producer the text does not name at all: on a CUT-OVER graph the
+    append is SKIPPED by design and the RECORD's own ``applied`` verdict is the
+    signal, so a ``False`` there means *the record refused the row*.
+
+    Measured cost of leaving them OR-ed (#14163, 2026-11-21 → 2026-11-24): a P1
+    took four turns and a correction to establish that the journal was NOT the
+    failing store — ``journal_write_failures`` stayed 0 across every sample while
+    ``record_write_failures.write_failed`` incremented per attempt. The refusal
+    text pointed every reader at the store that was not failing.
+
+    So the door hands its ``write_sink`` (the chokepoint's own ``LiveWrite``,
+    appended only on the arm it chose) and this names the arm:
+
+    * **empty sink** — the append RAISED (the chokepoint propagates it and
+      ``_emit_event`` answers ``False`` before the sink is written), so this IS
+      the journal's failure and the record was never asked;
+    * **``appended=False``** — the record-only arm: no line exists, the RECORD
+      decided, and its `refusal` token is quoted;
+    * **``appended=True``** — unreachable through ``_emit_event`` (it answers
+      ``True`` on that arm); reported as an internal disagreement rather than
+      dressed up as a store refusal.
+
+    Read-only and never raises: it runs on a path that has ALREADY failed, so a
+    second failure here would replace the refusal with a traceback.
+    """
+    try:
+        write = write_sink[-1] if write_sink else None
+    except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
+        write = None
+    if write is None:
+        # No chokepoint outcome exists: `live_write.write` RAISED and the door
+        # counted it (`journal_write_failures`) before answering False. The
+        # append is the documented cause; the record was never asked.
+        return (
+            "the chokepoint raised before it produced an outcome — the JSONL "
+            "journal append is that arm (it is counted in "
+            "journal_write_failures), so the RECORD was never asked and this "
+            "refusal is the JOURNAL's")
+    if getattr(write, "appended", True):
+        return (
+            "the chokepoint reports this write as not-landed although a journal "
+            "line was appended — an internal disagreement, not a store refusal")
+    refusal = getattr(write, "refusal", None)
+    return (
+        f"the RECORD refused this write (refusal={refusal!r}); the journal "
+        f"append was SKIPPED because the record owns this graph's positions "
+        f"(#14002), so no line exists for the journal to have failed — the "
+        f"failure is the RECORD's, and journal_write_failures staying 0 is "
+        f"the healthy shape of that arm, not a false green")
+
+
 def _journal_snapshot_from_create_map(
         create_map: dict[str, str], create_params: dict) -> dict:
     """The journal `point` payload for a fresh Point, built from the WRITE INTENT.
@@ -18907,12 +18966,23 @@ class TortoiseSDK:
         # REFUSED read as landed, the CREATE below went ahead, and the caller got
         # success for an event in NEITHER store — the exact reported-opposite
         # state R2 exists to prevent (review cycle 7, FINDING 1).
+        # ⛔ AND THE REFUSAL NAMES THE STORE THAT REFUSED (#14163). The boolean
+        # below ORs three producers — an append that raised, a deployment with no
+        # journal, and (since #14002) a RECORD that declined a cut-over graph's
+        # write — and its refusal text used to name only the first two, so a
+        # record refusal read as a journal fault and sent every reader to the
+        # store that was healthy. `write_sink` is the chokepoint's own outcome,
+        # appended only on the arm it took, which is what `_not_landed_arm_detail`
+        # needs to name the right one.
+        _write_sink: list = []
         _record_committed = self._emit_event(
             "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
-            point=_intended)
+            point=_intended, write_sink=_write_sink)
         if _record_committed is False:
             from .exceptions import WriteNotLandedError
-            raise WriteNotLandedError(pid, getattr(proj, "graph_name", None))
+            raise WriteNotLandedError(
+                pid, getattr(proj, "graph_name", None),
+                detail=_not_landed_arm_detail(_write_sink))
         # #7951 §17.1: the cache write runs inside the live-write scope — the
         # door declares itself to the guard, and every statement below runs
         # strictly AFTER the append above. Since #9124 the declaration is

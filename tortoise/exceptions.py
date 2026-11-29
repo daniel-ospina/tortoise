@@ -650,6 +650,11 @@ class WriteNotLandedError(RuntimeError):
         # layer up.
         self.destroy_verified = destroy_verified
         _where = f" on graph {graph!r}" if graph else ""
+        # `True` only on the arm whose CAUSE is the caller's measured `detail`
+        # (see the create arm below): the bracketed suffix is for doors that can
+        # only add a fact BESIDE the class's own prose, and appending the same
+        # sentence twice would be worse than the OR it replaces (#14163).
+        _detail_is_cause = False
         if record_committed:
             if operation == "delete_point":
                 # NOT PRODUCED BY `delete_point` SINCE #9207 — kept because the
@@ -781,12 +786,23 @@ class WriteNotLandedError(RuntimeError):
             )
         else:
             _headline = f"the Point {point_id!r} was not committed{_where}"
-            _cause = (
+            # ⛔ A DOOR THAT KNOWS WHICH STORE REFUSED SAYS SO INSTEAD OF OR-ing
+            # (#14163). The default below names the TWO journal causes because
+            # this class cannot tell them apart: an append that raised, and a
+            # deployment with no journal configured. Since #14002 there is a
+            # THIRD producer — a RECORD that declined a cut-over graph's write —
+            # and it is not a journal failure at all, so a reader sent to the
+            # journal found `journal_write_failures: 0` and a healthy append.
+            # `create_point` now passes the arm it measured, so the measured arm
+            # REPLACES the guess rather than sitting beside it. Doors that pass
+            # no `detail` are unchanged (no call site did before this).
+            _cause = detail or (
                 "no rebuild record was committed for it — the JSONL journal "
                 "append FAILED (and the #7951 §17.1 ordering then skipped the "
                 "cache write), or this SDK has no journal configured at all, so "
                 "the write has no durable home"
             )
+            _detail_is_cause = bool(detail)
             _contract = (
                 "The caller must not treat this call as successful: the "
                 "write was not applied, so re-issue it once a rebuild record "
@@ -801,5 +817,5 @@ class WriteNotLandedError(RuntimeError):
         super().__init__(
             f"{operation}: {_headline}: "
             f"{_cause}. {_contract} (#7209)"
-            + (f" [{detail}]" if detail else "")
+            + (f" [{detail}]" if detail and not _detail_is_cause else "")
         )
