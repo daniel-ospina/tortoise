@@ -502,7 +502,9 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # `split(MARKER, 1)[1]` read an AMBIGUOUS tail, measured to re-admit `_cause`
     # prose into the slice and let the positive pins PASS on a contract that had
     # lost its own `CUT-OVER` (1 passed under `split(...,1)[1]`, 1 failed under
-    # `split(...)[-1]`). Either split form is only luck without this count.
+    # `split(...)[-1]`) — placement-dependent, so a duplicate AFTER the word it
+    # stands in for is still caught by the positive pin, while one BEFORE it is
+    # not. Either split form is only luck without this count.
     assert msg.count("THE REPAIR FOLLOWS THE GRAPH") == 1, (
         "the contract marker must be unique, or the slice below is ambiguous: "
         f"count={msg.count('THE REPAIR FOLLOWS THE GRAPH')}")
@@ -545,7 +547,10 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
         f"not a read-only diagnostic: {contract!r}")
     assert "record_allocator_cli status" not in msg, (
         "`record_allocator_cli status` is read-only and answers the ordinal "
-        f"divergence, not this arm's fault: {contract!r}")
+        f"divergence, not this arm's fault. The pin reads the WHOLE message, so "
+        f"the offender can sit in `_cause` or the SDK `detail` bracket rather "
+        f"than in the contract — the tail is printed for that reason (#14846 "
+        f"R20, measured): {msg[-400:]!r}")
     # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16). The
     # recommended verb WIPES the cache graph, and #2944's L2 guard REFUSES that
     # wipe on every production name (`org_<org_id>`), so a remedy that omitted
