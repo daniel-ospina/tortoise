@@ -118,3 +118,16 @@ machine should show 0–2 daemons, not dozens.
 (closed via PR #1108, orphans ~46 → 1); the per-session atexit/lifecycle bound
 for test-spawned daemons remains open (beyond #1003 §4's ops-doc scope) —
 tracked as #1231.
+
+- **Org teardown (#14858):** every org `tenant_factory` registers is DELETED in
+that fixture's finalisation (so it runs on failed tests too) via the product's
+own door, `DELETE /v1/organizations/{org_id}` — which cascades to every graph
+the org owns (#13218). The owner credential is the deterministic
+`reg-<sha256(email.lower())[:12]>` identity the product seeds the membership
+with; the harness mints that session from its own JWKS in local mode. A run's
+log carries one `teardown: org <id> deleted (202); export -> 410` line per
+tenant as positive evidence, and any refused delete or still-live org FAILS the
+test — a teardown that silently does nothing is the defect this closes. On a
+REMOTE target the harness cannot sign that session, so the teardown fails loudly
+rather than leaking into a live deployment. The drift reaper
+(`tools/reap_empty_test_graphs.py`, #14565) is NOT this suite's janitor.

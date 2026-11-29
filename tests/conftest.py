@@ -1266,15 +1266,39 @@ def provision_test_user():
                 pass
         user_id = f"user-{os.urandom(4).hex()}"
         sdk._membership_create(team["id"], user_id, "owner")
-        created.append(sdk)
+        created.append({"sdk": sdk, "org_id": team["id"], "namespace": _ns,
+                        "graph_name": team["graph_name"]})
         return {"sdk": sdk, "org_id": team["id"], "api_key": team["api_key"],
                 "graph_name": team["graph_name"], "org_name": team["name"],
                 "user_id": user_id}
 
     yield factory
-    for sdk in created:
+    # #14858: TEAR DOWN WHAT WAS MINTED, on the store that actually holds it.
+    #
+    # The `rmtree` below reclaims an EMBEDDED store — the graphs live in the
+    # temp dir and vanish with it. It reclaims NOTHING on a RECORD/CLOUD-backed
+    # session: under a supported TORTOISE_DB_URI the SDK's redirect
+    # (projection/__init__.py: explicit_path AND _uri AND TORTOISE_TEST_MODE)
+    # sends `TortoiseSDK(<tmpdir>)` to the SERVER, so one fixture call minted
+    # three graphs on the instance (measured at the #14858 head:
+    # `test_e2e_<hex>_tortoise`, its `_control_plane` twin, and
+    # `org_<name>`) while the temp dir held none of them. That is the leak
+    # `tools/reap_empty_test_graphs.py` measured at 148 empty graphs / 216 MB
+    # (#13205) — the row was reclaimed, the graph was not.
+    #
+    # Strict on purpose: `teardown_org` re-reads presence after every drop and
+    # raises, so a teardown that stops working fails the test that created the
+    # org instead of passing with a leak (#14858 acceptance).
+    _uri_backed = bool(os.environ.get("TORTOISE_DB_URI"))
+    if _uri_backed:
+        from tests._org_teardown import teardown_org
+        for rec in created:
+            teardown_org(rec["sdk"], rec["org_id"],
+                         namespace=rec["namespace"],
+                         team_graph_name=rec["graph_name"])
+    for rec in created:
         try:  # noqa: SIM105
-            sdk.close()
+            rec["sdk"].close()
         except Exception:
             pass
     # #4096: close first (above), then reclaim — removing the tree under a live
