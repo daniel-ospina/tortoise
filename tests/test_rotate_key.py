@@ -1649,3 +1649,61 @@ def test_registry_lane_scoped_caller_self_rotate_leaves_a_LIVE_replacement(
         f"the revealed replacement must resolve; got {probe.status_code} "
         f"{probe.text}"
     )
+
+
+def test_registry_lane_rotate_drops_a_DEAD_inherited_chain(reg_client, reg):
+    """#14832 review round 3, P2 (coverage): the DEAD-chain guard, executed on
+    the CYPHER lane.
+
+    The two Supabase-lane tests above pin the guard's behaviour; this pins that
+    the same seam is reached — and does the same thing — when the control plane
+    is the graph. `_key_lineage_live` is ONE seam over two twins
+    (`supabase_control.key_lineage_live` and
+    `sdk._registry_key_lineage_live`), so a fix applied to one arm and not the
+    other would have shipped with every test above green.
+
+    Both dead shapes are here (revoked ancestor, absent ancestor): the rotate
+    must mint a replacement with NO lineage — a dead chain grants nothing to
+    inherit — keep the target's delegated class, and hand back a plaintext that
+    actually authenticates through the registry resolver.
+    """
+    suffix = uuid.uuid4().hex[:8]
+    org_id = f"team-14832d-{suffix}"
+    owner = f"key_owner_14832d-{suffix}"
+    owner_token = f"tt_owner_{suffix}_signin"
+    revoked_parent = f"key_deadparent_14832d-{suffix}"
+    absent_parent = f"key_absentparent_14832d-{suffix}"
+    revoked_child = f"key_deadchild_14832d-{suffix}"
+    absent_child = f"key_orphan_14832d-{suffix}"
+    _reg_seed_org(reg, org_id)  # max_api_keys=5: two targets + the owner fit
+    _reg_seed_key(reg, org_id, owner, token=owner_token)
+    _reg_seed_key(reg, org_id, revoked_parent,
+                  revoked_at=datetime.now(UTC).isoformat())
+    _reg_seed_key(reg, org_id, revoked_child, scopes=["graphs:read"],
+                  delegation_depth=0, created_by_key_id=revoked_parent)
+    # `absent_parent` is deliberately NOT seeded: the ancestor row is gone.
+    _reg_seed_key(reg, org_id, absent_child, scopes=["graphs:read"],
+                  delegation_depth=0, created_by_key_id=absent_parent)
+
+    for target in (revoked_child, absent_child):
+        r = reg_client.post(f"/v1/team/keys/{target}/rotate",
+                            headers=_auth(owner_token), json={})
+        assert r.status_code == 200, (target, r.text)
+        body = r.json()
+        assert body["delegation_depth"] == 0, (
+            f"{target}: the target's delegated class must be inherited")
+        assert body["replaced_revoked"] is True
+        rows = reg.query(
+            "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.created_by_key_id",
+            params={"id": body["id"]},
+        ).result_set
+        assert rows, "the rotate must have written the replacement node"
+        assert rows[0][0] is None, (target, rows[0][0])
+        assert rows[0][1] is None, (
+            f"{target}: a DEAD chain must not be inherited on this lane either "
+            f"(lineage {rows[0][1]})")
+        assert _reg_revoked(reg, target) is not None
+        probe = reg_client.get("/v1/capabilities", headers=_auth(body["key"]))
+        assert probe.status_code == 200, (
+            f"{target}: the revealed replacement must authenticate; got "
+            f"{probe.status_code} {probe.text}")
