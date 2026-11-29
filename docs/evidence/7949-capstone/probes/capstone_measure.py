@@ -68,7 +68,7 @@ longer reports them as unobservable-by-construction.** Pre-seam, ``capture_sessi
 receipt could not carry them and the failure was ONE LAYER UP from where it was
 first attributed: ``extract_session_v2`` built the surfaces
 (``result["classify_later"]`` at ``tortoise/extractor_v2.py:16171-16177`` and
-``result["vet"]`` at ``:16163-16167``) while the meta fold dropped them with
+``result["vet"]`` at ``:16181-16185``) while the meta fold dropped them with
 ``"stats": out.get("stats") or {}``. The fold now calls
 ``_capture_stats_with_step_witness`` (``tortoise/sdk.py:22216``), which copies each
 stage's own counts onto ``stats["step_witness"]`` and drops no candidate text — so
@@ -3275,7 +3275,7 @@ def _a4_writer_attribution(projection) -> dict:
     not a stored fact and the census must not pretend otherwise. What IS mechanical at this head:
 
     * `extractor_v2` CANNOT be the source of a typed claim. Its write gate repairs every point kind
-      outside the master vocabulary to `statement` (`extractor_v2.py:11443-11446`; `:11424` is the
+      outside the master vocabulary to `statement` (`extractor_v2.py:11443-11446`; `:11437` is the
       EMPTY-kind default only), so a claim carrying `decision`/`plan`/… did not come from that lane.
     * `extractor.py::_classify_point_kind` is a PURE keyword classifier over the claim's own
       content, so its answer is REPRODUCIBLE for any node: apply it and compare.

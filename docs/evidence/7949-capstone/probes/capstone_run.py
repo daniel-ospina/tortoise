@@ -28,8 +28,8 @@ the corrected reading:
    ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15128``) calls
    ``_edus_from_conversation`` (S0, ``:15256``) and then ``_arm_extract`` — the
    S1→S2→S2.2 prefix, which it calls twice since `#11002`: the first arm and the
-   retry — and that one function drives ``run_s1`` (S1, ``:18407``), ``run_s2``
-   (S2.1, ``:18439``) and ``_run_vet_pass`` (S2.2, ``:18493``).
+   retry — and that one function drives ``run_s1`` (S1, ``:18588``), ``run_s2``
+   (S2.1, ``:18620``) and ``_run_vet_pass`` (S2.2, ``:18674``).
    ``extract_session_v2`` itself calls ``kind_classifier.classify_items`` (S2.3,
    ``:15692``), ``_apply_classify_kinds`` (S2.3, ``:15693``), ``search_graph``
    (S3, ``:15709``), ``run_s4`` (the gap filler, ``:15730``), and
