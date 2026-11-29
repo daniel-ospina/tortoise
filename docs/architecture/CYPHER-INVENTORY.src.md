@@ -38,7 +38,7 @@ this document classifies **statements**.
 | non-Cypher door calls (excluded from every shape total) | 269 |
 | **AST door calls** = census + non-Cypher | **1599** |
 
-> **The finding, with its count: 594 of 1332 product statements (44.6 %) need none of the
+> **The finding, with its count: 594 of 1330 product statements (44.7 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
 > not an adjective; it is 594 statements.
