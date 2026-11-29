@@ -240,7 +240,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 2e9c5cdfbbdff05e95aa8a73bbb2d9626b3a6f08
+cut_at_commit: ee0c7d7cd382ecccf6169769f6de97e30e4c6b58
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -392,6 +392,23 @@ response_fields:
     eq|gte` for exactly this; Google documents `totalResults` as an estimate)'
   unchanged_when_off: n/a — not flag-gated; the key is absent on every complete or unprovable read, so those responses
     are byte-identical to their pre-#8447 form
+- response: tortoise_search
+  field: state_question
+  emitted_when: 'the hosted GET /v1/search response, ALWAYS when the read SAW a state cue and selected no retrieval
+    knob — not flag-gated, for the same reason #8447''s truncation marker is not: a declined state question is otherwise
+    indistinguishable from an honest empty (the caller reads rows and cannot tell "the route did not engage" from
+    "nothing has ended"), and gating the marker off is that silent-subset defect itself (precedent: #8487). Present
+    only when the read saw a state cue — `{routed, population, cue}` on every payload, plus `shape` on a ROUTED
+    read or `reason` + `hint` on a DECLINED one (`reason` is a closed token: `shape` when no shape applied, `family`
+    when a shape fired but this read has no arm for that population; `hint` is the remedy). ABSENT entirely for
+    a cueless query. `cue` is the wording that was SEEN — the matched question on a routed read and on a `reason:
+    family` decline, the ending word only on a `reason: shape` decline — so its presence is NOT proof the route
+    fired: branch on `routed`. NO report on a call that supplied any retrieval knob (`min_confidence`, `threshold`,
+    `order_by`, `relationship_filter`, `fusion_*`, `time_aware`, …), an explicit `ended_scope=` or `include_terminal=True`:
+    those keep the relevance read the caller asked for, un-routed and un-reported (the router runs only for a plain
+    question). The payload''s ONE home is tortoise/state_intent.py (#14033)'
+  unchanged_when_off: yes — no flag; the key is absent for a cueless query (and for any knob-bearing call), so `results`,
+    `count` and every other field stay byte-identical and the parameter set is unchanged
 - response: tortoise_search
   field: provenance.source
   emitted_when: 'TORTOISE_SEARCH_PROVENANCE is truthy (1/true/yes/on; unset or 0 means off) AND the hit is a Point
@@ -1616,27 +1633,31 @@ rows:
     = indexed agent sessions (agent/topics/after/before); entry_points = natural-language query → matching entities;
     issue_insight = ''there is more in the graph'' for a would-be issue (title/body/repo), call BEFORE filing. For
     a single known id use tortoise_get_entity. ⛔ WHICH STATE QUESTIONS ROUTE, so you can predict it (#14033). An
-    ENDING question is answered from the ended records only when its wording is one of the shapes below; routing
-    needs the question''s own PREDICATE, never an ending word that merely sits near a wh-word. ROUTES — rows from
-    the ended population, each carrying how it ended: `has anything we relied on been withdrawn` `what ended` `is
-    the onboarding flow retired?` `list what we retired` DOES NOT ROUTE — you get relevance rows, and only the rows
-    differ: `what has ended recently` (trailing adverb; ask `what ended`) `which of our withdrawn claims affected
-    pricing` (the ending word MODIFIES `claims`; ask `which claims were withdrawn`) ⛔ SO A STATE QUESTION THAT DOES
-    NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL SEARCH. There is no second attempt and no fallback: you get the rows
-    the words match, which may be empty or unrelated, and an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS
-    ENDED. This tool takes no argument that forces the ended read, so the wording is the only way in. ⛔ AND A ROUTED
-    READ IS NOT ANNOUNCED IN THE ROW LIST either — this reply is the rows alone, with no field saying a state question
-    was recognised. The `state_question` report rides the HOSTED `GET /v1/search` response body, which is the one
-    customer-facing channel for it; the same payload rides the private `TortoiseSDK._tortoise_fts_query(..., _state_question_out=...)`
-    sink. The report''s keys, exactly: `{routed, population, cue}` on every payload — `cue` is the wording that
-    was SEEN and selected the population: the matched question on a ROUTED read AND on a `reason: family` decline
-    (a shape did fire there, so the question is what selected the population), and the ending word only on a
-    `reason: shape` decline (where none applied, and it may be one that only MODIFIES a noun), so its presence is
-    NOT proof that the route fired — plus `{shape}`
-    on a routed read (the shape that fired), or `{reason, hint}` on a declined one (`reason` is a closed token:
-    `shape` when no shape applied, `family` when a shape fired but the requested entity_type or `kind` filter has no
-    arm for that population; `hint` is the remedy). Branch on `routed`, never on the presence of `shape`. So the line is: this
-    MCP tool cannot report the distinction, the hosted route can.'
+    ENDING question is answered from the ended records only when the ending word IS the question''s own PREDICATE
+    — never one that merely sits near a wh-word, and never one that only MODIFIES a noun. The four rows below are
+    the common spellings; the same rule also routes an unqualified `which <records> were <ending word>` question
+    (e.g. `which claims were withdrawn`). And it has to be a PLAIN question: a call that supplies a retrieval knob
+    (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `fusion_*`, `time_aware`, …), an explicit
+    `ended_scope=` or `include_terminal=True` keeps the read it asked for — un-routed and un-reported. ROUTES —
+    rows from the ended population, each carrying how it ended: `has anything we relied on been withdrawn` `what
+    ended` `is the onboarding flow retired?` `list what we retired` DOES NOT ROUTE — you get relevance rows, and
+    only the rows differ: `what has ended recently` (trailing adverb; ask `what ended`) `which of our withdrawn
+    claims affected pricing` (the ending word MODIFIES `claims`; ask `which claims were withdrawn`) ⛔ SO A STATE
+    QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL SEARCH. There is no second attempt and no fallback:
+    you get the rows the words match, which may be empty or unrelated, and an EMPTY ANSWER HERE IS NOT EVIDENCE
+    THAT NOTHING HAS ENDED. This tool takes no argument that forces the ended read, so the wording is the only way
+    in. ⛔ AND A ROUTED READ IS NOT ANNOUNCED IN THE ROW LIST either — this reply is the rows alone, with no field
+    saying a state question was recognised. The `state_question` report rides the HOSTED `GET /v1/search` response
+    body, which is the one customer-facing channel for it; the same payload rides the SDK''s caller-owned state-question
+    sink (a private keyword argument, so it is reachable from the SDK and not from this tool). The report''s keys,
+    exactly: `{routed, population, cue}` on every payload — `cue` is the wording that was SEEN and selected the
+    population: the matched question on a ROUTED read AND on a `reason: family` decline (a shape did fire there,
+    so the question is what selected the population), and the ending word only on a `reason: shape` decline (where
+    none applied, and it may be one that only MODIFIES a noun), so its presence is NOT proof that the route fired
+    — plus `{shape}` on a routed read (the shape that fired), or `{reason, hint}` on a declined one (`reason` is
+    a closed token: `shape` when no shape applied, `family` when a shape fired but the requested entity_type or
+    `kind` filter has no arm for that population; `hint` is the remedy). Branch on `routed`, never on the presence
+    of `shape`. So the line is: this MCP tool cannot report the distinction, the hosted route can.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called
