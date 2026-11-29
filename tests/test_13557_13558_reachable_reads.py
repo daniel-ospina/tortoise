@@ -1268,6 +1268,32 @@ def test_a_retrieval_knob_keeps_the_state_question_un_routed_and_un_reported(sdk
 
 
 @_docker_only
+def test_a_reused_sink_does_not_serve_the_previous_calls_report(sdk):
+    """A caller-owned sink is REUSED, so each call answers for ITSELF (#14780 review).
+
+    The sink's own docstring says it is "the same caller-owned pattern
+    ``_truncation_out`` uses", and that sibling SEEDS its dict on every call
+    precisely because a caller may reuse one. Without the same hygiene here, a
+    routed call followed by a cueless one on the SAME dict leaves `routed: True`
+    behind — and `routed` is the ONE key the served note tells a caller to branch
+    on, so the reuse reads as a false success on a query that routed nothing.
+
+    ``GET /v1/search`` builds a fresh dict per request, so the hosted route is
+    immune; this is the SDK-call path, and the knob test beside it cannot catch it
+    because the dict it reuses starts empty.
+    """
+    out: dict = {}
+    sdk._tortoise_fts_query("what ended", _state_question_out=out)
+    assert out.get("state_question", {}).get("routed") is True, (
+        f"the FIRST call must route, or the reuse below proves nothing: {out!r}")
+    sdk._tortoise_fts_query("launch event", _state_question_out=out)
+    assert "state_question" not in out, (
+        "the second, CUELESS call on the SAME dict served "
+        f"{out.get('state_question')!r} — a verdict written by the PREVIOUS call, "
+        "and the served note tells a caller to branch on `routed`")
+
+
+@_docker_only
 def test_a_commitment_question_on_a_non_object_family_is_reported(sdk):
     """A commitment shape the read's entity_type refuses says so, instead of silence.
 

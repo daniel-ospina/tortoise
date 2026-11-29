@@ -1149,10 +1149,14 @@ is answered from the ended records only when the ending word IS the question's o
 PREDICATE \u2014 never one that merely sits near a wh-word, and never one that only
 MODIFIES a noun. The four rows below are the common spellings; the same rule also
 routes an unqualified `which <records> were <ending word>` question (e.g. `which
-claims were withdrawn`). And it has to be a PLAIN question: a call that supplies a
-retrieval knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`,
-`fusion_*`, `time_aware`, \u2026), an explicit `ended_scope=` or `include_terminal=True`
-keeps the read it asked for \u2014 un-routed and un-reported.
+claims were withdrawn`) when the records are named by ONE plain lowercase ASCII
+word, optionally behind a determiner (or `of` and one) and nothing else \u2014 so
+`which all-hands meetings were cancelled` and `which caf\u00e9 plans were archived`
+keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
+knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `fusion_*`,
+`time_aware`, \u2026) or `include_retracted=True` keeps the read it asked for \u2014
+un-routed and un-reported. (`ended_scope=` and `include_terminal=` are parameters
+of the SDK's own read, not of this tool, which forwards neither.)
 
   ROUTES \u2014 rows from the ended population, each carrying how it ended:
     `has anything we relied on been withdrawn`

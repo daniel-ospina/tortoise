@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:56775-56784`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:56784-56793`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:56775-56784`) — so each poll minted another `-reopened`
+    `sdk.py:56784-56793`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:56623-56625`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:56632-56634`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3377,14 +3377,15 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56775`, the admission arm
-    # this row pins, and `56814`, a hint-message expression, which is NOT an arm), so its row is
-    # located by its own `continue` terminator (`56784`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56784`, the admission arm
+    # this row pins, and `56823`, a hint-message expression, which is NOT an arm), so its row is
+    # located by its own `continue` terminator (`56793`) — never by the start text alone, which
     # would admit either occurrence. Re-measured with `grep -n` on this tree; the
-    # `56723`/`56716`/`56732` triple this sentence carried until now was the THIRD reading's
-    # address of the same three sites (`56571`/`56723`/`57238`, continue `56732`), left behind
-    # while two later readings moved the rows — it named comments at this head — so it is
-    # re-derived here rather than bumped by the delta.
+    # `56723`/`56716`/`56732` triple this sentence carried until now is NO reading's — it is
+    # not the THIRD reading's (`56571`/`56723`/`57238`, continue `56732`), which it overlaps in
+    # `56723` and the `continue` alone, and `56716` is in neither: at `a7c5b34cef` AND at this
+    # head it names a COMMENT — so the triple is re-derived here rather than bumped by the
+    # delta.
     # ⛔ `origin/main`'s own three figures for this sentence (`56598`/`56637`/`56607`, on its
     # side of the merge) describe ITS tree, which does not carry this branch's +25 below
     # `update_knowledge`; they are not a competing measurement of this one.
@@ -3455,12 +3456,20 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # (`update_knowledge`) sits ABOVE every insertion on both sides and is UNMOVED, which is the
     # consistency check on that reading, never its input. The prose citations in this file and in
     # `tortoise/indexer/github_indexer.py` are re-cut to the same values.
-    ("sdk.py", 56623, 56625): (
+    #
+    # ⛔ A SEVENTH READING, for #14780 review cycle 2: the state-question SINK is now cleared
+    # at entry (a caller-owned dict may be REUSED, so a stale `routed: True` would otherwise ride
+    # the next call's verdict) — +9 net lines, every one of them ABOVE all three sdk.py rows and
+    # BELOW `update_knowledge`, so those three move by +9 together and `update_knowledge`
+    # (`23117`-`23292`) still does not. Re-derived at THIS tree by each row's own pinned text,
+    # never by the delta: `56632`/`56784`/`57299`, the arm's `continue` at `56793`; the arm's
+    # start text now occurs at `56784` and at `56823`.
+    ("sdk.py", 56632, 56634): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 56775, 56784): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 56784, 56793): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
     ("sdk.py", 23117, 23292): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57290, 57290): (
+    ("sdk.py", 57299, 57299): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 

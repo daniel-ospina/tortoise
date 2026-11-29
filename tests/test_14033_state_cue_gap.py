@@ -1596,6 +1596,16 @@ CUED_BUT_NOT_ROUTED = [
     "has the onboarding flow been retired?",            # present-perfect yes/no
     "what has legal archived",                         # third-party subject
     "is our plan retired this quarter",                  # determiner-led qualifier
+    # ⛔ THE BREADTH THE SHAPE ACTUALLY HAS (#14780 review, cycle 2). `which_predicate`'s
+    # head slot is ONE `[a-z]+` token (`state_intent.py`), so a multi-word head, a
+    # dash-joined one and a NON-ASCII one all keep the relevance read while the cue
+    # still fires. Listed here rather than left untested, because the served sentence
+    # that promises the `which <records> were <ending word>` route has to state that
+    # breadth (a single-word ASCII head noun) or it overpromises: each row below is a
+    # phrasing a caller could reasonably expect that route to answer.
+    "which all-hands meetings were cancelled",           # dash-joined, multi-word head
+    "which caf\u00e9 plans were archived",                # non-ASCII head + two words
+    "which r\u00e9sum\u00e9s were archived",              # non-ASCII head
 ]
 
 #: Statements and non-questions. A cue word inside one of these is a NOTE about an
@@ -1764,6 +1774,31 @@ def test_each_hint_spells_the_same_commitment_kinds_the_population_reads():
                 f"(`commitments.COMMITMENT_OBJECT_KINDS`) and {label} does not name "
                 "it — either the kind was added to the population and one served "
                 "remedy was left behind, or the remedy's list drifted from it")
+
+    # ⛔ AND THE OTHER DIRECTION, so the pin is an EQUALITY rather than a ⊇
+    # (#14780 review, cycle 2). The loop above stays green when a kind is DROPPED
+    # from `COMMITMENT_OBJECT_KINDS` while both remedies still spell it — a remedy
+    # then advertises a kind the population no longer reads, which is the same
+    # wrong answer with a citation in the other direction. Each hint states its own
+    # set in its own sentence, so the set is read from the served string.
+    for label, hint, shape in (
+        ("MISSED_ROUTE_COMMITMENTS_HINT", MISSED_ROUTE_COMMITMENTS_HINT,
+         r"set to one of ([a-z/]+) through"),
+        ("MISSED_ROUTE_KIND_HINT", MISSED_ROUTE_KIND_HINT,
+         r"named ([a-z]+(?:, [a-z]+)*(?: and [a-z]+)?):"),
+    ):
+        found = re.search(shape, hint)
+        assert found, (
+            f"{label} no longer spells its kind list in the sentence this pin reads "
+            f"({shape!r}) — re-derive the shape from the served text rather than "
+            "dropping the equality half of this pin")
+        named = {part.strip() for part in re.split(r"[/,]| and ", found.group(1))
+                 if part.strip()}
+        assert named == set(COMMITMENT_OBJECT_KINDS), (
+            f"{label} names {sorted(named)} and the population reads "
+            f"{sorted(COMMITMENT_OBJECT_KINDS)} — the two are ONE list: a kind the "
+            "hint advertises and the read does not serve (or the reverse) is a wrong "
+            "answer with a citation, in whichever direction the drift runs")
 
 
 def test_the_commitments_remedy_names_a_door_that_actually_resolves():

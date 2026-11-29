@@ -46690,6 +46690,15 @@ class TortoiseSDK:
         # on the module's own PRECISION contract (`state_intent.py`: where a
         # shape could go either way it does not fire), whose falsifier is the
         # pinned `NOT_SELECTED` table rather than this comment.
+        # ⛔ THE SINK IS CLEARED AT ENTRY, the hygiene `_truncation_out`'s seed
+        # performs a few hundred lines below and for the same reason: it is
+        # CALLER-OWNED and may be REUSED, so a report written by an EARLIER call
+        # would otherwise ride THIS call's verdict — and `routed` is the one key
+        # the served note tells a caller to branch on, so a stale `routed: True`
+        # reads as a false success. Popped BEFORE either publishing arm writes
+        # (this one and the second, later in the function).
+        if _state_question_out is not None:
+            _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
         if (query is not None and not ended_scope and not include_terminal
