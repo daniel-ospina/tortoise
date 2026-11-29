@@ -75,19 +75,16 @@ version: 1
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
 # `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
-# #14790) — so this tree holds both of `main`'s rows, and one more registration sits on top of them:
+# #14790), plus `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s, #14721) — and
+# this PR registers ONE row of its OWN on top of them:
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`, the same flat 2.0 s
 # `DEFAULT_FAST_WEIGHT`) beside this block's earlier row `tests/test_14691_noise_evidence.py` (the
 # T1–T5 noise bundle, `core`, flat 2.0 s).
-# With `main`'s two rows AND those registrations on the tree, the verb packs one shard at
-# 828.6 s (c) and ten at 828.7 s (a, b, d, e, f, g, h, i, j, k), so `ceil(828.7/60 x 2)` = 28 m
-# #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
-# top of them: `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s).
-# With `main`'s rows AND this PR's registration on the tree, the verb packs ten shards at
-# 828.7 s (a, b, d, e, f, g, h, i, j, k) and one at 828.6 s (c), so `ceil(828.7/60 x 2)` = 28 m
+# With `main`'s rows AND this PR's registration on the tree, the verb packs eight shards at
+# 828.9 s (a, b, e, f, g, i, j, k) and three at 828.8 s (c, d, h), so `ceil(828.9/60 x 2)` = 28 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 28` with `watchdog_headroom: 2.03`
-# (1680 / 828.7 = 2.0273) on every one of the eleven shards, so the two agree by construction
+# (1680 / 828.9 = 2.0268) on every one of the eleven shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
