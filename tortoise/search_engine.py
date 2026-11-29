@@ -2034,9 +2034,15 @@ class SearchResult:
     # #14796: the POSITION axis — the durable `isClosed` marker and the
     # `pipelineSlot` the row sits in, carried from the SAME state map the two
     # keys above come from (`fetch_point_epistemic_state` projects them; see
-    # `sdk._tortoise_fts_query`'s construction). Additive and emitted only when
-    # the producing query PROJECTED the axis (`None` ⇒ absent from the wire), so
-    # a hit from a query that did not ask for it stays byte-identical.
+    # `sdk._tortoise_fts_query`'s construction). ⛔ Emitted whenever the producing
+    # query's DECORATION reached the row — which for an ordinary FTS hit is
+    # always, `isClosed` defaulting to `False` — so a live point hit gains
+    # `isClosed: false` on the wire; the additive `None ⇒ absent` path is the
+    # un-decorated / failed-state read, not the common one. Say it that way: the
+    # round-8 fix's first comment claimed `byte-identical` for hits whose query
+    # "did not ask for it", and the only real producer always projects it.
+    # The BEHAVIOUR is the required one (a stored `0`/`false` must emit `False`,
+    # not vanish); it is the old framing that was vacuous.
     # ⛔ Without these two fields the markers stopped at the state-map boundary:
     # the ask lane's D8 gate asked `live.is_terminal_status` for an axis no hit
     # dict carried, so it answered from the word alone on EVERY production hit —
@@ -2180,8 +2186,9 @@ class SearchResult:
         # never render a terminal hit as current.
         if self.outdated:
             d["outdated"] = True
-        # #14796: the POSITION axis, same additive rule (emitted only when the
-        # producing query projected it, so an unprojected hit is unchanged).
+        # #14796: the POSITION axis, same rule (emitted whenever the producing
+        # query's decoration reached the row, so an ordinary point hit carries
+        # `isClosed: false`; only an un-decorated read is unchanged).
         # `is_closed` is normalised with `bool()` — the read every other consumer
         # of the marker makes (`live.is_position_ended`: a truthy non-boolean
         # legacy value is an ending) — while the slot rides as stored, because

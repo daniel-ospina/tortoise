@@ -2130,11 +2130,15 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     (`tortoise/hosted_backup.py` — a file the population had not previously reached,
     carrying no `:Document` mention at `4f68a2aa7`; its added mentions are the
     dump-and-restore prose about pre-D10 artifacts), #11682's own
-    `tortoise/search_engine.py:3512` corpus-join comment (one line, an existing
-    file; the block opens at `:3510` — re-measured at this head, because the
+    `tortoise/search_engine.py:3541` corpus-join comment (one line, an existing
+    file; the block opens at `:3539` — re-measured at this head, because the
     `:2107`/`:2109` this sentence used to carry was true only at
     `d06c001ff9` and had drifted since, and so had the `:3414`/`:3413` pair a later
-    re-measure left in one copy only), #12015's edge-vector prose — three lines in
+    re-measure left in one copy only; ⛔ and AGAIN at #14796's F1 fix, whose +22
+    lines sit above this block — `3512`→`3541`, `3510`→`3539`, re-cut in
+    `docs/architecture/SUBSTRATE-REBUILD-MAP.md` §5 in the same commit, because
+    this docstring is §5's hand-maintained second copy and the two must state the
+    same addresses), #12015's edge-vector prose — three lines in
     that same `hosted_backup.py` bound plus one in `tortoise/cache_projection.py`
     (another file the population had not previously reached) — and **#11928**'s
     three lines in `tortoise/live.py:1371,1381` and

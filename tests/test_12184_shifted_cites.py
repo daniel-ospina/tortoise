@@ -127,8 +127,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # with it (`2791`→`2813`, `2949`→`2971`, `3142`→`3164`, `4997`→`5019`, `5078`→`5100`), because
     # an insert above a pin moves every pin under it. Re-derived by CONTENT (each fragment
     # grepped, the pin re-anchored on the line that carries it), never by adding a constant.
-    (_SUBSTRATE, "tortoise/search_engine.py:3534", _SE, 3534, "``:Source``/``:Document`` row must not contribute"),
-    (_SUBSTRATE, "`:3532`", _SE, 3532, "# #11682: the corpus join is PER FAMILY"),
+    (_SUBSTRATE, "tortoise/search_engine.py:3541", _SE, 3541, "``:Source``/``:Document`` row must not contribute"),
+    (_SUBSTRATE, "`:3539`", _SE, 3539, "# #11682: the corpus join is PER FAMILY"),
     # ⛔ The two `:Document` addresses §5's #12915 move names had NO pin, and that is how BOTH shipped
     # one line high — `:37143`/`:37185` are the `:Source` lines of those two docstrings, so the cites
     # pointed a reader just OUTSIDE the set §5 censuses (§5 counts `git grep -n` lines carrying
@@ -172,10 +172,10 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
-    (_M3_BRIEF, "tortoise/search_engine.py:2971", _SE, 2971, "def run_fts_query"),
-    (_M3_BRIEF, "search_engine.py:2813", _SE, 2813, "def recency_tie_clause"),
-    (_M3_BRIEF, "tortoise/search_engine.py:5100", _SE, 5100, "for rank, (pid, _score) in enumerate(ranked)"),
-    (_M3_BRIEF, "`search_engine.py:5019`", _SE, 5019, "def rrf_fusion("),
+    (_M3_BRIEF, "tortoise/search_engine.py:2978", _SE, 2978, "def run_fts_query"),
+    (_M3_BRIEF, "search_engine.py:2820", _SE, 2820, "def recency_tie_clause"),
+    (_M3_BRIEF, "tortoise/search_engine.py:5107", _SE, 5107, "for rank, (pid, _score) in enumerate(ranked)"),
+    (_M3_BRIEF, "`search_engine.py:5026`", _SE, 5026, "def rrf_fusion("),
     # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point EARLIER, into §3 (which spans
     # `:222`-`:271`: the `jsonb` cost bullet, then a walk-seeds bullet's §1.5 headroom tail; §6.1
     # opens at `:294`, §6.2 at `:306`) — while the
@@ -195,7 +195,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `build_or_query` byte-identity comment block, not the filter. The pin below is anchored on the line
     # that IS the filter, so the next offset-only edit reds instead of shipping.
     # ⛔ AND +4 AGAIN AT #14721, for the same single cause as the four `_M3_BRIEF` rows above.
-    (_EVIDENCE, "search_engine.py:3164-3179", _SE, 3164, "if label in _STATUS_FILTERED_LABELS"),
+    (_EVIDENCE, "search_engine.py:3171-3186", _SE, 3171, "if label in _STATUS_FILTERED_LABELS"),
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address
@@ -277,14 +277,14 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
     the note — the do-nothing control then failed for the wrong reason (the note check, not the
     content arm).
     """
-    loop_line = 5100
+    loop_line = 5107
     note_line = next(
         i + 1
         for i, line in enumerate((REPO / _SE).read_text(encoding="utf-8").splitlines())
         if "#7704 (MEASURED MECHANISM" in line
     )
     assert note_line > loop_line, "the `#7704` note must sit BELOW the loop it annotates"
-    row = (_M3_BRIEF, "tortoise/search_engine.py:5100", _SE, loop_line,
+    row = (_M3_BRIEF, "tortoise/search_engine.py:5107", _SE, loop_line,
            "for rank, (pid, _score) in enumerate(ranked)")
     doubled = (row[0], row[1], row[2], note_line, row[4])
     errors = _resolve((doubled,))
@@ -295,7 +295,7 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
 
 def test_the_resolver_reds_when_the_document_no_longer_carries_the_cite() -> None:
     """Negative control for the other arm: a dropped/re-pointed cite cannot pass by being absent."""
-    row = (_M3_BRIEF, "search_engine.py:99999", _SE, 5100,
+    row = (_M3_BRIEF, "search_engine.py:99999", _SE, 5107,
            "for rank, (pid, _score) in enumerate(ranked)")
     errors = _resolve((row,))
     assert errors, "a cite the document does not carry must red the resolver"
@@ -610,11 +610,11 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
     demonstrated, and why a separate arm was needed instead of a stricter `_resolve`.
 
     Built from REAL surviving artifacts rather than a synthetic token: `SUBSTRATE-REBUILD-MAP.md`
-    carries both `:3532` and `search_engine.py:3534`, and line 3534 is the line that carries the
+    carries both `:3539` and `search_engine.py:3541`, and line 3541 is the line that carries the
     fragment, so this row is exactly the shape — content arm silent, token arm red.
     """
     correct_line_wrong_token = (
-        _SUBSTRATE, "`:3532`", _SE, 3534, "``:Source``/``:Document`` row must not contribute",
+        _SUBSTRATE, "`:3539`", _SE, 3541, "``:Source``/``:Document`` row must not contribute",
     )
     assert _resolve((correct_line_wrong_token,)) == [], (
         "the content arm must stay silent here — that silence is why the token arm exists"

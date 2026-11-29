@@ -847,9 +847,15 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
         # fourth OPTIONAL MATCH, so ``count4b`` and SAMPLE_LIMIT are untouched).
         # EP's ``_live_only`` reads both axes, so a successor closed by
         # ``isClosed`` (or parked in a ``terminal`` slot) is EP-dead exactly like
-        # a terminal-STATUS one — and this row is handed a real bool for the
-        # marker, the same way ``carrier_outdated`` is, so the mirror reads a
-        # value whose truthiness IS its comparison.
+        # a terminal-STATUS one. ⛔ ``coalesce(carrier.isClosed, false)`` returns
+        # the stored value VERBATIM — an integer ``1`` (a props door can write it:
+        # ``SET n += $props``) arrives here as ``1``, NOT as a bool. That is why
+        # ``_4b_state`` normalises it with ``bool()`` and hands it to the shared
+        # predicate RAW: the Cypher twin tests ``<> false`` and
+        # ``live.is_position_ended`` reads ``bool()``, so both call a stored ``1``
+        # ENDED — the first cut of this row said "handed a real bool", which
+        # nothing made true (round-8 review, F3). ``carrier_outdated`` keeps its
+        # strict ``is True`` because that flag IS server-managed as a boolean.
         "     head(collect(coalesce(carrier.isClosed, false))) "
         "AS carrier_closed, "
         "     head(collect(carrier.pipelineSlot)) AS carrier_slot\n"

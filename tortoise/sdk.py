@@ -49394,6 +49394,15 @@ class TortoiseSDK:
                 # hit dict for these two keys, and until this line NOTHING wrote
                 # them onto a hit, so the gate answered from the word axis alone
                 # on every production hit (review round 8, #14796).
+                # ⛔ COVERAGE, stated rather than implied: no test exercises THESE
+                # TWO kwargs. `tests/test_13034…::
+                # test_the_hit_wire_carries_the_position_axis` builds its own
+                # `SearchResult`, so a wrong STATE-MAP KEY here would leave the
+                # gate inert with the suite green — the same class F1 closes, one
+                # level down. The keys are `isClosed`/`pipelineSlot` because that
+                # is what `fetch_point_epistemic_state` emits; closing this gap
+                # needs a stub-graph test of that query, which the round-8 review
+                # records as owed (its F4/F6).
                 is_closed=point_state.get(pid, {}).get("isClosed"),
                 pipeline_slot=point_state.get(pid, {}).get("pipelineSlot"),
                 # E6 (#1538) D7: promoted window fields (additive — empty
