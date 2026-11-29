@@ -1413,10 +1413,11 @@ def test_the_served_note_rides_the_live_search_door_and_stays_inside_the_budget(
     # ⛔ TWO HALVES, because ONE whole-method substring is not a pin (#14780 review):
     # `_tortoise_fts_query` occurs in the `mode == "hybrid"` arm, so
     # `assert "_tortoise_fts_query" in inspect.getsource(search_knowledge)` stayed
-    # GREEN when the DEFAULT was mutated to `mode: str = "full_text"` (measured: all
-    # 200 tests passed) — the note would be served on a door whose default never
-    # reaches the router. So the default is read from the SIGNATURE, and the forward
-    # is looked for INSIDE the hybrid arm's own slice, never anywhere in the method.
+    # GREEN when the DEFAULT was mutated to `mode: str = "full_text"` (measured: the
+    # whole file stayed green) — the note would be served on a door whose default
+    # never reaches the router. So the default is read from the SIGNATURE, and the
+    # forward is looked for INSIDE the hybrid arm's own slice, never anywhere in the
+    # method.
     import inspect
 
     from tortoise.sdk import TortoiseSDK
@@ -1431,10 +1432,11 @@ def test_the_served_note_rides_the_live_search_door_and_stays_inside_the_budget(
     body = inspect.getsource(TortoiseSDK.search_knowledge)
     _arm_marker = 'if mode == "hybrid":'
     _next_arm = 'if mode == "full_text":'
-    assert _arm_marker in body and _next_arm in body, (
-        "`search_knowledge`'s mode dispatch no longer has the shape this pin slices "
-        f"({_arm_marker!r} … {_next_arm!r}) — re-derive the hybrid arm's boundary "
-        "rather than dropping the check")
+    assert body.count(_arm_marker) == 1 and body.count(_next_arm) == 1, (
+        "`search_knowledge`'s mode dispatch no longer has the ONE-of-each shape this "
+        f"pin slices ({_arm_marker!r} x{body.count(_arm_marker)}, {_next_arm!r} "
+        f"x{body.count(_next_arm)}) — a duplicated marker makes the slice ambiguous, "
+        "so re-derive the hybrid arm's boundary rather than dropping the check")
     hybrid_arm = body.split(_arm_marker, 1)[1].split(_next_arm, 1)[0]
     assert "_tortoise_fts_query" in hybrid_arm, (
         "`search_knowledge`'s hybrid arm no longer forwards to `_tortoise_fts_query`, "
