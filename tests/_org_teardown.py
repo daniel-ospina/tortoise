@@ -72,6 +72,12 @@ class OrgTeardownError(RuntimeError):
     """
 
 
+#: The delete-attempt wait schedule, in seconds — SHORT then the guard's own
+#: default. One long wait wastes a peer's lock TTL; three long waits would cost
+#: ``attempts x 10 s`` per graph (see :func:`_drop_graph`).
+_DELETE_WAIT_S: tuple[float, ...] = (2.0, 10.0)
+
+
 def register_identity(email: str) -> str:
     """The owner identity ``/v1/register`` anchors an org's membership to.
 
@@ -99,34 +105,69 @@ def _graph_exists(db, name: str) -> bool:
         return True
 
 
-def _drop_graph(db, name: str, *, attempts: int = 3) -> None:
-    """Drop ONE graph through the product's guarded door, tolerating lock contention.
+def _drop_graph(db, name: str, *, wait_s: tuple[float, ...] = _DELETE_WAIT_S) -> bool:
+    """Drop ONE graph through the product's guarded door, tolerating contention.
 
     ``safe_graph_delete`` returning False is AMBIGUOUS by its own contract
     ("already absent" or "a lock refusal, nothing transmitted" — the latter is
     REAL on a shared ``TORTOISE_DB_URI`` instance, where a peer lane may hold
-    ``tortoise:graph-delete-lock`` for up to ``_GRAPH_DELETE_LOCK_WAIT_S``).
-    Treating the first refusal as a leak would red an innocent test that merely
-    used `test_user`, so the delete is RETRIED a bounded number of times before
-    the caller's presence check is allowed to call it a survivor.
+    ``tortoise:graph-delete-lock``). Treating the first refusal as a leak would
+    red an innocent test that merely used ``test_user``, so it is retried.
+
+    ⛔ THE RETRY DOES NOT MULTIPLY THE GUARD'S OWN WAIT. ``safe_graph_delete``
+    already blocks for its ``wait_s`` (default 10 s) per call, so three default
+    attempts would cost up to 30 s PER GRAPH — ~90 s per fixture finalisation,
+    per test, on exactly the contended instance the retry is for. The waits are
+    therefore a SHORT-then-long schedule: a contended peer usually releases in
+    well under a second, and the last attempt keeps the guard's own full wait so
+    a genuinely slow delete is still tolerated. Total bound ≈ 12 s, barely above
+    one default attempt, instead of 3x it.
+
+    Returns True when the graph is absent afterwards (dropped, or never there).
+    ``graph_exists`` is documented to propagate a genuine listing failure, and
+    this helper reads presence through the tolerant :func:`_graph_exists`, so a
+    listing hiccup can never abort the caller's remaining drops (#14858 review 2).
     """
-    import time
+    from tortoise.graph_delete_guard import safe_graph_delete
 
-    from tortoise.graph_delete_guard import graph_exists, safe_graph_delete
-
-    for attempt in range(1, attempts + 1):
+    for attempt, wait in enumerate(wait_s, start=1):
         try:
-            if safe_graph_delete(db, name, detach=False, drop=True):
-                return
+            if safe_graph_delete(db, name, detach=False, drop=True, wait_s=wait):
+                return True
         except Exception as exc:
             logger.warning("[#14858] GRAPH.DELETE of %r raised (%r) on attempt %d",
                            name, exc, attempt)
-        if not graph_exists(db, name):
-            return  # absent already, or the delete landed
-        if attempt < attempts:
-            time.sleep(0.25 * attempt)  # a peer's lock TTL / a slow delete
-    logger.warning("[#14858] GRAPH.DELETE of %r refused %d times; it is still "
-                   "present and will be reported as a survivor", name, attempts)
+        if not _graph_exists(db, name):
+            return True  # absent already, or the delete landed
+    logger.warning("[#14858] GRAPH.DELETE of %r refused %d times (waits=%s); it "
+                   "is still present and will be reported as a survivor",
+                   name, len(wait_s), wait_s)
+    return False
+
+
+def _registry_graph_rows(sdk, org_id: str) -> list:
+    """The org's ``:Graph`` nodes — FAIL-CLOSED when the registry cannot answer.
+
+    ⛔ A FAILURE TO ASK IS NOT AN ANSWER. Returning ``[]`` on a query error would
+    be the worst possible behaviour here: the caller deletes the ``:Graph`` rows
+    moments later, so a transient read failure would silently orphan every
+    custom graph while destroying the only row that could still name it — the
+    #13205 leak, made permanent by the teardown. The product's own enumerator
+    raises for the same reason (``hosted_api.py:39305``, "a failure to ask is
+    not an answer").
+    """
+    try:
+        return list(sdk._get_registry().query(
+            "MATCH (g:Graph {org_id:$tid}) "
+            "RETURN g.namespace, g.name",
+            params={"tid": org_id},
+        ).result_set)
+    except Exception as exc:
+        raise OrgTeardownError(
+            f"could not enumerate the :Graph nodes of org {org_id!r} ({exc!r}). "
+            f"Proceeding would delete the rows that name its custom graphs "
+            f"(#14858) — so nothing was dropped for this org; fix the registry "
+            f"read and re-run.") from exc
 
 
 def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
@@ -167,20 +208,20 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
         names.append(team_graph_name)
 
     owned_prefixes = (f"org_{org_id}", f"team_{org_id}")
-    try:
-        rows = sdk._get_registry().query(
-            "MATCH (g:Graph {org_id:$tid}) "
-            "RETURN g.namespace, g.name",
-            params={"tid": org_id},
-        ).result_set
-    except Exception as exc:
-        # reported by the caller's node check as -1, never as "clean".
-        logger.warning("[#14858] could not enumerate :Graph nodes for %s (%r)",
-                       org_id, exc)
-        rows = []
-    for row in rows:
+    # FAIL-CLOSED: a registry read error RAISES (see `_registry_graph_rows`) —
+    # the rows it would have named are deleted moments later, so swallowing the
+    # error here would orphan every custom graph permanently.
+    for row in _registry_graph_rows(sdk, org_id):
         ns_candidate = row[0] if row else None
+        graph_name = row[1] if len(row) > 1 else None
         if not isinstance(ns_candidate, str) or not ns_candidate.strip():
+            # A row with no usable namespace is not silently dropped: it is
+            # REPORTED, because the cascade below is about to delete it and the
+            # physical graph it names would then be unnameable.
+            logger.warning(
+                "[#14858] :Graph %r of org %s carries no usable namespace — "
+                "check it by hand before the row is deleted",
+                graph_name, org_id)
             continue
         if (ns_candidate in owned_prefixes
                 or ns_candidate.startswith(tuple(p + "_" for p in owned_prefixes))
@@ -266,8 +307,18 @@ def teardown_org(sdk, org_id: str, *, namespace: str | None = None,
     # `*_control_plane` graphs go LAST — after them, nothing in this helper may
     # touch the registry again.
     ordered = sorted(names, key=lambda n: n.endswith("_control_plane"))
+    # ⛔ EACH DROP IS ISOLATED. `_drop_graph` tolerates a listing failure on its
+    # own presence read, but the LOOP must be isolated too: one graph raising
+    # must not abort the remaining drops (which would leave every later graph
+    # resident AND skip the survivor report — measured in review round 2, where
+    # a transient GRAPH.LIST error mid-loop left all three graphs of the org
+    # behind with nothing naming them).
     for name in ordered:
-        _drop_graph(db, name)
+        try:
+            _drop_graph(db, name)
+        except Exception as exc:
+            logger.warning("[#14858] drop of %r raised (%r); continuing with "
+                           "the remaining graphs", name, exc)
 
     # Presence is read with a raw GRAPH.LIST (`graph_exists`), never through a
     # projection, so the check cannot re-materialise what it is checking.
