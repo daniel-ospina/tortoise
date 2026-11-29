@@ -397,3 +397,66 @@ def test_a_large_pool_resolves_within_the_wait_bound():
     assert elapsed < 10.0, (
         f"a {n}-row supersession chain took {elapsed:.1f}s — the #3834 wait "
         "bound is 10 s, and this shape used to spend it in a re-index per move")
+
+
+def test_the_evidence_probe_lands_on_the_row_it_names_not_a_quote_of_it():
+    """The probe's verdict must name the claim it is about, not a row quoting it.
+
+    PR #14737's final review (P3): ``probe.py``'s ``landed()`` returned the
+    FIRST row containing the needle, and on this corpus the doc-01 stale claim
+    ("ColdPath Logistics holds a validated cold-chain certificate") is quoted
+    verbatim by a live doc-02 licence row. So ``verdict.stale_in_currency``
+    named a row that was neither stale nor superseded — a wrong-row instrument,
+    not a wrong number (no published figure quoted it). The fix matches on the
+    needle AND the row's own source, so this test pins both halves: the doc-01
+    row is found, and the earlier doc-02 quote of the same phrase is not.
+
+    ``landed`` is imported from the evidence script itself — the artifact under
+    measurement, not a copy of it — so a future edit that drops the source arm
+    reds here.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    probe_path = (Path(__file__).resolve().parent.parent
+                  / "docs/evidence/14721-superseded-ranking/probe.py")
+    spec = importlib.util.spec_from_file_location("_probe_14721", probe_path)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+
+    rows = [
+        {"rank": 1, "source": "doc-02",
+         "content": "The wholesale licence forbids subcontracting the delivery "
+                    "of chilled goods to a partner that does not hold a validated "
+                    "cold-chain certificate",
+         "status": "live", "superseded_by": None},
+        {"rank": 2, "source": "doc-01",
+         "content": "ColdPath Logistics holds a validated cold-chain certificate",
+         "status": "superseded", "superseded_by": {"id": "pt_succ"}},
+    ]
+    hit = probe.landed(rows, *probe.STALE_EXPECT)
+    assert hit["rank"] == 2, (
+        f"landed() reported rank {hit['rank']} — the needle-only match takes the "
+        "doc-02 licence row that merely quotes the phrase")
+    assert hit["source"] == "doc-01"
+    assert hit["status"] == "superseded"
+
+    # A needle-only expectation (source=None) keeps the old behaviour, so the
+    # two-argument form is an opt-in rather than a silent contract change.
+    assert probe.landed(rows, probe.STALE_EXPECT[0])["rank"] == 1
+    # And an absent pair is reported absent, never as the nearest neighbour.
+    assert probe.landed(rows, "validated cold-chain certificate", "doc-99")["rank"] is None
+
+    # ⛔ The EXTRACTION is pinned too, not only the matcher. `landed` can only
+    # discriminate on a source that `_brief` actually captures, and dropping
+    # that one line made every verdict field `null` on a real run while the
+    # assertions above stayed green (measured by mutating a copy). So the
+    # brief's `source` key is asserted against a raw MCP row shape.
+    brief = probe._brief({"results": [
+        {"id": "pt_stale", "sessionId": "doc-01",
+         "content": "ColdPath Logistics holds a validated cold-chain certificate"}]})
+    for row in brief["rank_order"]:
+        assert row["source"] == "doc-01", (
+            "_brief dropped the row's sessionId — `landed`'s source arm would "
+            f"then see None and every verdict field would be null (row {row!r})")
+    assert probe.landed(brief["rank_order"], *probe.STALE_EXPECT)["rank"] == 1
