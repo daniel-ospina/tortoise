@@ -2674,34 +2674,19 @@ def _count_write_failure(reason: str, *, lost: bool | None = None) -> None:
     bare-``except`` swallow is deliberate and narrow: the RETURN VALUE of a
     counter is nothing a caller can use.
 
-    ``lost`` is the DURABILITY class, and it is answered HERE because this is
-    the one place that can see the whole write (#14860): ``True`` — this
-    record's write reached neither store (a cut-over graph: the caller did not
-    append, so no journal line exists and NO replay can heal it); ``False`` —
-    the journal holds the record and a replay heals it; ``None`` — this call
-    site cannot say, which is a fact worth publishing as its own class rather
-    than guessing (see :data:`monitoring.RECORD_WRITE_DURABILITIES`).
+    ``lost`` is the DURABILITY fact, and it is answered HERE because this is the
+    one place that can see the whole write (#14860): ``True`` — this record's
+    write reached neither store (a cut-over graph: the caller did not append, so
+    no journal line exists and NO replay can heal it); ``False`` — the journal
+    holds the record and a replay heals it; ``None`` — this call site cannot
+    say, which is a fact worth publishing as its own class rather than guessing.
+    The mapping onto the closed label set lives in
+    :func:`monitoring.record_write_durability`, ONE home, so a caller here states
+    what it knows and never spells a label.
     """
-    durability = (
-        _durability_label(lost)
-    )
     with contextlib.suppress(Exception):
         from . import monitoring
-        monitoring.record_record_write_failure(reason, durability=durability)
-
-
-def _durability_label(lost: bool | None) -> str:
-    """Map the door's ``lost`` fact onto the counter's closed label set.
-
-    A separate function so it is importable WITHOUT the monitoring module (the
-    seam may fail to import — that is one of the reasons this counter exists),
-    and so the mapping has one home rather than one per call site.
-    """
-    if lost is True:
-        return "lost"
-    if lost is False:
-        return "lagging"
-    return "unstated"
+        monitoring.record_record_write_failure(reason, lost=lost)
 
 
 def _count_non_journal_skip(reason: str = NON_DURABLE_JOURNAL_REFUSAL) -> None:
@@ -4048,6 +4033,21 @@ def _plan_refusal_cause(
 #: lost two deadlocks in a row is reporting CONTENTION, not a lost race — the
 #: population this bound must not hide. The cost is bounded by construction: at
 #: most two extra transactions per record, each of which the server aborted.
+#:
+#: ⛔ THE COST IS IN WALL CLOCK TOO, AND THIS BOUND CANNOT SHORTEN IT (#14860
+#: round-1 review P3-5). One member of the retryable set is a LOCAL
+#: ``statement_timeout`` (``57014``), which is the case the bound "cannot fix" —
+#: the identical statement pays the same budget again. So a write that hits a
+#: persisting timeout now costs up to THREE times that budget on the capture
+#: path before it refuses, and this door cannot tell a local timeout from a
+#: one-shot operator cancel (``classify`` keys on the SQLSTATE alone, and both
+#: arrive as ``57014``). The residual is therefore a LATENCY amplifier on a
+#: ``statement_timeout`` set close to the write's own duration: an operator
+#: choosing that budget should size it against the write, not against the
+#: capture, or the refusal will arrive after the capture's own deadline. It is
+#: recorded rather than papered over: the alternative — never retrying
+#: ``57014`` — would drop the one-shot-cancel half, which is the half a retry
+#: does heal.
 LIVE_WRITE_MAX_ATTEMPTS = 3
 
 #: Pause before the second attempt, multiplied by the attempt number (#14860).

@@ -175,8 +175,8 @@ def test_the_history_still_answers_reason_to_TOTAL_across_durability(armed,
     A reader that keeps every existing caller's meaning must SUM; this leg fails
     if it ever stops.
     """
-    monitoring.record_record_write_failure("write_failed", durability="lost")
-    monitoring.record_record_write_failure("write_failed", durability="lagging")
+    monitoring.record_record_write_failure("write_failed", lost=True)
+    monitoring.record_record_write_failure("write_failed", lost=False)
     delta = counts()["failures"]
     assert delta["write_failed"] == 2, (
         f"the total dropped a class: {delta} — a two-label family read "
@@ -195,11 +195,19 @@ def test_the_class_is_NOT_guessed_when_the_site_cannot_answer():
         "an unclassed refusal was dropped instead of published")
 
 
-def test_an_unknown_durability_class_is_a_programming_error():
-    """The label set is CLOSED: ``/health`` zero-pads from it."""
-    with pytest.raises(ValueError, match="durability"):
-        monitoring.record_record_write_failure(
-            "write_failed", durability="probably-fine")
+def test_the_class_is_mapped_from_the_FACT_and_the_set_is_closed():
+    """One home for the translation, and the set ``/health`` zero-pads from.
+
+    A caller states what it knows (`is there a journal line?`); it never spells
+    a label. That is what keeps a site from inventing a fourth class the health
+    block cannot pad, and it is why the mapping is a function here rather than a
+    string literal at each of the nine call sites.
+    """
+    assert monitoring.record_write_durability(True) == "lost"
+    assert monitoring.record_write_durability(False) == "lagging"
+    assert monitoring.record_write_durability(None) == "unstated"
+    assert set(monitoring.RECORD_WRITE_DURABILITIES) == {
+        "lost", "lagging", "unstated"}
 
 
 # ── 2. The recovery path: a bounded retry inside the write ─────────────────
@@ -306,6 +314,50 @@ def test_the_retryable_class_is_read_from_the_DRIVER_not_the_message():
         _Lookalike("deadlock detected: 40P01 serialization_failure")) is None
 
 
+def test_the_retry_fires_on_the_REAL_wrapped_chain(armed, counts):
+    """The production depth, not a bare exception at depth 1 (#14860 review P3-2).
+
+    The class is 2-3 frames down in production: the driver's ``40P01`` →
+    ``record_projection.RecordStatementError(…) from exc`` → the writer's
+    ``RecordWriteError(…) from exc``. Every other retry leg here substitutes a
+    BARE exception, so a mutated ``depth=1`` (or one extra wrap in the seam)
+    would silently stop the retry firing on the exact defect this change closes
+    and NOTHING would red. This leg builds the real chain and drives the door.
+    """
+    from tortoise import record_projection as rp
+
+    attempts: list[int] = []
+
+    class _Deadlock(Exception):
+        pgcode = "40P01"
+
+    def _seam(*_a, **_kw):
+        attempts.append(1)
+        if len(attempts) == 1:
+            try:
+                raise _Deadlock("deadlock detected")
+            except _Deadlock as driver_exc:
+                try:
+                    raise rp.RecordStatementError(
+                        "statement 2/3 failed") from driver_exc
+                except rp.RecordStatementError as statement_exc:
+                    raise rw.RecordWriteError(
+                        "the record write failed after 1 journal record(s) "
+                        "were materialized from position 1"
+                    ) from statement_exc
+        return _Applied()
+
+    armed.setattr(rw, "write_records", _seam)
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                  allocate=True, journal_skipped=True)
+
+    assert result is not None and getattr(result, "refusal", None) is None, result
+    assert len(attempts) == 2, (
+        f"the retry did not fire through the REAL chain ({len(attempts)} "
+        "attempts) — a bare-exception test cannot see this")
+    assert _non_zero(counts()["retries"]) == {"retrying": 1, "recovered": 1}
+
+
 def test_the_wiring_gate_holds_the_RETRY_WRAPPER_to_forwarding_the_flags(
         tmp_path):
     """The gate's new half, measured on a MUTANT (#14860).
@@ -371,8 +423,8 @@ def test_health_publishes_LOST_and_LAGGING_per_label_and_names_the_newest(
     # known zero — the same isolation its siblings assert as a DELTA.
     monitoring.clear_record_write_failure_counters()
     monitoring.clear_record_last_refusal()
-    monitoring.record_record_write_failure("write_failed", durability="lost")
-    monitoring.record_record_write_failure("plan_refused", durability="lagging")
+    monitoring.record_record_write_failure("write_failed", lost=True)
+    monitoring.record_record_write_failure("plan_refused", lost=False)
     monitoring.record_write_retry("deadlock_detected", "recovered")
 
     monkeypatch.delenv(rw.RECORD_DSN_ENV, raising=False)

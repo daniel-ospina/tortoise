@@ -16634,7 +16634,7 @@ class TortoiseSDK:
             # #5148's rule, applied to this seam too: the graph write and the
             # journal append already happened, so a failing import hook must
             # not hand the caller an ImportError for a write that SUCCEEDED.
-            self._record_write_failure("seam_unimportable", exc)
+            self._record_write_failure("seam_unimportable", exc, lost=False)
             return None
         # DURABILITY IS READ, not assumed (#9231 review P1): no log at all is
         # NOT durable, and a log that declares itself a scratch buffer is not
@@ -16784,16 +16784,16 @@ class TortoiseSDK:
                                   graph_name=self._graph_name,
                                   uri_graph=_uri_graph_name(self._db_uri))
 
-    def _record_write_failure(self, reason: str, exc: BaseException) -> None:
+    def _record_write_failure(self, reason: str, exc: BaseException, *, lost: bool) -> None:
         """Count and report one armed record write that did not happen (#9188).
 
         Never raises: the caller's append has already committed, so a record
-        failure is a LOSS TO REPORT, not a capture failure. Counting is
-        best-effort in the same way (a metrics failure must not mask the
-        record failure).
+        failure is a LOSS TO REPORT, not a capture failure. ``lost`` is the
+        #14860 durability class and is REQUIRED because all three call sites can
+        answer it; counting is best-effort, so a metrics failure masks nothing.
         """
         with contextlib.suppress(Exception):
-            monitoring.record_record_write_failure(reason)
+            monitoring.record_record_write_failure(reason, lost=lost)
         _logger.warning(
             "the record write did not happen (%s) — the journal has the record "
             "and a replay heals the record: %s", reason, exc,
@@ -16824,7 +16824,7 @@ class TortoiseSDK:
         try:
             armed = record_writer.record_dsn() is not None
         except record_writer.RecordWriteError as exc:
-            self._record_write_failure("malformed_dsn", exc)
+            self._record_write_failure("malformed_dsn", exc, lost=True)
             return
         if armed:
             self._record_write_failure(
@@ -16833,7 +16833,7 @@ class TortoiseSDK:
                     f"{type_} was not recorded: the record is armed but this "
                     "process has no JSONL journal, so the record write has no "
                     "source (and no replay could heal it)"
-                ),
+                ), lost=True,
             )
 
     def _journal_entity_event(self, event: dict, *,

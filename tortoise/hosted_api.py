@@ -8741,6 +8741,13 @@ def _record_health() -> dict:
                 # a consumer must not read a missing key as "no writes" (#9548).
                 "record_writes_applied": None, "record_last_write_at": None,
                 "degraded": None, "degraded_reasons": None,
+                # #14860 round-1 review P3-1: present-and-``None`` like the
+                # ``degraded`` beside it. Its ABSENCE was defensible by the
+                # ``refusing`` precedent, but ``degraded_durability`` is a sibling
+                # of ``degraded`` (which IS seeded), and the runbook documents the
+                # ``null`` meaning — so a consumer keying on
+                # ``b["degraded_durability"]`` must not raise here.
+                "degraded_durability": None,
                 # No ``refusing``: nothing was evaluated, so the key is ABSENT
                 # rather than ``None`` (#10648 review P3).
                 "counters_error": reason, "tenancy_error": reason,
@@ -8847,6 +8854,11 @@ def _record_health() -> dict:
         # with no verdict is a counter nobody reads.
         "degraded": None,
         "degraded_reasons": None,
+        # #14860: seeded ``None`` for the reason above — "not evaluated" and
+        # "nothing is refusing" are DIFFERENT facts, and this key is published on
+        # the success arm only when the verdict could be read (``refusal_error``
+        # names the other case).
+        "degraded_durability": None,
         # ⛔ NOT SEEDED HERE (#10648 review P3). WHAT is refusing and HOW LONG
         # AGO is set on the SUCCESS path only — ``{"reason", "age_s"}`` or
         # ``None``. ``degraded`` is this block's boolean; ``refusing`` is its

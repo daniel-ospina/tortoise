@@ -2803,18 +2803,34 @@ def record_error() -> None:
     ERROR_COUNT.inc()
 
 
+def record_write_durability(lost: bool | None) -> str:
+    """Map the CALLER'S FACT (`is there a journal line?`) onto the label (#14860).
+
+    ONE home for the translation, so a caller states what it knows and never
+    spells a label: ``True`` ⇒ :data:`RECORD_WRITE_DURABILITY_LOST` (no line
+    exists — nothing can heal it), ``False`` ⇒
+    :data:`RECORD_WRITE_DURABILITY_LAGGING` (a line exists; a replay owns it),
+    ``None`` ⇒ :data:`RECORD_WRITE_DURABILITY_UNSTATED` (the site cannot say,
+    and guessing ``lagging`` is the reading that hides loss).
+    """
+    if lost is True:
+        return RECORD_WRITE_DURABILITY_LOST
+    if lost is False:
+        return RECORD_WRITE_DURABILITY_LAGGING
+    return RECORD_WRITE_DURABILITY_UNSTATED
+
+
 def record_record_write_failure(reason: str, *,
-                                durability: str = RECORD_WRITE_DURABILITY_UNSTATED
-                                ) -> None:
+                                lost: bool | None = None) -> None:
     """Count one ARMED record write that did not happen (#9188), and SAY whether
     it can be healed (#14860).
 
-    ``durability`` is the class the CALLING SITE can answer and nothing else
-    can: :data:`RECORD_WRITE_DURABILITY_LOST` when no journal line exists for
-    the record, :data:`RECORD_WRITE_DURABILITY_LAGGING` when one does, and the
-    default ``unstated`` when the site cannot tell. ⛔ The default is NOT
-    ``lagging``: that reading is the one that hides loss, and a site that does
-    not know has not earned it.
+    ``lost`` is the fact the CALLING SITE can answer and nothing else can:
+    ``True`` when NO journal line exists for the record (a cut-over graph — the
+    caller did not append), ``False`` when one does, and ``None`` when the site
+    cannot tell. The classes it maps onto are
+    :data:`RECORD_WRITE_DURABILITIES`; ⛔ the default is **not** ``lagging``,
+    because that reading is the one that hides loss.
 
     ``reason`` is the vocabulary documented at ``RECORD_WRITE_FAILURE_COUNT``,
     restated here because THIS function is the definition site an operator
@@ -2920,14 +2936,7 @@ def record_record_write_failure(reason: str, *,
     ``record_writer.write_live_record``, whose swallow is deliberate for the
     same reason the journal append's is: the capture already committed.
     """
-    if durability not in RECORD_WRITE_DURABILITIES:
-        # A PROGRAMMING error, not data: `_count_write_failure` is the one
-        # producer and it maps from a closed set. Counting an unknown class
-        # would grow the label set past the one `/health` zero-pads from, so the
-        # call raises — and the caller suppresses this family anyway (#5148).
-        raise ValueError(
-            f"unknown record-write durability {durability!r} — the class is "
-            f"one of {RECORD_WRITE_DURABILITIES}")
+    durability = record_write_durability(lost)
     RECORD_WRITE_FAILURE_COUNT.labels(reason=reason, durability=durability).inc()
     # #10185: the CUMULATIVE counter above can never answer "refusing now", so
     # every counted refusal also stamps WHEN and WHY — and, since #14860,
@@ -3469,18 +3478,28 @@ def record_write_retry(reason: str, outcome: str) -> None:
     RECORD_WRITE_RETRY_COUNT.labels(reason=reason, outcome=outcome).inc()
 
 
-def record_write_retry_counts() -> dict[str, int]:
-    """reason → retries, summed across ``outcome`` (#14860)."""
-    return _sum_by_label(RECORD_WRITE_RETRY_COUNT, "reason", cast=int)
+#: The retry channel's CLOSED ``outcome`` set, zero-padded by its reader
+#: (#14860, round-1 review P2-1). A reader that returned only OBSERVED outcomes
+#: read ``{}`` on a healthy deployment, so the documented
+#: ``record_write_retries["exhausted"]`` — and any JMESPath
+#: ``record_write_retries.exhausted`` — raised ``KeyError`` on exactly the
+#: deployments with nothing to report. That is the #9548 missing-key class the
+#: durability map beside it already zero-pads against, one key over.
+RECORD_WRITE_RETRY_OUTCOMES: tuple[str, ...] = (
+    "retrying", "recovered", "exhausted",
+)
 
 
 def record_write_retry_outcome_counts() -> dict[str, int]:
     """outcome → retries, summed across ``reason`` (#14860).
 
-    ``{"retrying": n, "recovered": n, "exhausted": n}``. ``recovered`` is the
-    number of records the bound SAVED from being counted ``lost``.
+    ``{"retrying": n, "recovered": n, "exhausted": n}`` — always all three, so
+    a READER of the documented shape never has to guard a key that is absent
+    only because nothing went wrong. ``recovered`` is the number of records the
+    bound SAVED from being counted ``lost``.
     """
-    return _sum_by_label(RECORD_WRITE_RETRY_COUNT, "outcome", cast=int)
+    observed = _sum_by_label(RECORD_WRITE_RETRY_COUNT, "outcome", cast=int)
+    return {name: observed.get(name, 0) for name in RECORD_WRITE_RETRY_OUTCOMES}
 
 
 def record_cache_leg_failure(reason: str) -> None:
