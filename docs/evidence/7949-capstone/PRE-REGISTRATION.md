@@ -3351,6 +3351,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 
 ### 10.42 — `#14198`'s cross-capture closure arm inserts two hunks in `extractor_v2.py` and moves every cite below them (2026-11-27, `#14198`)
 
+> ⛔ **Superseded for the merged tree by §10.43.** §10.42 measured the `#14198` tree; `#5058`'s cost
+> meter has since inserted nine further hunks in `extractor_v2.py`, so the arrows below are frozen history
+> with no live reader. §10.43 carries the tree this record now describes.
+
 - **Why it exists.** `#14198` closes the older claim's validity interval when the extractor declares a
   contradiction whose older side lives in a PRIOR capture. That work inserts **`+10`** lines inside
   `supersede_allowed` (above `:9154`) and a further **`+427`** in the operator pass below `:12358` —
@@ -3396,6 +3400,47 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   caught it because the rule resolves the SYMBOL rather than the number. Every cite in this entry was
   therefore verified by CONTENT at this head (`:15128` is `def extract_session_v2(`; `:15253` is
   `vet_enabled = (`; `:15709`/`:15862` are the two `if items:` lines), not by arithmetic.
+- **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
+  Re-cutting a digest is a mechanical consequence of an edit to a *cite*; it is not the owner's
+  re-registration, which is what §10.5's "the owner's call" covers (a threshold or a control-arm
+  definition changing).
+
+### 10.43 — `#5058`'s cost meter inserts nine hunks in `extractor_v2.py` and moves every cite below them (2026-11-29, `#5058`)
+
+- **Why it exists.** `#5058` prices a provider-SILENT call from the rate book instead of reporting
+  `$0.00`, and the meter it reads is built in `extractor_v2.py`. That work inserts **`+13`** at the
+  import block, **`+5`** in `extract_session_v2`'s accumulator wiring inside `:15210`, and seven more
+  hunks across the cost roll-up between `:16843` and `:17367` — so every `extractor_v2.py` carrier at
+  or below `:15210` moved, and the cites this bundle and its probes print for them had to be
+  re-derived rather than carried. Reached through §10.42: its tree is the base this entry measures
+  FROM, and §10.42 is marked superseded above for that reason.
+- **The measured shift.** Nine insertion bands, measured off the line map rather than read off one
+  constant: **`+13`** above `:15210`, **`+18`** from `:15210`, then **`+24`**, **`+30`**, **`+35`**,
+  **`+42`**, **`+93`**, **`+98`** at the successive roll-up hunks, and **`+181`** below `:17367`.
+  `+183`/`-2` is the numstat. The cite pairs below are MEASURED per cite against this tree, never
+  computed from a constant stated here — the rule §10.40 had to learn twice. Measured on this tree:
+  `:15235`→`:15253` (the vet flag), `:15239`→`:15257` (the early return),
+  `:15270`→`:15288` (its vet surface), `:15266`→`:15284` (the classify block),
+  `:15691`→`:15709` and `:15844`→`:15862` (the two `if items:` gates),
+  `:15704`→`:15722` and `:15855`→`:15873` (the two fail-open `except` arms),
+  `:15820`→`:15838` and `:18493`→`:18674` (the union and S2 `_run_vet_pass` calls),
+  `:18492`→`:18673` (`if vet_enabled and embed_list:`), `:15819`→`:15837`
+  (`if vet_enabled and complete_list:`), `:15115`→`:15128` (the entry point),
+  `:13267`→`:13280` (`_collect_classify_items`), `:11424`→`:11437` and `:11430`→`:11443`
+  (the v2 write gate), `:16153`→`:16171` (`result["classify_later"] = {`)
+  and `:16163`→`:16181` (`result["vet"] = {`).
+- **What moved: cites and nothing that is a protocol value.** No metric, denominator, threshold,
+  class set, corpus pin, split or salience pin is touched — §1–§9's criterion VALUES and the E4
+  denominator are the ones this record froze. The two `if items:` gates this tree carries are
+  `:15709` and `:15862`; the two fail-open `except` arms are `:15722` and `:15873`; the
+  `_run_vet_pass` calls are `:18674` (S2) and `:15838` (union).
+- **⛔ The cites were re-derived by CONTENT, not by a delta.** The `extractor_v2.py` diff between
+  §10.42's tree and this head was turned into a line map (`difflib` over the two versions of the
+  file) and every cite was re-resolved through it; a cite that landed on a line the change EDITS
+  rather than merely shifts has no map entry and is caught, never silently moved. Every cite in this
+  entry was also verified against the line it names at this head (`:15253` is `vet_enabled = (`,
+  `:15709`/`:15862` are the two `if items:` lines, `:16181` is `result["vet"] = {`), not by
+  arithmetic.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
   Re-cutting a digest is a mechanical consequence of an edit to a *cite*; it is not the owner's
   re-registration, which is what §10.5's "the owner's call" covers (a threshold or a control-arm
