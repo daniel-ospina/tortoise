@@ -12598,10 +12598,21 @@ _code_freshness.observe(deep=True)
 # signature — while every message that did not know about it was mangled silently
 # (measured 2026-11-29 on the hosted graph's own refusal text).
 
-#: `at`/`to` as a WORD (the `\b` is the first half of the fix: without it,
-#: ``treat this`` matches the `at ` inside ``treat``) and the token that follows.
-#: The token keeps its optional port so `10.0.1.5:6379` is redacted whole.
-_SCRUB_AFTER_PREP = r'\b(at |to )([\w.-]+(?::\d+)?)'
+#: The preposition and the token that follows it, with the token's optional port
+#: so `10.0.1.5:6379` is redacted whole.
+#:
+#: ⛔ THERE IS NO `\b` HERE, DELIBERATELY (#14846 review round 3, measured). A
+#: boundary is tempting — ``treat this`` matches the `at ` fused inside
+#: ``treat`` — but it also stops the rule matching ANY preposition fused to a
+#: preceding word, and those positions leak real hosts that `main` masked:
+#: ``went into falkordb``, ``written onto cache``, ``that db refused`` all came
+#: back unchanged with it. The prose control is the STOPLIST, per token, not a
+#: boundary: `at all` → `all`, ``treat this`` → `this`, `what next` → `next`, all
+#: exempt by `_SCRUB_PROSE` while the fused-preposition host is still caught
+#: (`into` ends in `to`, so `into falkordb` → `into ***`). Measured: with the
+#: boundary dropped, every prose row is still unchanged and every host row is
+#: still redacted; with it kept, three leak rows returned unchanged.
+_SCRUB_AFTER_PREP = r'(at |to )([\w.-]+(?::\d+)?)'
 
 #: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
 #:

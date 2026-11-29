@@ -794,8 +794,19 @@ class WriteNotLandedError(RuntimeError):
             # and it is not a journal failure at all, so a reader sent to the
             # journal found `journal_write_failures: 0` and a healthy append.
             # `create_point` now passes the arm it measured, so the measured arm
-            # REPLACES the guess rather than sitting beside it. Doors that pass
-            # no `detail` are unchanged (no call site did before this).
+            # REPLACES the guess rather than sitting beside it.
+            # ⛔ THE RULE IS ABOUT THIS BRANCH, NOT ABOUT "WHO PASSES `detail`"
+            # (#14846 review round 3, measured): TWO other call sites already pass
+            # a `detail` — `delete_point`'s T3c UNVERIFIED arm and its
+            # destroy-landed arm (`sdk.py`, third positional argument) — and they
+            # reach the DELETE branches above, which never read `_cause`, so their
+            # text is unchanged and their `detail` keeps its bracketed suffix.
+            # Precisely: a door in the GENERIC CREATE/UPDATE branch that passes
+            # `detail` is declaring it the CAUSE. Any future door that reaches
+            # this branch with a `detail` meant as a FACT BESIDE the class's prose
+            # would silently lose its bracket — `test_an_unreadable_after_state_
+            # writes_no_record_and_claims_nothing` pins the delete side of that
+            # boundary so such a migration reddens.
             _cause = detail or (
                 "no rebuild record was committed for it — the JSONL journal "
                 "append FAILED (and the #7951 §17.1 ordering then skipped the "

@@ -524,6 +524,13 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     # branch names the direction CORRECTLY — cache destroyed with no record is
     # `missing_in_cache` (the record holds the Point, the cache does not), i.e.
     # the cache is BEHIND the TRUTH, not ahead of it.
+    # ⛔ THE `detail` ON THIS DOOR IS A FACT BESIDE THE CLASS'S PROSE, NOT ITS
+    # CAUSE (#14163 review round 3). `_detail_is_cause` starts False and only the
+    # generic create/update branch sets it from `detail`, so a `delete_point`
+    # detail is appended as a bracketed suffix. If `detail` ever migrated into
+    # that branch, `bool(detail)` would swallow this bracket and nothing else
+    # would notice — so the bracket is asserted here, on the door that uses it.
+    assert "the destruction is UNVERIFIED and no record was written]" in msg, msg
     present_branch = msg.split("PRESENT")[-1].split("ABSENT")[0]
     # SCOPED to `present_branch` and CASED to the ARM under test: the ABSENT
     # branch is SUPPOSED to say `the cache is BEHIND the TRUTH` (uppercase, in

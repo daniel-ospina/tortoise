@@ -404,7 +404,13 @@ def test_the_not_landed_refusal_names_the_RECORD_when_the_record_refused(tmp_pat
         # wrong owner would be back in the same sentence. One occurrence is the
         # pinned shape; two is the regression nobody would notice in a log.
         assert msg.count("the RECORD refused this write") == 1, msg
-        assert ei.value.record_committed is False
+        # ⛔ NOT asserted here: `record_committed is False`. No door passes it on
+        # this path (`raise_write_not_landed` passes only `detail=`, and the
+        # class defaults it to False), so the line is `False` on the pre-fix
+        # tree, on this tree and under every mutation of this diff — it goes
+        # green while the rest of this test goes red, which is dead weight
+        # pretending to cover the channel. That channel IS pinned, where it can
+        # vary: `tests/test_7951_delete_point_outbox.py`'s two arms (#14846 R3).
     finally:
         with contextlib.suppress(Exception):
             sdk.close()

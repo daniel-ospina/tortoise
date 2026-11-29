@@ -593,6 +593,15 @@ def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():
     assert ms._scrub_error("a refused write to db") == "a refused write to ***"
     assert ms._scrub_error("write it to redis-primary first") == (
         "write it to *** first")
+    # ⛔ AND WHEN THE PREPOSITION IS FUSED TO THE PRECEDING WORD (#14846 R3).
+    # There is no `\b` in the rule, deliberately: a boundary is how `treat this`
+    # stops matching, but it ALSO stops `into`/`onto`/`that` from matching, and
+    # `main` redacted these. Measured at the reviewed head: all three came back
+    # unchanged there, i.e. it leaked a host `main` masked.
+    assert ms._scrub_error("the write went into falkordb") == (
+        "the write went into ***")
+    assert ms._scrub_error("written onto cache") == "written onto ***"
+    assert ms._scrub_error("that db refused") == "that *** refused"
 
 
 def test_the_scrubber_still_redacts_a_bare_host_and_port():
