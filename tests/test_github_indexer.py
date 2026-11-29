@@ -3377,13 +3377,14 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56723`, the admission arm
-    # this row pins, and `56716`, a hint-message expression, which is NOT an arm), so its row is
-    # located by its own `continue` terminator (`56732`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56757`, the admission arm
+    # this row pins, and `56796`, a hint-message expression, which is NOT an arm), so its row is
+    # located by its own `continue` terminator (`56766`) — never by the start text alone, which
     # would admit either occurrence. Re-measured with `grep -n` on this tree; the
-    # `56529`/`56568`/`56538` triple this sentence used to carry was the `bbe54363ad65`-era address
-    # of the same two occurrences and the same terminator, and it names unrelated lines both here
-    # and on `origin/main` (`56598`/`56637` there), so it is superseded rather than deleted.
+    # `56723`/`56716`/`56732` triple this sentence carried until now was the THIRD reading's
+    # address of the same three sites (`56571`/`56723`/`57238`, continue `56732`), left behind
+    # while two later readings moved the rows — it named comments at this head — so it is
+    # re-derived here rather than bumped by the delta.
     # ⛔ `origin/main`'s own three figures for this sentence (`56598`/`56637`/`56607`, on its
     # side of the merge) describe ITS tree, which does not carry this branch's +25 below
     # `update_knowledge`; they are not a competing measurement of this one.

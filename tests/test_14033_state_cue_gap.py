@@ -1409,12 +1409,34 @@ def test_the_served_note_rides_the_live_search_door_and_stays_inside_the_budget(
 
     # The live door's default mode reaches the state router. Without this the note
     # would describe a route the serving tool never takes.
+    #
+    # ⛔ TWO HALVES, because ONE whole-method substring is not a pin (#14780 review):
+    # `_tortoise_fts_query` occurs in the `mode == "hybrid"` arm, so
+    # `assert "_tortoise_fts_query" in inspect.getsource(search_knowledge)` stayed
+    # GREEN when the DEFAULT was mutated to `mode: str = "full_text"` (measured: all
+    # 200 tests passed) — the note would be served on a door whose default never
+    # reaches the router. So the default is read from the SIGNATURE, and the forward
+    # is looked for INSIDE the hybrid arm's own slice, never anywhere in the method.
     import inspect
 
     from tortoise.sdk import TortoiseSDK
 
+    default_mode = inspect.signature(
+        TortoiseSDK.search_knowledge).parameters["mode"].default
+    assert default_mode == "hybrid", (
+        f"`search_knowledge`'s default mode is {default_mode!r}, so a caller who takes "
+        "the documented default never reaches the state router — the served note "
+        "would predict a route the default door does not take")
+
     body = inspect.getsource(TortoiseSDK.search_knowledge)
-    assert "_tortoise_fts_query" in body, (
+    _arm_marker = 'if mode == "hybrid":'
+    _next_arm = 'if mode == "full_text":'
+    assert _arm_marker in body and _next_arm in body, (
+        "`search_knowledge`'s mode dispatch no longer has the shape this pin slices "
+        f"({_arm_marker!r} … {_next_arm!r}) — re-derive the hybrid arm's boundary "
+        "rather than dropping the check")
+    hybrid_arm = body.split(_arm_marker, 1)[1].split(_next_arm, 1)[0]
+    assert "_tortoise_fts_query" in hybrid_arm, (
         "`search_knowledge`'s hybrid arm no longer forwards to `_tortoise_fts_query`, "
         "which is where `detect_state_question` is consulted — the served note would "
         "then promise the ended population on a door that cannot serve it")
@@ -1706,6 +1728,40 @@ def test_the_report_is_a_closed_vocabulary():
     assert routed["shape"] == "wh_whole_question"
     assert "hint" not in routed, (
         "a routed read needs no remedy — a hint there would read as a problem")
+
+
+def test_each_hint_spells_the_same_commitment_kinds_the_population_reads():
+    """The remedy's kind list is the POPULATION's — pinned, never re-typed.
+
+    Both served remedies spell the four commitment kinds out in prose, while
+    ``tortoise/commitments.py``'s ``COMMITMENT_OBJECT_KINDS`` is the list the read
+    actually enumerates. Nothing linked them, so adding a fifth kind would leave
+    both remedies silently incomplete: the caller is told to re-read with a kind
+    list that omits the population's own member, and the notice is a wrong answer
+    with a citation.
+
+    ⛔ The pin lives HERE, in the test, and not in ``state_intent``: that module is
+    stdlib-only by design (pure text, no model, no graph), so importing the
+    population module from it to share one tuple would couple the detector to the
+    read it routes to. A test may import both.
+    """
+    from tortoise.commitments import COMMITMENT_OBJECT_KINDS
+    from tortoise.state_intent import (
+        MISSED_ROUTE_COMMITMENTS_HINT,
+        MISSED_ROUTE_KIND_HINT,
+    )
+
+    assert COMMITMENT_OBJECT_KINDS, "the population's kind list is empty"
+    for kind in COMMITMENT_OBJECT_KINDS:
+        for label, hint in (
+            ("MISSED_ROUTE_COMMITMENTS_HINT", MISSED_ROUTE_COMMITMENTS_HINT),
+            ("MISSED_ROUTE_KIND_HINT", MISSED_ROUTE_KIND_HINT),
+        ):
+            assert kind in hint, (
+                f"{kind!r} is one of the population's commitment kinds "
+                f"(`commitments.COMMITMENT_OBJECT_KINDS`) and {label} does not name "
+                "it — either the kind was added to the population and one served "
+                "remedy was left behind, or the remedy's list drifted from it")
 
 
 def test_the_commitments_remedy_names_a_door_that_actually_resolves():

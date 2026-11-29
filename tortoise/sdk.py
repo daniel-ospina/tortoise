@@ -46209,12 +46209,12 @@ class TortoiseSDK:
         # (`ended` / `commitments`) or declines and lets the relevance read answer, and
         # a declined state question is otherwise indistinguishable from an honest
         # empty: the caller reads rows and cannot tell "the route did not engage" from
-        # "nothing has ended". When a cue was seen this sink carries ``state_question``
-        # (``tortoise/state_intent.py`` is the payload's ONE home). Always written when
-        # a cue was seen — NOT flag-gated, for the same reason #8447's truncation marker
-        # is not: gating it off would preserve exactly the defect it fixes. Default
-        # None = not computed, so every existing caller is byte-identical (and pays
-        # nothing).
+        # "nothing has ended". ⛔ WRITTEN WHEN A CUE WAS SEEN ON A PLAIN CALL — one that
+        # supplied NO retrieval knob (``_retrieval_knobs()``'s closed list, which the ended
+        # arm refuses by, read here as a guard), no ``ended_scope=`` and no
+        # ``include_terminal=True``: any of those keeps the read it asked for and publishes
+        # neither route nor report. NOT flag-gated (#8447: a default-off marker preserves
+        # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
         _state_question_out: dict | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.

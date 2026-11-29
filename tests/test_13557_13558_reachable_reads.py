@@ -1241,6 +1241,33 @@ def test_a_routed_state_question_IS_declared_through_the_same_sink(sdk):
 
 
 @_docker_only
+def test_a_retrieval_knob_keeps_the_state_question_un_routed_and_un_reported(sdk):
+    """A knob-bearing state question publishes NEITHER the route NOR the report.
+
+    ⛔ THE DOCSTRING ABOVE THE SINK USED TO CLAIM THE REPORT WAS "always written when
+    a cue was seen", and the router's own guard says otherwise (#14780 review):
+    route + report run only for a PLAIN question — the same closed list
+    ``_retrieval_knobs()`` the ended arm refuses by, read here as a guard — so a call
+    carrying ANY retrieval knob keeps the relevance read it asked for. Without this
+    row that gap was pinned by nothing: the report would look unconditional, and a
+    caller who passed `min_confidence` would be the one class nobody checked.
+
+    ``what has ended recently`` is the discriminating input: it carries an ending CUE
+    and is declined by every shape, so with the guard removed the sink WOULD be
+    written (`reason: shape`). An empty sink is therefore the knob's doing, not the
+    absence of a cue.
+    """
+    out: dict = {}
+    rows = sdk._tortoise_fts_query("what has ended recently", min_confidence=0.5,
+                                   _state_question_out=out)
+    assert isinstance(rows, list), (
+        "a knob-bearing call keeps its relevance read — it must still return rows")
+    assert out == {}, (
+        "a retrieval knob was supplied, so this call is a relevance read: it must "
+        f"publish no state-question report, and it wrote {out.get('state_question')!r}")
+
+
+@_docker_only
 def test_a_commitment_question_on_a_non_object_family_is_reported(sdk):
     """A commitment shape the read's entity_type refuses says so, instead of silence.
 

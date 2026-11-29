@@ -1145,9 +1145,14 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: nothing. The length is pinned by a test.
 ROUTING_NOTE = """\
 \u26d4 WHICH STATE QUESTIONS ROUTE, so you can predict it (#14033). An ENDING question
-is answered from the ended records only when its wording is one of the shapes
-below; routing needs the question's own PREDICATE, never an ending word that
-merely sits near a wh-word.
+is answered from the ended records only when the ending word IS the question's own
+PREDICATE \u2014 never one that merely sits near a wh-word, and never one that only
+MODIFIES a noun. The four rows below are the common spellings; the same rule also
+routes an unqualified `which <records> were <ending word>` question (e.g. `which
+claims were withdrawn`). And it has to be a PLAIN question: a call that supplies a
+retrieval knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`,
+`fusion_*`, `time_aware`, \u2026), an explicit `ended_scope=` or `include_terminal=True`
+keeps the read it asked for \u2014 un-routed and un-reported.
 
   ROUTES \u2014 rows from the ended population, each carrying how it ended:
     `has anything we relied on been withdrawn`
@@ -1168,9 +1173,9 @@ so the wording is the only way in. \u26d4 AND A ROUTED READ IS NOT ANNOUNCED IN 
 ROW LIST either \u2014 this reply is the rows alone, with no field saying a state
 question was recognised. The `state_question` report rides the HOSTED
 `GET /v1/search` response body, which is the one customer-facing channel for it;
-the same payload rides the private
-`TortoiseSDK._tortoise_fts_query(..., _state_question_out=...)` sink. The report's
-keys, exactly: `{routed, population, cue}` on every payload \u2014 `cue` is the
+the same payload rides the SDK's caller-owned state-question sink (a private
+keyword argument, so it is reachable from the SDK and not from this tool). The
+report's keys, exactly: `{routed, population, cue}` on every payload \u2014 `cue` is the
 wording that was SEEN and selected the population: the matched question on a
 ROUTED read AND on a `reason: family` decline (a shape did fire there, so the
 question is what selected the population), and the ending word only on a
@@ -1202,8 +1207,10 @@ MISSED_ROUTE_HINT = (
     "what you are asking about, ask it as a whole question (\"what ended\", \"is "
     "<record> retired?\", \"list what we retired\") or as an unqualified set "
     "(\"which <records> were withdrawn\"); every row of the ended population "
-    "states how it ended (status, successorId/successorName, stage+outcome, "
-    "endedAt). If a QUALIFIER is what you are asking about (\"in v3\", \"by "
+    "carries its own ending fields \u2014 status, successorId/successorName, "
+    "stage+outcome, endedAt, and isClosed/outdated for a record ended on those "
+    "flags with status untouched \u2014 so read them together. If a QUALIFIER is "
+    "what you are asking about (\"in v3\", \"by "
     "legal\", \"in Q3\"), this relevance read is the right one and the population "
     "cannot apply it."
 )
@@ -1216,8 +1223,10 @@ MISSED_ROUTE_FAMILY_HINT = (
     "entity_type: that family has no lifecycle (an Event does not \u2014 design \u00a78), "
     "so the relevance read answered instead. Re-read it with a family that has "
     "one (entity_type='point', 'object' or 'subject'); every row of the ended "
-    "population states how it ended (status, successorId/successorName, "
-    "stage+outcome, endedAt)."
+    "population carries its own ending fields \u2014 status, "
+    "successorId/successorName, stage+outcome, endedAt, and isClosed/outdated "
+    "for a record ended on those flags with status untouched \u2014 so read them "
+    "together."
 )
 
 #: The FAMILY arm of the COMMITMENTS population needs its own sentence too: the
