@@ -520,16 +520,23 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # the contract.
     contract = msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[1].split("(#7209)")[0]
     # ⛔ AND THE TAG THAT BOUNDS IT IS PINNED TOO (#14846 R18, measured): the
-    # bound above is only as good as the tag. Reword it (`(#7209-fixed)`) or move
-    # it before the contract and `split("(#7209)")[0]` finds nothing and returns
-    # the WHOLE tail — the pre-R17 slice, silently. Measured under the two-file
-    # mutant (contract word dropped AND `sdk.py`'s detail carrying it): tag
-    # reworded → 23 passed GREEN, tag moved before the contract → 23 passed GREEN,
-    # tag intact → 1 failed / 22 passed. This assertion is what makes the first
-    # two red (`msg.count("(#7209)") == 1` measured on the rendered message).
+    # bound above is only as good as the tag, and TWO different edits defeat it:
+    # REWORDING it (`(#7209-fixed)`) and RELOCATING it before the contract. The
+    # reword leaves no tag at all; the relocation leaves the count at 1 and makes
+    # `split("(#7209)")[0]` return the WHOLE tail — the pre-R17 slice, silently.
+    # Measured under the two-file mutant (contract word dropped AND `sdk.py`'s
+    # detail carrying it): tag intact → 1 failed / 22 passed; reworded → RED at
+    # the count below; relocated before the contract → the count stays 1 (so the
+    # count alone does NOT catch it) and only the ORDER assertion does. Together
+    # they are what makes all three red.
     assert msg.count("(#7209)") == 1, (
-        "the class's tag moved — rescope this pin: without it the split falls "
-        f"back to the whole tail, the pre-R17 slice: {msg!r}")
+        "the class's tag is not unique or is gone — rescope this pin: without it "
+        f"the split falls back to the whole tail, the pre-R17 slice: {msg!r}")
+    assert -1 < msg.index("THE REPAIR FOLLOWS THE GRAPH") < msg.index("(#7209)"), (
+        "the class's tag must FOLLOW the contract, or the split returns the "
+        "whole tail — the pre-R17 slice. Count alone cannot see a relocation: "
+        f"tag at {msg.index('(#7209)')}, marker at "
+        f"{msg.index('THE REPAIR FOLLOWS THE GRAPH')}")
     # ⛔ THE NEGATIVE PIN BELOW STAYS ON THE WHOLE MESSAGE (#14846 R18, measured):
     # narrowing it to `contract` in R16 removed real coverage for no gain — a
     # negative assertion can never be tautological (one occurrence ANYWHERE
@@ -548,9 +555,10 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     assert "record_allocator_cli status" not in msg, (
         "`record_allocator_cli status` is read-only and answers the ordinal "
         f"divergence, not this arm's fault. The pin reads the WHOLE message, so "
-        f"the offender can sit in `_cause` or the SDK `detail` bracket rather "
-        f"than in the contract — the tail is printed for that reason (#14846 "
-        f"R20, measured): {msg[-400:]!r}")
+        f"the offender can sit in `_cause` (1.1k before the end) or in the SDK "
+        f"`detail` bracket rather than in the contract, and a tail would reach "
+        f"only the second — the WHOLE message is printed for that reason "
+        f"(#14846 R20/R21, measured): {msg!r}")
     # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16). The
     # recommended verb WIPES the cache graph, and #2944's L2 guard REFUSES that
     # wipe on every production name (`org_<org_id>`), so a remedy that omitted
