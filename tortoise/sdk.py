@@ -58405,6 +58405,38 @@ class TortoiseSDK:
         declared_kind = props.pop("pointKind", None)
         if declared_kind is None:
             declared_kind = props.pop("point_kind", None)
+        # ⛔ #13829 — A REFUSAL HERE MUST NOT LEAVE THE CACHE VERDICT SET.
+        # `tortoise_create_entity` now declares these two arms
+        # `truth_carried=True` (`mcp_server._container_truth_carried`), so an
+        # over-cap tenant's point/diary call arrives holding a PUBLISHED
+        # `CacheFoldDenial` that only `_create_point`'s fold consumes. The
+        # validations below raise before anything is written — no journal row, no
+        # record row, no fold — so without this the verdict would outlive the
+        # write it describes and deny the NEXT fold in this context a cache write
+        # nobody capped. That is the same "publish without a guaranteed
+        # consumer" edge PR #13835 closed on `_create_point`'s bare dedup and
+        # #7819 temporal arms, reached from the container instead. Discarding
+        # after a consume is a no-op (`cache_fold_denial` is consume-once), so
+        # this cannot weaken the fold it guards.
+        try:
+            return self._absorbed_point_write_body(
+                t, name, props, is_episodic=is_episodic, guard=guard,
+                declared_kind=declared_kind)
+        except BaseException:
+            _discard_published_cache_fold_denial()
+            raise
+
+    def _absorbed_point_write_body(self, t: str, name: str, props: dict, *,
+                                   is_episodic: bool | None,
+                                   guard: object | None,
+                                   declared_kind) -> dict:
+        """The validating body of :meth:`_absorbed_point_write` (#13829).
+
+        Split out ONLY so the caller can discard a published cache verdict on
+        every raise without wrapping the whole method in a `try` that also hides
+        where the raises come from. Behaviour is otherwise unchanged: this is the
+        same sequence, in the same order, on the same values.
+        """
         if t == "diary":
             # `_type_text` is the ONE primitive both sides of this seam read a
             # `type`/kind with (content, lowercased, no subclass dispatch), so a

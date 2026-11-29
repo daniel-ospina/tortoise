@@ -3747,6 +3747,10 @@ def _enforce_quota(resource: str = "points", *, truth_carried: bool = False) -> 
     default is the protection: only a door whose cache write consumes
     ``allowance_gate.cache_fold_denial()`` may set it, or the over-cap cache
     would simply keep growing on a path that never asks.
+
+    The declaration is per CALL, not only per door: ``_quota_gated`` resolves a
+    callable ``truth_carried`` before it reaches here, because one container's
+    write arms can disagree about whether they carry truth first (#13829).
     """
     from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_org_id, _current_org_limits
     from tortoise.quota import enforce_org_limit, resolve_org_limits
@@ -3834,9 +3838,21 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
     Set it only where both halves are true and tested — an unproven door keeps
     the door-level refusal on the derived-cache dimension, which is the correct
     behaviour where the cache may be the write's only durable copy.
+
+    It accepts a CALLABLE ``(args, kwargs) -> bool`` for a container whose write
+    arms disagree (``tortoise_create_entity``: its ``point``/``diary`` arms reach
+    the chokepoint, the other four do not). The callable is resolved BEFORE the
+    gate runs — see the ``_gated`` body — never after the write it describes.
     """
     def _gated(*args, **kwargs):
-        _enforce_quota(resource, truth_carried=truth_carried)
+        # #13829: `truth_carried` may be a CALLABLE when the answer depends on the
+        # ARGUMENTS rather than on the door — a container with several write arms,
+        # only some of which reach the record first. Resolved HERE, BEFORE the
+        # gate, because unlike `abuse_weight` (whose callable is read after the
+        # write it describes) this value decides whether the write runs at all.
+        _truth_carried = (bool(truth_carried(args, kwargs))
+                          if callable(truth_carried) else truth_carried)
+        _enforce_quota(resource, truth_carried=_truth_carried)
         try:
             from tortoise.mcp_auth import _current_org_id
             org_id = _current_org_id.get()
@@ -4366,6 +4382,42 @@ def _container_abuse_weight(_result, args, _kwargs) -> int:
     return 1 if str(declared or "").strip().lower() in _POINT_SHAPED_ENTITY_TYPES else 0
 
 
+def _container_truth_carried(args, _kwargs) -> bool:
+    """#13829: does THIS `create_entity` call reach the record before the cache?
+
+    `create_entity` is ONE door with SEVERAL write arms, and only two of them are
+    truth-carried. Its `point`/`diary` arms relay to
+    `TortoiseSDK._create_point` (`sdk.py::_absorbed_point_write`), the method the
+    whole `truth_carried` proof was written about: it appends the journal and
+    applies the record projection BEFORE its `CREATE (:Point)` block, and that
+    block consumes `allowance_gate.cache_fold_denial()` so an over-cap cache is
+    SKIPPED rather than the record refused. Both halves are pinned in
+    `tests/test_13829_cache_cap_at_fold.py`.
+
+    Every other arm (`subject`/`object`/`event`/`document`) keeps the door-level
+    refusal, and that is not conservatism — it is what the arms do not have: they
+    reach `_create_entity`, not `_create_point`, so nothing on their path consumes
+    the verdict. Declaring them truth-carried would leave the derived store both
+    unrefused AND uncapped — the cache growing unbounded on the write's only
+    durable copy.
+
+    A CALLABLE, not a constant, for the same reason as `_container_abuse_weight`:
+    the answer depends on the `type=` argument, which only the call knows. ⛔ And
+    it is resolved BEFORE the gate, not after the write — this value decides
+    whether the write is refused at all.
+
+    ⚠️ The `tortoise_create_point` door that used to carry the declaration is
+    GONE from `tools/list` (`docs/product/canonical-mcp-tools.md`: *"retired
+    FORWARD into `tortoise_create_entity`"*), so before this predicate the whole
+    opt-in was unreachable on the canonical surface: every point write from an
+    over-cap tenant was refused at the door, which is the behaviour the 2026-11-23
+    owner ruling on #13989 rules out (*"the product doesn't refuse on ram
+    alone"*).
+    """
+    declared = args[0] if args else ""
+    return str(declared or "").strip().lower() in _POINT_SHAPED_ENTITY_TYPES
+
+
 def tortoise_create_point(kind: str, content: str,
                           authoredBy: str | None = None,
                           credibility: str | int | float | None = None,
@@ -4422,7 +4474,7 @@ def tortoise_create_point(kind: str, content: str,
     # the signature so no existing positional argument rebinds.
     if goalState is not None:
         merged["goalState"] = goalState
-    # ⛔ #13829 — THE ONE DOOR OPTED IN SO FAR, and the proof it rests on. The
+    # ⛔ #13829 — THE ORIGINAL OPT-IN, and the proof it rests on. The
     # derived cache's cap (`graph_storage`) must not refuse the RECORD's write;
     # it moves to the cache FOLD instead. That is only sound here because BOTH
     # halves hold, measured in this tree:
@@ -4437,11 +4489,17 @@ def tortoise_create_point(kind: str, content: str,
     #      `allowance_gate.cache_fold_denial()`: an over-cap reading makes it SKIP
     #      the fold and record the named decline, so the cache does not simply
     #      keep growing on a door that never consumes the verdict.
+    # ⛔ THIS DOOR IS NOW A #3883 SHIM (its MCP name retired forward into
+    # `tortoise_create_entity` by #11609), so the declaration below is no longer
+    # the one the CANONICAL surface reads: `create_entity` declares it per arm
+    # (`_container_truth_carried`) for its `point`/`diary` arms, which relay to
+    # this same `_create_point` — the proof is not duplicated, it is SHARED.
     # Every other `_quota_gated` site keeps `truth_carried=False` — including
     # every path that has not been shown to reach the record — because there the
     # derived store may be the write's only durable copy and refusing is correct.
-    # The enumeration is in the PR for #13829; a door is opted in with its own
-    # proof, never by inheriting this one.
+    # A door is opted in with its own proof, never by inheriting this one;
+    # `tests/test_13829_cache_cap_at_fold.py` enumerates the opted-in call sites
+    # so a future consolidation cannot orphan the declaration again.
     result = _safe(_quota_gated(_get_org_sdk()._create_point, "points",
                                 abuse_weight=1, truth_carried=True), kind, content, **merged)
     # #3926: gate on the typed failure result, never on key presence — a user
@@ -7092,7 +7150,15 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     result = _safe(_quota_gated(_get_org_sdk().create_entity, "points",
                                 # R1 (#308) — the retired doors' abuse weight,
                                 # decided by the arm the call lands on (N2b).
-                                abuse_weight=_container_abuse_weight),
+                                abuse_weight=_container_abuse_weight,
+                                # #13829 — the SAME per-call rule, for a different
+                                # question: `point`/`diary` relay to
+                                # `_create_point`, which is the one writer whose
+                                # proof (truth first + the fold consuming
+                                # `cache_fold_denial`) this declaration rests on.
+                                # The other four arms stay refused at the door,
+                                # because nothing on their path spends the verdict.
+                                truth_carried=_container_truth_carried),
                    type, name, **(props or {}))
     # ⛔ THE ONBOARDING OBSERVATION MOVED WITH THE DOOR (#11609 lane P1).
     # `tortoise_create_point` carried TWO things: the node write and the

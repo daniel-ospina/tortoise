@@ -623,3 +623,244 @@ def test_the_mcp_gate_defaults_to_the_protective_arm():
 
     default = inspect.signature(_quota_gated).parameters["truth_carried"].default
     assert default is False
+
+
+# ── 5. the CANONICAL door declares it per arm (the 2026-11-29 correction) ───
+#
+# PR #13835 built the mechanism and opted in the ONE site that existed then:
+# `mcp_server.tortoise_create_point`. That door was RETIRED FORWARD into
+# `tortoise_create_entity` by #11609 (`docs/product/canonical-mcp-tools.md`:
+# *"retired FORWARD into `tortoise_create_entity`"*, and it leaves `tools/list`),
+# so from that day the whole opt-in was UNREACHABLE on the canonical surface —
+# every point write from an over-cap tenant was refused at the door again, which
+# is the behaviour the 2026-11-23 owner ruling on #13989 rules out (*"the
+# product doesn't refuse on ram alone"*).
+#
+# The container is ONE door with SIX write arms, and only `point`/`diary` reach
+# the chokepoint (`_absorbed_point_write` → `_create_point`). So the declaration
+# is per CALL, resolved before the gate — the tests below pin that resolution, the
+# arms it is true for, the relay it rests on, and the enumeration that stops a
+# future consolidation from orphaning it again.
+
+
+#: The `_quota_gated` callees that write a Point THROUGH the chokepoint. A door
+#: that gates one of these MUST declare `truth_carried`, because an over-cap
+#: cache on that path has a proven record home and refusing it refuses the
+#: customer's purchased dimension (#13526).
+_POINT_WRITING_CALLEES = frozenset({"_create_point", "create_entity"})
+
+#: Every call site in `tortoise/mcp_server.py` that declares the write is
+#: truth-carried, and the value it declares. ⛔ ADDING A ROW IS THE POINT of this
+#: table: a new door is opted in by bringing its own proof (truth first, and a
+#: cache write that consumes `cache_fold_denial`), never by inheriting another's.
+#: A row may only disappear in the batch that removes the write path.
+_DECLARING_SITES = {
+    # #13829 — per ARM: `point`/`diary` relay to `_create_point` (the proven
+    # writer); `subject`/`object`/`event`/`document` reach `_create_entity` and
+    # consume nothing, so they keep the door-level refusal.
+    ("tortoise_create_entity", "create_entity"): "_container_truth_carried",
+    # The retired-forward point door. Its MCP name is off the surface (#11609),
+    # but the #3883 shim still answers and still must not refuse, and the
+    # declaration is the ORIGINAL proof this file was written about.
+    ("tortoise_create_point", "_create_point"): "True",
+}
+
+
+def _quota_gated_call_sites():
+    """Every `_quota_gated(...)` call in `mcp_server`, as (owner, callee, truth)."""
+    import ast
+    from pathlib import Path
+
+    from tortoise import mcp_server
+
+    source = Path(inspect.getsourcefile(mcp_server)).read_text()
+    sites = []
+
+    def _name(expr):
+        if isinstance(expr, ast.Attribute):
+            return expr.attr
+        if isinstance(expr, ast.Name):
+            return expr.id
+        return None
+
+    def _visit(node, owner):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _visit(child, child.name)
+                continue
+            if (isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id == "_quota_gated" and child.args):
+                truth = None
+                for kw in child.keywords:
+                    if kw.arg == "truth_carried":
+                        truth = (kw.value.id if isinstance(kw.value, ast.Name)
+                                 else repr(getattr(kw.value, "value", None)))
+                sites.append((owner, _name(child.args[0]), truth))
+            _visit(child, owner)
+
+    _visit(ast.parse(source), "<module>")
+    return sites
+
+
+def test_every_door_that_writes_a_point_through_the_chokepoint_declares_it():
+    """The ENUMERATION (#13829's fourth checklist row), as a guard rather than prose.
+
+    The reported defect was not a wrong mechanism — it was a correct mechanism
+    left behind by a CONSOLIDATION: the door that declared it left `tools/list`
+    and its replacement did not inherit the declaration. A prose enumeration in a
+    PR body cannot see that happen again; this can.
+
+    Reddens on: dropping `truth_carried` from the `create_entity` site (the
+    regression #13829 is about), opting in a NEW point-writing door without a
+    proof row, or declaring it on a door that reaches no chokepoint at all.
+    """
+    sites = _quota_gated_call_sites()
+    assert sites, "the `_quota_gated` scan found no call sites — the scanner broke"
+
+    # 1. Every point-writing door declares it…
+    undeclared = sorted(
+        (owner, callee) for owner, callee, truth in sites
+        if callee in _POINT_WRITING_CALLEES and truth is None)
+    assert not undeclared, (
+        f"{undeclared} gate a Point write through the chokepoint without "
+        "declaring `truth_carried`: an over-cap derived cache refuses the "
+        "RECORD's write on that path (#13829). Declare it with the proof, or "
+        "route the write through a door that does.")
+
+    # 2. … and nothing else does (no over-declaration, which would leave the
+    #    cache both unrefused and uncapped).
+    over = sorted((owner, callee) for owner, callee, truth in sites
+                  if truth is not None and callee not in _POINT_WRITING_CALLEES)
+    assert not over, (
+        f"{over} declare `truth_carried` but reach no Point-writing chokepoint: "
+        "nothing on their path consumes `cache_fold_denial`, so the derived "
+        "store would grow unbounded on what may be the write's only durable "
+        "copy (#13829)")
+
+    # 3. The declared VALUE is pinned too: `create_entity` must declare a
+    #    CALLABLE (a literal `True` would flip its other four arms), and the
+    #    point door a literal.
+    declared = {(owner, callee): truth for owner, callee, truth in sites
+                if truth is not None}
+    assert declared == _DECLARING_SITES, (
+        "the set of truth-carried call sites moved. If that is deliberate, add "
+        f"the row AND its proof here: expected {_DECLARING_SITES}, found "
+        f"{declared}")
+
+
+def test_the_container_predicate_partitions_the_six_arms():
+    """`point`/`diary` carry truth; the other four do not — by argument, not door.
+
+    Reddens on: `create_entity` declaring a literal `True` (all six arms carried),
+    a predicate that answers `True` for `subject`/`object`/`event`/`document`
+    (they reach `_create_entity`, which consumes no verdict), or a predicate that
+    ignores its argument.
+    """
+    from tortoise.mcp_server import _container_truth_carried
+
+    for declared_type in ("point", "diary", " Point ", "DIARY"):
+        assert _container_truth_carried((declared_type, "text"), {}) is True, (
+            f"type={declared_type!r} reaches `_create_point` and must be served")
+    for declared_type in ("subject", "object", "event", "document", "pointKind",
+                          "", None):
+        assert _container_truth_carried((declared_type, "text"), {}) is False, (
+            f"type={declared_type!r} reaches no chokepoint: declaring it "
+            "truth-carried would let the cache grow uncapped (#13829)")
+    # No positional argument at all is not a point write either.
+    assert _container_truth_carried((), {}) is False
+
+
+def test_the_canonical_door_hands_the_gate_the_arm_it_was_given(monkeypatch):
+    """BEHAVIOURAL: what the gate is actually told, per `type=` (#13829).
+
+    The declaration is only real if the DOOR resolves it — a predicate nobody
+    passes is a comment. This drives `tortoise_create_entity` with the gate and
+    the SDK doubled, and reads the `truth_carried` the gate received.
+
+    Reddens on: dropping the kwarg from the call site (the reported defect),
+    passing the predicate un-called (a function object is always truthy, so every
+    arm would skip the refusal), or resolving it after the write.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    seen = []
+
+    def _record(resource="points", *, truth_carried=False):
+        seen.append(truth_carried)
+
+    class _StubSDK:
+        def create_entity(self, type, name, **props):
+            return {"node": {"id": "stub-node", "type": type}, "nudges": []}
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota", _record)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _StubSDK())
+    monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete",
+                        lambda **_kw: None)
+
+    # `_safe` refuses a call with no transport mode, which is what makes the
+    # harness/operator boundary explicit — set it the way `tests/
+    # test_11609_create_arms.py` does rather than reaching around it.
+    token = _transport_mode.set("stdio")
+    try:
+        mcp_server.tortoise_create_entity("point", "a claim")
+        mcp_server.tortoise_create_entity("diary", "an entry",
+                                          props={"authoredBy": "agent"})
+        mcp_server.tortoise_create_entity(
+            "subject", "a subject", props={"subjectKind": "core:agent"})
+        mcp_server.tortoise_create_entity(
+            "document", "a doc", props={"documentKind": "note"})
+    finally:
+        _transport_mode.reset(token)
+
+    assert seen == [True, True, False, False], (
+        "the gate was told the wrong thing about an arm: `point`/`diary` must be "
+        f"truth-carried and the entity arms must not be — got {seen!r} (#13829)")
+
+
+def test_the_arms_relay_to_the_writer_the_declaration_rests_on():
+    """The RELAY, pinned — the declaration's proof is not restated, it is shared.
+
+    `create_entity(type="point"|"diary")` is only truth-carried because it reaches
+    `TortoiseSDK._create_point`, the method whose journal-first ordering and
+    `cache_fold_denial` consumption are pinned by sections 2 and 4 of this file.
+    A container arm that re-implemented the write would inherit the DECLARATION
+    while losing the PROOF.
+
+    Reddens on: renaming the relay target, or a point arm growing its own cache
+    write.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    body = inspect.getsource(TortoiseSDK._absorbed_point_write_body)
+    assert "self._create_point(" in body, (
+        "the `point`/`diary` arms no longer relay to `_create_point` — the "
+        "`truth_carried` declaration on `tortoise_create_entity` rests on THAT "
+        "writer's proof and cannot outlive it (#13829)")
+
+
+def test_a_refused_arm_does_not_leave_the_verdict_set(journal_sdk):
+    """A raise from a truth-carried arm must still SPEND the verdict (#13829).
+
+    `create_entity(type="diary")` refuses a missing `authoredBy` before anything
+    is written. Under a published verdict — which the container now publishes for
+    that arm — the raise would leave the denial set for the NEXT fold in this
+    context to consume: the same "publish without a guaranteed consumer" edge PR
+    #13835 closed on `_create_point`'s bare dedup and #7819 temporal arms, reached
+    from the container instead.
+
+    Mutant this reddens on: delete the discard in `_absorbed_point_write` — the
+    refusal still raises (pre-existing behaviour) and only the leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError, match="requires authoredBy"):
+        sdk.create_entity("diary", "an unattributable entry")
+
+    assert cache_fold_denial() is None, (
+        "a REFUSED container arm returned without spending the published "
+        "verdict: the next fold in this context is denied a cache write nobody "
+        "capped (#13829)")
