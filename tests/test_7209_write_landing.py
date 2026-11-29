@@ -397,12 +397,18 @@ def test_the_not_landed_refusal_names_the_RECORD_when_the_record_refused(tmp_pat
         # The wrong owner must be gone from an arm where it never ran.
         assert "the JSONL journal append FAILED" not in msg, msg
         # ⛔ AND THE CAUSE MUST NOT BE RESTATED (fresh-context review of #14846).
-        # The "REFUSED ON A CUT-OVER GRAPH" body line is still OR-ed in, and
-        # `WriteNotLandedError` appends it as a bracketed suffix unless the door
-        # supplies a cause — so dropping `_detail_is_cause` would read as "the
-        # RECORD refused this write … [the JSONL journal append FAILED]" and the
-        # wrong owner would be back in the same sentence. One occurrence is the
-        # pinned shape; two is the regression nobody would notice in a log.
+        # `WriteNotLandedError` appends a supplied `detail` as a bracketed suffix
+        # unless the door declares it the CAUSE (`_detail_is_cause`), so dropping
+        # that flag would put the SAME RECORD sentence in the bracket as well —
+        # "…the RECORD refused this write … [the RECORD refused this write …]" —
+        # and `count` would be 2. One occurrence is the pinned shape; two is the
+        # regression nobody would notice in a log. (An earlier version of this
+        # comment described the mutant as producing `[the JSONL journal append
+        # FAILED]`, which is unreachable here: `detail` IS the RECORD text, so the
+        # bracket repeats it. The body line IT cited — "REFUSED ON A CUT-OVER
+        # GRAPH" — appears nowhere in the tree; the journal sentence it named does
+        # exist, in this PR's own generic create/update branch, which is exactly
+        # why the mutant could not be that one — #14846 R11/R12.)
         assert msg.count("the RECORD refused this write") == 1, msg
         # ⛔ NOT asserted here: `record_committed is False`. No door passes it on
         # this path (`raise_write_not_landed` passes only `detail=`, and the
