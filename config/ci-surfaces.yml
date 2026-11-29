@@ -77,12 +77,16 @@ version: 1
 # `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
 # #14790) — so this tree holds both of `main`'s rows, and this PR registers ONE row of its OWN on
 # top of them: `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`, flat 2.0 s).
-# With `main`'s two rows AND this PR's registration on the tree, the verb packs one shard at
-# 828.6 s (j) and ten at 828.5 s (a, b, c, d, e, f, g, h, i, k), so `ceil(828.6/60 x 2)` = 28 m
-# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
-# `watchdog_minutes: 28` with `watchdog_headroom: 2.03`
-# (1680 / 828.6 = 2.0275) on every one of the eleven shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# With `main`'s two rows AND this PR's own registration on the tree — `tests/test_key_revocation_cascade_8694.py`
+# (`api`, `core` and `sdk`, flat 2.0 s like every unmeasured row) on top of #14723's and #14790's — the verb
+# packs one shard at 828.6 s (c) and ten at 828.7 s (a, b, d, e, f, g, h, i, j, k), so
+# `ceil(828.7/60 x 2)` = 28 m governs (a shard's job-level wall clock is the SLOWEST shard's) — and the
+# same emission prints `watchdog_minutes: 28` with `watchdog_headroom: 2.03`
+# (1680 / 828.7 = 2.0273) on every one of the eleven shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ ONE ROW MOVED THE BINS AND ONLY A RE-EMISSION CAN SAY SO: this
+# branch's pre-registration cut read `828.6 (j)` + `828.5 (ten)`, and the ten's names now carry `c`
+# out of that sentence into the OTHER clause — the pool changed, so the sentence is re-emitted here
+# rather than nudged (the verb is `python tools/ci_selection.py --emit-push-matrix`). ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured three-and-eight — so the two sides do NOT share a figure, which is exactly
