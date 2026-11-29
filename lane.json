@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-5058-cost-1795965477-p3522998-96982b1b",
+  "_sha": "35d5a0de638bff1a961e1dbac12e935d34d70489",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/5058-cost.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/5058-call-cost"
+    },
+    {
+      "kind": "sha",
+      "value": "951d6cc4df02fb0cddf290631f3953a26b8bd71b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/5058-cost"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4394,
+  "ended_at": 1795969871,
+  "exit_code": 0,
+  "heartbeat_at": 1795969871,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-5058-cost-1795965477-p3522998-96982b1b",
+  "lease_until": 1796006471,
+  "pid": 3522998,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1795965477,
+  "state": "DONE",
+  "tag": "5058-cost",
+  "worktree": "/home/cmux/tortoise/.worktrees/5058-cost"
+}
