@@ -2035,14 +2035,14 @@ class SearchResult:
     # `pipelineSlot` the row sits in, carried from the SAME state map the two
     # keys above come from (`fetch_point_epistemic_state` projects them; see
     # `sdk._tortoise_fts_query`'s construction). ⛔ Emitted whenever the producing
-    # query's DECORATION reached the row — which for an ordinary FTS hit is
-    # always, `isClosed` defaulting to `False` — so a live point hit gains
-    # `isClosed: false` on the wire; the additive `None ⇒ absent` path is the
-    # un-decorated / failed-state read, not the common one. Say it that way: the
-    # round-8 fix's first comment claimed `byte-identical` for hits whose query
-    # "did not ask for it", and the only real producer always projects it.
-    # The BEHAVIOUR is the required one (a stored `0`/`false` must emit `False`,
-    # not vanish); it is the old framing that was vacuous.
+    # query's DECORATION reached the row — always for an ordinary POINT hit
+    # (`isClosed` defaulting to `False`), so a live point hit gains
+    # `isClosed: false` on the wire; `None ⇒ absent` is the un-decorated /
+    # failed read, not the common one. ⛔ NOT every FTS hit: the decoration is
+    # POINT-ONLY (`(n:Point)`; a non-point type empties the state map), while
+    # the FTS leg also serves `:Object`/`:Subject` — those carry neither key, so
+    # "the ordinary hit" means the ordinary POINT hit. The round-8
+    # `byte-identical` claim was vacuous; the BEHAVIOUR stands (a stored `0`/`false` emits `False`, never vanishing).
     # ⛔ Without these two fields the markers stopped at the state-map boundary:
     # the ask lane's D8 gate asked `live.is_terminal_status` for an axis no hit
     # dict carried, so it answered from the word alone on EVERY production hit —

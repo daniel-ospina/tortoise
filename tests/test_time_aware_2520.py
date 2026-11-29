@@ -187,6 +187,34 @@ def test_legacy_outdated_flag_alone_is_not_stale():
     assert not is_stale_entry({"outdated": True, "status": "live"})
 
 
+def test_stale_on_the_position_axis_from_the_state_map():
+    """FAIL VALUE: ``False`` for an entry ended ONLY on the position axis.
+
+    #14796 (review round 8, F4 — the highest-value uncovered site): this
+    predicate decides PAGE SLOTS through ``prefer_latest_ids``, BEFORE any hit
+    dict is built, and nothing pinned its position clause. Reachable: the
+    entry is exactly the state map's shape
+    (``search_engine.fetch_point_epistemic_state``'s ``RETURN``, which now
+    emits ``isClosed`` / ``pipelineSlot``), and each fixture carries a
+    non-terminal ``status`` with NO window — so the word clause and every
+    window clause are silent and only the position read can answer.
+
+    ``isClosed=1`` is the shape a props door really stores
+    (``SET n += $props`` applies the caller's props verbatim), and it is
+    ENDED here just as ``bool()`` and the Cypher twin's ``<> false`` both say.
+    """
+    # the durable marker as a boolean
+    assert is_stale_entry({"status": "live", "isClosed": True})
+    # the stored INTEGER, verbatim from the props passthrough
+    assert is_stale_entry({"status": "live", "isClosed": 1})
+    # a stage in the terminal SLOT, with the marker never written
+    assert is_stale_entry({"status": "live", "pipelineSlot": "terminal"})
+    # controls: neither a non-terminal slot nor an absent axis is an ending
+    assert not is_stale_entry({"status": "live", "isClosed": False})
+    assert not is_stale_entry({"status": "live", "pipelineSlot": "active"})
+    assert not is_stale_entry({"status": "live"})
+
+
 def test_falsy_numeric_window_is_still_a_window():
     """FAIL VALUE: ``False`` for a falsy epoch (``0``) — a truthiness test
     (``if not raw``) reads the 1970-01-01 epoch as "no window". Reachable:
@@ -601,6 +629,30 @@ def test_ended_claim_is_demoted_below_the_current_one():
     assert stats["reason"] == "latest-first"
     assert stats["ended"] == 1
     assert stats["demoted"] == ["ended"]
+
+
+def test_a_position_closed_claim_loses_its_page_slot():
+    """FAIL VALUE: a claim ended ONLY by ``isClosed`` keeps its page slot.
+
+    #14796 (review round 8, F4): the column this PR appends to
+    ``fetch_point_epistemic_state`` exists for THIS decision — the id-level
+    adapter runs before any hit dict exists, so a position-closed claim that is
+    not demoted here has already consumed the slot by the time any later
+    surface could notice. Reachable: the closed claim is FIRST in the input and
+    carries a non-terminal ``status`` with no window, so only the position
+    clause can move it.
+    """
+    states = {
+        "closed": {"status": "live", "isClosed": True},
+        "current": {"status": "live", "isClosed": False},
+    }
+    out, stats = prefer_latest_ids(
+        ["closed", "current"], states, query=_PRESENT,
+        question_date="2026-10-18")
+    assert out == ["current", "closed"]
+    assert stats["applied"] is True
+    assert stats["ended"] == 1
+    assert stats["demoted"] == ["closed"]
 
 
 def test_not_yet_effective_claim_is_demoted_too():

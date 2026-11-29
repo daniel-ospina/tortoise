@@ -127,6 +127,11 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # with it (`2791`→`2813`, `2949`→`2971`, `3142`→`3164`, `4997`→`5019`, `5078`→`5100`), because
     # an insert above a pin moves every pin under it. Re-derived by CONTENT (each fragment
     # grepped, the pin re-anchored on the line that carries it), never by adding a constant.
+    # ⛔ AND +7 MORE IN THE SAME ROUND, when the round-8 comment corrections were written into the
+    # two `SearchResult` blocks above — EVERY row rotates a further +7 (`3534`→`3541`,
+    # `3532`→`3539`, `2813`→`2820`, `2971`→`2978`, `3164`→`3171`, `5019`→`5026`, `5100`→`5107`), so
+    # the total over `5fc92e3` is **+29** and the two paragraphs above are the record of the
+    # intermediate trees, not a description of this one. Re-grepped per row at this tree.
     (_SUBSTRATE, "tortoise/search_engine.py:3541", _SE, 3541, "``:Source``/``:Document`` row must not contribute"),
     (_SUBSTRATE, "`:3539`", _SE, 3539, "# #11682: the corpus join is PER FAMILY"),
     # ⛔ The two `:Document` addresses §5's #12915 move names had NO pin, and that is how BOTH shipped
@@ -172,6 +177,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
+    # ⛔ THEN +29 AT #14796 ROUND 8: +22 for F1's two `SearchResult` fields and their `to_dict()`
+    # emit, then +7 for that round's comment corrections in the same two blocks — this table and
+    # §1 of the brief must move TOGETHER, and both name `2978`/`2820`/`5107`/`5026` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2978", _SE, 2978, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2820", _SE, 2820, "def recency_tie_clause"),
     (_M3_BRIEF, "tortoise/search_engine.py:5107", _SE, 5107, "for rank, (pid, _score) in enumerate(ranked)"),

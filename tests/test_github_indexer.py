@@ -3450,6 +3450,13 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # WITH the statements. `git diff --numstat origin/main HEAD -- tortoise/sdk.py` reads `41  8`
     # here (31/8 from the merge plus the 10 added lines), which is the consistency check on that
     # reading, never its input.
+    # ⛔ THEN +9 MORE IN THE SAME ROUND, when the coverage disclosure was written into the same
+    # construction (`:~49397`): the three rows rotate again by +9 to `56585`/`56737`/`57252` and
+    # the arm's `continue` to `56746`, while `23126` still does not move (the insert is below it).
+    # Every SPAN is unchanged (176, 3, 10 and 1 lines), re-measured by CONTENT. `git diff --numstat
+    # origin/main HEAD -- tortoise/sdk.py` now reads `50  8` (31/8 from the merge, +10 for F1's two
+    # kwargs, +9 for that note), which is again the consistency check and never its input. The +10
+    # paragraph above is the record of the INTERMEDIATE tree, not a description of this one.
     ("sdk.py", 56585, 56587): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
     ("sdk.py", 56737, 56746): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),

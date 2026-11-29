@@ -2134,8 +2134,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     file; the block opens at `:3539` — re-measured at this head, because the
     `:2107`/`:2109` this sentence used to carry was true only at
     `d06c001ff9` and had drifted since, and so had the `:3414`/`:3413` pair a later
-    re-measure left in one copy only; ⛔ and AGAIN at #14796's F1 fix, whose +22
-    lines sit above this block — `3512`→`3541`, `3510`→`3539`, re-cut in
+    re-measure left in one copy only; ⛔ and AGAIN at #14796's round 8 — +29 lines
+    (22 for F1's two `SearchResult` fields and their `to_dict()` emit, then 7 for
+    that round's comment corrections, all above this block) — `3512`→`3541`,
+    `3510`→`3539`, re-cut in
     `docs/architecture/SUBSTRATE-REBUILD-MAP.md` §5 in the same commit, because
     this docstring is §5's hand-maintained second copy and the two must state the
     same addresses), #12015's edge-vector prose — three lines in
