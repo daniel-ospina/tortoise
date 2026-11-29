@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:56757-56766`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:56775-56784`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:56757-56766`) — so each poll minted another `-reopened`
+    `sdk.py:56775-56784`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:56605-56607`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:56623-56625`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3377,9 +3377,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56757`, the admission arm
-    # this row pins, and `56796`, a hint-message expression, which is NOT an arm), so its row is
-    # located by its own `continue` terminator (`56766`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56775`, the admission arm
+    # this row pins, and `56814`, a hint-message expression, which is NOT an arm), so its row is
+    # located by its own `continue` terminator (`56784`) — never by the start text alone, which
     # would admit either occurrence. Re-measured with `grep -n` on this tree; the
     # `56723`/`56716`/`56732` triple this sentence carried until now was the THIRD reading's
     # address of the same three sites (`56571`/`56723`/`57238`, continue `56732`), left behind
@@ -3437,12 +3437,30 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # Re-derived at THIS tree by each row's own pinned text, never by the delta:
     # `56605`, `56757`, `57272`, the arm's `continue` at `56766`. The `56582` /
     # `56734` / `57249` reading above is the previous head's and is kept as history.
-    ("sdk.py", 56605, 56607): (
+    # ⛔ A SIXTH READING, and this one is the MERGE's: ⛔ NO SINGLE SIDE'S NUMBER IS CORRECT AT THE
+    # MERGE, so these rows were RE-DERIVED, not picked. `origin/main`'s own `f8c750259c`
+    # (`fix(14721)`, `#14737`) put net **+18** into `tortoise/sdk.py` (`19 1`) and thereby moved
+    # these three rows to `56543`/`56695`/`57210` (`continue` `56704`) in ITS tree, while this
+    # branch's `+80` moved them to `56605`/`56757`/`57272` (`continue` `56766`) in ITS tree — the
+    # merge carries BOTH insertions, so neither side's number names the merged site. ⚠️ Here the two
+    # deltas happen to COMMUTE (both sides' inserts sit ABOVE every pinned row, so `+18+80` predicts
+    # all four exactly) — which is a fact about THIS merge, not a rule: the readings above record the
+    # case where they did NOT (a `+6` above `update_knowledge` with a `+25` below it, in one head),
+    # and that is the shape that rots a summed address. So the rows are still re-derived by CONTENT,
+    # never by the sum: the sum is a coincidence to CHECK against, never a value to write from.
+    # Re-measured at the MERGE RESULT by content (`grep -n` on each row's own
+    # FIRST-line text, and on the arm's `continue`): `56623`/`56775`/`23117`/`57290`, the `continue`
+    # at `56784`, and every SPAN unchanged (176, 3, 10 and 1 lines) — so the addresses moved WITH
+    # the statements rather than being re-pointed at neighbouring code. `23117`-`23292`
+    # (`update_knowledge`) sits ABOVE every insertion on both sides and is UNMOVED, which is the
+    # consistency check on that reading, never its input. The prose citations in this file and in
+    # `tortoise/indexer/github_indexer.py` are re-cut to the same values.
+    ("sdk.py", 56623, 56625): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 56757, 56766): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 56775, 56784): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
     ("sdk.py", 23117, 23292): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57272, 57272): (
+    ("sdk.py", 57290, 57290): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 

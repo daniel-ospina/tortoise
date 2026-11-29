@@ -121,16 +121,16 @@ contain):
 | the tokenizer | `tortoise/sparse.py:662` `tokenize_sparse_query` | splits on **every** `[^a-z0-9]` (`_SPLIT_RE` at `:67`) — **including `_`** |
 | the query term cap | `tortoise/sparse.py:72` `DEFAULT_MAX_OR_TERMS = 12` | 12 terms, longest-first |
 | the degenerate branch | `sparse.py:943` — `if degenerate and not composites:` → `return escape_redisearch_literal(query)` | when ≤1 token survives, the whole query is the **escaped raw string** (⛔ NOT the `max_terms < 1` guard two lines above, whose `return` is byte-identical) |
-| the leg | `tortoise/search_engine.py:2945` `run_fts_query`, Cypher at `:3157-3166` | `CALL db.idx.fulltext.queryNodes('Object', $query) … ORDER BY score DESC, <recency tie> LIMIT` |
-| the tie key | `search_engine.py:2787` `recency_tie_clause` | `coalesce(<recency>,'') DESC, coalesce(<id>,'') DESC` — the **id key is DESC on every label** |
-| the score discard | `tortoise/search_engine.py:5074` `for rank, (pid, _score) in enumerate(ranked)` | **why this is a recall question** |
-| the index | `tortoise/projection/__init__.py:21272` `("Object", "name", "FULLTEXT")` (declared in `_REQUIRED_FULLTEXT_INDEXES`), created by `_create_fulltext_index` (def at `:21715`) from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop at `:22157` | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
+| the leg | `tortoise/search_engine.py:2949` `run_fts_query`, Cypher at `:3161-3170` | `CALL db.idx.fulltext.queryNodes('Object', $query) … ORDER BY score DESC, <recency tie> LIMIT` |
+| the tie key | `search_engine.py:2791` `recency_tie_clause` | `coalesce(<recency>,'') DESC, coalesce(<id>,'') DESC` — the **id key is DESC on every label** |
+| the score discard | `tortoise/search_engine.py:5078` `for rank, (pid, _score) in enumerate(ranked)` | **why this is a recall question** |
+| the index | `tortoise/projection/__init__.py:21289` `("Object", "name", "FULLTEXT")` (declared in `_REQUIRED_FULLTEXT_INDEXES`), created by `_create_fulltext_index` (def at `:21732`) from the `_FULLTEXT_INDEX_LABEL_FIELDS` loop at `:22174` | **no `OPTIONS`** → RediSearch defaults (language `english`, default stopwords, default tokenizer) |
 
 ---
 
 ## 2. Method — paired, pinned, controlled, and where the control breaks
 
-**Why recall and not ranking.** `rrf_fusion` discards each leg's score (`search_engine.py:4993`), so on
+**Why recall and not ranking.** `rrf_fusion` discards each leg's score (`search_engine.py:4997`), so on
 the multi-leg read the scorer can only act through `ORDER BY … LIMIT`; the one arm where the magnitude
 survives uses it as a *floor* (`SEARCH-ARCHITECTURE.md` §6.2 says the same). A different scorer is
 therefore a **recall** lever (`#12186` round 2; `#12308` A-3). So M3 reports `recall@k` of the FTS leg
@@ -194,8 +194,8 @@ reaches the population size **exactly** (`==`, not `>=` — an over-count means 
 this run wrote) and **refuses** on timeout, and it **refuses a catalogue row that does not carry a
 FULLTEXT index over `name`**: a count cannot tell `Object.name` from an `Object.id` index, and it cannot
 tell FULLTEXT from the RANGE index the sweep creates on `name` in every graph — the DDL loop over
-`_RANGE_INDEX_LABEL_PROPS` (`tortoise/projection/__init__.py:7011` for Object — the tuple row;
-the declaration is at `:6995`), which
+`_RANGE_INDEX_LABEL_PROPS` (`tortoise/projection/__init__.py:7024` for Object — the tuple row;
+the declaration is at `:7008`), which
 `_REQUIRED_RANGE_INDEXES` merely REQUIRES — a
 wrong-kind index reaches the same `numDocuments` and answers every query with zero rows, so it would
 publish a clean-looking 0.0 baseline, and the leg's own trace cannot see it (measured on docker
@@ -487,8 +487,8 @@ remainder without a derivation; it is removed rather than re-guessed.
 1. **`SEARCH-ARCHITECTURE.md` §6.2's DECISION stands; its "unmeasured … until M3" qualifier is now
    resolved and gets a status line.** M3 was the measurement §6.2 asks for; its answer is that the text
    index does not move (§3), so the decision is unchanged — but two sentences in §6.2 still read as
-   *outstanding* (`:247` "how far our hosted leg sits from that baseline is *unmeasured* — that is what
-   M3's score distributions are for"; `:268` "the text index **stays** until **M3** measures …"), and a
+   *outstanding* (`:315` "how far our hosted leg sits from that baseline is *unmeasured* — that is what
+   M3's score distributions are for"; `:336` "the text index **stays** until **M3** measures …"), and a
    reader arriving after this PR would be told to go and do work that is done. §6.2 carries a status
    line pointing here rather than a re-statement of the numbers. **C3 (SPLADE) is NOT closed here** —
    that ruling is the owner's and is left open in `#12186` / `#12192` (§0). ⛔ `#12298` was closed `COMPLETED` on 2026-11-13T05:21:53Z — five minutes after this lane's first report and on the reading *"M3 FAILS"*, which the measurement contradicts — so it is NOT the live home of the C3 ruling, and citing it as one (as an earlier revision of this brief, the changelog, `SEARCH-ARCHITECTURE.md` and PR #12349 all did) pointed a reader at a dead record.
