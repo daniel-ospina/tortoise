@@ -155,8 +155,6 @@ _HOP_ID_N = _HOP_ID.format(a="n")
 _HOP_ID_M = _HOP_ID.format(a="m")
 
 #: The traversed edge's endpoints, as the two columns every hop appends (#14852).
-
-#: The traversed edge's endpoints, as the two columns every hop appends (#14852).
 #: ⛔ THE PAIR, NOT A DIRECTION TOKEN — and the reason is multi-hop, not taste.
 #: `entityProfile`/`tortoise_traverse` run a BFS and dedupe on `visited`, so a
 #: node is reported once, by the FIRST hop that reached it: at depth 2 a bare
@@ -169,8 +167,7 @@ _HOP_ID_M = _HOP_ID.format(a="m")
 #: `direction`, relative to the anchored entity) is exact and derivable, which is
 #: what makes the two doors agree without a second vocabulary: `_from == <anchor>`
 #: is that door's "out", `_to == <anchor>` its "in".
-
-
+#:
 #: Per-hop frontier-node match: label AND identity key on the SOURCE side in
 #: BOTH directions. (Verified: `MATCH (n:Point)<-[r]-(m)` -> Index Scan; the
 #: neighbor-labeled form `MATCH (n)<-[r]-(m:Point)` degrades to All Node Scan —
