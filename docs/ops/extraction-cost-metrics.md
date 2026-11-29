@@ -30,6 +30,31 @@ repricing are computed by `tools/longmem_eval/costing.py` against the versioned
 `PRICING_MAP`. Neither is on the billing path: the customer-visible unit stays
 `write_ops`.
 
+### Who prices a call, and with which table (`#5058`)
+
+A provider-silent call is priced **where it is accumulated**, not only at report
+time. The bundled DeepSeek-direct route publishes no `usage.cost`, so before
+`#5058` every billable extraction call landed at `cost_usd: 0.0` — 47 of 47 on
+the T1–T5 run — and the row, the capture ledger and the cohort spend ceiling all
+read a hard zero.
+
+* The rates live in **`tortoise/token_rates.py`** (`PRICING_MAP`, stamped with
+  `RATE_TABLE_VERSION`). That module is the ONLY copy: `costing.py` imports it,
+  so a stored price and the report's recomputation are the same formula over the
+  same table.
+* A provider-reported charge is authoritative when one exists. Only a
+  provider-silent call is priced from the table, over its reported tokens
+  (cache-hit input at the cache rate, the remainder at the prompt rate).
+* Every priced row carries `rate_table` + `rate_table_version`, so a rate-set
+  change is a recomputation against a named price book, not a silent re-total.
+  ⛔ The repo map disagrees with DeepSeek's published peak table by 2.1× (input)
+  and 4.3× (output) — measured in `#14348`, decided in `#14275`. Unresolved here
+  on purpose.
+* **An unpriced call is DECLARED, never zeroed**: when a route/model has no rate
+  row, `cost_usd` is `None` with `cost_source: "unknown"` and
+  `calls_without_cost > 0`. A `0.0` is reserved for a run that genuinely bought
+  nothing.
+
 ## The metric set — per extraction call
 
 | Metric | Why it is tracked | Where it lives |
@@ -57,7 +82,11 @@ distinct absence, and all of them ride the emitted row:
 | Counter | The distinct fact it names |
 |---|---|
 | `calls_without_usage` | the call carried no usage block at all |
-| `calls_without_cost` | the call carried no usable charge — including a call that carried no usage block at all, which bumps **both** counters, so `calls_without_usage` is a subset of `calls_without_cost` |
+| `calls_without_cost` | the call's price is **unknown** — no usable charge AND no rate row to price its tokens with. Since `#5058` a provider-silent call on a KNOWN route is priced from the rate book and does NOT bump this; a call with no usage block at all bumps **both** this and `calls_without_usage`, so `calls_without_usage` is a subset of `calls_without_cost` |
+| `calls_priced_from_table` | calls whose charge came from the versioned rate book rather than from the provider — the provenance of the money, rolled beside `cost_source` |
+| `cost_source` | which price book produced the row's `cost_usd`: `provider` / `table` / `mixed` / `unknown` / `none` |
+| `cost_complete` | every metered call carries a charge. `false` means `cost_usd` is a FLOOR |
+| `calls_metered` | calls that reached the cost accumulator at all — the denominator `cost_complete` is measured against |
 | `deadline_aborts` | the generation was killed on a deadline: billed upstream, no tokens |
 | `calls_without_tokens` | the provider sent a token count that was not a valid count (bool, fraction, negative, absurd magnitude) — rejected, never shaped into a number |
 | `unattributed` | calls were made and no roll-up survived them (`#3824`) |
@@ -90,6 +119,15 @@ envelopes, not a population-filtered total, which is also why it already
 carries the `[NOT additive]` marker.
 
 ## Known limits — read before quoting a number
+
+- **An UNKNOWN-cost capture still lands on the durable ledger as `0.0`
+  (`#5058` residual).** `metering_records.capture_cost_usd` is a float column, so
+  a capture whose price could not be resolved (`cost_complete: false`,
+  `cost_source: "unknown"`) increments it by `0.0`. The analytics row beside it
+  carries the declaration, and `_emit_capture_ledger` logs a WARNING naming the
+  session and the source when this happens — but a reader of the ledger ALONE
+  cannot yet tell "we spent nothing" from "we do not know what we spent".
+  Closing that needs a metering column; it is not a reporting change.
 
 - **The token percentiles include captures whose token count is a FLOOR.**
   Three disclosures ride the token block: `partial_captures` (a call happened
