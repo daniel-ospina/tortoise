@@ -1482,6 +1482,18 @@ def _session_llm_usage_sink(stats: dict):
     """
     from tortoise.extractor_v2 import _accumulate_call_cost
 
+    # #5058 review P1: the accumulator prices a provider-SILENT call from the
+    # rate book over its reported tokens, and the book bills a cache-HIT prompt
+    # token at the cache rate (0.0028/1M) and a miss at the prompt rate
+    # (0.14/1M on the same route). This sink is the M2 capture lane, and it did
+    # not forward the split — so every cached input token was billed as a miss
+    # and a cache-dense capture came out ~2.1x high while still stamped
+    # ``cost_source: "table"`` / ``cost_complete: true``. A confidently wrong
+    # money figure is worse than the zero this PR removes, so the hit count is
+    # read through the SAME helper the adapters use (one spelling, not a
+    # second) rather than re-deriving the field name here.
+    from tortoise.model_adapters import _cache_hit_tokens
+
     def _sink(*, provider, model_id, usage, usage_present):
         u = usage if isinstance(usage, dict) else {}
         # Count AFTER accumulating (see the ORDER note above): a raise here
@@ -1491,6 +1503,7 @@ def _session_llm_usage_sink(stats: dict):
             stats,
             prompt_tokens=u.get("prompt_tokens"),
             completion_tokens=u.get("completion_tokens"),
+            cache_hit_tokens=_cache_hit_tokens(u),
             cost_usd=u.get("cost"),
             provider=provider, model=model_id)
         stats["attempts"] = int(stats.get("attempts", 0)) + 1

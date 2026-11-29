@@ -17193,8 +17193,15 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
     # stays unresolved, ``calls_without_cost`` discloses it, and the tokens stay
     # on the row — a zero that means "we do not know" must never look like the
     # zero a genuinely free call has (no billable tokens).
+    #
+    # ⛔ #5058 review P2: a call whose token count was REJECTED (``#5854`` — a
+    # bool, a fraction, a negative) is not priced from the surviving field.
+    # Half a measurement priced from the table would be a complete-looking total
+    # over tokens we know we could not read, which is the same ambiguity on a
+    # NON-zero number: it is declared unpriced instead (``calls_without_cost``),
+    # and the tokens that were readable stay on the row for a later repricing.
     priced_from_table = False
-    if cost_val is None and (ptoks or ctoks):
+    if cost_val is None and (ptoks or ctoks) and not tokens_rejected:
         _table_usd, _table_entry = price_tokens(
             provider, model or "", prompt_tokens=ptoks,
             completion_tokens=ctoks, cache_hit_tokens=_hit)
@@ -17413,8 +17420,18 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
     llm_stats["cost_source"] = _source
     # ``>=`` not ``==``: a kind_classifier merge can leave MORE metered calls
     # than the stage's attempt count, and that is not an incompleteness.
+    #
+    # ⛔ #5058 review P2: the denominator is BILLABLE attempts, so RETRIES are
+    # subtracted. ``calls`` accumulates every stage's ``attempts``, and a retry
+    # is an attempt whose successor produced the billable call — counting it
+    # left a fully-priced capture reading ``cost_complete: false`` on any 429 or
+    # parse-retry, which fires ``_emit_capture_ledger``'s cost-FLOOR warning on
+    # a complete row. A deadline abort is NOT subtracted (it carries no retry),
+    # so the case this term exists for — attempts with no meterable response —
+    # still reads incomplete.
+    _retries = int(llm_stats.get("retries", 0) or 0)
     llm_stats["cost_complete"] = (
-        _unpriced == 0 and _metered >= _attempts)
+        _unpriced == 0 and _metered >= (_attempts - _retries))
     if _source == "unknown":
         # ⛔ NOT ``0.0``. Nothing on this row could be priced, so the total is
         # UNKNOWN: a zero is what a genuinely free call costs (no billable

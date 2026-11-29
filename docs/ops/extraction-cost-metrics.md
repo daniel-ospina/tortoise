@@ -86,7 +86,7 @@ distinct absence, and all of them ride the emitted row:
 | `calls_priced_from_table` | calls whose charge came from the versioned rate book rather than from the provider — the provenance of the money, rolled beside `cost_source` |
 | `cost_source` | which price book produced the row's `cost_usd`: `provider` / `table` / `mixed` / `unknown` / `none` |
 | `cost_complete` | every metered call carries a charge. `false` means `cost_usd` is a FLOOR |
-| `calls_metered` | calls that reached the cost accumulator at all — the denominator `cost_complete` is measured against |
+| `calls_metered` | calls that reached the cost accumulator at all. `cost_complete` is measured against the row's BILLABLE attempts — every stage's attempt count minus `retries` — not against this field: a retry is an attempt whose successor produced the billable call, so subtracting it keeps a retried capture from reading incomplete, while a deadline abort (billed upstream, no tokens) carries no retry and still does |
 | `deadline_aborts` | the generation was killed on a deadline: billed upstream, no tokens |
 | `calls_without_tokens` | the provider sent a token count that was not a valid count (bool, fraction, negative, absurd magnitude) — rejected, never shaped into a number |
 | `unattributed` | calls were made and no roll-up survived them (`#3824`) |

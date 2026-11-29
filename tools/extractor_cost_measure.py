@@ -307,7 +307,14 @@ def measure_one(model, conversation: list[dict], *, session_date: str) -> dict:
         "completion_tokens": int(llm.get("completion_tokens", 0) or 0),
         "cache_hit_tokens": int(llm.get("prompt_cache_hit_tokens", 0) or 0),
         "cache_miss_tokens": int(llm.get("prompt_cache_miss_tokens", 0) or 0),
-        "cost_usd": float(llm.get("cost_usd", 0.0) or 0.0),
+        # #5058: ``cost_usd`` is ``None`` when nothing on the row could be
+        # priced (the product declares an unknown price rather than a zero).
+        # ⛔ Coercing it here was inert before that change and is now the very
+        # defect the change removes: this tool would print a confident $0.00
+        # over an unpriced capture. The declaration travels beside it.
+        "cost_usd": (None if llm.get("cost_usd") is None
+                     else float(llm.get("cost_usd") or 0.0)),
+        "cost_source": llm.get("cost_source"),
         "errors": list(out.get("errors") or []),
         "warnings": list(out.get("warnings") or [])[:5],
         "story_chars": len(out.get("story_arc") or ""),

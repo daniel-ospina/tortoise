@@ -202,7 +202,6 @@ def test_a_billed_attempt_with_no_meterable_response_is_unknown():
     ``cost_source: "none"`` / ``cost_complete: True`` / ``$0.00`` — the #5058
     ambiguity on a new field (``deadline_aborts`` documents that class as
     billed upstream)."""
-    stats: dict = {}
     llm: dict = {"calls": 0, "retries": 0, "truncated": 0,
                  "deadline_aborts": 0}
     llm["deadline_aborts"] = 2
@@ -384,3 +383,48 @@ def test_a_contradictory_cache_split_is_full_priced_not_over_charged():
     assert entry is not None
     assert usd == pytest.approx(round(1000 * entry["prompt_per_1m"] / 1e6, 6),
                                 abs=1e-9)
+
+
+# ── the M2 capture lane: a second door into the accumulator ────────────────
+
+def test_the_m2_sink_forwards_the_cache_split():
+    """#5058 review P1: `#14277`'s producer fix reached `model_adapters`, not the
+    M2 session sink (`sdk._session_llm_usage_sink`), which is the lane the
+    CAPTURE path uses. It did not forward ``prompt_cache_hit_tokens``, so every
+    cached input token was priced at the MISS rate while the row still read
+    ``cost_source: "table"`` / ``cost_complete: true``.
+
+    Measured on the production usage block (24,599 prompt / 16,256 cache-hit /
+    2,892 completion): all-miss **0.004254** against the correct **0.002023** —
+    2.1x over, and up to 50x on the input component at this map's rates.
+
+    The assertion is against the TABLE's own cache-aware arithmetic, so it reds
+    on the unfixed sink and cannot be satisfied by a looser tolerance.
+    """
+    from tortoise import sdk
+
+    stats: dict = {}
+    sink = sdk._session_llm_usage_sink(stats)
+    sink(provider=_DIRECT[0], model_id=_DIRECT[1],
+         usage={"prompt_tokens": 24599, "completion_tokens": 2892,
+                "prompt_cache_hit_tokens": 16256, "prompt_cache_miss_tokens": 8343},
+         usage_present=True)
+
+    llm: dict = {"calls": 0, "retries": 0, "truncated": 0, "deadline_aborts": 0}
+    v2._rollup_llm(llm, stats, "s1")
+
+    entry = token_rates.lookup_rate(_DIRECT[0], _DIRECT[1])
+    assert entry is not None
+    cache_aware = round((8343 * entry["prompt_per_1m"]
+                         + 16256 * entry["cache_read_per_1m"]
+                         + 2892 * entry["completion_per_1m"]) / 1e6, 6)
+    all_miss = round((24599 * entry["prompt_per_1m"]
+                      + 2892 * entry["completion_per_1m"]) / 1e6, 6)
+
+    assert llm["cost_usd"] == cache_aware
+    assert llm["cost_usd"] != all_miss, "the cache split was not forwarded"
+    assert llm["cost_source"] == "table"
+    assert llm["calls_without_cost"] == 0
+    # the sink also counts the attempt it accumulated, so a single call is
+    # complete rather than a permanent FLOOR
+    assert llm["cost_complete"] is True

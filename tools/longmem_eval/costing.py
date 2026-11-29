@@ -469,6 +469,15 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
             or (isinstance(raw_provider, float)
                 and not math.isfinite(raw_provider)))
         provider_usd = float(raw_provider) if provider_reported else 0.0
+        # #5058 review P2: the row's own stamp decides WHOSE money this is.
+        # A row stamped ``cost_source: "table"`` carries this map's arithmetic
+        # (the product priced a provider-silent call at the accumulate seam),
+        # so crediting it to ``provider_reported_usd`` would report the map's
+        # own arithmetic as an invoice — the exact rule the per-session block
+        # below enforces. The aggregate now enforces it too; the figure is
+        # still reported, under ``map_priced_usd``.
+        stored_source = props.get("cost_source")
+        table_priced_row = stored_source == "table"
         map_usd, priced, _ = price_usage_envelope(
             {"by_stage": props.get("by_stage") or {}})
         without = _as_int(props.get("calls_without_cost"))
@@ -476,8 +485,10 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
         without_tokens = _as_int(props.get("calls_without_tokens"))
         deadline_aborts += _as_int(props.get("deadline_aborts"))
         # Reporting totals stay over EVERY row (the aggregate spend is real
-        # even where a single row cannot be priced).
-        provider_total += provider_usd
+        # even where a single row cannot be priced) — but the PROVIDER arm
+        # takes only money a provider actually reported (#5058 review P2).
+        if not table_priced_row:
+            provider_total += provider_usd
         map_total += map_usd
         without_cost_total += without
         without_usage_total += without_usage
@@ -534,8 +545,9 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
         # map, ``"mixed"`` keeps the stored total (its provider-charged calls
         # legitimately differ from a full-map reprice) and is counted under
         # the provider arm it partially is.
-        stored_source = props.get("cost_source")
-        table_priced = stored_source == "table"
+        # (``stored_source`` is read once, above, where it also keeps the map's
+        # money out of the aggregate provider arm.)
+        table_priced = table_priced_row
         if without == 0 and provider_reported and not table_priced:
             sess["cost"] += provider_usd
             sess["used_provider"] = True
