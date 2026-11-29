@@ -29,7 +29,8 @@ What is read:
       name to a **Point**, and the Object's own edges are then two hops away and
       invisible. `explore_connections(node_id=<id>)` is the entity-centric BFS
       (every edge type; `_relationship` = the traversed edge type; NO direction —
-      `tortoise/navigation.py:172-179` UNIONs `-[r]->` with `<-r-`).
+      `tortoise/navigation.py:198-216` UNIONs `-[r]->` with `<-r-`, at the head this
+      bundle measured; #14852 has since added the edge's endpoints there).
       `expand_relationships` DOES report direction, but only for the EPISTEMIC
       predicates (`tortoise/entity_reads.py:551-559`), so it is asked too and its
       silence about structural edges is measured, not assumed.
@@ -458,7 +459,10 @@ async def run() -> int:
             "evidence": {
                 "structural_edges_seen": sorted(structural_edges & seen_edges),
                 "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
-                                       "only (tortoise/navigation.py:172-179)",
+                                       "only (tortoise/navigation.py:198-216, at "
+                                       "the head this bundle measured — #14852 "
+                                       "has since added the edge's endpoints to the "
+                                       "same UNION)",
                 "expand_relationships": "reports direction, but only for "
                                         "IMPL|NAND|hasPart (tortoise/entity_reads.py:551-559)",
                 "the_read_that_can": "entity_reads.entity_relations behind "

@@ -78,11 +78,16 @@ version: 1
 # #14790) — so this tree holds both of `main`'s rows, and this PR registers ONE row of its OWN on
 # top of them: `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`, flat 2.0 s).
 # With `main`'s two rows AND this PR's registration on the tree, the verb packs one shard at
-# 828.6 s (j) and ten at 828.5 s (a, b, c, d, e, f, g, h, i, k), so `ceil(828.6/60 x 2)` = 28 m
+# 828.6 s (c) and ten at 828.7 s (a, b, d, e, f, g, h, i, j, k), so `ceil(828.7/60 x 2)` = 28 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 28` with `watchdog_headroom: 2.03`
-# (1680 / 828.6 = 2.0275) on every one of the eleven shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# (1680 / 828.7 = 2.0273) on every one of the eleven shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-MEASURED, not carried, when #14852 landed its own row
+# (`tests/test_14852_edge_direction.py`, `core`, flat 2.0 s): one more registration moves the bins,
+# and the partition printed above is this tree's — the pair it replaced was one-at-828.6 (j) and
+# ten-at-828.5, which is what the SAME verb emitted before that row existed. The MINUTE and the
+# headroom are unchanged (828.7 also rounds up to 28 m); the partition moved, which is why it is
+# re-emitted rather than re-argued. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured three-and-eight — so the two sides do NOT share a figure, which is exactly
@@ -8573,6 +8578,14 @@ surfaces:
   # run this file. Dual-registered with `api` (the middleware is in hosted_api.py).
   - test_compute_attribution.py
   - test_navigation.py
+  # #14852: the structural reads' DIRECTION — `navigation._hop_query`'s per-hop
+  # edge endpoints (`explore_connections`' `_from`/`_to`, `tortoise_traverse`'s
+  # `from`/`to`) and the ownership door's two-orientation read
+  # (`sdk._get_owned_entities`). Both subjects are `sdk.py`/`navigation.py`, so
+  # a diff to either resolves through the `tortoise/` fallback to `core`; the
+  # arms drive the MCP handlers themselves, so they also cover
+  # `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
+  - test_14852_edge_direction.py
   # #5080: the D12/O4 never-across boundary. Both write-path fold sites — the
   # against-store classifier and the in-capture band — resolve it from one
   # implementation (extractor_v2.fold_allowed), so the file is registered
@@ -15353,6 +15366,7 @@ durations:
   test_model_adapters_taxonomy.py: 0.1  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.3
   test_models.py: 0.1
   test_navigation.py: 0.1
+  test_14852_edge_direction.py: 2.0  # new in #14852 — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. It opens one embedded SDK per case (an `sdk_factory` graph, a subject, an object and one or two edges, then the door), which is why the flat weight is right rather than a 0.1 reading: the wall clock is SDK SETUP, not assertions. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_no_tests_imports_in_production.py: 0.3  # ci-timing junit-census+top-15 2026-11-09 (run 42546828652); was 0.2 — ci-timing junit-census+top-15 2026-11-23 (run 45071394329): a single-test file cannot prove full coverage from a partial reading; the reading (0.2s) is a LOWER bound; kept 0.3
   test_onboard_prompt_ref.py: 0.1
   test_onboarding_auto_complete.py: 0.1  # ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 0.4

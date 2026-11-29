@@ -1369,9 +1369,10 @@ def _door_findings() -> list[dict]:
                          "rows_returned": {n: 0 for n in sorted(asked_owners)},
                          "code_path": "mcp_server.tortoise_get(type='governance') "
                                       "-> sdk._get_owned_entities: "
-                                      "MATCH (s)<-[:ownedBy]-(e) "
-                                      "(sdk.py:62762-62782), i.e. the DECLARED "
-                                      "orientation — the edges point the other way"},
+                                      "MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
+                                      "(sdk.py:62762-62839, at the head this bundle "
+                                      "measured), i.e. the DECLARED orientation — "
+                                      "the edges point the other way"},
         })
 
     not_found = {}

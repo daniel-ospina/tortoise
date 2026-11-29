@@ -1412,7 +1412,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         description="Get any entity by ID, eventId, or url. `type` selects the node kind "
                     "(point | entity | operator | event | session | events | governance), "
                     "dispatching exactly as the retired per-type getters did; omit it to "
-                    "look the entity up by id. The canonical fetch-by-id tool.",
+                    "look the entity up by id. The canonical fetch-by-id tool. "
+                    "type='governance' returns every entity joined to the Subject by an "
+                    "`ownedBy` edge, each row carrying `direction` relative to that "
+                    "Subject (#14852): \"in\" means the edge runs (entity)->(subject) — "
+                    "the DECLARED orientation, so the Subject owns the row; \"out\" "
+                    "means it runs the other way, i.e. the row owns the Subject and the "
+                    "edge is stored against the declaration. Both are returned because "
+                    "an empty list is a positive claim; filter on direction==\"in\" for "
+                    "owned entities only.",
         risk="read",
         http_policy=True,
         sdk_method="get_entity",
@@ -1580,7 +1588,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_get_governance",
         id="surface.get_governance",
-        description="Get all entities owned by a Subject.",
+        description="Get all entities joined to a Subject by an `ownedBy` edge, each row "
+                    "carrying `direction` relative to that Subject (#14852): \"in\" = "
+                    "the edge runs (entity)->(subject), the DECLARED orientation, so the "
+                    "Subject owns it; \"out\" = the reverse, so the row owns the Subject.",
         risk="read",
         http_policy=True,
         sdk_method="_get_owned_entities",
@@ -1759,7 +1770,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "categorised by layer; node_id + include_content = the full "
                     "payload for one Point, every neighbour's text included; query = "
                     "resolve a natural-language query to the node it names, then walk "
-                    "from it. hops bounds the walk (default 2).",
+                    "from it. hops bounds the walk (default 2). Every neighbour from "
+                    "the BFS arm carries the traversed edge: _relationship (its "
+                    "type), _idx, and _from/_to (#14852) — the edge's two endpoint "
+                    "ids in the edge's own order, so which way it runs is readable "
+                    "from the reply and not only from the order the nodes are listed "
+                    "in. _from/_to are orientation-exact at any depth; a direction "
+                    "token would not be, because a depth-2 neighbour's edge is "
+                    "relative to the depth-1 node rather than to the one you asked "
+                    "about.",
         risk="read",
         http_policy=True,
         # Custom handler, REAL binding — see `tortoise_search_knowledge` above.

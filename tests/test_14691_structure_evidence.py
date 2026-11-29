@@ -679,6 +679,48 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
             cited_by_symbol,
             "            # `MATCH (s:Subject)<-[:ownedBy]-(e)` "
             "(sdk.py:62739-62758) — the\n", 1)
+        # ⛔ THE FIFTH EDIT — TWO CITATIONS RE-POINTED, from #14852 (the consumer
+        # half of #14304). That lane added `_hop_query`'s endpoint columns, which
+        # moved the D1 UNION's line range, and it read the ownership door in both
+        # orientations. The citations below now name the head this bundle measured
+        # explicitly, so the record keeps saying what T6 SAW without asserting it of
+        # a tree that has since changed — and the ranges are still live citations
+        # the arms above can check. Both substitutions are asserted present and are
+        # reversed here, so the reverted bytes are the producing commit's.
+        for new_text, old_text in (
+            (
+                "      (every edge type; `_relationship` = the traversed edge type; "
+                "NO direction —\n"
+                "      `tortoise/navigation.py:198-216` UNIONs `-[r]->` with `<-r-`, "
+                "at the head this\n"
+                "      bundle measured; #14852 has since added the edge's endpoints "
+                "there).",
+                "      (every edge type; `_relationship` = the traversed edge type; "
+                "NO direction —\n"
+                "      `tortoise/navigation.py:172-179` UNIONs `-[r]->` with "
+                "`<-r-`).",
+            ),
+            (
+                '                "explore_connections": "UNIONs -[r]-> with <-r- and '
+                'keeps type(r) "\n'
+                '                                       "only '
+                '(tortoise/navigation.py:198-216, at "\n'
+                '                                       "the head this bundle measured '
+                '\u2014 #14852 "\n'
+                '                                       "has since added the edge\'s '
+                'endpoints to the "\n'
+                '                                       "same UNION)",',
+                '                "explore_connections": "UNIONs -[r]-> with <-r- and '
+                'keeps type(r) "\n'
+                '                                       "only '
+                '(tortoise/navigation.py:172-179)",',
+            ),
+        ):
+            assert new_text in text, (
+                "the #14852 citation re-point is gone from run_readback.py, so the "
+                "delta below no longer describes the file it binds: "
+                f"{new_text[:70]!r}")
+            text = text.replace(new_text, old_text, 1)
         blocks = [
             re.compile(r'(?s) *# ⛔ THE MCP ERROR FLAG LIVES ON THE RESULT.*?'
                        r'\n *"error": f"MCP isError: \{out!r\}"\[:400\]\}\n'),

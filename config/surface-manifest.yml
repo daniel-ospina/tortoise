@@ -240,11 +240,48 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: a29b5f24ce95b852c84243dadb022a1dc857d853
+cut_at_commit: 1d950e84ec4dff568b3ea9d5f01fc6bc4b14427c
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
 response_fields:
+- response: tortoise_explore_connections
+  field: connected.*[]._from / connected.*[]._to
+  emitted_when: 'ALWAYS on every neighbour the BFS arm returns (node_id= without include_content=True) — the traversed
+    edge''s two endpoint ids in the EDGE''s own order, so `A -> B` and `B -> A` are distinguishable FROM THE REPLY. Both
+    are identity strings (id | url | eventId, the same value the node''s own `id` carries); both are null only for an endpoint
+    carrying none of the three — the shape this read already skips as unaddressable. ⛔ THE PAIR, not a direction token:
+    the walk dedupes on `visited`, so a depth-2 neighbour''s edge runs from the depth-1 node, which the payload does not
+    identify — a token would be unreadable there. The REST door''s `direction` (GET /v1/entities/{id}/relations) is the
+    same fact stated relative to the entity that request names: `_from == <anchor>` is its "out", `_to == <anchor>`
+    its "in". #14852.'
+  unchanged_when_off: 'NO — two additive keys on each neighbour object of the BFS arm (the values are #14852''s contract);
+    every other field of the response is byte-identical. Not flag-gated.'
+- response: tortoise_get_entity
+  field: '<row>.direction (type="governance" arm)'
+  emitted_when: 'ALWAYS on every row of the type="governance" reply — "in" when the edge runs (entity)->(subject),
+    which is the DECLARED orientation of `ownedBy`, so the Subject owns the row; "out" when it runs the other way, so the
+    row owns the Subject and the edge is stored against the declaration. Both orientations are returned (#14852) because
+    an empty list is a positive claim, and the one-sided read answered exactly that for a graph written in the old stored
+    order — #14691 measured 6 ownedBy rows and [] for all four owners asked. A consumer that wants owned entities only
+    filters on direction == "in". The key is REPLACED if an entity stores a property literally named `direction`, which
+    is what the field means on this response.'
+  unchanged_when_off: 'NO — one additive key per governance row (the values are #14852''s contract); every stored property
+    of the row is unrenamed and every other `type` arm of the tool is byte-identical. Not flag-gated.'
+- response: tortoise_get
+  field: '<row>.direction (type="governance" arm)'
+  emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")` dispatches to that
+    door''s arm, so "in" (declared; the Subject owns the row) and "out" (the row owns the Subject) carry the same meaning
+    and the same filter rule.'
+  unchanged_when_off: 'NO — one additive key per governance row; every other `type` arm is byte-identical. Not flag-gated.'
+- response: tortoise_traverse
+  field: 'nodes[].from / nodes[].to'
+  emitted_when: 'ALWAYS on every node this retired door still serves (the #3883 shim answers with the original handler) —
+    the traversed edge''s two endpoint ids in the edge''s own order, the same pair `tortoise_explore_connections` publishes
+    as `_from`/`_to` (#14852). Recorded because the door is still callable through the shim even though it is off
+    `tools/list`.'
+  unchanged_when_off: 'NO — two additive keys per node entry; `relationship`, `idx`, `depth` and `node` are unchanged.
+    Not flag-gated.'
 - response: tortoise_search
   field: ep.informed_order
   emitted_when: 'a Point hit that carries an `ep` block also carries `informed_order` when the answer is knowable
@@ -1795,9 +1832,13 @@ rows:
   keyword_rank: 1
   cluster: fetch-by-id
   canonical: true
-  job: Get any entity by ID, eventId, or url. `type` selects the node kind (point | entity | operator | event |
+  job: 'Get any entity by ID, eventId, or url. `type` selects the node kind (point | entity | operator | event |
     session | events | governance), dispatching exactly as the retired per-type getters did; omit it to look the
-    entity up by id. The canonical fetch-by-id tool.
+    entity up by id. The canonical fetch-by-id tool. type=''governance'' returns every entity joined to the Subject
+    by an `ownedBy` edge, each row carrying `direction` relative to that Subject (#14852): "in" means the edge runs
+    (entity)->(subject) — the DECLARED orientation, so the Subject owns the row; "out" means it runs the other way,
+    i.e. the row owns the Subject and the edge is stored against the declaration. Both are returned because an empty
+    list is a positive claim; filter on direction=="in" for owned entities only.'
   dependency: declares TortoiseSDK.get_entity (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
@@ -1953,10 +1994,14 @@ rows:
   keyword_rank: 1
   cluster: null
   canonical: null
-  job: Walk outward from a node through its links (#4282 row 8). node_id = the entity-centric BFS from that node,
-    neighbours categorised by layer; node_id + include_content = the full payload for one Point, every neighbour's
+  job: 'Walk outward from a node through its links (#4282 row 8). node_id = the entity-centric BFS from that node,
+    neighbours categorised by layer; node_id + include_content = the full payload for one Point, every neighbour''s
     text included; query = resolve a natural-language query to the node it names, then walk from it. hops bounds
-    the walk (default 2).
+    the walk (default 2). Every neighbour from the BFS arm carries the traversed edge: _relationship (its type),
+    _idx, and _from/_to (#14852) — the edge''s two endpoint ids in the edge''s own order, so which way it runs is
+    readable from the reply and not only from the order the nodes are listed in. _from/_to are orientation-exact
+    at any depth; a direction token would not be, because a depth-2 neighbour''s edge is relative to the depth-1
+    node rather than to the one you asked about.'
   dependency: declares TortoiseSDK.explore_connections (resolves)
   lifecycle: active
   used_by: never called
