@@ -593,8 +593,11 @@ class WriteNotLandedError(RuntimeError):
     DELETE`` raised and the read-back raised too (``destroy_verified=False``),
     so the destroy's landing is UNKNOWN and no record is written. It states
     that the destroy is unverified — not which store holds what — and tells the
-    caller to establish the cache state first: a present node is re-issued, an
-    absent one is repaired with a destructive ``rebuild_all``.
+    caller to establish the cache state first: a present node is re-issued, and
+    an absent one's repair FOLLOWS THE GRAPH — a DESTRUCTIVE ``rebuild_all`` on
+    a journal-backed graph, where the replay re-creates the Point from the
+    journal, but the RECORD itself on a cut-over graph, where the journal holds
+    no delete line and a replay would RESURRECT the Point just removed.
 
     #7951 — and the delete door's ``record_committed=False`` arm gets its own
     three clauses too (#7951 review round 3). On THAT door's signal ``False``
@@ -610,8 +613,10 @@ class WriteNotLandedError(RuntimeError):
     CUT-OVER graph the append is SKIPPED BY DESIGN (#14002, the record owns the
     graph's positions), so `journal_write_failures: 0` is that arm's healthy
     shape and the store which COULD have taken the row is the RECORD — a refusal
-    names its own token, while a seam OUTAGE or an UNARMED record leaves `armed`
-    unmeasured, so nothing here claims a decline (#14846 review round 12).
+    names its own token, while a seam OUTAGE leaves `armed` unmeasured (an
+    UNARMED deployment is a MEASUREMENT — `armed=False`, never `None` — so it is
+    not that arm), and nothing here claims a decline (#14846 review round 12,
+    corrected round 13).
     Either way the shared
     create-shaped text was wrong
     twice over on this door: "no rebuild record was committed for it" when the
@@ -746,10 +751,15 @@ class WriteNotLandedError(RuntimeError):
                 "RE-ISSUED; node ABSENT with no "
                 f"{self.record} record ⇒ the destroy landed unrecorded — the "
                 "cache is BEHIND the TRUTH (`missing_in_cache`: the journal still "
-                "holds the Point, the cache does not) — and the repair is a "
+                "holds the Point, the cache does not) — and the repair FOLLOWS "
+                "THE GRAPH, NOT THIS MESSAGE: on a JOURNAL-BACKED graph it is a "
                 "DESTRUCTIVE `rebuild_all`, which re-creates the Point from the "
-                "journal; the delete must then be RE-ISSUED, or the Point the "
-                "rebuild just restored stays live"
+                "journal; on a CUT-OVER graph the journal holds no delete record "
+                "for a replay, so a rebuild RESURRECTS the Point this call "
+                "removed, and the remedy is the RECORD itself "
+                "(`record_allocator_cli status`, then a re-emit of the delete); "
+                "the delete must then be RE-ISSUED, or the Point the repair just "
+                "restored stays live"
             )
         elif operation == "delete_point":
             # The DELETE door's unconfirmed arm, REWRITTEN FOR #9207's ORDER.
@@ -799,11 +809,11 @@ class WriteNotLandedError(RuntimeError):
                 "skips it because the record owns the graph's positions — so "
                 "journal_write_failures staying 0 is the healthy shape of this "
                 "arm, and the store which COULD have taken the row is the "
-                "RECORD — a refusal names its own token, while a seam OUTAGE or "
-                "an UNARMED record leaves `armed` unmeasured, so nothing here "
-                "claims a decline. Nothing was "
-                "written by this door which asserts more than the cache state "
-                "it read"
+                "RECORD — a refusal names its own token, while a seam OUTAGE "
+                "leaves `armed` unmeasured (an UNARMED deployment is a "
+                "MEASUREMENT: `armed=False`, never `None`), so nothing here "
+                "claims a decline. Nothing written by this door asserts more "
+                "than the cache state it read"
             )
             _contract = (
                 f"The {self.record} record's landing is UNCONFIRMED rather "

@@ -12631,8 +12631,13 @@ _code_freshness.observe(deep=True)
 #: SAME class sits on both sides of a required literal, so every colon in a run
 #: is a split point and each split rescans the tail: on the shipped
 #: `_scrub_error` with `"at [" + ":"*n` and no closing bracket, n=2000 took
-#: 108 ms and n=8000 took 1,977 ms — quadratic, where `main`'s rule and round
-#: 11's both answered in well under 1 ms. `_scrub_error` is the LAST transform on
+#: 108 ms and n=8000 took 1,977 ms — quadratic. ⛔ THE SLOW FORM IS THIS
+#: BRANCH'S OWN, NOT `main`'s: round 11 introduced the bracket alternative, so
+#: round 11's rule IS the quadratic one measured above (re-measured at 79 ms
+#: @2,000 and 1,258 ms @8,000); `main` has no bracket alternative at all and
+#: answers in ~0.035 ms. Reporting the two as equally fast inverted the very
+#: measurement this paragraph exists to record (#14846 round 13).
+#: `_scrub_error` is the LAST transform on
 #: every MCP error (`_safe`) and message text interpolates caller-supplied
 #: strings, so a crafted `at [` + a long colon run stalls the error path. The
 #: lookahead asks the colon question once, then consumes linearly; the pin is
