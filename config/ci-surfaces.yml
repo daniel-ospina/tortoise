@@ -88,8 +88,11 @@ version: 1
 # rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
-# pre-rebase cut measured three-and-eight — so the two sides do NOT share a figure, which is exactly
-# why neither spelling can be carried into a third tree. A row landing moves the bins, so two parents' re-derivations
+# pre-rebase cut measured one-and-ten — so the two sides do NOT share a figure, which is exactly
+# why neither spelling can be carried into a third tree. ⚠️ An earlier cut of this sentence said
+# `three-and-eight` there, which is `main`'s spelling (`git show b29990a471dc:config/ci-surfaces.yml`)
+# and not a figure any branch state produced — a carried number under an attribution that does not
+# hold, which is the decay this paragraph is about. A row landing moves the bins, so two parents' re-derivations
 # must never be spliced into one sentence — that splice is what this re-derivation replaces.
 # ⛔ #14723 RE-DERIVED THIS SENTENCE ON `main` ITSELF, and the attribution is corrected here rather
 # than carried (#14587 review cycle 10, P2, MEASURED): `tests/test_14691_structure_evidence.py` is
@@ -102,8 +105,11 @@ version: 1
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry,
-# `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s) — the registration THIS PR
-# adds. `main`'s rows
+# `tests/test_5058_provider_silent_cost.py` (`core`/`api`/`eval`, flat 2.0 s) — the registration
+# THIS PR adds. ⚠️ An earlier cut of this sentence named
+# `tests/test_14721_superseded_never_outranks.py` there: that row is `main`'s (it arrived with
+# `f8c750259cf24`), so it is on BOTH sides and is not this delta — measured, not assumed, by the
+# same set difference. `main`'s rows
 # are on both sides, so none is this delta — and
 # the reverse difference is empty. So the delta here is that one registration and nothing else.
 # ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `28 m`
@@ -278,9 +284,10 @@ version: 1
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
 # nor the selector) and FALSE from the moment a lane that REGISTERS a row carried it: on this tree
-# `surfaces[ep]` holds exactly one entry `main` lacks
-# (`tests/test_14721_superseded_never_outranks.py`, this PR's registration, at the flat
-# `DEFAULT_FAST_WEIGHT`), and the `durations` map holds that same file's one row, while
+# `durations` holds exactly ONE entry `main`
+# lacks (`tests/test_5058_provider_silent_cost.py`, this PR's registration, at the flat
+# `DEFAULT_FAST_WEIGHT`), and `surfaces` — whose `ep` key holds `main`'s
+# `tests/test_14721_superseded_never_outranks.py` on BOTH sides, so it is not this delta —
 # `durations_floors`, `tier1`,
 # `slow_files`, `carve_out` and `on_demand` carry no entry `main` lacks and drop none `main` holds
 # — so the blanket word is the defect here, and the per-key reading is the
