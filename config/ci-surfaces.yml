@@ -286,8 +286,9 @@ version: 1
 # nor the selector) and FALSE from the moment a lane that REGISTERS a row carried it: on this tree
 # `durations` holds exactly ONE entry `main`
 # lacks (`tests/test_5058_provider_silent_cost.py`, this PR's registration, at the flat
-# `DEFAULT_FAST_WEIGHT`), and `surfaces` — whose `ep` key holds `main`'s
-# `tests/test_14721_superseded_never_outranks.py` on BOTH sides, so it is not this delta —
+# `DEFAULT_FAST_WEIGHT`), `surfaces` differs by that same file's three registrations
+# (`core` / `api` / `eval`) — its `ep` key alone is identical, holding `main`'s
+# `tests/test_14721_superseded_never_outranks.py` on BOTH sides, so `ep` is not this delta — and
 # `durations_floors`, `tier1`,
 # `slow_files`, `carve_out` and `on_demand` carry no entry `main` lacks and drop none `main` holds
 # — so the blanket word is the defect here, and the per-key reading is the
