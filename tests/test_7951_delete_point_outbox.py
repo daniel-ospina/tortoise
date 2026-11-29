@@ -466,6 +466,18 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     assert _scrub_error(msg) == msg, (
         f"the landed-destroy refusal is mangled by the MCP scrubber: "
         f"{_scrub_error(msg)!r}")
+    # ⛔ AND THE `armed` CLAUSE NAMES THE ARM, NOT THE DEPLOYMENT (#14846 R13).
+    # `armed` is `None` exactly when the seam RAISED (`projection_raised`), and a
+    # deployment can be unarmed and still land in THAT arm when its `project=`
+    # raises — so "an UNARMED deployment is never `None`" is false, and the true
+    # statement is arm-scoped: `armed is False` with `refusal=None` IS a
+    # measurement (an unarmed deployment, or a `project=` that answered
+    # nothing), and it is not this arm. Reverting the sentence to the round-12
+    # wording ("a seam OUTAGE or an UNARMED record …") reddens here.
+    assert "`armed=False` arm" in msg, (
+        f"the `armed` clause must name the measurement arm: {msg!r}")
+    assert "UNARMED record leaves" not in msg, (
+        f"an unarmed deployment can sit in the unmeasured arm too: {msg!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
@@ -574,6 +586,19 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
         f"BEHIND the truth, and the message must not invert it: {absent_branch!r}")
     assert "ahead" not in absent_branch.lower(), (
         f"the inverted direction came back: {absent_branch!r}")
+    # ⛔ AND THE ABSENT BRANCH'S REPAIR FOLLOWS THE GRAPH (#14846 R13). The arm
+    # states BOTH branches — a DESTRUCTIVE `rebuild_all` on a journal-backed
+    # graph, the RECORD itself on a cut-over one, where a replay would RESURRECT
+    # the Point just removed — because this clause used to prescribe the rebuild
+    # UNCONDITIONALLY while the sibling landed arm 65 lines below said a rebuild
+    # resurrects. Reverting it to the single-branch wording reddens only here: no
+    # other assertion in the tree reads this sentence.
+    assert "CUT-OVER" in absent_branch and "RESURRECTS" in absent_branch, (
+        "the ABSENT branch's repair must follow the graph — a rebuild only on "
+        f"a journal-backed one, the RECORD on a cut-over one: {absent_branch!r}")
+    assert "the repair just restored" not in absent_branch, (
+        "on the cut-over branch the repair is a re-emit, which restores nothing "
+        f"to the cache: {absent_branch!r}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (

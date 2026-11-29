@@ -613,10 +613,10 @@ class WriteNotLandedError(RuntimeError):
     CUT-OVER graph the append is SKIPPED BY DESIGN (#14002, the record owns the
     graph's positions), so `journal_write_failures: 0` is that arm's healthy
     shape and the store which COULD have taken the row is the RECORD — a refusal
-    names its own token, while a seam OUTAGE leaves `armed` unmeasured (an
-    UNARMED deployment is a MEASUREMENT — `armed=False`, never `None` — so it is
-    not that arm), and nothing here claims a decline (#14846 review round 12,
-    corrected round 13).
+    names its own token, while a seam OUTAGE leaves `armed` unmeasured — the
+    OTHER `armed is False` arm (an unarmed deployment, or a `project=` returning
+    `None`) IS a measurement, and it is not this one — so nothing here claims a
+    decline (#14846 review round 12, corrected rounds 13-14).
     Either way the shared
     create-shaped text was wrong
     twice over on this door: "no rebuild record was committed for it" when the
@@ -757,9 +757,9 @@ class WriteNotLandedError(RuntimeError):
                 "journal; on a CUT-OVER graph the journal holds no delete record "
                 "for a replay, so a rebuild RESURRECTS the Point this call "
                 "removed, and the remedy is the RECORD itself "
-                "(`record_allocator_cli status`, then a re-emit of the delete); "
-                "the delete must then be RE-ISSUED, or the Point the repair just "
-                "restored stays live"
+                "(`record_allocator_cli status`, then a re-emit of the delete). "
+                "Either way the delete must then be RE-ISSUED (a re-issue before "
+                "one returns `False` for the absent node and records nothing)"
             )
         elif operation == "delete_point":
             # The DELETE door's unconfirmed arm, REWRITTEN FOR #9207's ORDER.
@@ -810,8 +810,9 @@ class WriteNotLandedError(RuntimeError):
                 "journal_write_failures staying 0 is the healthy shape of this "
                 "arm, and the store which COULD have taken the row is the "
                 "RECORD — a refusal names its own token, while a seam OUTAGE "
-                "leaves `armed` unmeasured (an UNARMED deployment is a "
-                "MEASUREMENT: `armed=False`, never `None`), so nothing here "
+                "leaves `armed` unmeasured — the `armed=False` arm (unarmed "
+                "deployment, or a `project=` returning `None`) is a "
+                "measurement and is not this one — so nothing here "
                 "claims a decline. Nothing written by this door asserts more "
                 "than the cache state it read"
             )
