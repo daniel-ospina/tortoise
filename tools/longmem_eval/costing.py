@@ -876,8 +876,16 @@ def cost_by_stage(rows: list[dict] | None) -> dict:
                     entry["calls"] += calls
                     entry["prompt_tokens"] += ptoks
                     entry["completion_tokens"] += ctoks
-                    entry["provider_reported_usd"] = round(
-                        entry["provider_reported_usd"] + reported, 6)
+                    # #5058 review P2 (cycle 4): the LEAF carries the same
+                    # non-additive pair as its bucket, so the same provenance
+                    # rule has to reach it — measured before this guard, the
+                    # stage read ``provider_reported_usd 0.0`` while this leaf
+                    # read ``0.000168`` for the same table-priced lane, and
+                    # ``tools/capture_cost_report.py`` prints the leaf's
+                    # ``reported=`` line one line under the stage's.
+                    if not table_only:
+                        entry["provider_reported_usd"] = round(
+                            entry["provider_reported_usd"] + reported, 6)
                     entry["map_priced_usd"] = round(
                         entry["map_priced_usd"] + lane_map_usd, 6)
     # Drop stages that ended up with no usable lane (a poisoned/foreign
@@ -997,6 +1005,14 @@ def _price_lane(stage: str, provider: str, model: str, bucket: dict,
     usd, _ = price_tokens(provider, model,
                           prompt_tokens=prompt, completion_tokens=completion,
                           cache_hit_tokens=hit)
+    if hit > prompt:
+        # #5058 review P2 (cycle 4): the SAME clamp ``price_tokens`` applies,
+        # applied HERE as well — the flags below describe the price that was
+        # actually taken, so a self-contradictory bucket must not report a
+        # discount the arithmetic did not apply (measured: prompt 1000 / hit
+        # 5000 priced at the full rate while ``cache_discount_applied`` read
+        # True). Only a foreign / pre-#5058 stored row can carry the shape.
+        hit = 0
     if usd is None:  # pragma: no cover — ``entry`` above already proved a row
         row.update(priced=False, reason="unknown_model")
         return row

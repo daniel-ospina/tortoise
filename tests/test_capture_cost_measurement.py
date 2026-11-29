@@ -3091,7 +3091,10 @@ def test_report_cli_discloses_an_unrepresentable_subtotal_without_a_price(
     assert "by_stage sub-totals unrepresentable: 3" in text, text
     # ... TOGETHER WITH the line that disclosure points the reader at — a
     # pointer into this branch is only honest if its referent is here too
-    assert "calls served without a charge" in text, text
+    # (#5058: the line is now ``calls whose price is unknown`` — the counter's
+    # meaning changed with the table price, and a label that still said "served
+    # without a charge" would assert the opposite of what it counts)
+    assert "calls whose price is unknown" in text, text
 
     clean = dict(unpriced)
     clean["properties"] = dict(unpriced["properties"],

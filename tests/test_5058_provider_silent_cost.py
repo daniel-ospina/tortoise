@@ -509,3 +509,41 @@ def test_the_stage_report_does_not_credit_table_money_to_the_provider():
     out = costing.cost_by_stage([{"properties": {
         "by_stage": {"s1": {_DIRECT[0]: {_DIRECT[1]: provider_lane}}}}}])
     assert out["by_stage"]["s1"]["provider_reported_usd"] == 0.000168
+
+
+def test_the_stage_leaf_carries_the_same_provenance_rule_as_its_bucket():
+    """#5058 review P2 (cycle 4): `cost_by_stage` reports the non-additive pair
+    at TWO levels — the stage bucket and the per-model leaf — and the cycle-3
+    guard reached only the bucket, so one table-priced lane rendered
+    `provider_reported_usd 0.0` on the stage line and `0.000168` on the leaf
+    line directly under it. Reds if the leaf accumulation is ungated."""
+    lane = {"calls": 1, "prompt_tokens": 1000, "completion_tokens": 100,
+            "cost_usd": 0.000168, "calls_priced_from_table": 1}
+    out = costing.cost_by_stage([{"properties": {
+        "by_stage": {"s1": {_DIRECT[0]: {_DIRECT[1]: lane}}}}}])
+    stage = out["by_stage"]["s1"]
+    leaf = stage["models"][_DIRECT[0]][_DIRECT[1]]
+    assert stage["provider_reported_usd"] == 0.0
+    assert leaf["provider_reported_usd"] == 0.0, (
+        "the leaf printed one line under the stage must not credit the map's "
+        "money to the provider")
+    assert leaf["map_priced_usd"] > 0.0
+
+
+def test_a_contradictory_cache_split_does_not_claim_a_discount_it_did_not_take():
+    """#5058 review P2 (cycle 4): `_price_lane` set `cache_discount_applied`
+    from the UNCLAMPED hit while `price_tokens` clamps `hit > prompt` to zero
+    and prices the whole input at the prompt rate — so the row was full-priced
+    and the disclosure said a discount was applied. Only a foreign /
+    pre-#5058 stored row can carry the shape."""
+    entry = token_rates.lookup_rate(_DIRECT[0], _DIRECT[1])
+    assert entry is not None
+    row = costing._price_lane(
+        "s1", _DIRECT[0], _DIRECT[1],
+        {"calls": 1, "prompt_tokens": 1000, "completion_tokens": 0,
+         "prompt_cache_hit_tokens": 5000, "prompt_cache_miss_tokens": 0},
+        entry)
+    assert row["usd"] == pytest.approx(
+        round(1000 * entry["prompt_per_1m"] / 1e6, 6), abs=1e-9)
+    assert row["cache_discount_applied"] is False, (
+        "the money took no cache discount, so the flag must not claim one")
