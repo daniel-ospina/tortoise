@@ -516,9 +516,33 @@ def test_the_scrubber_leaves_ordinary_english_alone():
         "The caller must not treat this call as successful",
         "what next",
         "it was written to the record",
+        "the record was configured at build time",
+        "it failed at scale",
+        "the point was stored to the graph",
     ):
         assert ms._scrub_error(sentence) == sentence, (
             f"the scrubber rewrote prose: {ms._scrub_error(sentence)!r}")
+
+
+def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():
+    """⛔ The narrowing must not cost the case a pure shape rule loses (#14846 R1).
+
+    A single-label service name has the SHAPE of an English word, so a rule that
+    demands a dot or a port stops redacting the fleet's own container/k8s names —
+    the leak `docs/scoping/2026-10-11-5326-connection-url-redaction.md` rejected
+    for the sibling scrubber ("deliberately no dotted-host gate"). These are the
+    exact values the first cut of this fix let through (measured on it): every one
+    of them came back unchanged where `main` redacted it.
+    """
+    assert ms._scrub_error("cannot reach the database at falkordb") == (
+        "cannot reach the database at ***")
+    assert ms._scrub_error("write it to cache before retrying") == (
+        "write it to *** before retrying")
+    assert ms._scrub_error("the append failed to graphdb") == (
+        "the append failed to ***")
+    assert ms._scrub_error("a refused write to db") == "a refused write to ***"
+    assert ms._scrub_error("write it to redis-primary first") == (
+        "write it to *** first")
 
 
 def test_the_scrubber_still_redacts_a_bare_host_and_port():

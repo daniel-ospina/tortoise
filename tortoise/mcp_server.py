@@ -3918,30 +3918,12 @@ def maybe_record_mcp_read(name: str, org_id: str, limits: dict | None,
         pass
 
 
-#: A token that is worth redacting as a bare host after `at `/`to `. It must
-#: LOOK like one — a DOTTED name/IP (``api.premiselabs.co``, ``10.0.1.5``), or any
-#: token carrying an explicit ``:port`` (``localhost:6379``). ``[\w.-]+`` alone
-#: matched ordinary ENGLISH: the rule fired on ``at all``/``at once`` and, because
-#: there is no word boundary, on the tail of ``tre**at this**`` — so a refusal's
-#: own instruction came back as ``configured at ***`` / ``treat *** call``. Two
-#: tests exist only to keep message wording OUT of the broken forms
-#: (``test_supersede_refusal_message_survives_scrub``,
-#: ``test_a_refused_write_names_what_was_not_stored_and_why``), which is the
-#: workaround signature: prose was being written around the regex, and every
-#: message that did not know about it was silently mangled.
-_SCRUB_BARE_HOST = r"(?:[A-Za-z0-9_.-]*\.[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+:\d+)(?::\d+)?"
-
-
 def _scrub_error(msg: str) -> str:
     """#43 sanitize: strip hostnames, ports, passwords from error messages."""
     import re
     msg = re.sub(r'://[^@]*@', '://***@', msg)  # password in URI
-    # ``host=<token>`` is explicit, so ANY token is a host here (no dotted/port
-    # requirement — ``host=db`` must stay redacted).
-    msg = re.sub(r'host=[^\s,;)\]}"\']+', 'host=***', msg)
-    # A BARE host after ``at ``/``to `` keeps the shape requirement above.
-    msg = re.sub(r'(at |to )' + _SCRUB_BARE_HOST, r'\1***', msg)  # host:port
-    return msg
+    # `host=…` (any token) and a bare host after `at `/`to ` — the rule itself,
+    return _scrub_error_hosts(msg)  # with its stoplist, is at this module's END.
 
 
 class _SafeError(dict):
@@ -12586,3 +12568,77 @@ _code_freshness.observe(deep=True)
 
 if __name__ == "__main__":
     main()
+
+
+# ── bare-host redaction for `_scrub_error` (#43), defined at the END ──────────
+#
+# ⛔ WHY THESE LIVE HERE AND NOT BESIDE `_scrub_error` — the same reason
+# `live_write.py` carries the #14163 arm-naming helpers. This module's line count
+# is itself cited by the prose corpus: 187 `mcp_server.py:<line>` references under
+# `docs/` (measured 2026-11-29), addressed by NUMBER and re-derived by no test —
+# the cite suites grade `sdk.py` rows and symbol-anchored anchors, so a shift in
+# this file reddens nothing while every address past it silently points at
+# different code (fresh-context review of #14846, measured: a 19-line block here
+# moved 35 of them, e.g. the `D10 retires :Document` prose cited as `:4543` and
+# living at `:4561`). So the rule, its commentary and its stoplist grow BELOW
+# every address that names this file, and `_scrub_error` calls one function.
+#
+# The rule they replace was `(host=|at |to )[\w.-]+`, which has NO word boundary
+# before `at`/`to` and no notion of what a host looks like, so it rewrote ordinary
+# ENGLISH: a refusal's own instruction came back as ``configured at ***`` (from
+# ``at all``) and ``treat *** call`` (from the tail of ``treat this``). Two repo
+# tests exist only to keep message wording OUT of those forms — the workaround
+# signature — while every message that did not know about it was mangled silently
+# (measured 2026-11-29 on the hosted graph's own refusal text).
+
+#: `at`/`to` as a WORD (the `\b` is the first half of the fix: without it,
+#: ``treat this`` matches the `at ` inside ``treat``) and the token that follows.
+#: The token keeps its optional port so `10.0.1.5:6379` is redacted whole.
+_SCRUB_AFTER_PREP = r'\b(at |to )([\w.-]+(?::\d+)?)'
+
+#: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
+#:
+#: ⛔ THE SECOND HALF OF THE FIX IS A STOPLIST, NOT A SHAPE GATE. A single-label
+#: service name (`falkordb`, `cache`, `db`) has the SAME shape as an English word,
+#: so requiring a dot or a port (the first cut of this fix) silently stopped
+#: redacting the fleet's own container/k8s names — which is exactly what a
+#: tenant-facing error must not leak, and the leak `docs/scoping/
+#: 2026-10-11-5326-connection-url-redaction.md` rejected for the sibling scrubber
+#: ("deliberately no dotted-host gate"). So every token IS redacted unless it is
+#: on this list: redundancy over recall.
+#:
+#: Deliberately FUNCTION WORDS and adverbs that cannot be hostnames — no
+#: `db`/`cache`/`redis`/`falkordb`/`disk`/`run`/`write` (each is a plausible
+#: service label, and a leak costs more than a mangled word). A word missing from
+#: here reads as a host and is redacted, which is the fail-SAFE direction.
+_SCRUB_PROSE = frozenset({
+    'a', 'an', 'any', 'all', 'also', 'least', 'most', 'more',
+    'less', 'both', 'each', 'some', 'no', 'not', 'now', 'then',
+    'once', 'the', 'this', 'that', 'these', 'those', 'there', 'here',
+    'what', 'which', 'who', 'whom', 'when', 'where', 'why', 'how',
+    'us', 'we', 'it', 'its', 'them', 'their', 'one', 'two',
+    'three', 'zero', 'first', 'last', 'next', 'same', 'only', 'just',
+    'times', 'scale', 'speed', 'runtime', 'hand', 'build', 'startup', 'boot',
+    'shutdown', 'write', 'read', 'deploy', 'compile', 'best', 'worst', 'minimum',
+    'maximum',
+})
+
+
+def _scrub_error_hosts(msg: str) -> str:
+    """Redact ``host=<any token>`` and a bare host after `at `/`to ` (#43).
+
+    ``host=`` is EXPLICIT — whatever follows it is a host, so ``host=db`` stays
+    redacted with no shape requirement at all. After `at `/`to ` the token is
+    redacted unless `_SCRUB_PROSE` says it is prose. Split out of `_scrub_error`
+    for the line-count reason stated at the block above; behaviour is the same
+    one call later.
+    """
+    import re
+
+    msg = re.sub(r'host=[^\s,;)\]}"\']+', 'host=***', msg)
+
+    def _redact(m: re.Match) -> str:
+        return (m.group(0) if m.group(2).lower() in _SCRUB_PROSE
+                else m.group(1) + "***")
+
+    return re.sub(_SCRUB_AFTER_PREP, _redact, msg)

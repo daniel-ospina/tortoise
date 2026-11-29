@@ -396,6 +396,14 @@ def test_the_not_landed_refusal_names_the_RECORD_when_the_record_refused(tmp_pat
         assert "#14002" in msg, msg
         # The wrong owner must be gone from an arm where it never ran.
         assert "the JSONL journal append FAILED" not in msg, msg
+        # ⛔ AND THE CAUSE MUST NOT BE RESTATED (fresh-context review of #14846).
+        # The "REFUSED ON A CUT-OVER GRAPH" body line is still OR-ed in, and
+        # `WriteNotLandedError` appends it as a bracketed suffix unless the door
+        # supplies a cause — so dropping `_detail_is_cause` would read as "the
+        # RECORD refused this write … [the JSONL journal append FAILED]" and the
+        # wrong owner would be back in the same sentence. One occurrence is the
+        # pinned shape; two is the regression nobody would notice in a log.
+        assert msg.count("the RECORD refused this write") == 1, msg
         assert ei.value.record_committed is False
     finally:
         with contextlib.suppress(Exception):
