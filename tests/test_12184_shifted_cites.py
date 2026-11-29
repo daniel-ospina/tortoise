@@ -86,6 +86,11 @@ REPO = Path(__file__).resolve().parent.parent
 
 _SUBSTRATE = "docs/architecture/SUBSTRATE-REBUILD-MAP.md"
 _M3_BRIEF = "docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md"
+#: The architecture doc `_M3_BRIEF` §6 quotes. Its §6.2 had been cited at `:247`/`:268` — the
+#: PRE-today layout — while §6.2 starts at `:306` and the two quoted sentences sit at `:315`/`:336`.
+#: Nothing redded on the mis-cite (this file pinned only the brief's `search_engine.py` rows), so the
+#: two rows below close that class for the pair (PR #14737 final review, P3).
+_ARCH = "docs/architecture/SEARCH-ARCHITECTURE.md"
 _CENSUS = "docs/evidence/13083-capability-census/README.md"
 _EVIDENCE = "docs/architecture/ENTITY-VERDICT-BANDS.md"
 _INDEX = "docs/00_index.md"
@@ -165,6 +170,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_M3_BRIEF, "search_engine.py:2791", _SE, 2791, "def recency_tie_clause"),
     (_M3_BRIEF, "tortoise/search_engine.py:5078", _SE, 5078, "for rank, (pid, _score) in enumerate(ranked)"),
     (_M3_BRIEF, "`search_engine.py:4997`", _SE, 4997, "def rrf_fusion("),
+    # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point into §6.1/later prose — while the
+    # sentences it quotes are at `:315` ("…is *unmeasured* — that is what M3's score distributions
+    # are for") and `:336` ("the text index **stays** until **M3** measures …"). `#14721`'s conflict
+    # resolution on this file was merged with a message claiming every cite re-verified; these two were
+    # not. Pinned on the sentence each cite names, so the next layout change reds instead of shipping.
+    (_M3_BRIEF, '(`:315` "how far our hosted leg sits from that baseline', _ARCH, 315,
+     "leg sits from that baseline is *unmeasured*"),
+    (_M3_BRIEF, '`:336` "the text index **stays** until **M3** measures', _ARCH, 336,
+     "the text index **stays** until **M3** measures"),
     # --- docs/architecture/ENTITY-VERDICT-BANDS.md — the D-1 row "the retrieval filter is status-only"
     # ⚠️ This row is a SECOND false correction, of the same class this file exists for. The document
     # cited `search_engine.py:2973-2997`; other PRs' inserts had already moved the status filter to
@@ -311,8 +325,11 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # sentence pair (`:38024` -> `:38025`), and the pair of negative-claim addresses in the same
     # parenthesis (`:37126` -> `:37483`, `:37366` -> `:37514`). All four were green-by-absence; a
     # re-point that touched them could not red anything, which is the uncovered-claim class this file refuses.
-    assert len(_PINS) == 26, (
-        f"_PINS carries {len(_PINS)} rows, not 26 — a re-pointed cite was added or dropped without "
+    # 26 -> 28 on #14737 (final review, P3): the `_M3_BRIEF` §6.2 pair cited `SEARCH-ARCHITECTURE.md`
+    # `:247`/`:268` for sentences that live at `:315`/`:336` — no row existed for either, so the
+    # mis-cite shipped green inside a merge commit claiming every cite re-verified.
+    assert len(_PINS) == 28, (
+        f"_PINS carries {len(_PINS)} rows, not 28 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
@@ -481,8 +498,8 @@ def test_every_pinned_token_occurs_exactly_once_in_its_document() -> None:
     This is the surviving half of `_TOKEN_OCCURRENCES` (round 4, P1). That table carried per-token
     counts AND a `declared == pinned` set equality; the set equality is subsumed by `_PINS`, but the
     COUNT was not, and the anti-shrink arm cannot express it: a row deleted and another added inside
-    the same document set satisfies both `docs == {six}` and `len(_PINS) == 26`. Measured at this head:
-    all 26 tokens occur exactly once, so the invariant is green and load-bearing rather than
+    the same document set satisfies both `docs == {six}` and `len(_PINS) == 28`. Measured at this head:
+    all 28 tokens occur exactly once, so the invariant is green and load-bearing rather than
     aspirational.
 
     ⛔ DERIVED, not transcribed: no count is written down here, because a transcribed count is the

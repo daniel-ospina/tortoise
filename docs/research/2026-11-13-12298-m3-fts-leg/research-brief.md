@@ -487,8 +487,8 @@ remainder without a derivation; it is removed rather than re-guessed.
 1. **`SEARCH-ARCHITECTURE.md` §6.2's DECISION stands; its "unmeasured … until M3" qualifier is now
    resolved and gets a status line.** M3 was the measurement §6.2 asks for; its answer is that the text
    index does not move (§3), so the decision is unchanged — but two sentences in §6.2 still read as
-   *outstanding* (`:247` "how far our hosted leg sits from that baseline is *unmeasured* — that is what
-   M3's score distributions are for"; `:268` "the text index **stays** until **M3** measures …"), and a
+   *outstanding* (`:315` "how far our hosted leg sits from that baseline is *unmeasured* — that is what
+   M3's score distributions are for"; `:336` "the text index **stays** until **M3** measures …"), and a
    reader arriving after this PR would be told to go and do work that is done. §6.2 carries a status
    line pointing here rather than a re-statement of the numbers. **C3 (SPLADE) is NOT closed here** —
    that ruling is the owner's and is left open in `#12186` / `#12192` (§0). ⛔ `#12298` was closed `COMPLETED` on 2026-11-13T05:21:53Z — five minutes after this lane's first report and on the reading *"M3 FAILS"*, which the measurement contradicts — so it is NOT the live home of the C3 ruling, and citing it as one (as an earlier revision of this brief, the changelog, `SEARCH-ARCHITECTURE.md` and PR #12349 all did) pointed a reader at a dead record.
