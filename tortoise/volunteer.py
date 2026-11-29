@@ -204,6 +204,10 @@ def validate_request(
       - window must be a non-empty list of {role, content} turns
       - 1..1000 turns, serialized ≤ 15 KB (deterministic bound)
       - min_confidence ∈ [0, 1]; max_pointers int 1..5 (cap 5); why bool
+
+    ``min_confidence`` bounds SETTLED claims only: a window-touched claim that
+    is contested and carries an ACTIVE counterargument is admitted at any
+    measured mean, whatever this floor is set to (#14857) — see ``_eligible``.
     """
     if not isinstance(window, list) or not window:
         raise VolunteerValidationError(
@@ -446,7 +450,13 @@ def _eligible(block: dict, *, min_confidence: float,
     belief floor answers "is this claim well supported", and for a DISPUTE
     that question is not the one worth asking — the dispute's own relevance is.
     ``min_confidence`` therefore still governs every SETTLED claim, and the
-    dispute branch is a second, mean-free rule beside it.
+    dispute branch is a second, mean-free rule beside it — which means a caller
+    CANNOT opt out of dispute admission at any floor: a contested claim at mean
+    0.05 is admitted at ``min_confidence=1.0``. That is deliberate (the floor
+    answers a question a dispute does not pose) and it is pinned at floors
+    0.9/1.0 in ``tests/test_volunteer_contract.py``, but the request surface
+    does not say it — see the note on ``VolunteerContextRequest`` in
+    ``hosted_api`` (#14857 review).
 
     The counterargument requirement is what keeps the widened door honest: the
     pointer's flag is literally "contested — read the counterargument", and
@@ -454,6 +464,31 @@ def _eligible(block: dict, *, min_confidence: float,
     attacking it also passes (#11702's own false-flag class). A mean-free
     admission over a variance-only state would have emitted that flag with no
     counterargument to read.
+
+    ⛔ The requirement bounds THIS DOOR ONLY, and two consequences are stated
+    here because a reader will otherwise infer them wrongly:
+
+    - The mark itself is unchanged and still derives from ``contested`` alone
+      (``_pointer_flag``, plan §E2E-9 1a / #2385 item 1 — a contested belief
+      that rides the block unmarked reads as settled, so the mark may not be
+      conditional). A variance-only claim that clears the PLAIN floor can
+      therefore still print "read the counterargument" with zero NANDs; that
+      residual is the pre-existing mark-vs-words defect (#14893), not a
+      property of this admission, and it is NOT closed by the condition below.
+    - ``conflict_relevant`` is true when the window's tokens meet the
+      candidate's OWN content or its NANDs' content (stage 4), so a candidate
+      that was retrieved for this window satisfies it by construction. The
+      load-bearing guard on this branch is the ACTIVE NAND, not the relevance
+      test: "touches the dispute" means "touches the claim or a
+      counterargument to it".
+
+    ⛔ **This change is NOT monotone — it also REMOVES an admission.** Before
+    #14857 a variance-contested, NAND-LESS claim whose mean sat in
+    ``[floor − 0.1, floor)`` was admitted (0.6–0.7 at the shipped default) and
+    printed the counterargument mark with no counterargument to read. It is now
+    silent, which is the same lie this branch exists to stop telling; the
+    contracted arm is pinned in ``tests/test_volunteer_contract.py``
+    (``test_the_counterargument_requirement_also_closes_the_old_boost_window``).
     """
     ep = (block or {}).get("ep") or {}
     # #11702: an ABSENT belief has no mean. This used to substitute the neutral
@@ -476,15 +511,20 @@ def _admitted_dispute(block: dict, *, mean: float | None,
                       conflict_relevant: bool) -> bool:
     """#14857 — the dispute branch of the stage-4 gate: mean-free on purpose.
 
-    Three conditions, and each one is load-bearing (see ``_eligible``'s
-    "Contentiousness" paragraph for why there is no fourth, belief-valued one):
+    Four conditions, and each one is load-bearing (see ``_eligible``'s
+    "Contentiousness" paragraph for why none of them is belief-valued):
 
     1. a MEASURED mean — an absent belief is not a dispute, and it clears no
        floor at any threshold (#11702);
     2. the window actually TOUCHES the dispute (``conflict_relevant``) — the
-       reflex stays silent on an unrelated dispute;
-    3. there is an ACTIVE counterargument (``conflicts.nands``) — the flag the
-       pointer will carry says "read the counterargument", so one must exist.
+       reflex stays silent on an unrelated dispute (read the caveat there: the
+       claim's own tokens satisfy it, so the NAND below is the real guard);
+    3. the block is CONTESTED (``ep.contested``, the persisted-variance test) —
+       a settled claim carrying a NAND is decided by ``min_confidence`` alone,
+       exactly as before #14857;
+    4. there is an ACTIVE counterargument (``conflicts.nands``) — the flag this
+       admission makes REACHABLE says "read the counterargument", so one must
+       exist.
     """
     if mean is None or not conflict_relevant:
         return False

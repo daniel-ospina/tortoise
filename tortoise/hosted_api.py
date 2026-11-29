@@ -23006,6 +23006,14 @@ def capture_ingest_charge_bytes(body: SessionRequest) -> int:
 # the model boundary; the 15 KB / 1000-turn window caps + cross-field rules are
 # enforced by tortoise.volunteer.validate_request in the handler (the same
 # function the SDK calls first — SDK and HTTP agree on the same boundaries).
+#
+# ⛔ ``min_confidence`` is a floor for SETTLED claims, not a hard filter over
+# the whole response: since #14857 a contested claim that carries an ACTIVE
+# NAND and is touched by the window is admitted at ANY measured mean, so a
+# caller cannot suppress dispute surfacing by raising this to 1.0 (#14892
+# review). That is the point of the branch — a belief floor answers "is this
+# claim well supported", and a dispute does not pose that question — but it is
+# stated HERE because this is the surface a caller reads it from.
 
 
 class VolunteerTurnRequest(BaseModel):

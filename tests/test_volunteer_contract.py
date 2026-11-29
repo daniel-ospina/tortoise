@@ -279,6 +279,26 @@ def test_the_plain_belief_floor_still_governs_settled_claims():
                      conflict_relevant=True) is False
 
 
+def test_the_counterargument_requirement_also_closes_the_old_boost_window():
+    """#14857 is NOT monotone: it removes an admission as well as adding one.
+
+    Before #14857 the boost floor was ``max(0.5, floor − 0.1)`` = 0.6 at the
+    0.7 default, so a variance-contested claim in ``[0.6, 0.7)`` was admitted
+    with NO counterargument to read — the same lying mark the widened branch's
+    NAND requirement exists to stop. That window is now closed. Pinned here so
+    it cannot be "restored" as an oversight: the arm DISCRIMINATES, it is a
+    PASS before #14857 and a refusal after.
+    """
+    no_nand = _gate_block(0.625, variance=0.0558, with_nand=False)
+    assert _eligible(no_nand, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    # …and the same mean WITH a counterargument is admitted by the dispute
+    # branch, so the refusal above is the NAND condition and not the floor.
+    assert _eligible(_gate_block(0.625, variance=0.0558),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is True
+
+
 # ── Pointer grammar (prior-context suppression set) ────────────────────────
 def test_pointer_ids_in_text_parses_canonical_grammar():
     text = ("- **Acme review** → point/pt_abc12345 — due May 1 "
