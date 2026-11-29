@@ -527,6 +527,15 @@ def test_the_scrubber_leaves_ordinary_english_alone():
         "the write was not applied at all.",
         "it failed at scale.",
         "Not applied at all.",
+        # ⛔ THE COMMON FUNCTION WORDS (#14846 R7). The stoplist is the only
+        # boundary, so its MEMBERSHIP is the control: a missing `be`/`for`/`with`
+        # mangles every message that uses it, in the sentence a caller acts on
+        # (measured: "could not be shown to be free" → "…to *** free", and
+        # "omit valid_to for an undated tombstone" → "…valid_to *** an…").
+        "the write could not be shown to be free",
+        "omit valid_to for an undated tombstone",
+        "compare it with the record before you retry",
+        "it was refused and so the write did not land",
     ):
         assert ms._scrub_error(sentence) == sentence, (
             f"the scrubber rewrote prose: {ms._scrub_error(sentence)!r}")
@@ -577,7 +586,7 @@ def test_the_stoplist_exempts_prose_and_still_redacts_a_label():
     assert ms._scrub_error("it failed at write time") == "it failed at write time"
     assert ms._scrub_error("retry at startup") == "retry at startup"
     # NOT on it: service labels stay redacted even though they are ordinary words.
-    for label in ("db", "cache", "redis", "falkordb", "disk", "run"):
+    for label in ("db", "cache", "redis", "falkordb", "disk", "run", "pack", "queue"):
         assert ms._scrub_error(f"connect at {label} refused") == (
             "connect at *** refused"), label
 

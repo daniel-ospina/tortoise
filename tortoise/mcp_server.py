@@ -12653,7 +12653,10 @@ _SCRUB_PROSE = frozenset({
     'three', 'zero', 'first', 'last', 'next', 'same', 'only', 'just',
     'times', 'scale', 'speed', 'runtime', 'hand', 'build', 'startup', 'boot',
     'shutdown', 'write', 'read', 'deploy', 'compile', 'best', 'worst', 'minimum',
-    'maximum',
+    'maximum', 'be', 'is', 'are', 'was', 'were', 'been', 'being', 'am', 'does',
+    'do', 'did', 'has', 'have', 'had', 'for', 'would', 'could', 'should', 'can',
+    'may', 'might', 'must', 'will', 'shall', 'with', 'from', 'and', 'or', 'so',
+    'if', 'of', 'in', 'on', 'by', 'as', 'than',
 })
 
 

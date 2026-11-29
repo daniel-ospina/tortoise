@@ -441,7 +441,7 @@ class UnsupportedCypherOperatorError(ValueError):
     ``cypher`` is retained as an ATTRIBUTE for a caller that wants it, but is
     deliberately NOT interpolated into the message: this exception propagates
     through `mcp_server`'s ``_SafeError(_scrub_error(str(e)))`` to the tenant, and
-    ``_scrub_error`` strips credentials and host:port but nothing else — so a
+    ``_scrub_error`` strips credentials and host-like tokens, not query text — so a
     query in the message would reach a tenant verbatim. That is exactly what
     `security.redact_error`'s contract forbids ("Never includes full Cypher,
     query text, or tracebacks … so tenants never see DB/query internals").

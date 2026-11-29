@@ -13613,9 +13613,9 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                 if k_succ[1] < k_old[1]:
                     # Wording is pinned by two tests: the literal substring
                     # "inverted window", and scrub-stability under
-                    # mcp_server._scrub_error, whose `(host=|at |to )[\w.-]+`
-                    # rule rewrites any word ending in at/to followed by a
-                    # space — a scrubbed hint reaches the caller as `***`.
+                    # mcp_server._scrub_error, which redacts whatever follows
+                    # `at `/`to ` unless it is on that module's prose stoplist
+                    # — `at arm` reaches the caller as `at ***`.
                     raise InvertedSupersedeWindow(
                         f"supersede_point: refusing supersede {old_id!r} - "
                         f"{new_id!r} - the successor's window start "
