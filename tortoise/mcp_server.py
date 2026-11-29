@@ -12579,7 +12579,7 @@ if __name__ == "__main__":
 # the cite suites grade `sdk.py` rows and symbol-anchored anchors, so a shift in
 # this file reddens nothing while every address past it silently points at
 # different code (fresh-context review of #14846, measured: a 19-line block here
-# moved 35 of them, e.g. the `D10 retires :Document` prose cited as `:4543` and
+# moved 35 of them, e.g. the D10 retirement prose cited as `:4543` and
 # living at `:4561`). So the rule, its commentary and its stoplist grow BELOW
 # every address that names this file, and `_scrub_error` calls one function.
 #
