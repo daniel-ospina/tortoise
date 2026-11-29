@@ -21840,7 +21840,24 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         final_scopes = [s for s in target_scopes
                         if s in _MINTABLE_SCOPES] or ["graphs:read"]
         delegation_depth = 0
-        caller_key_id = org.get("key_id")
+        # #8694 (revoke cascade) — a SELF-rotate must NOT hang the replacement
+        # off the credential it replaces. `org["key_id"]` is the caller's own
+        # key, so when the caller rotates ITSELF the replacement would be a
+        # live descendant of the displaced row and #8694 would kill it twice
+        # over, one line after this mint decides the replacement is good:
+        # (a) the destructive leg's cascade stamps every live descendant of
+        # `key_id`, and (b) even unstamped, RESOLUTION walks
+        # `created_by_key_id` upward and fails closed on a revoked ancestor
+        # (`key_lineage_live`), so the revealed plaintext would 401 forever.
+        # A rotate INHERITS the displaced key's authority, so the replacement
+        # takes that key's own ancestry — exactly like the owner branch above:
+        # a SIBLING of the row being replaced, never its child. When the caller
+        # rotates a DIFFERENT key (one it minted), the lineage stays the
+        # caller, and the replacement is that victim's sibling — the cascade
+        # never reaches it either way.
+        caller_key_id = (row.get("created_by_key_id")
+                         if key_id == org.get("key_id")
+                         else org.get("key_id"))
     if target_graph is not None:
         _ensure_graph_exists(org["org_id"], target_graph)
     # Inherited metadata — a body-omitted value must never WIDEN the replacement

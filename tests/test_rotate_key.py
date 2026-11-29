@@ -415,8 +415,15 @@ def test_scoped_keys_manage_caller_rotates_to_a_deleg0_child(client, fake, monke
     Non-vacuity: each claim below is the guard the test names — the child-policy
     intersection (`final_scopes = [s for s in target_scopes if s in
     _MINTABLE_SCOPES] or ["graphs:read"]`), the deleg=0 stamp, and the lineage
-    assignment (`caller_key_id = org["key_id"]`). Removing any of them reddens
-    this test.
+    assignment (a self-rotate takes the displaced row's OWN ancestry, never the
+    displaced row itself — see the `/rotate` comment in hosted_api). Removing
+    any of them reddens this test.
+
+    ⛔ #14832 review: the LIVE half is why this test exists. Asserting only the
+    envelope left a replacement that the #8694 revoke cascade had already
+    stamped dead (and, unstamped, a revoked ancestor at resolution) reading as
+    a 200 — a revealed plaintext that 401s forever. The `revoked_at is None`
+    and the `/v1/capabilities` probe are the assertions that can fail on it.
     """
     org = _claimed_session_org(client, fake, monkeypatch)
     gid = _seed_graph(fake, org["org_id"], "g_rot4355_caller")
@@ -440,11 +447,31 @@ def test_scoped_keys_manage_caller_rotates_to_a_deleg0_child(client, fake, monke
     )
     assert body["graph_id"] == gid, "the replacement inherits the target's graph"
     row = _row_by_id(fake, body["id"])
-    assert row["created_by_key_id"] == caller["id"], (
-        "the child's lineage must name the rotating caller, not be laundered to None"
+    # The replacement INHERITS the displaced key's ancestry instead of hanging
+    # off it: the caller was session-minted (no lineage), so the replacement
+    # has none either. Naming the caller here would make the replacement a live
+    # descendant of the row this call is about to revoke — the cascade stamps
+    # it dead and resolution rejects the revoked ancestor.
+    assert row["created_by_key_id"] == caller.get("created_by_key_id"), (
+        "a self-rotate must re-inherit the displaced key's ancestry, not "
+        "adopt it as parent: the replacement would then die with it"
     )
     assert row["delegation_depth"] == 0
     assert row["graph_id"] == gid
+    # ── #14832 review: the replacement must be LIVE, not merely well-shaped ──
+    # (a) the #8694 cascade skipped it, and (b) resolution still accepts it
+    # through the re-inherited ancestry. Drop either and this test goes red.
+    assert row["revoked_at"] is None, (
+        f"the rotate killed its own replacement: {row['revoked_at']}"
+    )
+    probe = client.get("/v1/capabilities", headers=_auth(body["key"]))
+    assert probe.status_code == 200, (
+        "the revealed replacement plaintext must authenticate; got "
+        f"{probe.status_code} {probe.text}"
+    )
+    # The displaced key is the one that must be dead — the mirror assertion, so
+    # a "revoke neither" regression cannot pass the two above.
+    assert _row_by_id(fake, caller["id"])["revoked_at"] is not None
 
 
 def test_member_session_cannot_rotate(client, fake, monkeypatch):
@@ -1242,11 +1269,19 @@ def _reg_seed_org(reg, org_id: str, *, max_api_keys: int = 5) -> None:
 
 def _reg_seed_key(reg, org_id: str, key_id: str, *, token: str | None = None,
                   created_via: str = "provisioned",
-                  revoked_at: str | None = None) -> None:
+                  revoked_at: str | None = None,
+                  scopes: list | None = None,
+                  delegation_depth: int | None = None,
+                  created_by_key_id: str | None = None) -> None:
     """A registry APIKey node. `token` makes it AUTHENTICABLE (real
     salt:hash + its 10-char prefix, the shape `get_current_org` scans for); no
     `scopes`/`delegation_depth` props → `legacy_full_access`, i.e. the owner
-    class `_require_keys_manage` admits."""
+    class `_require_keys_manage` admits.
+
+    The three class props are optional and DEFAULT ABSENT (not null), so the
+    seeded shape existing cases rely on is unchanged: passing `scopes` + a
+    NULL `delegation_depth` is what makes a key the SCOPED non-owner class.
+    """
     from tortoise.auth import hash_api_key
 
     reg.query(
@@ -1260,6 +1295,15 @@ def _reg_seed_key(reg, org_id: str, key_id: str, *, token: str | None = None,
             "ra": revoked_at, "cv": created_via,
         },
     )
+    if scopes is not None:
+        reg.query("MATCH (k:APIKey {id:$id}) SET k.scopes = $v",
+                  params={"id": key_id, "v": list(scopes)})
+    if delegation_depth is not None:
+        reg.query("MATCH (k:APIKey {id:$id}) SET k.delegation_depth = $v",
+                  params={"id": key_id, "v": delegation_depth})
+    if created_by_key_id is not None:
+        reg.query("MATCH (k:APIKey {id:$id}) SET k.created_by_key_id = $v",
+                  params={"id": key_id, "v": created_by_key_id})
 
 
 def _reg_live(reg, org_id: str) -> list[str]:
@@ -1422,4 +1466,72 @@ def test_registry_lane_claim_refuses_a_row_already_revoked(reg_client, reg):
     )
     assert _reg_revoked(reg, target) == prior, (
         "a losing claim must not overwrite the winner's revoked_at"
+    )
+
+
+def test_registry_lane_scoped_caller_self_rotate_leaves_a_LIVE_replacement(
+        reg_client, reg):
+    """#14832 review, the lane that review could only assert from code identity:
+    a SCOPED non-owner caller rotating ITSELF, executed END TO END on the Cypher
+    lane.
+
+    The Supabase twin (`test_scoped_keys_manage_caller_rotates_to_a_deleg0_child`)
+    is the ladder's other half. Both exist because the defect was a property of
+    the SHARED endpoint: the non-owner branch used to mint the replacement with
+    `caller_key_id = org["key_id"]`, and when the caller rotates itself that is
+    the row the same call destroys — so (a) the #8694 cascade stamped the
+    replacement dead one line after minting it and (b) resolution rejects a
+    revoked ancestor. A 200 with a dead plaintext.
+
+    Non-vacuity: the caller is seeded as the SCOPED non-owner class (`scopes`
+    set, `delegation_depth` absent) and carries `keys:manage`, so
+    `is_owner_class` is False and the non-owner branch is the one under test.
+    Taking the displaced key's ancestry out of that branch reddens the
+    `revoked_at is None` and the probe below, on this lane.
+    """
+    suffix = uuid.uuid4().hex[:8]
+    org_id = f"team-14832r-{suffix}"
+    caller = f"key_selfrotate_14832-{suffix}"
+    token = f"tk_selfrot_{suffix}_signin"
+    _reg_seed_org(reg, org_id)
+    _reg_seed_key(reg, org_id, caller, token=token,
+                  scopes=["keys:manage"], delegation_depth=None)
+
+    r = reg_client.post(f"/v1/team/keys/{caller}/rotate", headers=_auth(token),
+                        json={})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["replaced_key_id"] == caller
+    assert body["replaced_revoked"] is True
+    assert body["delegation_depth"] == 0, body
+    assert set(body["scopes"] or []) <= set(ha_mod._MINTABLE_SCOPES), body
+
+    # The replacement is a SIBLING of the displaced key: it inherits that key's
+    # ancestry (absent here — the caller was directly minted), never the key
+    # itself.
+    rows = reg.query(
+        "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.created_by_key_id",
+        params={"id": body["id"]},
+    ).result_set
+    assert rows, "the rotate must have written the replacement node"
+    assert rows[0][0] is None, (
+        f"the rotate's own cascade revoked its replacement: {rows[0][0]}"
+    )
+    assert rows[0][1] != caller, (
+        "a self-rotate must not re-parent the replacement onto the row it "
+        "replaces — that is what makes the cascade and the resolution lineage "
+        "gate kill it"
+    )
+    # The displaced key IS dead (the mirror assertion: "revoke neither" must not
+    # pass the two above), and the live set is the replacement + nothing else
+    # from this test's seed beyond it.
+    assert _reg_revoked(reg, caller) is not None
+    assert _reg_live(reg, org_id) == [body["id"]], _reg_live(reg, org_id)
+
+    # And the revealed plaintext AUTHENTICATES — the assertion the shipped test
+    # was missing at every lane.
+    probe = reg_client.get("/v1/capabilities", headers=_auth(body["key"]))
+    assert probe.status_code == 200, (
+        f"the revealed replacement must resolve; got {probe.status_code} "
+        f"{probe.text}"
     )
