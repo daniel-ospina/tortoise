@@ -150,17 +150,99 @@ def test_teardown_is_strict_when_a_drop_does_not_land(uri_shaped_sdk, monkeypatc
 
     import tortoise.graph_delete_guard as guard
 
+    real = guard.safe_graph_delete
+
     def _refuse(db, name, **kwargs):
         return False  # the guard's "ambiguous" answer: nothing transmitted
 
     monkeypatch.setattr(guard, "safe_graph_delete", _refuse)
-
-    with pytest.raises(OrgTeardownError) as exc:
+    try:
+        with pytest.raises(OrgTeardownError) as exc:
+            teardown_org(sdk, team["id"], namespace=namespace,
+                         team_graph_name=team["graph_name"])
+    finally:
+        # ⛔ CLEAN UP AFTER THE FALSIFIER. A test that mints the leak population
+        # to prove the teardown refuses would otherwise LEAVE it — three graphs
+        # per run, in the very file whose subject is not leaking.
+        monkeypatch.setattr(guard, "safe_graph_delete", real)
         teardown_org(sdk, team["id"], namespace=namespace,
                      team_graph_name=team["graph_name"])
+
     assert "survived teardown" in str(exc.value)
     # The name must appear, so an operator reading the red knows WHICH graph.
     assert team["graph_name"] in str(exc.value)
+
+
+def test_teardown_drops_a_CUSTOM_graph_named_by_its_registry_node(uri_shaped_sdk):
+    """A custom graph is named ``org_{org_id}_{gid}`` — NOT by the namespace.
+
+    ``sdk._graph_create`` writes a ``:Graph`` node whose ``namespace`` is that
+    shape (``sdk.py::_graph_create``). An enumeration that only matched the
+    fixture's own random namespace would drop nothing for it and then delete
+    the row that could still name it — a silent leak of exactly the #13205
+    shape, in the branch whose purpose is stopping it.
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+    custom = sdk._graph_create(team["id"], "demo", kind="custom")
+    custom_ns = custom["namespace"]
+    assert custom_ns.startswith(f"org_{team['id']}_"), (
+        f"the custom namespace shape moved ({custom_ns!r}) — re-derive the "
+        f"ownership prefix this teardown matches on")
+
+    db = sdk._get_proj().db
+    # Materialise the namespace so there is a real graph to drop (a custom
+    # namespace is not minted until a consumer exists — `_graph_create` only
+    # records it).
+    db.select_graph(custom_ns).query("RETURN 1")
+    assert custom_ns in db.list_graphs(), "custom graph did not materialise"
+
+    teardown_org(sdk, team["id"], namespace=namespace,
+                 team_graph_name=team["graph_name"])
+
+    assert custom_ns not in db.list_graphs(), (
+        f"custom graph {custom_ns!r} survived teardown")
+    reg = sdk._get_registry()
+    rows = reg.query("MATCH (g:Graph {org_id:$tid}) RETURN count(g)",
+                     params={"tid": team["id"]}).result_set
+    assert int(rows[0][0]) == 0, "the org's :Graph nodes survived teardown"
+
+
+def test_a_transient_lock_refusal_is_RETRIED_not_red(uri_shaped_sdk, monkeypatch):
+    """One refusal is contention on a shared instance, not a leak.
+
+    ``safe_graph_delete`` refuses while a peer holds ``tortoise:graph-delete-lock``
+    — real on a shared ``TORTOISE_DB_URI`` where several lanes delete graphs at
+    once. Reporting that as ``OrgTeardownError`` would red an innocent test
+    that merely used `test_user`: a false red with no defect behind it.
+
+    Pinned as RETRY SEMANTICS, not as "it did not raise": a permanently-refusing
+    fake (the falsifier test) also rides through the attempts, so a teardown
+    with ``attempts=1`` would satisfy it. Here the fake refuses, then succeeds —
+    so this test reds if the retry loop is removed.
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+
+    import tortoise.graph_delete_guard as guard
+
+    real = guard.safe_graph_delete
+    calls = {"n": 0}
+
+    def _refuse_once(db, name, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return False  # a peer holds the lock: nothing transmitted
+        return real(db, name, **kwargs)
+
+    monkeypatch.setattr(guard, "safe_graph_delete", _refuse_once)
+    dropped = teardown_org(sdk, team["id"], namespace=namespace,
+                           team_graph_name=team["graph_name"])
+
+    assert calls["n"] > 1, (
+        "the refusal was not retried — one contention would red an innocent "
+        "test with no defect behind it")
+    assert dropped, "teardown reported nothing dropped"
 
 
 def test_register_identity_is_the_products_own_anchor():
@@ -256,6 +338,14 @@ def test_both_fixtures_still_call_their_teardown():
         "(#14858)")
     assert "teardown_org(rec[\"sdk\"], rec[\"org_id\"]" in body, (
         "provision_test_user no longer tears its org down (#14858)")
+    # ⛔ AND ONE ORG'S FAILURE MUST NOT ABORT THE OTHERS. A bare call in the
+    # loop would leak every remaining org's graphs and skip the close/reclaim
+    # loops — the defect amplified. The collected-error shape is the fix, so it
+    # is pinned, not just the call.
+    assert "_teardown_errors" in body and "except Exception as exc" in body, (
+        "the per-org try/except that keeps one failed teardown from aborting "
+        "the rest (and the close/rmtree) was removed (#14858) — one transient "
+        "failure would now leak every later org in the same fixture call")
     # And it must be gated on the URI-backed session, which is the only shape
     # where the temp dir does NOT hold the graphs. An unconditional drop would
     # be WRONG in the embedded lane (the graphs are in the temp dir, and a

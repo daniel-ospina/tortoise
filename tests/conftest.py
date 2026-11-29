@@ -1289,13 +1289,24 @@ def provision_test_user():
     # Strict on purpose: `teardown_org` re-reads presence after every drop and
     # raises, so a teardown that stops working fails the test that created the
     # org instead of passing with a leak (#14858 acceptance).
+    #
+    # ⛔ ONE ORG'S FAILURE MUST NOT SKIP THE OTHERS' TEARDOWN, AND MUST NOT SKIP
+    # THE CLOSE/RECLAIM BELOW. A bare `teardown_org(...)` in this loop would
+    # let the first raise abort the remaining orgs (leaking their graphs on the
+    # shared store — the very defect, amplified) and leave every SDK and temp
+    # dir open for the rest of the session. So: attempt EVERY teardown, always
+    # close and reclaim, then re-raise so the test is still red.
     _uri_backed = bool(os.environ.get("TORTOISE_DB_URI"))
+    _teardown_errors: list[str] = []
     if _uri_backed:
         from tests._org_teardown import teardown_org
         for rec in created:
-            teardown_org(rec["sdk"], rec["org_id"],
-                         namespace=rec["namespace"],
-                         team_graph_name=rec["graph_name"])
+            try:
+                teardown_org(rec["sdk"], rec["org_id"],
+                             namespace=rec["namespace"],
+                             team_graph_name=rec["graph_name"])
+            except Exception as exc:
+                _teardown_errors.append(f"org {rec['org_id']}: {exc}")
     for rec in created:
         try:  # noqa: SIM105
             rec["sdk"].close()
@@ -1305,6 +1316,12 @@ def provision_test_user():
     # redislite server would orphan it.
     for d in tmpdirs:
         shutil.rmtree(d, ignore_errors=True)
+    if _teardown_errors:
+        raise RuntimeError(
+            "provision_test_user teardown left orgs behind on a RECORD/CLOUD-"
+            "backed store (#14858) — the graphs leak on every run. Every org "
+            "was attempted and every SDK/temp dir was reclaimed; the failures "
+            "are:\n  " + "\n  ".join(_teardown_errors))
 
 
 @pytest.fixture

@@ -19979,6 +19979,15 @@ async def register_user(request: Request, response: Response):
             sdk._get_registry().query(
                 "MATCH (k:APIKey {org_id: $id}) DETACH DELETE k", params={"id": org_id}
             )
+            # #14858: the owner membership this lane now seeds is part of the
+            # same provisioning, so the rollback must undo it too — otherwise a
+            # failure after the create leaves an OWNER row for a Team that no
+            # longer exists (the Supabase lane's `provision_org` is one
+            # transaction, so it cannot leave one).
+            sdk._get_registry().query(
+                "MATCH (m:Membership {org_id: $id}) DETACH DELETE m",
+                params={"id": org_id},
+            )
             try:
                 org_graph = sdk._get_proj().db.select_graph(graph_name)
                 org_graph.delete()
