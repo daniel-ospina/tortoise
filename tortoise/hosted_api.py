@@ -21240,6 +21240,27 @@ async def _key_created_analytics(org: dict, kid: str, key_prefix: str) -> None:
     )
 
 
+def _key_lineage_live(parent_key_id: str) -> bool:
+    """#8694: does ``parent_key_id``'s ANCESTRY still authorize at resolution?
+
+    The lane-agnostic seam for the two twins the resolve doors already read —
+    ``supabase_control.key_lineage_live`` (REST ``resolve_api_key``) and
+    ``sdk._registry_key_lineage_live`` (the registry/selfhost door). Exists so
+    the rotate endpoint can ask the SAME question its own mint's consumer will
+    ask, instead of minting a replacement and discovering the answer as a 401.
+    """
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+        key_lineage_live,
+    )
+    if is_supabase_enabled():
+        return key_lineage_live(get_control_plane(), parent_key_id)
+    from tortoise.sdk import _registry_key_lineage_live
+    return _registry_key_lineage_live(
+        _make_sdk(namespace="registry")._get_registry(), parent_key_id)
+
+
 def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     """#4355: read the displaceable row's CLASS + label (both auth lanes).
 
@@ -21287,6 +21308,11 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
     nothing. Registry: the Cypher twin, whose own matched-row count is the
     claim (the existing CAS idiom, cf. the accept-rotate lane). A False result
     is NOT an error — the caller compensates and refuses.
+
+    ⛔ The CLAIM itself is one statement, and that is what makes the verdict
+    trustworthy. #8694's descendant sweep follows it and is deliberately
+    BEST-EFFORT (see the two arms): it is inventory truth, not authority, so
+    its failure must never be reported as a lost claim.
     """
     from tortoise.supabase_control import (
         claim_api_key_revocation,
@@ -21305,8 +21331,22 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
         # #8694: the claimant's victory cascades — a rotate destroys a
         # credential, so whatever that credential delegated dies with it. The
         # loser stamps nothing it did not release (this is inside the claim).
+        #
+        # ⛔ BEST-EFFORT, twin of the Supabase arm's note: the claim is
+        # already won by the SET above (its matched-row count IS the claim), and
+        # the sweep only keeps the INVENTORY truthful — resolution is the
+        # load-bearing half. A raise escaping here would report a LOST claim for
+        # a row this call just revoked, and the endpoint would roll back its
+        # replacement and 409, leaving the caller with no usable key.
         from tortoise.sdk import _registry_revoke_key_descendants
-        _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+        try:
+            _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+        except Exception:  # noqa: BLE001
+            _logger.exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "claim — the row is revoked and the claim stands; the "
+                "descendants' stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(rows)
 
 
@@ -21840,7 +21880,46 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         final_scopes = [s for s in target_scopes
                         if s in _MINTABLE_SCOPES] or ["graphs:read"]
         delegation_depth = 0
-        caller_key_id = org.get("key_id")
+        # #8694 (revoke cascade) — a SELF-rotate must NOT hang the replacement
+        # off the credential it replaces. `org["key_id"]` is the caller's own
+        # key, so when the caller rotates ITSELF the replacement would be a
+        # live descendant of the displaced row and #8694 would kill it twice
+        # over, one line after this mint decides the replacement is good:
+        # (a) the destructive leg's cascade stamps every live descendant of
+        # `key_id`, and (b) even unstamped, RESOLUTION walks
+        # `created_by_key_id` upward and fails closed on a revoked ancestor
+        # (`key_lineage_live`), so the revealed plaintext would 401 forever.
+        # A rotate INHERITS the displaced key's authority, so the replacement
+        # takes that key's own ancestry — exactly like the owner branch above:
+        # a SIBLING of the row being replaced, never its child. When the caller
+        # rotates a DIFFERENT key (one it minted), the lineage stays the
+        # caller, and the replacement is that victim's sibling — the cascade
+        # never reaches it either way.
+        caller_key_id = (row.get("created_by_key_id")
+                         if key_id == org.get("key_id")
+                         else org.get("key_id"))
+    # ── #8694: never INHERIT a dead chain ──
+    # Resolution makes inherited authority load-bearing (`key_lineage_live`
+    # walks `created_by_key_id` and fails closed), so a replacement parented
+    # onto a revoked-or-absent ancestor is minted DEAD: a 200 whose revealed
+    # plaintext 401s forever — the same failure the SELF-rotate re-parenting
+    # above closes, one branch over. The shape is real data, not a contrivance:
+    # `revoke_api_key`'s own note names it (a parent revoked before this rule
+    # existed, or revoked out of band), and an owner rotating such a child is
+    # exactly who needs it repaired. A dead chain grants nothing to inherit, so
+    # the replacement is minted with NO lineage: its class is unchanged (the
+    # delegated depth and scopes are still the target's, so it is not laundered
+    # into an owner-class key), it simply stops pointing at a credential that
+    # no longer authorizes anything.
+    inherited_lineage_dropped = False
+    if caller_key_id is not None and not await asyncio.to_thread(
+            _key_lineage_live, caller_key_id):
+        inherited_lineage_dropped = True
+        _logger.info(
+            "rotate: dropping the dead inherited lineage %s of %s (org %s) — "
+            "inheriting it would mint a replacement resolution rejects",
+            caller_key_id, key_id, org["org_id"])
+        caller_key_id = None
     if target_graph is not None:
         _ensure_graph_exists(org["org_id"], target_graph)
     # Inherited metadata — a body-omitted value must never WIDEN the replacement
@@ -21961,7 +22040,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     await _async_audit(
         request, org["org_id"], "api_key_rotate",
         resource_type="api_key", resource_id=kid,
-        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked},
+        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked,
+                "inherited_lineage_dropped": inherited_lineage_dropped},
     )
     # #308 (R2): a rotate is a mint — the velocity evaluation must run here
     # exactly as it does on the mint path (its own comment names rotation).
