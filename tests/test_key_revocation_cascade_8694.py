@@ -292,6 +292,12 @@ class TestSupabaseLane:
         """
         tc, fake = sb
         _org(tc, fake)
+        events: list[dict] = []
+
+        async def _fake_audit(request, org_id, operation, **kwargs):
+            events.append({"org_id": org_id, "operation": operation, **kwargs})
+
+        monkeypatch.setattr(ha_mod, "_async_audit", _fake_audit)
 
         def _boom(*args, **kwargs):
             raise RuntimeError("cascade transport blew up")
@@ -306,6 +312,39 @@ class TestSupabaseLane:
         # Authority is resolution's, so the child is dead even though the
         # inventory stamp was never written.
         assert _probe(tc, _CHILD_TOKEN) == 401
+        # ⛔ The TRAIL must not claim "nothing was delegated" when the truth is
+        # "unknown": a failed sweep is None + cascade_failed, never []/0. The
+        # registry leg asserts the same triplet; a mutation back to
+        # `len(cascaded or [])` has to red SOMETHING on this lane too.
+        revoke_ev = [e for e in events if e["operation"] == "api_key_revoke"]
+        assert len(revoke_ev) == 1, events
+        assert revoke_ev[0]["detail"]["cascade_failed"] is True, revoke_ev[0]
+        assert revoke_ev[0]["detail"]["cascaded"] is None, revoke_ev[0]
+        assert revoke_ev[0]["detail"]["cascaded_key_ids"] is None, revoke_ev[0]
+
+    def test_a_failed_convergence_sweep_on_the_already_revoked_arm_is_not_a_500(
+            self, sb, monkeypatch):
+        """#8694: this arm IS the retry path, so an escape is STABLE.
+
+        Revoke the parent (200), then retry the same DELETE with the sweep
+        failing: the operator must still see 200/`already: true`. The key is
+        already revoked — there is nothing left whose failure could matter.
+        Remove the `try` on that arm and every retry answers 500.
+        """
+        tc, fake = sb
+        _org(tc, fake)
+        assert _revoke(tc, "k-parent-8694", as_token=_PARENT_TOKEN).status_code == 200
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("convergence sweep blew up")
+
+        monkeypatch.setattr(sc, "revoke_key_descendants", _boom)
+        # The RETRY cannot be the revoked key itself (it no longer authenticates);
+        # in practice an operator retries with another live key of the org, which
+        # is what makes this arm reachable at all.
+        r = _revoke(tc, "k-parent-8694", as_token=_DIRECT_TOKEN)
+        assert r.status_code == 200, r.text
+        assert r.json().get("already") is True, r.json()
 
     def test_the_same_gate_is_the_mcp_seam(self, sb):
         """REST and MCP resolve through the SAME function in hosted mode
@@ -470,6 +509,39 @@ class TestRegistryLane:
         assert revoke_ev[0]["detail"]["cascade_failed"] is True, revoke_ev[0]
         assert revoke_ev[0]["detail"]["cascaded"] is None, revoke_ev[0]
         assert revoke_ev[0]["detail"]["cascaded_key_ids"] is None, revoke_ev[0]
+
+    def test_the_sdk_revoke_door_keeps_a_completed_revoke_and_records_unknown(
+            self, reg, monkeypatch):
+        """The MCP/selfhost door (``_apikey_revoke``) had the same unguarded
+        stamp-then-sweep shape as the two REST arms, and NO test at all.
+
+        A sweep failure must leave the revoke standing (`revoked: True`) and the
+        audit must say UNKNOWN (`cascade_failed: True`, `cascaded: None`) rather
+        than ``0`` — the same triplet the REST lanes assert.
+        """
+        import tortoise.sdk as sdk_mod
+
+        chain = _reg_chain(reg)
+        audits: list[dict] = []
+
+        def _fake_audit(org_id, actor_user_id, operation, **kwargs):
+            audits.append({"org_id": org_id, "operation": operation, **kwargs})
+
+        monkeypatch.setattr(reg, "_audit", _fake_audit, raising=False)
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("sdk cascade transport blew up")
+
+        monkeypatch.setattr(sdk_mod, "_registry_revoke_key_descendants", _boom)
+        out = reg._apikey_revoke(chain["parent"]["id"])
+        assert out.get("revoked") is True, out
+        assert out.get("revoked_at") is not None, out
+
+        revoke_ev = [a for a in audits if a["operation"] == "apikey_revoke"]
+        assert len(revoke_ev) == 1, audits
+        detail = revoke_ev[0]["detail"]
+        assert detail["cascade_failed"] is True, detail
+        assert detail["cascaded"] is None, detail
 
     def test_registry_resolve_gate_is_load_bearing(self, reg_client, reg):
         """MUTATION leg on the registry lane, built WITHOUT touching a stamp.

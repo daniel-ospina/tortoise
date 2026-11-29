@@ -22297,10 +22297,21 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
                 # parent and converges the INVENTORY here — the resolve gate
                 # already made the children unusable, this makes the listing
                 # say so. Response shape is unchanged (byte-identical).
-                await _cp_offload(
-                    lambda: revoke_key_descendants(get_control_plane(), key_id,
-                                                  now),
-                    op="revoke_key_descendants")
+                # #8694: BEST-EFFORT, like the registry arm below and like the
+                # sweep inside `revoke_api_key` itself. This arm IS the retry
+                # path, so an escape here is STABLE: every retry re-enters it and
+                # 500s about a key that is already revoked.
+                try:
+                    await _cp_offload(
+                        lambda: revoke_key_descendants(get_control_plane(),
+                                                      key_id, now),
+                        op="revoke_key_descendants")
+                except Exception:
+                    logging.getLogger("tortoise.api").exception(
+                        "#8694: the already-revoked convergence sweep for %s "
+                        "failed — the key IS revoked and the revoke stands; "
+                        "descendant stamps may be stale (resolution still "
+                        "refuses them)", key_id)
                 return {"revoked": True, "already": True, "key_id": key_id}
             cascaded = await _cp_offload(
                 lambda: _sb_revoke(get_control_plane(), key_id, now),
