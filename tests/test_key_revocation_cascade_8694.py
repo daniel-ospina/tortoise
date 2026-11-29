@@ -423,6 +423,54 @@ class TestRegistryLane:
             "the cascade must stamp the child node"
         )
 
+    def test_registry_cascade_failure_does_not_mask_a_completed_revoke(
+            self, reg_client, reg, monkeypatch):
+        """#8694, the REGISTRY twin of the supabase leg — the door that was missed.
+
+        ``hosted_api.revoke_api_key``'s registry branch stamped the row and then
+        called the sweep inside the same ``try`` whose ``except`` answers 500, so
+        a sweep failure reported "could not revoke" about a row this very call
+        had just revoked (a retry then answered ``already: true``). The stamp is
+        the revoke; the sweep is inventory. Restore the unguarded call and this
+        reds with a 500 (mutation leg).
+
+        It also pins the AUDIT distinction: ``cascaded: None`` +
+        ``cascade_failed: true``, never ``[]``/0 — an empty list is the FACT
+        "nothing was delegated", a failed sweep is "unknown".
+        """
+        import tortoise.sdk as sdk_mod
+
+        tc = reg_client
+        chain = _reg_chain(reg)
+        child_key = chain["child"]["api_key"]
+        assert _probe(tc, child_key) == 200, "the child must be live first"
+
+        events: list[dict] = []
+
+        async def _fake_audit(request, org_id, operation, **kwargs):
+            events.append({"org_id": org_id, "operation": operation, **kwargs})
+
+        monkeypatch.setattr(ha_mod, "_async_audit", _fake_audit)
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("registry cascade transport blew up")
+
+        monkeypatch.setattr(sdk_mod, "_registry_revoke_key_descendants", _boom)
+        r = _revoke(tc, chain["parent"]["id"],
+                    as_token=chain["parent"]["api_key"])
+        assert r.status_code == 200, r.text
+        assert r.json().get("revoked") is True, r.json()
+
+        # Authority is resolution's: the child is dead although its own stamp
+        # was never written (the sweep is what failed).
+        assert _probe(tc, child_key) == 401
+
+        revoke_ev = [e for e in events if e["operation"] == "api_key_revoke"]
+        assert len(revoke_ev) == 1, events
+        assert revoke_ev[0]["detail"]["cascade_failed"] is True, revoke_ev[0]
+        assert revoke_ev[0]["detail"]["cascaded"] is None, revoke_ev[0]
+        assert revoke_ev[0]["detail"]["cascaded_key_ids"] is None, revoke_ev[0]
+
     def test_registry_resolve_gate_is_load_bearing(self, reg_client, reg):
         """MUTATION leg on the registry lane, built WITHOUT touching a stamp.
 

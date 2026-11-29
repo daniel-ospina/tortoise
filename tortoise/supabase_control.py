@@ -1750,7 +1750,7 @@ def revoke_key_descendants(cp, key_id: str, now: str | None = None) -> list[str]
     return stamped
 
 
-def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str]:
+def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     """Set revoked_at on an api_keys row (recovery-cap auto-revoke).
 
     #8694: revocation CASCADES — the row's delegated descendants are stamped in
@@ -1778,6 +1778,11 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str]:
     # caller about a row this very call just revoked, and a retry would then
     # reply `already: true` — an operator told "could not revoke" holding a
     # revoke that in fact happened.
+    #
+    # ⛔ On a swallowed failure this returns **None**, never `[]`: an empty list
+    # is the FACT "nothing was delegated", a failed sweep is the DIFFERENT fact
+    # "unknown", and a caller writing an audit trail must not record the first
+    # when it means the second.
     try:
         return revoke_key_descendants(cp, key_id, stamp)
     except Exception:
@@ -1786,7 +1791,7 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str]:
             "is revoked and the revoke stands; the descendants' inventory stamp "
             "is stale (resolution still refuses them)",
             key_id)
-        return []
+        return None
 
 
 def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:

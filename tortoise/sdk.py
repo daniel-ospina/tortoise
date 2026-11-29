@@ -52847,11 +52847,25 @@ class TortoiseSDK:
         # only from the child nodes. (The load-bearing half is the lineage gate
         # in ``_apikey_verify``/``get_current_org``; this stamp keeps the
         # inventory — ``_apikey_list``, the key counts, the dashboard — truthful.)
-        cascaded = _registry_revoke_key_descendants(reg, key_id, now)
+        # ⛔ BEST-EFFORT: the stamp above IS the revoke; a sweep failure must not
+        # turn a completed revoke into an error at this door, and ``None`` keeps
+        # the audit from asserting "nothing was delegated" when the truth is
+        # "unknown". (Mirrors ``supabase_control.revoke_api_key``.)
+        try:
+            cascaded = _registry_revoke_key_descendants(reg, key_id, now)
+        except Exception:
+            logging.getLogger("tortoise.sdk").exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "stamp — the row is revoked and the revoke stands; the "
+                "descendants' inventory stamp is stale (resolution still "
+                "refuses them)", key_id)
+            cascaded = None
         self._audit(row["org_id"], None, "apikey_revoke",
                      resource_type="apikey", resource_id=key_id,
                      detail={"cascaded_key_ids": cascaded,
-                             "cascaded": len(cascaded)})
+                             "cascaded": (None if cascaded is None
+                                          else len(cascaded)),
+                             "cascade_failed": cascaded is None})
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
     def _apikey_verify(self, key_plaintext: str) -> dict | None:

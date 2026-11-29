@@ -22304,11 +22304,13 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
                 return {"revoked": True, "already": True, "key_id": key_id}
             cascaded = await _cp_offload(
                 lambda: _sb_revoke(get_control_plane(), key_id, now),
-                op="revoke_api_key") or []
+                op="revoke_api_key")
         except HTTPException:
             raise
         except Exception:
-            import logging
+            # ⛔ NO function-local `import logging` (see the registry branch): it
+            # makes `logging` LOCAL for the whole function and every best-effort
+            # handler above raises UnboundLocalError instead of logging.
             logging.getLogger("tortoise.api").exception("revoke_api_key failed")
             raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
         # #8694: one audit event naming the CASCADE (the rows this revoke
@@ -22317,8 +22319,12 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
         await _async_audit(
             request, org["org_id"], "api_key_revoke",
             resource_type="api_key", resource_id=key_id,
-            detail={"cascaded_key_ids": list(cascaded),
-                    "cascaded": len(cascaded)},
+            # #8694: `cascaded: None` = the sweep FAILED and the blast radius is
+            # UNKNOWN. Recording `[]`/0 there would assert "nothing was
+            # delegated", which is a different (and possibly false) fact.
+            detail={"cascaded_key_ids": None if cascaded is None else list(cascaded),
+                    "cascaded": None if cascaded is None else len(cascaded),
+                    "cascade_failed": cascaded is None},
         )
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
     sdk = _make_sdk(namespace="registry")
@@ -22346,24 +22352,50 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
         from datetime import datetime
         now = datetime.now(UTC).isoformat()
         if row["revoked_at"] is not None:
-            # #8694: same inventory convergence as the Supabase lane above.
-            _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+            # #8694: same inventory convergence as the Supabase lane above —
+            # BEST-EFFORT, same reason (the row is already revoked, so there is
+            # nothing left to fail: a stale child stamp must not become a 500).
+            try:
+                _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+            except Exception:
+                logging.getLogger("tortoise.api").exception(
+                    "#8694: registry inventory convergence for %s failed — the "
+                    "row is ALREADY revoked; descendant stamps may be stale "
+                    "(resolution still refuses them)", key_id)
             return {"revoked": True, "already": True, "key_id": key_id}
         _registry_stamp_revoked(sdk._get_registry(), key_id, now)
         # #8694: revocation CASCADES to the delegated descendants (the same
         # stamp the Supabase lane performs inside `revoke_api_key`).
-        cascaded = _registry_revoke_key_descendants(sdk._get_registry(), key_id,
-                                                    now)
+        # ⛔ BEST-EFFORT, mirroring that function: the stamp above IS the revoke,
+        # the sweep only keeps the inventory truthful, and `cascaded = None`
+        # records "unknown" rather than falsely asserting "nothing delegated".
+        try:
+            cascaded = _registry_revoke_key_descendants(sdk._get_registry(),
+                                                        key_id, now)
+        except Exception:
+            logging.getLogger("tortoise.api").exception(
+                "#8694: the REGISTRY revoke cascade for %s failed AFTER the "
+                "stamp — the row is revoked and the revoke stands; the "
+                "descendants' inventory stamp is stale (resolution still "
+                "refuses them)", key_id)
+            cascaded = None
     except HTTPException:
         raise
     except Exception:
-        import logging
+        # ⛔ NO `import logging` HERE: a function-local import makes `logging` a
+        # LOCAL name for the WHOLE function, so the best-effort handlers above
+        # would hit UnboundLocalError and turn the swallowed sweep back into a
+        # 500 — the exact defect they exist to prevent. Module-level import only.
         logging.getLogger("tortoise.api").exception("revoke_api_key failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
     await _async_audit(
         request, org["org_id"], "api_key_revoke",
         resource_type="api_key", resource_id=key_id,
-        detail={"cascaded_key_ids": list(cascaded), "cascaded": len(cascaded)},
+        # #8694: `None` = the sweep FAILED, blast radius UNKNOWN (see the
+        # Supabase lane's note: `[]`/0 asserts "nothing was delegated").
+        detail={"cascaded_key_ids": None if cascaded is None else list(cascaded),
+                "cascaded": None if cascaded is None else len(cascaded),
+                "cascade_failed": cascaded is None},
     )
     return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
