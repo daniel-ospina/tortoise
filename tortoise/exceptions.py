@@ -554,9 +554,13 @@ class WriteNotLandedError(RuntimeError):
     ``CREATE``:
 
     * **no record was committed** (``record_committed=False``, the default) —
-      either the journal append failed (and the cache write was then skipped by
-      the §17.1 ordering), or no journal is configured, in which case the
-      read-back miss is a genuinely LOST write. Re-issuing is correct.
+      ONE OF THREE producers, and they are not the same fault: the journal
+      append failed (the §17.1 ordering then skipped the cache write), no
+      journal is configured at all, or — since #14002 — a CUT-OVER graph's
+      RECORD declined the row, in which case the append was SKIPPED BY DESIGN
+      and ``journal_write_failures: 0`` is that arm's HEALTHY shape, not a
+      false green. A door that measured which arm it was says so; the three
+      arms live in ``live_write.not_landed_arm_detail`` (#14163).
     * **read-back empty after a COMMITTED append** (``record_committed=True``)
       — the TRUTH holds the record and the cache merely has not materialised
       it. A replay heals it (the ordering contract's replay-healable window),
@@ -593,8 +597,9 @@ class WriteNotLandedError(RuntimeError):
     absent one is repaired with a destructive ``rebuild_all``.
 
     #7951 — and the delete door's ``record_committed=False`` arm gets its own
-    three clauses too (#7951 review round 3). ``False`` from `_emit_event`
-    means only that the journal ``append`` RAISED, and an append can land the
+    three clauses too (#7951 review round 3). On THAT door's signal ``False``
+    means the journal ``append`` RAISED — the record arm below answers from the
+    RECORD instead — and an append can land the
     record and then raise (a partial `write(2)` stopped by ENOSPC/EIO, or a
     write whose close failed — #5612 removed the buffered flush that used to be
     the common case), so the shared create-shaped text was wrong
