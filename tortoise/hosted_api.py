@@ -21308,6 +21308,11 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
     nothing. Registry: the Cypher twin, whose own matched-row count is the
     claim (the existing CAS idiom, cf. the accept-rotate lane). A False result
     is NOT an error — the caller compensates and refuses.
+
+    ⛔ The CLAIM itself is one statement, and that is what makes the verdict
+    trustworthy. #8694's descendant sweep follows it and is deliberately
+    BEST-EFFORT (see the two arms): it is inventory truth, not authority, so
+    its failure must never be reported as a lost claim.
     """
     from tortoise.supabase_control import (
         claim_api_key_revocation,
@@ -21326,8 +21331,22 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
         # #8694: the claimant's victory cascades — a rotate destroys a
         # credential, so whatever that credential delegated dies with it. The
         # loser stamps nothing it did not release (this is inside the claim).
+        #
+        # ⛔ BEST-EFFORT, twin of the Supabase arm's note: the claim is
+        # already won by the SET above (its matched-row count IS the claim), and
+        # the sweep only keeps the INVENTORY truthful — resolution is the
+        # load-bearing half. A raise escaping here would report a LOST claim for
+        # a row this call just revoked, and the endpoint would roll back its
+        # replacement and 409, leaving the caller with no usable key.
         from tortoise.sdk import _registry_revoke_key_descendants
-        _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+        try:
+            _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+        except Exception:  # noqa: BLE001
+            _logger.exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "claim — the row is revoked and the claim stands; the "
+                "descendants' stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(rows)
 
 

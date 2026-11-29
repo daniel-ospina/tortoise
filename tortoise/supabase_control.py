@@ -1782,6 +1782,14 @@ def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
     whereas a rotate must be able to tell "I released this slot" from "someone
     else already did", so the loser can compensate and refuse. Never raises on
     a lost claim (only on a real transport failure, via the seam).
+
+    ⛔ The CLAIM is the single statement above; #8694's descendant sweep follows
+    it and is BEST-EFFORT (the ``try`` below). The two are deliberately not one
+    verdict: the claim decides ownership of the slot, while the sweep only keeps
+    the descendants' INVENTORY stamp truthful (authority is resolution's,
+    ``key_lineage_live``). A sweep failure therefore must never surface as a
+    LOST claim — that would make a rotate roll back a good replacement and 409
+    over a row this very call revoked.
     """
     stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
     updated = cp.query(
@@ -1796,7 +1804,25 @@ def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
         # only caller) destroys a credential, so whatever that credential had
         # delegated dies with it. The WINNER only: the loser must not stamp
         # anything it did not release.
-        revoke_key_descendants(cp, key_id, stamp)
+        #
+        # ⛔ BEST-EFFORT ON PURPOSE, and this is NOT the same choice as
+        # `revoke_api_key`. The claim's verdict is already decided by the PATCH
+        # above; the cascade only keeps the INVENTORY truthful (resolution is
+        # the load-bearing half — `key_lineage_live`). Letting a cascade raise
+        # escape this function would tell the caller "you LOST the claim"
+        # about a row this very call just revoked, and the rotate would then
+        # roll back its (good) replacement and 409 — leaving a key-auth caller
+        # with NO usable credential, the one thing the create-first contract
+        # forbids. A transient read failure on the cascade must not be able to
+        # do that.
+        try:
+            revoke_key_descendants(cp, key_id, stamp)
+        except Exception:  # noqa: BLE001
+            _logger.exception(
+                "#8694: the revoke cascade for %s failed AFTER the claim — the "
+                "row is revoked and the claim stands; the descendants' "
+                "inventory stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(updated)
 
 # ── #1879: durable multi-worker mint serialization ────────────────────────
