@@ -2437,7 +2437,7 @@ to answer.
   `tortoise/projection/entities.py` are untouched by it, so §10.24's `:14222`/`:14375`,
   `:14235`/`:14386`, `:14586`/`:14596`, `:16780`/`:14351`, `:1478`, `:16599`/`:15625`,
   `:17484`, `:17882`, `:17429`/`:17441`/`:17442`, `:2530` and the `hosted_api.py` pivot `:23466`.
-  Of those, the `extractor_v2.py` group, `entities.py:1478` and `hosted_api.py:23530` still
+  Of those, the `extractor_v2.py` group, `entities.py:1478` and `hosted_api.py:23466` still
   resolve at this head (each re-opened; `tools/capstone_preregistration_check.py` exits 0). ⛔ **The
   `sdk.py` numbers do NOT** — they were re-opened at `9ba2da35`, and `main` then moved that file
   under `#11836` and the merges that followed. No constant is asserted here on purpose: the shift
