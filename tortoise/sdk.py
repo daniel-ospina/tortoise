@@ -16795,9 +16795,9 @@ class TortoiseSDK:
         with contextlib.suppress(Exception):
             monitoring.record_record_write_failure(reason, lost=lost)
         _logger.warning(
-            "the record write did not happen (%s) — the journal has the record "
-            "and a replay heals the record: %s", reason, exc,
-        )
+            "the record write did not happen (%s) — %s: %s", reason,
+            "NO journal line exists, so nothing can replay it" if lost else
+            "the journal has the record and a replay heals the record", exc)
 
     def _record_write_without_journal(self, type_: str) -> None:
         """Count an ARMED record on a deployment with NO journal (#9188).

@@ -9075,7 +9075,7 @@ def _record_health() -> dict:
             # #14860: WHICH CLASS the newest refusal is — `lost` (no journal
             # line: nothing will ever write this record), `lagging` (a line
             # exists; a replay owns it) or `unstated` (the counting site could
-            # not say, which the SDK's three reasons are today). Published BESIDE
+            # not say; no production site needs it now). Published BESIDE
             # the bool so an operator reading a red deployment never has to
             # guess whether the rows are recoverable — and so a `lagging`-only
             # page can be routed differently from a `lost` one.

@@ -841,9 +841,10 @@ def _no_ambient_record_refusal():
 
     * the REFUSAL STAMP the window verdict is read from (#10185) — clearing a
       counter does NOT clear it;
-    * the CUMULATIVE counter, per reported reason through the public
-      ``remove(reason)``, so a reason added later is cleared too rather than
-      silently re-introducing the bleed;
+    * the CUMULATIVE counter, through the module's own
+      ``clear_record_write_failure_counters()`` — ONE call, because the family
+      carries TWO labels now and ``Counter.remove`` takes the full set, so a
+      per-reason ``remove(reason)`` raises ``ValueError`` (#14860);
     * …on BOTH sides, because a leg that stamps a refusal must not hand it to the
       next one either (the per-file copies this replaces cleared at setup only
       in ``test_9548``, which is exactly how the stamp outlived its file).
