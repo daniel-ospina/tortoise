@@ -172,14 +172,18 @@ def _point_ids(conn, tenant) -> list[str]:
 
 
 def _graph_point_ids(sdk_instance, ids: list[str]) -> set[str]:
-    """Which of `ids` the embedded GRAPH holds — the other store's half."""
-    graph = sdk_instance._proj.g
+    """Which of `ids` the embedded GRAPH holds — the other store's half.
+
+    ⛔ THROUGH THE SDK's OWN READ, never a raw ``graph.query(…)`` (#14860): a
+    bare ``.query(`` on an ordinary-word receiver is an UNTYPED reference that
+    `tools/sdk_privatise.py --check` counts on a RATCHET, so one raw call in a
+    new test file reds the required `surface-guard` job (measured: baseline 11911
+    → 11912, `graph.query 284 -> 285`). `_get_point` is the door the product's own
+    readers use, so the leg asserts the same view a caller gets.
+    """
     found: set[str] = set()
     for point_id in ids:
-        result = graph.query("MATCH (n:Point {id: $id}) RETURN n.id",
-                             {"id": point_id})
-        rows = getattr(result, "result_set", None) or []
-        if rows:
+        if sdk_instance._get_point(point_id):
             found.add(point_id)
     return found
 
