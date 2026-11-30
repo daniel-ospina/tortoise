@@ -284,6 +284,17 @@ response_fields:
     `tools/list`.'
   unchanged_when_off: 'NO — two additive keys per node entry; `relationship`, `idx`, `depth` and `node` are unchanged.
     Not flag-gated.'
+- response: tortoise_entity_profile
+  field: connected.*[]._from / connected.*[]._to
+  emitted_when: 'ALWAYS on every neighbour the retired name still serves: the #3883 shim answers with `entityProfile`''s
+    reply VERBATIM (`mcp_server` returns `_safe(entityProfile, …)` with no projection and no field filtering), so a
+    shim caller receives the same `_from`/`_to` pair as `tortoise_explore_connections`, in the same edge order (#14852).
+    Recorded for the SAME reason as `tortoise_traverse` above: the door is still callable through the shim even though
+    it is off `tools/list` and its registry entry is retired, so an unmigrated caller still gets the keys and this
+    table has to say so — a field that ships to a served door and is not recorded here is the omission
+    `CONTRIBUTING.md` forbids.'
+  unchanged_when_off: 'NO — two additive keys on each neighbour object of the shim reply; every other field of the
+    reply is byte-identical. Not flag-gated.'
 - response: tortoise_search
   field: ep.informed_order
   emitted_when: 'a Point hit that carries an `ep` block also carries `informed_order` when the answer is knowable

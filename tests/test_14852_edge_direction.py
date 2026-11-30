@@ -192,24 +192,39 @@ class TestTheProfileDoorStatesTheDirection:
         edge is relative to the depth-1 node — which a bare token would not
         identify. RED before the fix (no keys at all); RED too on a fix that
         published the ROOT hop's endpoints on every node.
+
+        ⛔ THE WALK MUST ACTUALLY BE TWO HOPS DEEP (#14854 review, P2): the first
+        cut of this arm linked the anchor to TWO direct neighbours and asserted
+        on both of them, so every asserted pair was a depth-1 hop and an
+        implementation that stamped the FRONTIER's parent (not the row's own
+        edge) passed it. `deep` below is reached only through `owner`, so its
+        pair cannot be the anchor's hop.
         """
         sdk = sdk_mcp
         owner = _subject(sdk, "Amara Osei")
         account = _object(sdk, "Helio Health", "product-strategy:customer")
         feature = _object(sdk, "Grid Map")
+        deep = _object(sdk, "Grid Map projection")
         sdk.link_entities("ownedBy", account, owner)
         sdk.link_entities("hasPart", account, feature)
+        # …and one MORE hop, from `owner`, so a depth-2 node exists at all.
+        sdk.link_entities("hasPart", owner, deep)
 
         reply = ms.tortoise_explore_connections(node_id=account, hops=2)
         nodes = _by_id(reply)
 
         assert nodes[owner]["_from"] == account
         assert nodes[owner]["_to"] == owner
-        # The depth-2 node's edge is (account)-[:hasPart]->(feature): its own
-        # pair, in its own order — not the depth-1 hop re-published.
+        # Depth 1: (account)-[:hasPart]->(feature) — its own pair, in its own order.
         assert nodes[feature]["_from"] == account
         assert nodes[feature]["_to"] == feature
         assert nodes[feature]["_relationship"] == "hasPart"
+        # Depth 2: (owner)-[:hasPart]->(deep). The pair names THIS hop's ends, not
+        # the root's (account) and not the frontier node it hangs off alone.
+        assert nodes[deep]["_from"] == owner
+        assert nodes[deep]["_to"] == deep
+        assert nodes[deep]["_relationship"] == "hasPart"
+        assert _direction_of(nodes[deep], owner) == "out"
 
     def test_the_retired_traverse_shim_carries_the_same_pair(self, sdk_mcp):
         """`tortoise_traverse` still answers through the #3883 shim — same pair.
