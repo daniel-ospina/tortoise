@@ -484,10 +484,12 @@ and never thresholded (§2.2). (`superiority` and `delta_mean` are the two paylo
 > per committed point** (`dream.py::_journal_belief_writeback`), and the `#14592` graph already produced
 > **120 Points and 24 operators** from five documents. A *log* of point deltas is unreadable at that size, and
 > a *notification* of them is worse: one health-system study finds alert fatigue **may** lie in alerts'
-> interruptive, non-critical character rather than in their **time burden** — it measured dwell time and
-> cumulative minutes per provider per month (median 12 alerts, under a minute), and it did **not** measure
-> volume (PMC6881214); separately, high volumes of interruptive alerts produce **desensitisation**
-> (PMC13657796). The rule this document adopts is the one
+> interruptive, non-critical character rather than in their **time burden** — and its numbers are small on
+> **both** axes: a median of **12 alerts per provider per month** (IQR 4–34) and a median monthly dwell time of
+> 49 s inpatient / 28 s outpatient (PMC6881214). ⚠️ **What that study does not test is volume as a *driver*** —
+> it counts alerts and dwell time but measures no fatigue outcome at all — so it is not evidence that volume
+> does not matter; the evidence that a volume-shaped filter fails is the **interruptive** character plus the
+> desensitisation finding (PMC13657796), not this paper. The rule this document adopts is the one
 > those two findings support and the owner's scope ruling independently requires: **do not decide at write
 > time which deltas matter; record the decision-level delta with its classification and let the reader — or a
 > design partner's UX — decide.**
@@ -710,8 +712,11 @@ costs no new corpus.
 
 **What the demonstration is expected to expose, and must then state rather than paper over:**
 
-* **The decision is a Point, not an Event** (§2.2) ⇒ step 2 probably returns `reason: "decision_not_an_event"`,
-  and the honest outcome is that plus a scoped follow-up on the extraction path — **not** a heuristic that
+* **The decision is a Point, not an Event** (§2.2) ⇒ step 2's measurement will most likely report that the
+decision is a `statement` Point, not an `:Event` with `eventKind: "decision"` — ⚠️ **a step-2 RESULT, not a
+`reason` value on a payload**: §6's field carries exactly two runtime values and this is neither of them (a
+decision that is not an `:Event` cannot supply `decision_id`/`decision_node` at all, §3.1 absence 3; §8.11
+goverbs the emit path it would take). The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
   treats a `statement` Point with an 8-row / 6-operator `IMPL` expansion as a decision with options. It is not: those `IMPL` sources
   are **reasons** (`"ColdPath offers a 9pm cutoff"` ⇒ the decision; `"our own van needs 48k"` ⇒ the decision),
   not **alternatives** — which is exactly why the option set is not recoverable from `IMPL` and why ruling (c)
