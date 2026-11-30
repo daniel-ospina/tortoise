@@ -28,7 +28,7 @@ The issue's claim was that our own box had `lazy: true` on the Tortoise entry, s
 It wrote an entry that *omitted* the field, and pi's loader filled the omission
 from a layer above it.
 
-```
+```text
 $ python -c '… mcp_selfcheck.read_entry("pi", project_dir=Path("."))'   # merged entry
 source: /home/cmux/tortoise/.worktrees/tm-14897/.mcp.json
 files read: ['<repo>/.mcp.json', '/home/cmux/.pi/agent/.mcp.json']
@@ -41,7 +41,7 @@ Every tier field in that entry — `lazy`, `idleTimeoutMs`, `timeoutMs`, `purpos
 `whenToLoad`, `cost` — came from `~/.pi/agent/.mcp.json`, **not** from the entry
 `tortoise onboard` wrote. And the same module's live probe returned:
 
-```
+```text
 $ tortoise mcp-status --live
 Tortoise MCP: OK … live call succeeded — 26 tools registered
 ```
@@ -116,7 +116,7 @@ All in the same PR as this doc:
 
 Measured after the change, in the same worktree:
 
-```
+```text
 tier BEFORE install: ('lazy',  '/home/cmux/.pi/agent/.mcp.json')
 tier AFTER  install: ('eager', '<repo>/.mcp.json')
 ```
