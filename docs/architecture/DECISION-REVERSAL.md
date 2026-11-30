@@ -632,10 +632,13 @@ classification fields say which case it is.
                                   //    (a decision that is not an :Event cannot supply this
                                   //    payload's `decision_id`/`decision_node` — §3.1 absence 3).
     "moved_by_withheld": null,    // EVIDENCE-LEVEL: why `moved_by` carries no causal word.
-                                  //   null | "edge_messages_invalidated" (§6 moved_by) — an
-                                  //   `op="clear"` EdgeMessageChanged could not be attributed to
-                                  //   one edge. The RANKING IS FINE and both leaders keep their
-                                  //   values; only the cause is withheld.
+                                  //   TWO closed values, and neither touches the ranking —
+                                  //   both leaders keep their values here:
+                                  //   "edge_messages_invalidated" — an `op="clear"`
+                                  //      EdgeMessageChanged could not be attributed to one edge;
+                                  //   "no_journal"               — the journal-less path, where an
+                                  //      evidence row has no `mean_prev` and is emitted with
+                                  //      `mean_now` + `mean_prev: null` (§6 moved_by, arm 2).
     "leader_flipped":  true,
     "leader_credible": true,      // P(leader_now > leader_prev) >= 0.90
     "delta_material":  true,      // |Δmean| >= 0.05
