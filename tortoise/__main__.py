@@ -13726,7 +13726,13 @@ def _cmd_onboard_harness(args) -> int:
         # which is why the tier is also a separate field. The `--uninstall` arm of
         # this same function already folds refusals into a non-zero exit for this
         # exact reason; the install arm now says the same thing.
-        return 1
+        #
+        # ⛔ BUT IT MUST NOT SWALLOW THE ABSTENTION. The instructions arm appends a
+        # refusal for ANY non-OK verdict, so a plain `return 1` here made the
+        # documented "could not probe" integer (3) UNREACHABLE on the real path —
+        # measured: a `resolves-unprobed` install returned 1 while its verdict was
+        # 3. `or 1` keeps 3 and still turns the tier refusal (verdict 0) into 1.
+        return result.verdict.exit_code or 1
     return result.verdict.exit_code
 
 

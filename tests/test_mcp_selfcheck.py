@@ -3631,3 +3631,32 @@ def test_a_project_scope_dry_run_predicts_eager_over_a_lazy_base(project, sandbo
     assert not real.refusals, real.refusals
     assert mcp_selfcheck.effective_tier("pi", project_dir=project)[0] == (
         mcp_selfcheck.TIER_EAGER)
+
+
+def test_a_refusal_does_not_swallow_the_abstention_exit(tmp_path, monkeypatch):
+    """⛔ 3 IS NOT 1. The instructions arm appends a refusal for ANY non-OK verdict,
+    so a bare `return 1 if result.refusals` made the documented "could not probe"
+    integer UNREACHABLE on the real install path — measured: a `resolves-unprobed`
+    install returned 1 while its verdict was 3, and a caller distinguishing "retry
+    the probe" from "fix the config" read the wrong one.
+
+    REDS ON REVERT: change `return result.verdict.exit_code or 1` back to `return 1`.
+    """
+    from types import SimpleNamespace
+
+    from tortoise import __main__ as cli
+
+    args = SimpleNamespace(harness="pi", dir=str(tmp_path), url=None, dry_run=False,
+                           verify=False, no_verify=True, no_hooks=True,
+                           no_instructions=True, uninstall=False, scope="project")
+
+    for status, expected in ((mcp_selfcheck.OK, 1), ("resolves-unprobed", 3)):
+        result = harness_onboard.InstallResult(harness="pi")
+        result.verdict = mcp_selfcheck.Verdict(status=status, detail="crafted")
+        result.refusals.append("eager: the entry is `lazy`")
+        monkeypatch.setattr(harness_onboard, "onboard",
+                            lambda *a, _r=result, **k: _r)
+        rc = cli._cmd_onboard_harness(args)
+        assert rc == expected, (
+            f"a refusal must be non-zero (never 0) but must NOT collapse the "
+            f"verdict's own {status!r} integer: expected {expected}, got {rc}")
