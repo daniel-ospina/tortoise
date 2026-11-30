@@ -23,7 +23,7 @@ points at event types, so it points at these; §4.4). The notification product i
 > more passive notifications like a threshold changes log that's consulted on-demand. The UX+workflow of
 > this will likely need some design-partners to work through it. We just want to have the foundations
 > ready."*
-
+>
 > ⚠️ **Scope discipline:** … this issue builds only the **foundations** — the decision-level/Object-level
 > delta computation, the subscription record, and the log. Do **not** design the notification product
 > here; and do not widen what gets notified before a design partner has used the log. … This is the
@@ -78,7 +78,7 @@ row.
 
 > *"**State-centric alignment (2026-08-12, option B):** … `decision`/`humanApproval` are TIMELINE kinds →
 > Event nodes (eventKind `decision`/`humanApproval`)"* — `docs/ONTOLOGY.md` §5
-
+>
 > *"**State-centric model (core hypothesis, 2026-08-12 — the graph stores STATE, not decisions):** …
 > **Events** — what happened, for context: occurrences AND the **decision-as-event** (eventKind `decision`,
 > aboutObject → the object(s) it resolved). The graph says *"this state is based on these reasons"* — never
@@ -213,7 +213,7 @@ direction policy (`docs/ONTOLOGY.md` §3.1), not from the artifact.
 There is no node in this model whose value is *"the option this decision prefers"*. The decision's
 `about*` edges say *which options it ranged over*; the ranking over them is a **read**:
 
-```
+```text
 stance(D, t) = argmax over { o ∈ options(D) : ep_state(o) == "measured" ∧ effective_n(o) > 2 } of mean(posterior_o(t))
 ```
 
@@ -262,6 +262,7 @@ picks the one the delta computation needs.
 ## §3 — Q2: do we adapt the ontology? **No — adopt the computed decision-state.**
 
 ### 3.1 What already exists
+
 | capability | where | state |
 |---|---|---|
 | EP propagation over all four labels | `tortoise/ep.py`, `EPISTEMIC_LABELS` (`tortoise/live.py`) | exists |
