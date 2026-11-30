@@ -827,8 +827,9 @@ pinned by an arm that reds on its own mutation:
 The last survivor of the `code_path` class: the FILENAME and the predicate SET were
 pinned, the **line range** was not. `entity_reads.py:551-559` → `:533-541` is the
 same length, keeps the artifact at 810,008 bytes, re-derives cleanly, and moves the
-citation onto `entity_relations`' def line — the read that returns NO direction,
-i.e. exactly the contrast the field exists to draw. The cited lines are now read
+citation onto `entity_relations`' def line — a DIFFERENT read from the
+`get_relationships` bullet the citation names, i.e. exactly the contrast the field
+exists to draw. The cited lines are now read
 out of the file: the range must mention each predicate it claims to cover and must
 still say the read is epistemic-only.
 
