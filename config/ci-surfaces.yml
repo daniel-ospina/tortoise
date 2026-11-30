@@ -98,13 +98,12 @@ version: 1
 # five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's pre-FOLD cut at
 # `1254b340ef72a` measured one-and-ten (10 shards at 828.7 / 1 at 828.6) — while its own PRE-MERGE tip
 # `f7311b3827e7a` measured three-and-eight at 828.8/828.9, the same split `18047f9` emits. This merged
-# tree emits NATIVE
-# five-and-six at DIFFERENT seconds than either parent states, not
-# at the pairing they name. ⚠️ An earlier cut of this sentence said `three-and-eight` here, which is `main`'s
+# tree emits NATIVE five-and-six, at DIFFERENT seconds than either parent states — not at the
+# pairing they name. ⚠️ An earlier cut of this sentence said `three-and-eight` here, which is `main`'s
 # spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and was not a figure any branch state
 # had produced AT THE HEAD THAT CUT WAS WRITTEN FOR — this branch's later PRE-MERGE tip does
-# produce it, which is why the sentence above now names that head instead of denying the figure — a carried number under an attribution that does not hold, which is the decay this
-# paragraph is about. A row landing moves the bins, so two parents' re-derivations must NEVER be
+# produce it, which is why the sentence above now names that head instead of denying the figure. A
+# carried number under an attribution that does not hold is the decay this paragraph is about. A row landing moves the bins, so two parents' re-derivations must NEVER be
 # spliced into one sentence: that splice is what this re-emission replaces (#14832 merge, MEASURED —
 # a `merge=union` fold left the block stating both parents at once, with an orphan parenthesis and
 # two different seconds in the same sentence).
