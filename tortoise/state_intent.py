@@ -1186,8 +1186,8 @@ SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelat
  \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No
 argument forces the ended read; only the wording gets you there. \u26d4 A ROUTED READ IS NOT ANNOUNCED IN THE
 ROWS either \u2014 this reply is the rows alone. It is NOT reported on every surface: the report rides the
-HOSTED `GET /v1/search` response body only \u2014 a SELF-HOST `/v1/search` runs the
-same ended read and answers with the rows alone, unreported \u2014 plus the SDK's
+HOSTED `GET /v1/search` response body \u2014 a SELF-HOST `/v1/search` runs the
+same ended read and answers with the rows alone, unreported \u2014 and the SDK's
 caller-owned state-question sink (a private keyword argument, so it is reachable
 from the SDK and not from this tool). The
 report's keys, exactly: `{routed, population, cue}` on every payload \u2014 `cue` is the

@@ -530,6 +530,37 @@ def test_the_served_note_names_only_arguments_the_live_door_declares():
         "list has to silence the route, or the note promises a knob that does not "
         "keep the read it asked for")
 
+    # ⛔ AND A SET OF NAMES IS NOT THE GUARD EITHER (#14780 review, cycle 7 finding
+    # 1): the guard is `not [k … if k != "query"]`, so its POLARITY and the
+    # enclosing `not` are half the fact. Flipping `!=` to `==` left all 206 rows
+    # green while making the route UNREACHABLE — `query is not None` is a
+    # precondition of the same arm, so `"query"` is always in the closed list and
+    # `[k for k in knobs if k == "query"]` is never empty, so the block whose whole
+    # job is #14033 never runs. Deleting the `not` was green too, and fires the
+    # route ONLY for knob-bearing calls. Both sides of the guard are AST facts.
+    guard_filter = route_guards[0].generators[0].ifs
+    assert (len(guard_filter) == 1 and isinstance(guard_filter[0], ast.Compare)
+            and isinstance(guard_filter[0].left, ast.Name)
+            and len(guard_filter[0].ops) == 1
+            and isinstance(guard_filter[0].comparators[0], ast.Constant)), (
+        "the state-route silencer is no longer a single `k != <name>` comparison, "
+        "so this row cannot tell which calls it silences (found "
+        f"{ast.unparse(guard_filter[0]) if guard_filter else 'NO FILTER'})")
+    assert (type(guard_filter[0].ops[0]).__name__ == "NotEq"
+            and guard_filter[0].comparators[0].value == "query"), (
+        "the state-route silencer is now "
+        f"`{ast.unparse(guard_filter[0])}`; it must exclude `query` (NotEq). "
+        "`query is not None` is a precondition of this same arm, so under `==` the "
+        "silencer is never empty and the whole ended route is dead")
+    negated = [n for n in ast.walk(gate_tree)
+               if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)
+               and n.operand is route_guards[0]]
+    assert len(negated) == 1, (
+        "the state-route silencer is no longer NEGATED at its use site (`and not "
+        "[k for k in _retrieval_knobs() …]`), found "
+        f"{len(negated)} `not` wrappers — without it the route fires only for "
+        "calls that DID supply a knob, the exact inverse of the note's promise")
+
     # `query` is in the closed list because a supplied query is itself refused beside
     # a state enumeration — it is the question, not a knob, so it is not the note's
     # subject.
@@ -817,6 +848,23 @@ def test_the_served_note_claims_nothing_exclusive_and_no_surface_that_cannot_rep
         "self-host caller is told about a channel their deployment has no "
         "equivalent of — and the silence #14033 exists to fix persists there, "
         "unannounced")
+    # ⛔ AND NO EXCLUSIVE IN THE SENTENCE THAT NAMES THE EXCEPTION (#14780 review,
+    # cycle 7 finding 2): the cut that fixed finding 6 said the report rides the
+    # hosted body "only" and then added "plus the SDK's caller-owned sink" in the
+    # same sentence. The sink is a real reporting surface, not a relay of the
+    # hosted body — the router writes it directly (a bare SDK caller with
+    # `_state_question_out=` receives `{"routed": True, …}` with no HTTP), and the
+    # hosted body is COMPOSED FROM it. Same defect shape as the `ONLY such switch`
+    # exclusive this row already forbids.
+    assert "response body only" not in served, (
+        "the report sentence again calls the hosted body the ONLY surface carrying "
+        "the report, in the same sentence that names the SDK sink — the sink is a "
+        "reporting surface in its own right (the router writes it directly, and "
+        "the hosted body is composed from it), so `only` is false")
+    assert "the one customer-facing channel" not in served, (
+        "the note again calls the hosted route the ONE customer-facing channel for "
+        "the report; that was cycle 6's finding 6 and it is still false for a "
+        "self-host deployment")
 
 
 def test_the_adverb_tail_stays_out_until_the_docstring_moves_with_it():

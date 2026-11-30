@@ -1665,11 +1665,11 @@ rows:
     EXACTLY LIKE A NORMAL SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated — an EMPTY
     ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No argument forces the ended read; only the wording gets you
     there. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE ROWS either — this reply is the rows alone. It is NOT reported on
-    every surface: the report rides the HOSTED `GET /v1/search` response body only — a SELF-HOST `/v1/search` runs the
-    same ended read and answers with the rows alone, unreported — plus the SDK''s caller-owned state-question sink (a
-    private keyword argument, so it is reachable from the SDK and not from this tool). The report''s keys, exactly:
-    `{routed, population, cue}` on every payload — `cue` is the wording that was SEEN and selected the population: the
-    matched question on a ROUTED read AND on a `reason: family` decline (a shape did fire there, so the question is what
+    every surface: the report rides the HOSTED `GET /v1/search` response body — a SELF-HOST `/v1/search` runs the same
+    ended read and answers with the rows alone, unreported — and the SDK''s caller-owned state-question sink (a private
+    keyword argument, so it is reachable from the SDK and not from this tool). The report''s keys, exactly: `{routed,
+    population, cue}` on every payload — `cue` is the wording that was SEEN and selected the population: the matched
+    question on a ROUTED read AND on a `reason: family` decline (a shape did fire there, so the question is what
     selected the population), and the ending word only on a `reason: shape` decline (where none applied, and it may be
     one that only MODIFIES a noun), so its presence is NOT proof that the route fired — plus `{shape}` on a routed read
     (the shape that fired), or `{reason, hint}` on a declined one (`reason` is a closed token: `shape` when no shape
