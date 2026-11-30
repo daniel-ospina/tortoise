@@ -103,7 +103,7 @@ def register_identity(email: str) -> str:
     must present a session JWT whose ``sub`` is this value.
 
     Drift here is caught by ``test_14858_org_teardown.py``::
-    ``test_register_identity_matches_the_product_anchor``, which re-derives the
+    ``test_register_identity_is_the_products_own_anchor``, which re-derives the
     anchor from ``tortoise/hosted_api.py``'s own source.
     """
     return f"reg-{hashlib.sha256(email.lower().encode()).hexdigest()[:12]}"
@@ -360,7 +360,7 @@ def _purge_registry_org_nodes(sdk, org_id: str) -> None:
     is success (every statement is a no-match delete), so a re-run is safe.
     Pinned against the product's own statement list by
     ``test_14858_org_teardown.py``::
-    ``test_registry_cascade_covers_the_products_own_node_set``.
+    ``test_the_registry_cascade_covers_the_products_node_set``.
     """
     reg = sdk._get_registry()
     for cypher in (

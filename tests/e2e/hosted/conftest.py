@@ -39,6 +39,7 @@ import hashlib
 import hmac as hmac_mod
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -746,8 +747,17 @@ def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, b
             _live(f"teardown: could not list orgs to reconcile an unanswered "
                   f"register for {email} ({r.status}) (#14858)")
             return None, False
-        wanted = email.split("@", 1)[0]
+        # ⛔ MIRROR THE PRODUCT'S NAME DERIVATION EXACTLY. `register_user`
+        # stores `re.sub(r'[^a-zA-Z0-9_-]','-', local_part)[:48]`
+        # (hosted_api.py:19711), so comparing against the FULL local part
+        # mis-classifies a committed org as "never landed" once the local part
+        # exceeds 48 characters — the org and its graph then survive while the
+        # run is green (#14858 review 10).
+        wanted = re.sub(r"[^a-zA-Z0-9_-]", "-", email.split("@", 1)[0])[:48]
         for row in r.json() or []:
+            # `list_my_orgs` does not filter soft-deleted orgs and its rows carry
+            # no `deleted_at` key, so the skip below can never fire — kept only
+            # so a future row that DOES carry it is honoured.
             if row.get("deleted_at"):
                 continue
             if (row.get("org_name") == wanted or row.get("name") == wanted
@@ -798,8 +808,11 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     teardown correct for a harness-booted target whose store outlives the
     session, so nothing waits out a 168 h restore window there either.
 
-    Raises ``pytest.fail`` (reported against the test that created the tenant)
-    when any delete is refused or the org is still resolvable afterwards.
+    Raises ``pytest.fail`` when any delete is refused or the org is still
+    resolvable afterwards. WHERE pytest REPORTS it depends on the caller:
+    ``tenant_factory`` is module scoped, so a leak there is attributed to the
+    last test in the module that requested the fixture; ``leased_org`` is
+    function scoped, so its leaks land on the test that registered.
     """
     if not created:
         return

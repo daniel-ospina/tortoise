@@ -650,7 +650,14 @@ def test_both_fixtures_still_call_their_teardown():
     # be WRONG in the embedded lane (the graphs are in the temp dir, and a
     # drop there is pure churn). The gate is a FACT recorded at setup, not a
     # second environment read at teardown (#14858 review 4).
-    assert '_uri_backed = _is_db_uri(os.environ.get("TORTOISE_DB_URI"))' in body, (
+    # ⛔ THE GATE MUST ASK THE REDIRECT'S OWN PREDICATE. `config.is_db_uri`
+    # compares the scheme verbatim while the SDK's redirect lowercases it, so a
+    # `DOCKER://…` URI made the gate say "embedded" while the graphs went to the
+    # SERVER — and the teardown was skipped with every test green (#14858 r10).
+    assert "from tortoise.projection import (" in body and (
+        "_is_supported_uri_scheme as _supported_uri" in body), (
+        "the gate no longer asks the redirect's own scheme predicate")
+    assert '_uri_backed = bool(_db_uri) and (' in body, (
         "the record/cloud-backed gate that decides whether a temp dir actually "
         "reclaims the graphs was removed or reworded (#14858)")
     assert 'if not rec.get("uri_backed"):' in body, (
