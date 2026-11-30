@@ -214,9 +214,9 @@ class TestTheProfileDoorStatesTheDirection:
         # (`from=backlink, to=owner`) differs from the FRONTIER-derived one
         # (`from=owner, to=backlink`). Every hop THIS ARM walked before it was forward, and on a
         # forward hop those two spellings are identical — so a depth-conditional implementation
-        # that stamped the frontier's parent stayed green here. (The file's other arms do walk
-        # inbound hops, but only at depth 1, where such an implementation is indistinguishable
-        # from a correct one.)
+        # that stamped the PAIR DERIVED FROM THE FRONTIER (`from=frontier, to=neighbour`) stayed
+        # green here. (The file's other arms do walk inbound hops, but only at depth 1, where such
+        # an implementation is indistinguishable from a correct one.)
         backlink = _object(sdk, "Helio Health archive", "product-strategy:customer")
         sdk.link_entities("ownedBy", backlink, owner)
 

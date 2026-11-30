@@ -4670,8 +4670,10 @@ def _hop_query_range() -> tuple[int, int]:
 
       * the `path:start-end` shape is REMOVED before tokenising (`_PROSE_ALLOWED`'s
         source-line-reference pattern), so the D1 cell's own citation never reached the scan;
-        what does reach it is §8.9's provenance sentence, which states the range in prose
-        (`:204-222`, no path prefix) — measured: that sentence is the carrier.
+        what does reach it is the bundle's provenance sentence in `## 8. Artifacts`, which
+        states the range in PROSE (`:204-222`, no path prefix) — measured: that sentence is
+        the carrier, and it is the only place that can be one, because the review log's
+        `### 8.x` sections are stripped wholesale before the scan.
       * the numbers are FREE unless something derives them: stubbing this derivation out of
         `_supported_numbers()` REDs `test_no_FIGURE_in_the_two_documents_is_free` with
         `['204', '222']`, and growing the comment block above `return (` so the literal becomes

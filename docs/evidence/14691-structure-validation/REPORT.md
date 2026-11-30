@@ -498,9 +498,9 @@ measurement. It is also the process fact worth carrying back: the pre-dispatch c
 `5a441859d7f953a91d493d9606b8c8404018a40eac35b658a75e4fbe6200f192`; the file in this tree hashes
 `bfd73143d0f9c1a8a56239dc060135075e7c7013f0c64516ff2284183acedda1` at the last head before this
 re-point, and it hashes
-`a7be2e2fe003c5acb94ae218d3421f0842475102c74168236cdd94cf9accabf4` once this commit re-points the D1
-citation's live range to `:204-222` (byte-neutral — 7 characters either way — so the artifact's 810,008 bytes do not
-move); seven edits landed after it: a later commit renamed
+`a7be2e2fe003c5acb94ae218d3421f0842475102c74168236cdd94cf9accabf4` after the D1
+citation's live range was re-pointed to `:204-222` (byte-neutral — 7 characters either way — so the
+artifact's 810,008 bytes do not move); seven edits landed after it: a later commit renamed
 one unused loop variable (`element_kind` → `_element_kind`) to clear a `B007` finding on the
 `agent-infra-ci / lint` leg — **not a required context** (`main`'s protection, the active
 ruleset and `.mergify.yml` require `python-ci-gate`, `docs`, `pricing-artifact`,
