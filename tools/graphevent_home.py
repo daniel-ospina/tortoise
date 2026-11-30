@@ -376,7 +376,7 @@ READERS: tuple[dict[str, Any], ...] = (
                "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
                "at `:647`), and the export endpoint's own whole-graph scan is "
                "`hosted_api.py:37492` (`_export_graph_snapshot`; the `"
-               "\"GraphEvent\" in labels` branch is `:37522` and the append `:37529` — a "
+               "\"GraphEvent\" in labels` branch is `:37522` and the append `:37530` — a "
                "SERVING reader under this census's own class rule, so the `serving: 1` "
                "count in this file excludes it). No row carries either (#14204). ⚠️ This "
                "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "

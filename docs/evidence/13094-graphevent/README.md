@@ -94,7 +94,7 @@ home. A re-home must re-point it too.
   those rows are in `restore_graph`; **the export side is not censused at all** — the paged dump's node
   statement is `_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`) and the export endpoint's own
   whole-graph scan is `hosted_api.py:37492` (`_export_graph_snapshot`; the `:GraphEvent` branch is
-  `:37522` and the append `:37529`), and no row carries either (`#14204`).
+  `:37522` and the append `:37530`), and no row carries either (`#14204`).
 * `…::test_the_census_covers_the_labels_schema_as_well_as_its_readers` — the three DDL rows exist and are
   `maintenance`; an earlier cut of this census omitted them, which is how a re-home ships a store with no
   indexes.
