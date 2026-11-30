@@ -122,16 +122,17 @@ version: 1
 # bound to no sha, and invisible to `_POOL_CENSUS_RE` because `gives` is not one of the verbs it
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
-# `set(fast_pool(head)) - set(fast_pool(main))` is EMPTY at this head, in BOTH directions: this lane
-# adds no test file, so the pool it measures is `main`'s. ⛔ IT NAMED ONE ENTRY HERE —
-# `tests/test_5058_provider_silent_cost.py` (`core`/`api`/`eval`) as "the registration THIS PR
-# adds" — and that reading was TRUE on #14855's own branch and is FALSE on this tree, because
-# #14855 landed and the row is now on both sides. The rule survives the figure; the figure did not. ⚠️ An earlier cut of this sentence named
-# `tests/test_14721_superseded_never_outranks.py` there: that row is `main`'s (it arrived with
-# `f8c750259cf24`), so it is on BOTH sides and is not this delta — measured, not assumed, by the
-# same set difference. `main`'s rows
-# are on both sides, so none is this delta — and
-# the reverse difference is empty. So the delta here is ZERO registrations, measured per tree.
+# `set(fast_pool(head)) - set(fast_pool(main))` returns ONE entry at this head —
+# `tests/test_key_revocation_cascade_8694.py`, from the three registrations this PR adds on
+# `api`/`core`/`sdk` (the pool is a SET, so three registrations are one member) — and the
+# REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
+# adds no test file" — \`main\`'s reading, true of \`main\` and FALSE here, and it contradicted the
+# emission sentence eighteen lines above, which counts "this PR's own registration". The rule
+# survives the figure; the figure did not. ⚠️ An earlier cut named
+# `tests/test_5058_provider_silent_cost.py` as "the registration THIS PR adds": TRUE on #14855's own
+# branch, FALSE on this tree because #14855 landed and that row is on both sides now. And
+# `tests/test_14721_superseded_never_outranks.py` is `main`'s (it arrived with `f8c750259cf24`), so
+# it is on BOTH sides and is not this delta — measured, not assumed, by the same set difference.
 # ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `27 m`
 # cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
 # same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE
@@ -309,10 +310,11 @@ version: 1
 # `main` lacked (`tests/test_5058_provider_silent_cost.py`, at the flat `DEFAULT_FAST_WEIGHT`) and
 # `surfaces` differed by that same file's three registrations (`core` / `api` / `eval`), while its
 # `ep` key alone was identical — the row there is `main`'s
-# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. #14855 has since LANDED, so on this
-# tree BOTH differences are empty (measured above: `set(fast_pool(head)) - set(fast_pool(main))` is
-# empty in both directions), while the refresh this lane carries moves nine `durations` rows `main`
-# lacks and moves `surfaces` not at all. So the blanket word is the defect, and the per-key reading
+# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. On THIS tree the forward difference
+# is that one file (`set(fast_pool(head)) - set(fast_pool(main))`, measured above) and the reverse is
+# empty — ⛔ not "BOTH differences are empty", which is what this sentence carried from `main`.
+# `durations` is IDENTICAL to `main\`'s (this PR adds no weight row) and `surfaces` differs by that
+# one file's three registrations (`api`/`core`/`sdk`). So the blanket word is the defect, and the per-key reading
 # is the durable form, because it is what settles which of the two a given head is — re-done per
 # head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2: that
 # cycle found the blanket word TRUE because the row registering it had landed; #14855's branch found
