@@ -3477,6 +3477,15 @@ def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_
     arm removed the whole of `test_mcp_selfcheck.py` + `test_cli_context.py`
     passed (202 tests), i.e. the exit contract was UNPINNED — which is why this
     test exists and asserts BOTH arms, so it cannot be satisfied by "always 1".
+
+    ⛔ AND THE VERDICT'S OWN INTEGER IS ENVIRONMENT-DEPENDENT, which a first
+    version of this test got wrong: it pinned 3, and 3 is only what a box whose
+    `python3` imports tortoise reports (`resolves-unprobed`). On a box where it
+    does not, the same install reports `python-lacks-tortoise`/1 — so the arm
+    asserted the SANDBOX, not the contract, and red on the very box it was
+    written on. The two exit arms are therefore driven hermetically, and the
+    end-to-end arm asserts only the property that holds everywhere: a refusal is
+    never 0.
     """
     from types import SimpleNamespace
 
@@ -3496,22 +3505,50 @@ def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_
         base.update(over)
         return SimpleNamespace(**base)
 
-    # ── the NO-REFUSAL arm: without a refusal the exit is the VERDICT's own
-    # code, untouched. Here `no_verify=True` means the probe did not run, so that
-    # is 3 (`resolves-unprobed`) — the documented "could not probe" integer, NOT
-    # the refusal's 1. Pinning 3 rather than 0 is deliberate: the assertion that
-    # matters is `!= 1`, so the refusal arm below cannot be satisfied by an
-    # implementation that always returns 1.
-    no_refusal_rc = cli._cmd_onboard_harness(_args())
-    assert no_refusal_rc != 1, (
-        "a clean install that lands eager must NOT report a refusal")
-    assert no_refusal_rc == 3, (
-        "with the probe not run the verdict's own code is 3 — the refusal arm "
-        f"must not be the only reachable integer; got {no_refusal_rc}")
+    # ── THE TWO EXIT ARMS, TESTED HERMETICALLY. ⛔ NOT through a real classify:
+    # the verdict's own integer depends on whether the box's `python3` imports
+    # tortoise (measured: this sandbox yields `python-lacks-tortoise`/1, a venv box
+    # yields `resolves-unprobed`/3), so pinning 3 asserted an ENVIRONMENT, not the
+    # contract. The arm under test is `_cmd_onboard_harness`'s decision, so the
+    # result it decides on is supplied directly.
+    real_onboard = harness_onboard.onboard
+
+    def _result(refusals=(), status=mcp_selfcheck.OK):
+        r = harness_onboard.InstallResult(harness="pi")
+        r.verdict = mcp_selfcheck.Verdict(status=status, detail="crafted")
+        r.refusals.extend(refusals)
+        return r
+
+    # (a) no refusal → the VERDICT's own code, untouched (0 for OK).
+    monkeypatch.setattr(harness_onboard, "onboard",
+                        lambda *a, **k: _result())
+    assert cli._cmd_onboard_harness(_args()) == 0, (
+        "a clean install must report the verdict's own code, never a refusal")
     capsys.readouterr()
 
-    # ── the REFUSAL arm: the pre-fix shape (an entry that omits `lazy`) over a
-    # lazy base is exactly the state every install used to land in.
+    # (b) no refusal, abstention → 3 is still REACHABLE, so the refusal arm below
+    # cannot be satisfied by an implementation that always returns 1.
+    monkeypatch.setattr(harness_onboard, "onboard",
+                        lambda *a, **k: _result(status="resolves-unprobed"))
+    assert cli._cmd_onboard_harness(_args()) == 3, (
+        "an abstention must keep its own integer (3), not collapse into 1")
+    capsys.readouterr()
+
+    # (c) a refusal → 1, whatever the verdict says.
+    monkeypatch.setattr(harness_onboard, "onboard",
+                        lambda *a, **k: _result(["eager: the entry is `lazy`"]))
+    assert cli._cmd_onboard_harness(_args()) == 1, (
+        "an install that refused must exit NON-ZERO — a refusal that exits 0 is "
+        "read as success by every unattended caller")
+    capsys.readouterr()
+
+    # ── AND END TO END, on the real path: the pre-fix shape (an entry that omits
+    # `lazy`) over a lazy base is exactly the state every install used to land in.
+    # ⛔ NOT `monkeypatch.undo()`: that would also undo the autouse `sandbox_home`
+    # patch, and this arm would then read the OPERATOR'S real `~/.pi/agent/.mcp.json`
+    # — a test whose answer depends on the developer's machine, which is the exact
+    # class this rewrite removes. Restore only the one symbol.
+    monkeypatch.setattr(harness_onboard, "onboard", real_onboard)
     _base_layer(sandbox_home, {"lazy": True})
     real = harness_onboard.bridge_entry
     monkeypatch.setattr(harness_onboard, "bridge_entry",
@@ -3521,13 +3558,13 @@ def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_
     out = capsys.readouterr().out
     assert "eager" in out and "mcp_load" in out, (
         "the refusal must still be SAID on the install path: " + out[-400:])
-    assert rc == 1, (
+    assert rc != 0, (
         "an install whose effective tier is lazy must exit NON-ZERO — a refusal "
         f"that exits 0 is read as success by every unattended caller; got rc={rc}")
 
     # ── and a DRY RUN of that same install rehearses the same verdict ────
     rc = cli._cmd_onboard_harness(_args(dry_run=True))
     capsys.readouterr()
-    assert rc == 1, (
+    assert rc != 0, (
         "a dry run that predicts a refusal must not exit 0 — the caller decides "
         f"whether to run the real install on that integer; got rc={rc}")
