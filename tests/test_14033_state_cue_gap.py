@@ -560,6 +560,21 @@ def test_the_served_note_names_only_arguments_the_live_door_declares():
         "[k for k in _retrieval_knobs() …]`), found "
         f"{len(negated)} `not` wrappers — without it the route fires only for "
         "calls that DID supply a knob, the exact inverse of the note's promise")
+    # ⛔ AND ONE `not` IS NOT ENOUGH TO COUNT (#14780 review, cycle 8): counting the
+    # wrappers whose operand IS the comprehension misses `not not [...]`, which is
+    # two wrappers and restores the inverse this row exists to prevent — measured,
+    # `not not` passed this pin AND all 206 rows while making the ended route fire
+    # only for knob-bearing calls, where the ended arm raises ValueError instead of
+    # keeping the caller's read. So the single counted `not` must not itself be
+    # negated.
+    double_negated = [n for n in ast.walk(gate_tree)
+                      if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)
+                      and n.operand is negated[0]]
+    assert not double_negated, (
+        "the state-route silencer is DOUBLE-negated (`not not [...]`), which "
+        "restores exactly the inverse: the route then fires ONLY for calls that "
+        "supplied a knob, where the ended arm raises ValueError instead of "
+        "keeping the read the caller asked for")
 
     # `query` is in the closed list because a supplied query is itself refused beside
     # a state enumeration — it is the question, not a knob, so it is not the note's
