@@ -870,7 +870,7 @@ the other three findings, each byte-neutral and `--check`-green:
   `bare_returned 0/0 → 2/3` while its own answer says "EMPTY list", i.e. refute
   itself. The counts are now derived from `bare_kind_probes`, and a FAILED probe is
   refused as a measurement.
-- **D6** — the `sdk.py` range as that round carried it (`:62762-62782`; the live citation is `:62906-63002`)
+- **D6** — the `sdk.py` range as that round carried it (`:62762-62782`; the live citation is `:62958-63054`)
   replaced by `:61000-61019` (unrelated code) was free. The
   cited lines must mention `ownedBy`, and `owners_asked`/`rows_returned` must be the
   witnesses that actually answered nothing.
@@ -999,7 +999,7 @@ and three of the P2s, and states the residual rather than implying it away.
   pinned to code content, but the report repeats them: the `navigation.py` D1 range (that round's
   `:172-179`; the live citation is `:204-222`) shifted to `166-173`
   (the round-10 mutant, applied to the prose) and the `sdk.py` range (that round's `:62762-62782`;
-  live `:62906-63002`) replaced by `61000-61019` both
+  live `:62958-63054`) replaced by `61000-61019` both
   left `97 passed`. `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`
   grades the SAME site — the same range, one line **inside** it, or a wider span that begins at
   most **20 lines** before the artifact's start (`_CITATION_WIDEN_BOUND`) and ends **exactly**
