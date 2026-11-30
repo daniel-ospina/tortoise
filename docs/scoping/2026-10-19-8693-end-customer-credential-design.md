@@ -169,7 +169,7 @@ Required properties of that authority, stated here so S1 is judged against them:
 3. **Per-mint audit**: every end-user credential mint writes an `api_key_create` row naming the
    acting credential (`created_by_key_id`) — the row already carries the lineage; the *audit* side is
    §6.
-4. **Revocable as a unit, and its revocation must reach its children** — **shipped** by this PR
+4. **Revocable as a unit, and its revocation must reach its children** — **shipped** by `#14832`
    (§5.3, `#8694`).
 5. **Lifecycle reach over what it minted** — the same authority must be able to **rotate** and
    **revoke** the credentials it minted, or §5's Replace button cannot work. Measured at this head:
@@ -248,10 +248,10 @@ live and a cap-loss risk), edit scopes, or touch the graph.
 
 The end-user tier's blast radius is the builder's **provisioning** credential (D2/Q1: "a stolen child
 key = one end-user space, not everything"). Containing it means: revoke the provisioning credential
-**and** every end-user credential it minted. Measured before this PR, two gaps blocked that. The first
-is **CLOSED by this PR**; the second is not:
+**and** every end-user credential it minted. Measured before `#14832`, two gaps blocked that. The first
+is **CLOSED by `#14832`**; the second is not:
 
-1. **Revocation does not cascade** — `#8694` (**closed by this PR**): `created_by_key_id` used to be
+1. **Revocation does not cascade** — `#8694` (**closed by `#14832`**): `created_by_key_id` used to be
    recorded with no code consulting the parent's `revoked_at`. It is now asked at RESOLUTION —
    `key_lineage_live` in `supabase_control.resolve_api_key`, `_registry_key_lineage_live` in
    `hosted_api.py::get_current_org`'s registry branch and in `sdk.py::_apikey_verify` — and
@@ -342,7 +342,7 @@ The issue's indicator, answered without hedging:
 | 4 | The "leaked" affordance (button, copy, flow) | **all of it** — the UI, the wording, the re-issue of its own session | `rotate`: atomic, cap-neutral, class-inheriting, reveal-once (**shipped**, `#4355`); `DELETE` for terminal revoke (**shipped**) — **but both only within the caller's own team** (`_ensure_key_in_pinned_org`, §5.2). Reaching an end-user credential from the builder's org is a surface request (§9.1), **not shipped** |
 | 5 | Isolation guarantee | nothing | the namespace boundary + scope resolution + (recommended) graph binding — **shipped** (§6.1) |
 | 6 | Rate limiting / abuse | the login-time mint cadence it drives | `abuse.py` key-create velocity evaluation on mint **and** rotate (`#308` R2, `_abuse_evaluate_keys`); per-embedder provisioning rate limit is `#557` S1 (D2/Q6) |
-| 7 | Audit | reads it, keeps its own copy of the end-user map | append-only, RLS-tenant-scoped `audit_events`; `api_key_create` / `api_key_rotate` rows (**shipped**); `api_key_revoke` rows (**shipped, `#8694`** — the DELETE handler names the cascade, and so does graph-delete's REGISTRY arm via `sdk._apikey_revoke`; the recovery-cap auto-revoke, the `session_key` rotate branch and an out-of-band `revoked_at` UPDATE still write none, so `#9177` stays open for those, §8); `keys.audit.read` has no read surface (`#2427` §4.1) |
+| 7 | Audit | reads it, keeps its own copy of the end-user map | append-only, RLS-tenant-scoped `audit_events`; `api_key_create` / `api_key_rotate` rows (**shipped**); `api_key_revoke` rows (**shipped, `#8694`** — the DELETE handler names the cascade, and so does graph-delete's REGISTRY arm via `sdk._apikey_revoke`; the SUPABASE arm of both graph-key sweeps and every already-revoked form of the DELETE door, the recovery-cap auto-revoke, the `session_key` rotate branch and an out-of-band `revoked_at` UPDATE still write none, so `#9177` stays open for those, §8); `keys.audit.read` has no read surface (`#2427` §4.1) |
 | 8 | Containment of a leaked *provisioning* credential | issues N per-end-user revokes from its own map — which itself needs §9.1's lifecycle reach | `#8694` (cascade — **shipped**) + child enumeration + cross-team revoke — the last two missing (§5.3) |
 | 9 | Metering into its bill | sees the aggregate | per-team ledger **shipped**; parent-link roll-up specified for `#557` S3 (§6.2) |
 
