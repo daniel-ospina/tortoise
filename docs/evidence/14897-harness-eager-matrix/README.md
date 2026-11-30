@@ -28,19 +28,31 @@ reproduces — with one correction to the causal story.** The installer did NOT
 write `lazy`. It wrote an entry that *omitted* the field, and the layer below
 supplied it.
 
-⛔ **WHICH LOADER PERFORMS THAT MERGE — measured on this box, and it is the
-merging one.** `mcp_selfcheck.read_entry` is our verifier's model of the merge, and
-the copy this box executes implements that merge: `~/.pi/agent/extensions/mcp-client/index.ts`
-is 108,121 B · 2,192 lines · md5 `e817c5a8…`, **byte-identical** to
-`$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`, and carries `mergeMcpLayers` at
-`:806` (16 refs). It ALSO resolves one config path first-found-wins, with
-`~/.pi/agent/.mcp.json` as the fallback when the project has none
-(`resolveMcpJsonPath` `:1218`; the warn string at `:2172`). Those are two different
-functions and both are present — resolving WHICH FILE is read is not the same
-question as HOW the files that were read combine. The table below is the full
-measurement. So the pre-fix `[lazy, sleeping]` state IS that inheritance observed at
-runtime, and **the fix is correct under both** (§4) — which is why it writes the
-field instead of relying on inheritance.
+⛔ **WHICH LOADER PERFORMS THAT MERGE — and the answer is per-BOX, which is why
+the resolver below prints `$HOME`, the user, the absolute path AND the hash.**
+`mcp_selfcheck.read_entry` is our verifier's model of the per-field merge, and that
+model describes the copy that implements `mergeMcpLayers` (`:806`, 16 refs —
+`$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`). It ALSO resolves one config path
+first-found-wins with `~/.pi/agent/.mcp.json` as the fallback when the project has
+none (`resolveMcpJsonPath` `:1218`) — those are two different functions, and
+resolving WHICH FILE is read is not the same question as HOW the files combine.
+
+On the box THIS note was written on (`HOME=/home/cmux`, user `cmux`,
+`readlink -f` → `/home/cmux/.pi/agent/extensions/mcp-client/index.ts`), the deployed
+copy measures **54,537 B · 1,376 lines · md5 `24b31d70…` · no `mergeMcpLayers`**, so
+per-field inheritance does NOT apply there and the pre-fix `[lazy, sleeping]` is
+**not attributable to it** on that box. A second lane reports 108,121 B · `e817c5a8…`
+at the same *printed* path; that did not reproduce here, and a `$HOME`-relative
+string resolves differently for a different user, which is exactly why the resolver
+prints whose home it read. Either way **the fix is correct under both** (§4) — a
+declared field needs no inheritance — which is the one conclusion this section
+depends on.
+
+⛔ **APPEND, DO NOT REPLACE.** Rows measured on different boxes are different
+deployments; print the path you measured and add a row. The `54,537 B · 1,376-line ·
+md5 24b31d70` figures also match an abandoned worktree copy
+(`orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts`), so a `find` result
+is not a resolved path.
 
 ⛔ **APPEND, DO NOT REPLACE, when your box measures differently.** This passage has
 been rewritten five times by lanes measuring different paths: the `54,537 B ·
@@ -110,9 +122,9 @@ of from the resolved `~/.pi/agent` path. **This block is the resolver, not a tie
 break:**
 
 ```text
-readlink -f ~/.pi/agent/extensions/mcp-client/index.ts
-stat -c '%n size=%s mtime=%y' "$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts)"
-md5sum "$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts)"
+echo "HOME=$HOME user=$(id -un)"; date -u +%FT%TZ
+P=$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts); echo "$P"
+stat -c '%n size=%s mtime=%y' "$P"; wc -l < "$P"; md5sum "$P"; rg -c mergeMcpLayers "$P" || echo 0
 ```
 
 Whichever row that prints is the answer for the box it is run on, and the fix does
