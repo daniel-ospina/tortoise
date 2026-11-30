@@ -636,9 +636,12 @@ def prefer_latest_ids(
     (without them a claim ended on the position axis kept its page slot as
     current) — so an entry is ``{"id": pid, **state}`` and no second
     vocabulary is minted here. The claim is ONE-DIRECTIONAL on purpose: the map
-    carries more than this predicate reads (``outdated``, ``supersedes``,
-    ``subject``, ``valid_from`` and its presence/precision siblings), and
-    naming those as if they were read would be the same over-claim in reverse.
+    carries more than the STALENESS predicate reads (``outdated``,
+    ``supersedes``, ``subject``, ``valid_from_present`` /
+    ``valid_from_precision``) — and ``valid_from`` itself IS read on this path,
+    by :func:`is_not_yet_effective`, the other demotion class below — so naming
+    any of those as if they were this predicate's would be the same over-claim
+    in reverse.
 
     Returns ``(ids, stats)``. ``stats`` is :func:`prefer_latest_order`'s dict
     plus ``intent`` (the detected kind), ``ended`` / ``not_yet_effective``
