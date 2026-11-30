@@ -3370,8 +3370,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # (here and in `tortoise/indexer/github_indexer.py`), are re-cut to those measurements.
     # ⛔ THAT READING IS SUPERSEDED AT THIS HEAD, and it is marked rather than deleted because it
     # is the record of what was true at `main` `af40c97ca312`. After the `origin/main` merge the
-    # three premises above are all FALSE here, measured: `git diff origin/main...HEAD --
-    # tortoise/sdk.py` is `25  0` (NOT empty — three hunks at `10784` +6, `29187` +11, `37064`
+    # three premises above are all FALSE AT `ov-14600`'s MERGE HEAD, measured there: `git diff
+    # origin/main...HEAD -- tortoise/sdk.py` is `25  0` (NOT empty — three hunks at `10784` +6,
+    # `29187` +11, `37064`
     # +8), the four addresses are IDENTICAL to `origin/main` `071710aea1b8`'s (`23110`, `56446`,
     # `56448`, `56598`, `57113` — i.e. the block quoted exactly `main`'s CORRECT table, which the
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
@@ -3385,12 +3386,13 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # of the same two occurrences and the same terminator, and it names unrelated lines both here
     # and on `origin/main` (`56598`/`56637` there), so it is superseded rather than deleted.
     # ⛔ `origin/main`'s own three figures for this sentence describe ITS tree, which does not
-    # carry this branch's insert below `update_knowledge` — the live figure is `+24` above these
-    # three rows plus `+146` below them (`182`/`12` additions/deletions), while the older `+25`
+    # carry this branch's insert below `update_knowledge` — the figure at `5a83f07b10fbe` is `+24`
+    # above these three rows plus `+146` below them (`182`/`12` additions/deletions), superseded at
+    # this head by the `210`/`12` reading below, while the older `+25`
     # reading belongs to the `ov-14600` head, as the HISTORY note below says. They are not a
     # competing measurement of
     # this one. Measured on `origin/main` `f8c750259cf24`: the arm is `56695`, the hint occurrence `56734`,
-    # its `continue` `56704` — and at today's `origin/main` (`18047f9b`) the same three read
+    # its `continue` `56704` — and at `origin/main` `18047f9b` (an earlier base, +13 from #14855) the same three read
     # `56708`/`56747`/`56717`, #14855's +13, which is exactly why the head is NAMED here. ⚠️ The `56598`/`56637`/`56607` triple this note
     # used to call "main's three figures" is NOT main's on that tree — `56598` is a comment line and
     # `56607`/`56637` are prose in the same block — so it describes an EARLIER `origin/main` (the
