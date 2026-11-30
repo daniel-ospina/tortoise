@@ -90,10 +90,13 @@ version: 1
 # rather than from this lane, beside this block's earlier row
 # `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`).
 # ⛔ NO WEIGHT IS QUOTED FOR ANY OF THEM, for the same reason the `carry` sentence below gives: each
-# of these rows was at the flat `DEFAULT_FAST_WEIGHT` when this sentence was written and the
-# 2026-11-30 sweep gave each one a measured reading, so a `flat 2.0 s` beside a name here was true
-# on the sweep's parent and false on the sweep. What is claimed is REGISTRATION and PROVENANCE,
-# which a sweep cannot move.
+# of these rows EXCEPT `tests/test_5058_provider_silent_cost.py` was at the flat
+# `DEFAULT_FAST_WEIGHT` when this sentence was written and the 2026-11-30 sweep gave it a measured
+# reading, so a `flat 2.0 s` beside such a name was true on the sweep's parent and false on the
+# sweep. ⛔ THAT ONE ROW IS THE EXCEPTION AND IS STILL AT THE FLAT DEFAULT — the refresher has not
+# replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
+# default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
+# cannot move.
 # With every row those paragraphs name on the tree, the verb packs two shards at
 # 788.7 s (a, i) and ten at 788.8 s (b, c, d, e, f, g, h, j, k, l), so `ceil(788.8/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
