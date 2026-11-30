@@ -166,8 +166,8 @@ file exceeds its `KNOWN_UNLEASED` allowance. That inventory is not zero —
 orgs with no fixture teardown, tracked in **#14896**; the pin fails if a *new*
 one appears or an inventoried one grows. (`test_12` appears in the inventory for
 its six door *mentions* — a comment, its leased 409 re-submit, a docstring and
-the import/export paths — and mints nothing unleased: both of its orgs come from
-`leased_org`.)
+the import/export paths — and mints nothing unleased: `tenant_factory` makes two of its
+four orgs and `leased_org` the other two, so every one of them is finalised.)
 
 The ledger also records the **intent before the call**: `/v1/register` sits
 inside `WaitBoundMiddleware`, whose handler keeps running when the response is
