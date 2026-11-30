@@ -94,6 +94,26 @@ END_MARK = "<!-- tortoise:mcp-first:end -->"
 #: every lookup.
 HARNESS_ALIASES: dict[str, str] = {"claude-code": "claude"}
 
+#: The harnesses whose MCP LOADER has a lifecycle tier — a server is either
+#: connected at SESSION START or held behind a manual load call. Exactly one of the
+#: five has one: `pi`'s `mcp-client` extension (`classifyServers` reads `cfg.lazy`,
+#: `~/.pi/agent/extensions/mcp-client/index.ts`), because pi disabled its built-in
+#: loader in favour of that extension (`mcp_selfcheck.HARNESS_LOADER_NOTES`). For
+#: the other four an unknown `lazy` key would be noise in a file we do not own, so
+#: the field is written ONLY here.
+TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
+
+#: The connect budget an EAGER entry needs on the hosted endpoint, in ms.
+#: ⛔ NOT A ROUND NUMBER PICKED FOR LOOKS. `mcp-client`'s own eager-connect retry
+#: note (#802) measured the hosted server COLD: the first request after ~45 s idle
+#: took 15.55 s — exactly pi's 15 s default budget — and after ~100 s idle it
+#: stalled 35.4 s before a zero-byte 503, against 0.30 s warm. An entry made eager
+#: with the default budget therefore spends its connect at the edge of the timeout,
+#: which is the flaky-session-start the hub base's `lazy: true` was chosen to
+#: avoid. 60 s is the value that hub base already carries for this same endpoint;
+#: writing less would be a knowingly-short connect budget.
+EAGER_TIMEOUT_MS = 60000
+
 
 def canonical_harness(harness: str) -> str:
     """The harness key the seam/version tables are keyed by."""
@@ -137,7 +157,8 @@ class InstallResult:
 # ── The credential-free entry ─────────────────────────────────────────────
 
 def bridge_entry(*, url: str | None = None,
-                 python: str | None = None) -> dict:
+                 python: str | None = None,
+                 harness: str | None = None) -> dict:
     """The harness entry for the bridge: no credential, no `${VAR}`, nothing stale.
 
     `python` defaults to `python3` on PATH, NOT to the installer's own
@@ -146,20 +167,49 @@ def bridge_entry(*, url: str | None = None,
     A box whose `python3` cannot import tortoise is reported as its own class by
     `mcp_selfcheck`, so the portability choice never becomes a silent spawn
     failure.
+
+    ⛔ **THE ENTRY IS EXPLICITLY EAGER ON A TIERED HARNESS, AND THAT KEY IS THE
+    WHOLE FIX (#14897).** An entry that OMITS `lazy` does not mean "eager" — it
+    means "whatever the layer underneath says". pi's loader merges
+    `~/.pi/agent/.mcp.json` under the repo's file *"repo winning each field it SETS
+    and inheriting each field it OMITS"* (`mergeMcpLayers`), and `lazy` is in
+    neither transport-field list, so nothing ever deletes it: a machine-local base
+    carrying `lazy: true` re-lazified every install, and `mcp_selfcheck` — whose
+    live call proves the ENDPOINT — reported `26 tools registered` for an entry the
+    agent would only reach through a manual `mcp_load`. MEASURED in this repo's own
+    worktree before this: the merged effective entry was
+    `{lazy: True, idleTimeoutMs: 900000, timeoutMs: 60000}` inherited from
+    `~/.pi/agent/.mcp.json` over an installer entry that declared none of them.
+
+    Writing `lazy: false` makes the repo layer WIN that field, so the base can no
+    longer decide it. `timeoutMs` travels with it for the reason on
+    `EAGER_TIMEOUT_MS`: an eager connect on the cold hosted endpoint runs at the
+    edge of pi's 15 s default budget, and an eager entry that times out is a
+    session start with no tools — the same defect, louder.
     """
-    return {
+    entry = {
         "type": "stdio",
         "command": python or DEFAULT_PYTHON,
         "args": ["-m", "tortoise.mcp_bridge"],
         "env": {"TORTOISE_MCP_URL": url or default_url()},
-        "_comment": (
-            "Registered by `tortoise onboard`. Deliberately carries NO "
-            "credential: the bridge resolves the key on every request from "
-            "TORTOISE_API_KEY / ./.tortoise / ~/.tortoise/credentials.json "
-            "(#10605 — a credential in a config is a capture of an env var the "
-            "harness read once, at spawn). Diagnose with `tortoise mcp-status`."
-        ),
     }
+    if canonical_harness(harness or "") in TIERED_HARNESSES:
+        entry["lazy"] = False
+        entry["timeoutMs"] = EAGER_TIMEOUT_MS
+    entry["_comment"] = (
+        "Registered by `tortoise onboard`. Deliberately carries NO "
+        "credential: the bridge resolves the key on every request from "
+        "TORTOISE_API_KEY / ./.tortoise / ~/.tortoise/credentials.json "
+        "(#10605 — a credential in a config is a capture of an env var the "
+        "harness read once, at spawn)."
+        + (" `\"lazy\": false` is EXPLICIT so a machine-level base config "
+           "cannot inherit `lazy: true` onto this entry and hide the "
+           "`tortoise_*` tools behind a manual load (#14897); `timeoutMs` "
+           "covers the hosted endpoint's measured cold connect."
+           if "lazy" in entry else "")
+        + " Diagnose with `tortoise mcp-status`."
+    )
+    return entry
 
 
 # ── Config merge (idempotent, diffs shown, foreign entries preserved) ─────
@@ -450,9 +500,13 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     Other servers, other keys and unknown fields are preserved verbatim: this is a
     merge, and a merge that reformats a user's unrelated config is a change they
     did not ask for.
+
+    On a harness whose loader has a lifecycle tier the entry is written EAGER and
+    the result says so (`_report_tier`); on the other four no tier field exists to
+    write.
     """
     out = InstallResult(harness=harness)
-    entry = bridge_entry(url=url, python=python)
+    entry = bridge_entry(url=url, python=python, harness=harness)
     if harness in mcp_selfcheck._TOML_HARNESSES:
         # ⛔ FORMAT IS CHECKED BEFORE ANY PATH IS RESOLVED, AND THE PATH NAMED IS THE
         # ONE THE HARNESS READS. This used to run after `_config_path`, so a Codex
@@ -517,6 +571,10 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     existing = servers.get(mcp_selfcheck.SERVER_NAME)
     if existing == entry:
         out.planned.append(str(path))
+        # ⛔ "Nothing to write" is not "nothing to say". An upsert with no delta
+        # still leaves whatever the harness will actually merge — and on a tiered
+        # harness that answer is not visible in this file at all (#14897).
+        _report_tier(out, harness, project_dir, entry, dry_run=dry_run)
         return out                      # idempotent: byte-identical, no write
     servers[mcp_selfcheck.SERVER_NAME] = entry
     spliced = _splice_entry(before, mcp_selfcheck.SERVER_NAME, entry) \
@@ -575,6 +633,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             out.actions.append(
                 f"{reason} — the whole document WILL be re-written "
                 f"(planned; nothing was written)")
+        _report_tier(out, harness, project_dir, entry, dry_run=True)
         return out
     if before and not _git_tracks(path):
         # A backup ONLY for a file git is not already keeping: in a repository
@@ -611,7 +670,49 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     if redumped:
         out.actions.append(f"{reason} — the whole document was re-written")
     out.wrote.append(str(path))
+    _report_tier(out, harness, project_dir, entry, dry_run=dry_run)
     return out
+
+
+def _report_tier(out: InstallResult, harness: str, project_dir: Path,
+                 entry: dict, *, dry_run: bool) -> None:
+    """Say whether the agent will HAVE the tools at session start (#14897).
+
+    ⛔ THE INSTALL WAS GREEN EITHER WAY, AND THAT WAS THE DEFECT. `mcp_selfcheck`
+    proves the ENDPOINT with a live call, so an install that landed behind a lazy
+    tier still reported `26 tools registered` — a suite of tools the customer's
+    agent only reaches by typing `mcp_load tortoise`, which they have no reason to
+    know exists. The tier is a separate fact from loadability and it is reported
+    as its own line here, computed from the entry the harness will ACTUALLY run
+    (the merged one), never from the file this function just wrote: a repo entry
+    declaring `lazy: false` is the fix precisely because the MERGE is where the
+    old one lost that field.
+    """
+    if canonical_harness(harness) not in TIERED_HARNESSES:
+        return
+    tier, source = mcp_selfcheck.effective_tier(harness, project_dir=project_dir)
+    if dry_run:
+        # Nothing was written yet, so the merged entry still describes the state
+        # BEFORE this install. What a dry run must answer is what the install
+        # WOULD produce — and the entry above is that answer, exactly.
+        tier, source = ((mcp_selfcheck.TIER_EAGER, "")
+                        if entry.get(mcp_selfcheck.TIER_FIELD) is False
+                        else (tier, source))
+    if tier == mcp_selfcheck.TIER_LAZY:
+        origin = f"inherited from {source}" if source else "declared on the entry"
+        out.refusals.append(
+            f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is `lazy` "
+            f"({origin}), so the `{mcp_selfcheck.SERVER_NAME}_*` tools are NOT "
+            f"present at session start — the agent has to know to call "
+            f"`mcp_load {mcp_selfcheck.SERVER_NAME}` first (#14897). The endpoint "
+            f"verifies either way, which is why this is said separately. Fix: "
+            f"re-run without `--dry-run`, or set `\"lazy\": false` on the entry")
+        return
+    out.actions.append(
+        f"eager: `{mcp_selfcheck.SERVER_NAME}` is connected at SESSION START "
+        f"(`\"lazy\": false` on the entry, so a machine-level base config cannot "
+        f"inherit `lazy: true` onto it) — the `{mcp_selfcheck.SERVER_NAME}_*` "
+        f"tools need no `mcp_load`" + (" (planned)" if dry_run else ""))
 
 
 def _git_tracks(path: Path) -> bool:

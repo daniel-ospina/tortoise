@@ -13661,6 +13661,13 @@ def _cmd_mcp_status(args) -> int:
             "source": verdict.source,
             "transport": verdict.transport,
             "configs_read": verdict.configs_read,
+            # ⛔ SEPARATE FROM `ok`, AND THAT IS THE POINT (#14897): `ok` says the
+            # entry LOADS, which a lazy entry does. `tier` says whether the
+            # `tortoise_*` tools exist when the agent's first turn starts, and a
+            # caller that needs that answer must be able to read it without
+            # parsing prose out of `detail`.
+            "tier": verdict.tier,
+            "tier_source": verdict.tier_source,
             "exit_code": verdict.exit_code,
         }, indent=2, ensure_ascii=False))
     else:

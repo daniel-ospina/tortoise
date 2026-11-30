@@ -3212,3 +3212,133 @@ def test_the_well_formed_reading_a_nested_example_yields_is_SYMMETRIC():
         assert "never delete this body" in harness_onboard._strip_block(text), (
             f"+{pad}: the example's body was deleted: " +
             repr(harness_onboard._strip_block(text)))
+
+
+# ── 4b · the LIFECYCLE TIER: present at session start, not merely loadable (#14897) ──
+#
+# The defect is not that a config was wrong; it is that a GREEN was true of one
+# question and false of the one the product promises. `mcp_selfcheck`'s live call
+# proves the ENDPOINT (`26 tools registered` was literally printed), while pi's
+# loader held the server behind `mcp_load` because `lazy: true` was inherited from
+# `~/.pi/agent/.mcp.json` onto an entry that declared no `lazy` at all. Two facts,
+# and only one of them was ever reported.
+
+def _base_layer(home: Path, entry: dict) -> Path:
+    """Write `~/.pi/agent/.mcp.json` — the layer pi's loader merges UNDER the repo."""
+    (home / ".pi").mkdir(parents=True, exist_ok=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
+    path = home / ".pi/agent/.mcp.json"
+    path.write_text(json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+    return path
+
+
+def test_the_installed_pi_entry_is_EXPLICITLY_eager(project):
+    """⛔ AN OMITTED `lazy` IS NOT "EAGER" — IT IS "WHATEVER THE LAYER BELOW SAYS".
+
+    `mergeMcpLayers` gives the repo every field it SETS and the base every field it
+    OMITS, and `lazy` is in neither transport-field list, so nothing ever deletes it.
+    The entry must therefore DECLARE the tier it means.
+    """
+    entry = harness_onboard.bridge_entry(harness="pi")
+    assert entry.get("lazy") is False, (
+        "the pi entry must declare `\"lazy\": false` — an omitted field lets a "
+        f"machine-local base re-lazify the install: {entry!r}")
+    assert entry.get("timeoutMs", 0) >= harness_onboard.EAGER_TIMEOUT_MS, (
+        "an eager entry needs a connect budget that covers the hosted endpoint's "
+        f"measured cold path (~35 s), got {entry.get('timeoutMs')!r}")
+    # …and it survives the WRITE, not only the function that builds it.
+    harness_onboard.write_config("pi", project)
+    written = json.loads((project / ".mcp.json").read_text())["mcpServers"]["tortoise"]
+    assert written.get("lazy") is False, written
+
+
+def test_a_lazy_machine_base_cannot_re_lazify_the_installed_entry(project, sandbox_home):
+    """THE REGRESSION PIN. Measured before the fix, on this repo's own worktree.
+
+    `effective_tier` returned `('lazy', '~/.pi/agent/.mcp.json')` for an entry the
+    installer had just written, because the installer's entry SET no `lazy` field
+    and the base's `true` was inherited. REDS ON REVERT: drop `entry["lazy"] = False`
+    from `bridge_entry`.
+    """
+    base = _base_layer(sandbox_home, {"lazy": True, "idleTimeoutMs": 900000})
+    assert mcp_selfcheck.effective_tier(
+        "pi", project_dir=project)[0] == mcp_selfcheck.TIER_LAZY, (
+        "fixture check: the base alone must read lazy before the install")
+    harness_onboard.write_config("pi", project)
+    tier, source = mcp_selfcheck.effective_tier("pi", project_dir=project)
+    assert tier == mcp_selfcheck.TIER_EAGER, (
+        f"the install must WIN the `lazy` field over {base} — got {tier!r}")
+    assert source == str(project / ".mcp.json"), (
+        f"the entry, not the base, must be the layer that supplies `lazy`: {source!r}")
+
+
+def test_the_installed_entry_says_it_is_eager_in_the_install_output(project, sandbox_home):
+    """The install must SAY the tools are present, not leave it to be inferred."""
+    _base_layer(sandbox_home, {"lazy": True})
+    result = harness_onboard.write_config("pi", project)
+    joined = "\n".join(result.actions)
+    assert "eager" in joined and "SESSION START" in joined, (
+        "the install must report the tier it achieved: " + repr(result.actions))
+    assert not [r for r in result.refusals if r.startswith("eager")], result.refusals
+
+
+def test_a_lazy_landing_is_a_REFUSAL_rather_than_a_green_install(project, monkeypatch,
+                                                                sandbox_home):
+    """#14897: the installer used to report success over an agent with no tools.
+
+    Exercised by making the entry OMIT `lazy` (the pre-fix shape) over a lazy base,
+    which is exactly the state every install landed in.
+    """
+    _base_layer(sandbox_home, {"lazy": True})
+    real = harness_onboard.bridge_entry
+    monkeypatch.setattr(harness_onboard, "bridge_entry",
+                        lambda **kw: {k: v for k, v in real(**kw).items()
+                                      if k != "lazy"})
+    result = harness_onboard.write_config("pi", project)
+    refusals = [r for r in result.refusals if r.startswith("eager")]
+    assert refusals, (
+        "an install whose effective entry is lazy must REFUSE, not report success: "
+        + repr(result.refusals))
+    assert "lazy" in refusals[0] and "mcp_load" in refusals[0], refusals[0]
+    assert str(sandbox_home / ".pi/agent/.mcp.json") in refusals[0], (
+        "the refusal must name the LAYER that supplied `lazy`, or the reader edits "
+        "the file that is already correct: " + refusals[0])
+
+
+def test_the_verdict_reports_the_tier_its_green_used_to_hide(project, sandbox_home):
+    """An OK verdict can be true about the endpoint and false about the session."""
+    _base_layer(sandbox_home, {"lazy": True})
+    harness_onboard.write_config("pi", project)   # writes `lazy: false` …
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
+        "type": "stdio", "command": "python3", "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"}}}}),
+        encoding="utf-8")                          # … and a hand-edit drops it again
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.tier == mcp_selfcheck.TIER_LAZY, verdict.tier
+    assert "mcp_load" in verdict.line(), (
+        "the line must say the tools are not there at start: " + verdict.line())
+    assert str(sandbox_home / ".pi/agent/.mcp.json") in verdict.line(), verdict.line()
+
+
+def test_a_harness_with_no_lifecycle_tier_gets_no_tier_field(project):
+    """Claude Code, Cursor and Codex have no eager/lazy concept — do not invent one."""
+    for harness in ("claude", "cursor"):
+        entry = harness_onboard.bridge_entry(harness=harness)
+        assert "lazy" not in entry, (
+            f"{harness} has no lifecycle tier; writing `lazy` into a config we do "
+            f"not own is noise at best: {entry!r}")
+        assert mcp_selfcheck.effective_tier(harness, project_dir=project) == (
+            mcp_selfcheck.TIER_NONE, ""), harness
+
+
+def test_a_TRUTHY_NON_BOOLEAN_lazy_is_EAGER_the_way_the_loader_reads_it(project,
+                                                                       sandbox_home):
+    """`cfg.lazy === true` is a STRICT comparison in JS, and `1 === true` is false.
+
+    Python's `1 == True` would call that entry lazy — the same inversion, one layer
+    down, and it would send a reader to "fix" a config that is already eager.
+    """
+    _base_layer(sandbox_home, {"lazy": 1})
+    tier, _source = mcp_selfcheck.effective_tier("pi", project_dir=project)
+    assert tier == mcp_selfcheck.TIER_EAGER, (
+        f"the loader compares strictly, so `lazy: 1` is EAGER — got {tier!r}")

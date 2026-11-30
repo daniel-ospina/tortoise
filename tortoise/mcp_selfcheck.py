@@ -51,6 +51,25 @@ from pathlib import Path
 #: The server name the harness must declare. One name, everywhere.
 SERVER_NAME = "tortoise"
 
+# ── The lifecycle tier (whether the tools exist at SESSION START) ─────────
+#: The entry field a tiered loader reads. In `pi`'s `mcp-client` extension it is
+#: tested as `cfg.lazy === true` (`classifyServers`), so the answer is a strict
+#: boolean comparison — see `effective_tier` for why that matters.
+TIER_FIELD = "lazy"
+#: Connected at session start: the agent has the tools on its first turn.
+TIER_EAGER = "eager"
+#: Held behind a manual load call (`mcp_load <server>`).
+TIER_LAZY = "lazy"
+#: No tier to report: this harness's loader has none, or no entry was resolved.
+TIER_NONE = ""
+
+#: The harnesses whose loader has a lifecycle tier at all. Exactly one of the five
+#: `HARNESS_CONFIG_PATHS` covers: `pi` runs the third-party `mcp-client` extension
+#: (see `HARNESS_LOADER_NOTES`), which partitions declared servers into an eager
+#: core and lazy servers skipped at startup. Reading a `lazy` field out of Claude
+#: Code's or Cursor's config would invent a mechanism those harnesses do not have.
+TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
+
 # ── The CLOSED class set ──────────────────────────────────────────────────
 #: Loadable — a LIVE call succeeded. The only green state, and it is reachable
 #: only by proving it: an unprobed entry is not OK, because "the file looks fine"
@@ -156,6 +175,15 @@ class Verdict:
     source: str = ""          # the config file the entry came from
     transport: str = ""       # "http" | "stdio" | ""
     configs_read: list[str] = field(default_factory=list)
+    #: `TIER_EAGER` / `TIER_LAZY` on a harness whose loader has a lifecycle tier,
+    #: else `TIER_NONE`. This is a DIFFERENT FACT from `status`: `status` grades
+    #: whether the entry would load at all, and a lazy entry loads perfectly — it
+    #: just is not there when the agent's first turn starts (#14897).
+    tier: str = TIER_NONE
+    #: The config layer that SUPPLIED the `lazy` field on the merged entry, so a
+    #: reader knows whether the entry declares it or inherited it from a
+    #: machine-local base. Empty when nothing declares it.
+    tier_source: str = ""
 
     @property
     def ok(self) -> bool:
@@ -181,8 +209,31 @@ class Verdict:
         else:
             head = f"Tortoise MCP: DOWN [{self.status}]"
         where = f" ({self.source}, {self.transport})" if self.source else ""
-        tail = f" — {self.fix}" if self.fix and not self.ok else ""
-        return f"{head}{where}: {self.detail}{tail}"
+        line = f"{head}{where}: {self.detail}"
+        # ⛔ A GREEN IS NOT "THE AGENT HAS TOOLS". `ok` proves a live call to the
+        # ENDPOINT; on a tiered loader the server can be perfectly loadable and
+        # still be absent from the session until someone calls `mcp_load` — the
+        # #14897 shape, where `26 tools registered` and an empty tool list were
+        # both true at once. Said on the OK line, because that is the line the
+        # reader believes.
+        if self.tier == TIER_LAZY:
+            line += f" — ⚠️ {self.tier_note()}"
+        if self.fix and not self.ok:
+            line += f" — {self.fix}"
+        return line
+
+    def tier_note(self) -> str:
+        """The one clause a LAZY verdict must carry. Empty for every other tier."""
+        if self.tier != TIER_LAZY:
+            return ""
+        origin = (f"inherited from {self.tier_source}" if self.tier_source
+                  else "declared on the entry")
+        return (
+            f"this entry is `{TIER_FIELD}` ({origin}), so the {SERVER_NAME}_* tools "
+            f"are NOT present at session start — they appear only after "
+            f"`mcp_load {SERVER_NAME}`; set `\"{TIER_FIELD}\": false` on the entry "
+            f"(or re-run the installer) to have them from the first turn"
+        )
 
 
 # ── Static classification ─────────────────────────────────────────────────
@@ -835,8 +886,87 @@ def _declares_credential(entry: dict) -> bool:
     return bool(entry.get("oauth"))
 
 
+def effective_tier(harness: str, *, project_dir: Path | None = None,
+                   entry: dict | None = None,
+                   entry_status: str = OK) -> tuple[str, str]:
+    """`(tier, tier_source)` for the entry the harness will ACTUALLY run.
+
+    ⛔ THIS ANSWERS A QUESTION `status` CANNOT. `status` grades whether the entry
+    would load; a LAZY entry loads perfectly and is simply not connected when the
+    agent's first turn starts (#14897). Two facts, two fields.
+
+    ⛔ THE INPUT IS THE **MERGED** ENTRY, NEVER ONE FILE. The whole defect is an
+    entry that is eager in the file the installer wrote and lazy in the entry the
+    loader builds: `~/.pi/agent/.mcp.json` contributes `lazy: true`, the repo's
+    `.mcp.json` omits the field, and the merge *"has the repo winning each field it
+    SETS and inheriting each field it OMITS"*. Reading either file alone gets the
+    answer wrong in one direction or the other, so this reuses `read_entry`'s merge
+    (and its `_origin` map, which is what makes `tier_source` per-field rather than
+    "whichever file was most specific").
+
+    ⛔ THE COMPARISON IS `is True`, NOT TRUTHINESS. The loader tests
+    `cfg.lazy === true` in JavaScript, where `1 === true` is FALSE — so a config
+    carrying `"lazy": 1` is EAGER to the harness, and Python's `1 == True` would
+    report it LAZY. That inversion is the same class of error as the false PASS
+    this module exists to remove, one layer down.
+
+    Returns `(TIER_NONE, "")` for a harness whose loader has no tier, and
+    `(TIER_EAGER, "")` when the field is absent (the loader's own default) or
+    explicitly `false` — in both cases with an empty source, since no layer
+    declared it.
+    """
+    if harness not in TIERED_HARNESSES:
+        return TIER_NONE, ""
+    if entry is None:
+        _src, entry, _read, entry_status = read_entry(
+            harness, project_dir=project_dir)
+    if entry is None:
+        return TIER_NONE, ""
+    # ⛔ NOT GATED ON `entry_status == OK`. A merged entry with no transport cannot
+    # START, so `read_entry` calls it `entry-absent` — but it can still carry
+    # `lazy`, and that field is exactly what the harness inherits onto a repo entry
+    # that omits it. Refusing to read the tier out of a transport-less base would
+    # hide the very inheritance this function exists to report.
+    del entry_status
+    declared = entry.get(TIER_FIELD)
+    origin = ""
+    if isinstance(entry.get("_origin"), dict):
+        origin = entry["_origin"].get(TIER_FIELD) or ""
+    if declared is True:
+        return TIER_LAZY, origin
+    return TIER_EAGER, origin
+
+
+def _with_tier(verdict: Verdict, harness: str,
+               project_dir: Path | None) -> Verdict:
+    """Attach the lifecycle tier to `verdict`, reading the merged entry once.
+
+    Kept as a post-pass rather than a parameter on each of `classify`'s return
+    sites: the tier is orthogonal to the class, and a class that forgot to carry it
+    would be exactly the silent green this exists to remove.
+    """
+    if harness not in TIERED_HARNESSES:
+        return verdict
+    # `entry-absent` means no entry to have a tier; a TOML harness has no JSON to
+    # read. Both answer TIER_NONE rather than guessing EAGER, which would report a
+    # state about a config that was never resolved.
+    if verdict.status in (ENTRY_ABSENT, PROBE_UNKNOWN):
+        return verdict
+    tier, source = effective_tier(harness, project_dir=project_dir)
+    verdict.tier = tier
+    verdict.tier_source = source
+    return verdict
+
+
 def classify(harness: str, *, project_dir: Path | None = None
              ) -> Verdict:
+    """`_classify`, plus the lifecycle tier the verdict's class does not carry."""
+    return _with_tier(_classify(harness, project_dir=project_dir), harness,
+                      project_dir)
+
+
+def _classify(harness: str, *, project_dir: Path | None = None
+              ) -> Verdict:
     """Static classification — files and environment only, no network.
 
     The order is fixed and each step is a distinct layer: the config (does the
@@ -1591,7 +1721,8 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
                     "is nothing to probe — an abstention, not a pass"),
             fix="re-register it: `tortoise onboard --harness " + harness + "`",
             source=static.source, transport=static.transport,
-            configs_read=static.configs_read)
+            configs_read=static.configs_read,
+            tier=static.tier, tier_source=static.tier_source)
     if static.transport == "stdio" and not _forwards_over_http(harness, project_dir):
         # ⛔ THE GATE IS THE ENTRY'S SHAPE, NOT THE PRESENCE OF AN ENDPOINT.
         # `endpoint is None` was the first cut of this condition, and it left a hole
@@ -1613,7 +1744,8 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
                  "has restarted), or register the hosted bridge instead: "
                  f"`tortoise onboard --harness {harness}`"),
             source=static.source, transport=static.transport,
-            configs_read=static.configs_read)
+            configs_read=static.configs_read,
+            tier=static.tier, tier_source=static.tier_source)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:
         # The entry declares an `Authorization` header that expands to nothing (its
@@ -1629,7 +1761,8 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             fix=(f"replace the captured header with the credential-free bridge: "
                  f"`tortoise onboard --harness {harness}`"),
             source=static.source, transport=static.transport,
-            configs_read=static.configs_read)
+            configs_read=static.configs_read,
+            tier=static.tier, tier_source=static.tier_source)
     probed = probe(project_dir=project_dir, url=endpoint, token=token,
                    send_credential=_entry_declares_credential(harness, static,
                                                               project_dir))
@@ -1641,6 +1774,11 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
     probed.source = static.source
     probed.transport = static.transport
     probed.configs_read = static.configs_read
+    # ⛔ THE PROBE GRADES THE ENDPOINT, SO IT CANNOT GRADE THE TIER — carrying the
+    # static pass's answer forward is what stops a successful live call from
+    # rendering a green with no mention that the entry is lazy (#14897).
+    probed.tier = static.tier
+    probed.tier_source = static.tier_source
     # ⛔ A GREEN PROVES THE ENDPOINT, NOT THE LOADER. Where the declared paths are a
     # third-party loader's convention rather than the harness's own, saying that on
     # the green line is the difference between "the endpoint answers" and "your
