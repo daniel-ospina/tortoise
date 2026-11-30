@@ -1,0 +1,230 @@
+"""Behavioural pins for the HOSTED e2e org teardown (#14858).
+
+`tests/e2e/hosted/conftest.py::_teardown_tenants` is the half of the #14858 fix
+that runs against the real deployment artifact. A wiring pin cannot see inside
+it: a reviewer measured (round 3) that its whole body could be replaced with
+`return` — or lose the 410 post-condition, the remote refusal, the grace knob —
+with the entire suite still green. That is precisely the defect #14858 names
+("a teardown that silently does nothing"), so the function is exercised here
+with a recording fake of the API client instead of a live server.
+
+Nothing here contacts a network or a database: the API is a stub, and the only
+product code under test is the teardown's own control flow.
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _hosted_conftest():
+    """Import the hosted conftest as a module (it is not importable by name).
+
+    Its module-level code is import-safe by design (the suite guards real work
+    behind `RUN_HOSTED_E2E`), but it is a `conftest.py`, so there is no package
+    path to import it through.
+    """
+    path = REPO_ROOT / "tests" / "e2e" / "hosted" / "conftest.py"
+    name = "hosted_e2e_conftest_for_14858"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Resp:
+    def __init__(self, status: int, body: str = ""):
+        self.status = status
+        self._body = body
+
+    def text(self) -> str:
+        return self._body
+
+
+class _Api:
+    """Records the delete/export calls the teardown makes."""
+
+    def __init__(self, *, delete_status=202, export_status=410):
+        self.delete_status = delete_status
+        self.export_status = export_status
+        self.deletes: list[tuple[str, dict]] = []
+        self.exports: list[tuple[str, dict]] = []
+
+    def delete(self, path, headers=None):
+        self.deletes.append((path, headers or {}))
+        return _Resp(self.delete_status, "{}")
+
+    def get(self, path, headers=None):
+        self.exports.append((path, headers or {}))
+        return _Resp(self.export_status, "{}")
+
+
+class _JWKS:
+    """Stands in for the harness's local signer."""
+
+    def __init__(self):
+        self.minted: list[tuple] = []
+
+    def mint(self, url, user_id, email=None):
+        self.minted.append((url, user_id, email))
+        return f"token-for-{user_id}"
+
+
+def _env(remote=False, jwks=True):
+    return {
+        "base_url": "http://127.0.0.1:1",
+        "remote": remote,
+        "server": None,
+        "jwks": _JWKS() if jwks else None,
+        "supabase_url": "http://jwks.local",
+    }
+
+
+def _tenant(n=1):
+    return [{"email": f"e2e-{n}@e2e.premise-labs.dev", "api_key": "k",
+             "org_id": f"org-{n}", "graph_name": f"team_org-{n}"}]
+
+
+def test_it_DELETES_every_created_org_and_proves_it():
+    """The positive path: one delete per org, authenticated, and verified."""
+    mod = _hosted_conftest()
+    api, env, created = _Api(), _env(), _tenant(1) + _tenant(2)
+
+    mod._teardown_tenants(api, env, created)
+
+    assert [p for p, _ in api.deletes] == [
+        "/v1/organizations/org-1", "/v1/organizations/org-2"], (
+        "the teardown did not delete every org it was given")
+    # The delete must be OWNER-authenticated, not anonymous: 403 for everyone is
+    # the product gap this half of #14858 exists to work around.
+    assert all(h.get("Authorization", "").startswith("Bearer ")
+               for _, h in api.deletes), "the delete door was called unauthenticated"
+    # Ownership identity is the product's own anchor, per email.
+    from tests._org_teardown import register_identity
+    minted = {uid for _, uid, _ in env["jwks"].minted}
+    assert minted == {register_identity(t["email"]) for t in created}, (
+        "the teardown minted a session for an identity the product does not "
+        "consider the org's owner")
+    # And the post-condition ran for each org.
+    assert [p for p, _ in api.exports] == [
+        "/v1/organizations/org-1/export", "/v1/organizations/org-2/export"], (
+        "an accepted delete was never verified — 'accepted' is not 'landed'")
+
+
+def test_a_REFUSED_delete_FAILS_the_test():
+    """A 403 means the org survives: that must be red, not a logged note."""
+    mod = _hosted_conftest()
+    api = _Api(delete_status=403)
+
+    # `pytest.fail` raises `Failed`, which derives from BaseException — a
+    # `pytest.raises(Exception)` here would NOT catch the very red we require.
+    with pytest.raises(pytest.fail.Exception) as exc:
+        mod._teardown_tenants(api, _env(), _tenant())
+
+    text = str(exc.value)
+    assert "teardown failed" in text and "org-1" in text, (
+        f"a refused delete did not fail loudly and name the org: {text!r}")
+
+
+def test_an_org_that_is_STILL_LIVE_FAILS_the_test():
+    """202 is `scheduled`, not `gone` — the export post-condition is the proof.
+
+    Without it, a delete that is accepted and silently dropped (the exact
+    failure mode of a soft-delete door with no landing check) passes.
+    """
+    mod = _hosted_conftest()
+    api = _Api(delete_status=202, export_status=200)  # still resolvable
+
+    with pytest.raises(pytest.fail.Exception) as exc:
+        mod._teardown_tenants(api, _env(), _tenant())
+
+    assert "still lives" in str(exc.value) or "still live" in str(exc.value), (
+        f"an org that is still resolvable after the delete passed: {exc.value!r}")
+
+
+def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module():
+    """A remote target cannot authenticate the door (finding 4, round 3).
+
+    The fixture must therefore REFUSE TO CREATE (that is pinned separately, by
+    `test_remote_target_is_never_signed_up`); if a run opts in anyway
+    (`E2E_REMOTE_LEAK_ACK=1`), the teardown says the org is being left behind
+    instead of reddening every module on a leak the operator already accepted.
+    """
+    mod = _hosted_conftest()
+    api = _Api()
+
+    mod._teardown_tenants(api, _env(remote=True, jwks=False), _tenant())
+
+    assert api.deletes == [], "a remote target tried to delete with a session it cannot mint"
+
+
+def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):
+    mod = _hosted_conftest()
+
+    monkeypatch.delenv("E2E_REMOTE_LEAK_ACK", raising=False)
+    assert mod._can_tear_down(_env()) is True, (
+        "the harness owns the JWKS key — its orgs ARE deletable")
+    assert mod._can_tear_down(_env(remote=True, jwks=False)) is False, (
+        "a remote target must not be treated as teardown-capable")
+    # ⛔ THE OPT-IN ROW IS PINNED BEHAVIOURALLY. Asserting the string
+    # "E2E_REMOTE_LEAK_ACK" appears in the source is satisfied by a comment or
+    # an f-string, so deleting the branch would leave a documented escape
+    # hatch that does nothing (a remote run that skips forever).
+    monkeypatch.setenv("E2E_REMOTE_LEAK_ACK", "1")
+    assert mod._can_tear_down(_env(remote=True, jwks=False)) is True, (
+        "E2E_REMOTE_LEAK_ACK=1 no longer opts in — the documented escape "
+        "hatch is dead")
+    # …and only the exact "1": a stray value must not silently enable it.
+    monkeypatch.setenv("E2E_REMOTE_LEAK_ACK", "yes")
+    assert mod._can_tear_down(_env(remote=True, jwks=False)) is False, (
+        "any truthy value opts in — the acknowledgement must be exact")
+
+
+def test_remote_target_is_never_signed_up():
+    """#14858: do not create what you cannot destroy.
+
+    The guard is asserted on the SOURCE of `tenant_factory` because the fixture
+    needs a live server: the property under test is the refusal's position
+    (before any `/v1/register`), not the HTTP call. Both halves are checked —
+    the skip must come before the register closure is even defined.
+    """
+    src = (REPO_ROOT / "tests" / "e2e" / "hosted" / "conftest.py").read_text(
+        encoding="utf-8")
+    start = src.index("def tenant_factory")
+    body = src[start:src.index("def _can_tear_down")]
+    guard = body.index("if not _can_tear_down(hosted_env):")
+    assert guard < body.index("def _register("), (
+        "the teardown-capability guard sits AFTER the register closure — a "
+        "remote run would sign up a real org before refusing (#14858)")
+    assert "pytest.skip(" in body[guard:], (
+        "the guard does not skip: a remote run must not create an org at all")
+    # The opt-in itself is pinned BEHAVIOURALLY in
+    # `test_the_capability_check_blocks_remote_and_allows_the_harness` — a
+    # substring here would pass on a comment.
+
+
+def test_the_harness_disables_the_restore_grace():
+    """grace=0 is what makes `scheduled` equivalent to `gone` on this lane.
+
+    Asserted on the BUILT env, not on the file text: the string also appears in
+    `_teardown_tenants`'s docstring, so a substring check over the whole file
+    passes even with the env entry deleted (measured — a reviewer removed
+    `"TORTOISE_TEAM_DELETE_GRACE_HOURS": "0",` from `_build_server_env` and the
+    text assertion still passed).
+    """
+    mod = _hosted_conftest()
+
+    env = mod._build_server_env("/tmp/x.db", "http://jwks.local", bare=False)
+
+    assert env.get("TORTOISE_TEAM_DELETE_GRACE_HOURS") == "0", (
+        "the hosted harness boots with the default 168 h restore window, so a "
+        "scheduled delete keeps the org's graphs for a week (#14858)")

@@ -19881,20 +19881,30 @@ async def register_user(request: Request, response: Response):
                 },
             )
 
-            # #14858: the register lane must seed the OWNER MEMBERSHIP, exactly
-            # as the Supabase lane does. `provision_org` is handed
+            # #14858: the register lane seeds the OWNER MEMBERSHIP, exactly as
+            # the Supabase lane does. `provision_org` is handed
             # `p_identity=f"reg-{sha256(email)[:12]}"` below, and the migration
             # upserts an OWNER membership anchored on it — so on Supabase an
-            # API-registered org HAS an owner (a signed-in session whose `sub`
-            # is that identity can administer, export and CLOSE it). The
-            # registry lane never wrote one, so a self-host org created through
-            # `/v1/register` had NO owner at all: `_require_owner` (export /
-            # delete) returned 403 to every principal alive, which made the org
-            # unclosable for its owner forever, and is why the hosted e2e
-            # suite's teardown could not delete what it created (it would
-            # 403 on the delete door in the CI/local registry lane).
+            # API-registered org HAS an owner row. The registry lane never
+            # wrote one, which made the org unclosable through
+            # `_require_owner` (export / delete 403 to every principal), and is
+            # why the hosted e2e suite could not delete what it created.
             # ⛔ This is PARITY with a lane that already does it, not a new
-            # policy: same anchor, same role, same cascade credit.
+            # policy: same anchor, same role.
+            #
+            # ⛔ WHAT THIS DOES **NOT** DO — do not read it as "the human who
+            # registered can now administer and close the org". On the registry
+            # lane (self-host) they cannot: `/v1/claim` and `/v1/claim/email`
+            # are gated on `is_supabase_enabled()`, which is exactly the case
+            # this branch is NOT (the Supabase branch above handles it), so no
+            # account can ever be assigned `sub = reg-<sha256(email)>`. The
+            # principals that CAN hold that session are the ones that can sign
+            # with this deployment's JWKS key: an operator, or the test harness
+            # (which is what makes the #14858 teardown work on the CI lane).
+            # The remaining gap — a registry-lane registrant having no path to
+            # a human principal at all — is a product question tracked in
+            # #14895; it is NOT created or widened here (before this row
+            # existed, nobody could own such an org either).
             import hashlib as _hl_owner
             _reg_identity = ("reg-" + _hl_owner.sha256(
                 email.lower().encode()).hexdigest()[:12])

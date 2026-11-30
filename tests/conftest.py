@@ -1244,6 +1244,18 @@ def provision_test_user():
             _ns = f"test_e2e_{os.urandom(4).hex()}"
         sdk = TortoiseSDK(os.path.join(tmpdir, "e2e.db"), namespace=_ns)
         team = sdk._org_create(f"e2e-{os.urandom(4).hex()}")
+        # ⛔ RECORD IT IMMEDIATELY, before anything else can raise. `_org_create`
+        # has already minted the `Team` row, its `org_<name>` graph and its
+        # `:Graph` node ON THE SERVER (sdk.py: guarded eager-init CREATE +
+        # write-ahead), so a failure in ANY of the side effects below (the tier
+        # SET, the demo `_graph_create`, `_membership_create` — each a registry
+        # round trip that can fail on a contended shared instance) would abort
+        # `factory()` with nothing recorded, and the finaliser would have
+        # nothing to tear down. That is the leak state nobody inspects, because
+        # the fixture ERRORS at setup. Record first; fill in the rest after.
+        record = {"sdk": sdk, "org_id": team["id"], "namespace": _ns,
+                  "graph_name": team["graph_name"]}
+        created.append(record)
         lim = tier_limits(tier)
         # #310 (review fix 16b): mirror production CREATE semantics — write
         # max_points (= max_graph_nodes, GAP-B mapping). #4010: max_sessions is
@@ -1266,8 +1278,6 @@ def provision_test_user():
                 pass
         user_id = f"user-{os.urandom(4).hex()}"
         sdk._membership_create(team["id"], user_id, "owner")
-        created.append({"sdk": sdk, "org_id": team["id"], "namespace": _ns,
-                        "graph_name": team["graph_name"]})
         return {"sdk": sdk, "org_id": team["id"], "api_key": team["api_key"],
                 "graph_name": team["graph_name"], "org_name": team["name"],
                 "user_id": user_id}
