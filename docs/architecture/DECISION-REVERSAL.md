@@ -526,9 +526,10 @@ snapshot has to ride the `**extra` kwargs, not the positional `payload`**: `_emi
 from `payload` (`graph_payload = payload`) and the **JSONL** line from `event.update(extra)` — and the journal
 leg is skipped outright when `point`, `id` and `turns` are all absent (`"nothing meaningful to log"`). So
 `payload=` on its own writes a graph row and **no journal line at all**, and `id=` on its own writes a journal
-line holding an id and none of the decision fields: either shape is store-only, which is one wipe away from
-having no history. **Emit with `id=` *and* the snapshot as kwargs** (`_emit_event("PreferenceFlipped", id=d,
-options=…, policy=…)`), so the same fields land in both arms.
+line holding an id and none of the decision fields. **`payload=` alone is graph-store-only** (the journal gate
+never sees it); **`id=` alone is thin in both arms** (a `{"id": …}` graph row and an id-bearing journal line,
+nothing more), which is a journal that cannot rebuild the line it recorded. **Emit with `id=` *and* the snapshot as
+kwargs** (`_emit_event("PreferenceFlipped", id=d, options=…, policy=…)`), so the same fields land in both arms.
 
 **`DecisionStanceObserved`** — the **baseline**. Emitted on the *first* sighting of a decision's option set, on
 a **membership** change, and when a previously-recorded baseline cannot be read (§4.4). Carries the full option
@@ -748,8 +749,10 @@ Every **corpus measurement** quoted in §2.2 and §4.2 comes from those files, b
 §7 step 9's noise floor, and `0.04` is `ep.py::get_contested_claims`' own default (code, not data). A reader
 auditing provenance will not find any of the three in `census.json`, and that absence is the design.
 **Tortoise graph:** read before deriving — `tortoise_search_knowledge` ("decision reversal …") returned the
-lane's own question Points and **no prior design derivation**, confirming `#14404`'s statement that *"no
-statement at decision level exists"*.
+lane's own question Points and **no prior design derivation**, consistent with `#14404`'s G1 — *"point events are
+not decision statements … Today the stream would carry a thousand point-level deltas and never say 'the answer
+changed'"*. (`G1` is what the graph read confirmed the absence of; the issue does not itself use the words
+"no statement at decision level exists", and this note quotes what it says.)
 
 **Research rungs.** Rung 1 (`mcp__seo-intelligence__perplexity_research`) **unavailable** at dispatch:
 `Unknown MCP Server 'seo-intelligence'`. Rung 2 used, per the brief, three searches, `model="sonar"`:
