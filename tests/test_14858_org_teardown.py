@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -384,6 +385,78 @@ def test_an_UNATTRIBUTABLE_graph_row_FAILS_CLOSED(uri_shaped_sdk, monkeypatch):
                  team_graph_name=team["graph_name"])
 
 
+def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
+    """The setup-ERROR path, end to end against a real instance (#14858 r5).
+
+    `_org_create` materialises the org's DEFAULT graph as `org_<org_name>` —
+    which does NOT start with the fixture's `test_e2e_<hex>` namespace — and its
+    own rollback deletes only the `Team` node. So a namespace-only teardown
+    reported `[]` while the default graph stayed: permanent, and unreapable (the
+    reaper refuses a graph that maps to no org). The fixture now generates the
+    org name BEFORE the call and records `org_<org_name>` provisionally.
+    """
+    import tests._org_teardown as teardown_mod
+
+    sdk, namespace = uri_shaped_sdk
+    org_name = f"e2e-{uuid.uuid4().hex[:8]}"
+    record = {"sdk": sdk, "org_id": None, "namespace": namespace,
+              "graph_name": f"org_{org_name}", "uri_backed": True}
+
+    # The audit write is the last thing `_org_create` does, AFTER its rollback
+    # window (sdk.py) — so this leaves the graphs behind exactly as a real
+    # failure there would.
+    monkeypatch.setattr(sdk, "_audit",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+                        raising=False)
+    with pytest.raises(RuntimeError):
+        sdk._org_create(org_name)
+
+    present = [g for g in sdk._get_proj().db.list_graphs() if isinstance(g, str)]
+    assert f"org_{org_name}" in present, (
+        "the reproduction did not leave the org's default graph behind — the "
+        f"test would prove nothing; present={present}")
+
+    left = teardown_mod.drop_namespace_graphs(
+        sdk, record["namespace"], also=(record["graph_name"],))
+
+    assert left == [], f"the failed setup's graphs survived teardown: {left}"
+    after = [g for g in sdk._get_proj().db.list_graphs()
+             if isinstance(g, str)
+             and (g.startswith(namespace) or g == f"org_{org_name}")]
+    assert after == [], f"graphs still present after the teardown: {after}"
+
+
+def test_a_NAMELESS_graph_row_also_fails_closed(uri_shaped_sdk, monkeypatch):
+    """A `:Graph` row with no namespace is the sibling of the foreign one.
+
+    The cascade deletes the row moments later, so a warning-and-continue leaves
+    the physical graph unnameable by anything — the same hazard round 4 fixed
+    for a *foreign* namespace, left open for a *missing* one (#14858 review 5).
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+
+    import tests._org_teardown as teardown_mod
+
+    real = teardown_mod._registry_graph_rows
+    monkeypatch.setattr(teardown_mod, "_registry_graph_rows",
+                        lambda _sdk, _tid: [(None, "g-nameless")])
+
+    try:
+        with pytest.raises(OrgTeardownError) as exc:
+            teardown_org(sdk, team["id"], namespace=namespace,
+                         team_graph_name=team["graph_name"])
+    finally:
+        monkeypatch.setattr(teardown_mod, "_registry_graph_rows", real)
+
+    assert "no usable namespace" in str(exc.value)
+    assert sum(teardown_mod.org_nodes_present(sdk, team["id"]).values()) > 0, (
+        "the refused teardown deleted registry rows anyway")
+
+    teardown_org(sdk, team["id"], namespace=namespace,
+                 team_graph_name=team["graph_name"])
+
+
 def test_drop_namespace_graphs_disposes_a_FAILED_setup(uri_shaped_sdk):
     """A raise inside `_org_create` leaves graphs with no org id (#14858 r4).
 
@@ -536,3 +609,12 @@ def test_both_fixtures_still_call_their_teardown():
     assert 'if rec.get("org_id") is None:' in body, (
         "the provisional record (no org id) is never handled — a setup failure "
         "before `_org_create` returns would leave its graphs undropped (#14858)")
+    # The provisional record must be able to name the org's DEFAULT graph too:
+    # `_org_create` materialises `org_<org_name>`, which the fixture's
+    # `test_e2e_<hex>` namespace does NOT cover (#14858 review 5).
+    assert body.index("_org_name = f\"e2e-") < body.index("created.append(record)"), (
+        "the org name is generated AFTER the provisional record, so "
+        "`org_<org_name>` cannot be named on the setup-failure path")
+    assert 'also=tuple(n for n in (rec.get("graph_name"),) if n)' in body, (
+        "the setup-failure branch does not pass the provisional `org_<name>` "
+        "graph to drop_namespace_graphs — that graph would survive")
