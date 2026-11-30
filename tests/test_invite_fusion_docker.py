@@ -81,7 +81,7 @@ class TestFusionDockerJourney:
 
         # owner Membership for the IMPERSONATED principal (`_U_OWNER`), which
         # invite RBAC checks. Since #14858 a registry-lane `/v1/register` also
-        # seeds an owner row of its own — under `reg-<sha256(email)>`, NOT under
+        # seeds an owner row of its own — under `reg-<sha256(email.lower())>`, NOT under
         # `_U_OWNER` — so this org legitimately carries TWO owner rows and every
         # `max_users` below is one higher to keep the same spare seat. `MERGE`
         # keeps THIS principal's seed idempotent; it cannot match the register
