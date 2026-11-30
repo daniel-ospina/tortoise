@@ -402,6 +402,20 @@ def _assemble_conflicts(rows: list, by_id: dict[str, dict]) -> None:
             continue
         pid = row[0]
         nid = row[1]
+        # ⛔ #14857 review: a claim is never its OWN counterargument. The
+        # producer query's self-edge guard compares the NANDER's node id
+        # (`id(c) <> id(n)`), which does NOT catch an operator-NAND whose INPUT
+        # source resolves to the target itself. That shape is real: when
+        # `_supersede_point` re-points the incident NAND rows onto the successor,
+        # the successor ends up with BOTH operator edges on it, so
+        # `coalesce(src, c)` returns the successor's own identity and the block
+        # rendered `[contested — read the counterargument] · relations: NAND ←
+        # "<its own text>"`. Dropping the row here fixes it for EVERY consumer
+        # (the volunteer gate's admission, `recall_neighborhood`'s relation lines,
+        # `ranking`'s contested relevance), and it is the definition of the
+        # dimension: a conflict needs two sides.
+        if nid == pid:
+            continue
         # #11928 review F1: the dedupe key is the INTERNAL node id (the last
         # column), never the display id — two distinct Events can share one.
         nkey = row[13]

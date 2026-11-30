@@ -187,21 +187,25 @@ def test_block_builder_renders_pointer_flags_flag_first():
 # ── Stage-4 gate: the belief floor vs the dispute admission (#14857) ──────
 
 def _gate_block(mean, *, variance=0.0469, contested=True, with_nand=True,
-                conflicts_absent=False):
+                conflicts_absent=False, own_id=None, nand_peer="pt_counter"):
     """The why-block shape `_eligible` actually receives.
 
     `ep` is the block `why.assemble_why_blocks` folds in (mean, variance,
     contested); `conflicts` is `_materialize_conflicts`' fold of the active
     NANDs, and it is ABSENT — not empty — on a point with neither a conflict
-    nor a contested state.
+    nor a contested state. `own_id` / `nand_peer` exist so an arm can build the
+    SELF-PEER shape (#14894), where the block's only "counterargument" is the
+    claim itself.
     """
     block = {"ep": {"confidence_mean": mean, "variance": variance,
                      "contested": contested, "ep_state": "measured"}}
+    if own_id is not None:
+        block["point_id"] = own_id
     if conflicts_absent:
         return block
     block["conflicts"] = {
         "contested": contested,
-        "nands": ([{"point_id": "pt_counter",
+        "nands": ([{"point_id": nand_peer,
                     "content_snippet": "the window is 90 days, not 30"}]
                   if with_nand else []),
     }
@@ -258,6 +262,31 @@ def test_the_dispute_admission_needs_a_counterargument_to_read():
     assert _eligible(_gate_block(0.3948, conflicts_absent=True),
                      min_confidence=DEFAULT_MIN_CONFIDENCE,
                      conflict_relevant=True) is False
+
+
+def test_a_self_peer_is_not_a_counterargument():
+    """#14894 — the block's ONLY "counterargument" cannot be the claim.
+
+    `_supersede_point` re-points the incident NAND rows onto the successor, so
+    an operator-NAND's `INPUT` source resolves to the successor itself and
+    `conflicts.nands` carries the claim's own id and text (measured on
+    #14892's head: admitted at mean .375, rendering
+    `[contested — read the counterargument]` with
+    `relations: NAND ← "<its own text>"`).
+
+    The flag promises a counterargument, so admission requires one that is an
+    OTHER claim. `why._assemble_conflicts` drops the self-peer row at the
+    producer (which also fixes the rendered `relations:` line); this arm pins
+    the second layer, so a producer regression cannot re-open the lie.
+    """
+    self_peer = _gate_block(0.375, own_id="pt_claim", nand_peer="pt_claim")
+    assert _eligible(self_peer, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    # …and a distinct opponent on the same block IS admitted, so the arm above
+    # refuses the self-peer and not the whole branch.
+    distinct = _gate_block(0.375, own_id="pt_claim", nand_peer="pt_rival")
+    assert _eligible(distinct, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is True
 
 
 def test_the_plain_belief_floor_still_governs_settled_claims():

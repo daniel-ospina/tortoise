@@ -528,15 +528,34 @@ def _admitted_dispute(block: dict, *, mean: float | None,
     3. the block is CONTESTED (``ep.contested``, the persisted-variance test) —
        a settled claim carrying a NAND is decided by ``min_confidence`` alone,
        exactly as before #14857;
-    4. there is an ACTIVE counterargument (``conflicts.nands``) — the flag this
-       admission makes REACHABLE says "read the counterargument", so one must
-       exist.
+    4. there is an ACTIVE counterargument (``conflicts.nands``) that is NOT the
+       claim itself — the flag this admission makes REACHABLE says "read the
+       counterargument", so one must exist and it must be an OTHER claim.
+
+    ⛔ Condition 4 reads `point_id`, not just non-emptiness, because a
+    self-peer is a real shape: `_supersede_point` re-points the incident NAND
+    rows onto the successor, so an operator NAND can resolve its INPUT source to
+    the target itself and `conflicts.nands` then carries the claim's own id and
+    its own text. `why._assemble_conflicts` now drops that row at the producer
+    (which also fixes the `relations:` line every consumer renders); this check
+    is the second layer, so a producer regression cannot re-open a flag that
+    promises a counterargument the block does not have.
+
+    Consequence, recorded rather than papered over: in that SUPERSEDED-pair
+    shape the successor now has no distinct opponent left, so it stays silent at
+    every floor. That is the intended reading of the flag — and it is #14857's
+    own sanctioned outcome ("or the reason it cannot is recorded as the intended
+    behaviour with the consequence stated"). The silent superseded pair is a
+    defect of the supersession re-pointing, not of this gate: see #14894.
     """
     if mean is None or not conflict_relevant:
         return False
     if not ((block or {}).get("ep") or {}).get("contested"):
         return False
-    return bool(((block or {}).get("conflicts") or {}).get("nands"))
+    own = (block or {}).get("point_id")
+    nands = ((block or {}).get("conflicts") or {}).get("nands") or []
+    return any(isinstance(n, dict) and (n.get("point_id") or "") != own
+               for n in nands)
 
 
 # Pointer-id / label helpers (deterministic, content-derived).

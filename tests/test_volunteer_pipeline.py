@@ -576,6 +576,71 @@ def test_born_contested_dispute_surfaces_at_the_default_threshold():
     assert "90 days" in relations, relations
 
 
+def test_a_superseded_pair_never_names_the_claim_as_its_own_counterargument():
+    """#14894 — the measured shape, which the arm above deliberately does NOT model.
+
+    #14857's own capture supersedes the older point (`status: superseded`) as
+    well as NANDing it. `_supersede_point` RE-POINTS the incident NAND rows onto
+    the successor, so for an operator-NAND both edges end up on the successor
+    and `conflicts.nands` resolved its peer to the successor ITSELF. Measured at
+    #14892's head: the successor was admitted at mean .375 and rendered
+
+        [contested — read the counterargument] … NAND ← "<its own text>"
+
+    — a flag promising a counterargument that names the claim. The fix drops the
+    self-peer at the producer (`why._assemble_conflicts`), which means the
+    successor has NO distinct opponent left and stays silent at every floor.
+
+    That silence is #14857's authored fallback ("or the reason it cannot is
+    recorded as the intended behaviour with the consequence stated"); making the
+    opposition survive supersession is #14894. What must never come back is the
+    LYING FLAG, so that is what this arm pins.
+    """
+    from tortoise.why import assemble_why_blocks
+
+    sdk = _fresh_sdk()
+    older = _plant_claim(sdk, "the Zephyr retention window is 30 days",
+                         alpha=1.5, beta=2.5)
+    newer = _plant_claim(sdk, "the Zephyr retention window is 90 days, not 30 days",
+                         alpha=1.5, beta=2.5)
+    # The canonical direction: the NEWER claim carries the counterargument.
+    sdk._create_operator("NAND", newer["claim"], [older["claim"]])
+    _set_posterior(sdk, older["claim"], 1.5, 2.5)
+    _set_posterior(sdk, newer["claim"], 1.5, 2.5)
+    sdk._supersede_point(older["claim"], newer["claim"])
+    proj = sdk._get_proj()
+
+    # (1) Producer: the block may carry no NAND, but never a SELF-peer.
+    block = assemble_why_blocks(proj, [newer["claim"]])[newer["claim"]]
+    for nand in (block.get("conflicts") or {}).get("nands") or []:
+        assert nand.get("point_id") != newer["claim"], (
+            "#14894: the successor's own id leaked into conflicts.nands "
+            f"→ {nand!r}")
+
+    # (2) Pipeline at the SHIPPED default: no pointer, and above all no block
+    #     line that promises a counterargument it does not have.
+    def stub_search(query, **kwargs):
+        return [{"id": newer["claim"],
+                 "content": "the Zephyr retention window is 90 days, not 30 days",
+                 "point_kind": "statement"}]
+
+    from tortoise.volunteer import run_volunteer_pipeline
+    r = run_volunteer_pipeline(
+        proj,
+        [{"role": "user", "content": "How long is the Zephyr retention "
+                                       "window?"}],
+        min_confidence=DEFAULT_MIN_CONFIDENCE,
+        max_pointers=DEFAULT_MAX_POINTERS,
+        why=True, _search_fn=stub_search)
+    assert r["degraded_reason"] is None
+    assert newer["claim"] not in [p["id"] for p in r["pointers"]], (
+        "#14894: the superseded shape was surfaced with no distinct "
+        f"counterargument to read; pointers={[p['id'] for p in r['pointers']]!r}")
+    assert "read the counterargument" not in (r["block"] or ""), (
+        "#14894: a contested mark was emitted with no counterargument to read:"
+        f"\n{r['block']}")
+
+
 # ── Fail-open degraded mappings ────────────────────────────────────────────
 
 def test_retrieval_error_degrades_assembly_error():
