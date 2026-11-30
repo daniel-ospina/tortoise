@@ -107,10 +107,11 @@ version: 1
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05` (1620 / 789.5 = 2.0519) on every one of the
 # twelve shards, so the two agree by construction rather than by a hand re-read. ⛔ THE FIGURES ARE A
-# MEASUREMENT OF THIS TREE with `--emit-push-matrix`, never a pick-a-side: both 789-era cuts state
-# the same minute and headroom — `main`'s own six-at-789.0 / six-at-788.9, and this branch's
-# pre-rebase two-at-789.2 / ten-at-789.3 — while their PARTITIONS differ, which is why the
-# partition is stated here and not only the minute. (That pre-rebase pool was one registration
+# MEASUREMENT OF THIS TREE with `--emit-push-matrix`, never a pick-a-side: the 789-era cut at the base
+# named above states the same minute and the same headroom — `watchdog_minutes: 27` with
+# `watchdog_headroom: 2.05` — over its ten-at-789.3 / two-at-789.2 partition, while the PARTITION
+# differs from this tree's, which is why the partition is stated here and not only the minute.
+# (That pre-rebase pool was one registration
 # short of the merged one, and the missing entry is `main`'s #14852 row. ⛔ The pre-rebase head is
 # deliberately NOT named by a sha — the rebase force-pushed over it and no ref on `origin` reaches
 # it, so a reader cannot resolve the name. The OPERANDS are named instead, from trees every
