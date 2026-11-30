@@ -1798,7 +1798,8 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             fix="re-register it: `tortoise onboard --harness " + harness + "`",
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
-            tier=static.tier, tier_source=static.tier_source)
+            tier=static.tier, tier_source=static.tier_source,
+            tier_origin=static.tier_origin)
     if static.transport == "stdio" and not _forwards_over_http(harness, project_dir):
         # ⛔ THE GATE IS THE ENTRY'S SHAPE, NOT THE PRESENCE OF AN ENDPOINT.
         # `endpoint is None` was the first cut of this condition, and it left a hole
@@ -1821,7 +1822,8 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
                  f"`tortoise onboard --harness {harness}`"),
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
-            tier=static.tier, tier_source=static.tier_source)
+            tier=static.tier, tier_source=static.tier_source,
+            tier_origin=static.tier_origin)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:
         # The entry declares an `Authorization` header that expands to nothing (its
@@ -1838,7 +1840,8 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
                  f"`tortoise onboard --harness {harness}`"),
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
-            tier=static.tier, tier_source=static.tier_source)
+            tier=static.tier, tier_source=static.tier_source,
+            tier_origin=static.tier_origin)
     probed = probe(project_dir=project_dir, url=endpoint, token=token,
                    send_credential=_entry_declares_credential(harness, static,
                                                               project_dir))
@@ -1855,6 +1858,16 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
     # rendering a green with no mention that the entry is lazy (#14897).
     probed.tier = static.tier
     probed.tier_source = static.tier_source
+    # ⛔ THE ORIGIN IS PART OF THE TIER, NOT DECORATION. `tier_note()` falls back to
+    # "inherited from {tier_source}" when the origin is empty, so a verdict rebuilt
+    # here that carries `tier` + `tier_source` but NOT `tier_origin` re-attributes a
+    # field the entry itself declares to the entry's own file — on the DEFAULT
+    # (`live=True`) path, while `--offline` said the opposite about the same config.
+    # Measured: project entry `lazy: true`, no base → `mcp-status` printed
+    # "this entry is `lazy` (inherited from <proj>/.mcp.json)"; `--offline` printed
+    # "(declared on the entry in <proj>/.mcp.json)". The tier was right on both;
+    # only the parenthetical is a claim about WHO declared it.
+    probed.tier_origin = static.tier_origin
     # ⛔ A GREEN PROVES THE ENDPOINT, NOT THE LOADER. Where the declared paths are a
     # third-party loader's convention rather than the harness's own, saying that on
     # the green line is the difference between "the endpoint answers" and "your

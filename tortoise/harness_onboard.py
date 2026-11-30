@@ -1064,6 +1064,37 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
                 + above
                 + (" (planned)" if dry_run else ""))
             return
+        # ⛔ THE ENTRY ITSELF MAY BE THE DECLARER, AND THEN "NO LAYER DECLARES IT" IS
+        # FALSE ABOUT THE VERY FILE THE READER IS LOOKING AT. The dry-run arm above
+        # clears `source` when the pending write WINS the field, so a carried value
+        # that is not literally `true` (the carry copies `1`, `"true"`, `0`,
+        # `"false"`, `null` off an existing sentry — `effective_tier` calls any of
+        # them EAGER, because the loader tests `cfg.lazy === true`) fell through to
+        # this arm's old sentence, which said NO layer declares `lazy` and that a
+        # machine base WILL re-lazify the entry — two lines below the `tier: kept`
+        # line naming the value the entry now sets. Measured: entry `lazy: 1`, base
+        # `lazy: true`, `write_config("claude", …, dry_run=True)`; the REAL run of
+        # the same config said the opposite ("because … declares `lazy: 1`").
+        #
+        # The value comes from the ENTRY, not from `_declared_tier`'s merged read:
+        # on a dry run that read describes the state BEFORE this install, so it can
+        # name the base's value while this sentence names the entry's file.
+        carried = entry.get(mcp_selfcheck.TIER_FIELD, _TIER_ABSENT)
+        if carried is not _TIER_ABSENT:
+            rank = (_layer_rank(tiered, path, project_dir)
+                    if path is not None else None)
+            above = (" — and it is the highest-precedence layer, so no layer above "
+                     "it can change the answer"
+                     if rank == 0 else
+                     " — a layer that outranks it could still change the answer")
+            out.actions.append(
+                f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is "
+                f"connected at SESSION START because "
+                f"{path if path is not None else 'the entry just written'} declares "
+                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(carried)}`"
+                + above
+                + (" (planned)" if dry_run else ""))
+            return
         out.actions.append(
             f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is connected "
             f"at SESSION START because NO layer declares "

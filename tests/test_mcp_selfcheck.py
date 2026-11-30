@@ -3988,6 +3988,86 @@ def test_a_tier_declared_on_the_entry_is_not_called_INHERITED(project,
     assert "inherited from" not in said, said
 
 
+def test_the_LIVE_verdict_does_not_re_attribute_the_tier_it_carried(project,
+                                                                   monkeypatch):
+    """⛔ `mcp-status` IS LIVE BY DEFAULT, SO THE TIER MUST SURVIVE THE PROBE.
+
+    `check()` rebuilds the verdict on three refusal arms and again around the probe,
+    and it copied `tier` + `tier_source` but NOT `tier_origin` — so `tier_note()` fell
+    back to `inherited from {tier_source}` and the flagship command (live is the
+    default: `live=not args.offline`) attributed a field the ENTRY declares to that
+    same entry's own file, while `--offline` said "declared on the entry". Measured:
+    project `.mcp.json` declaring `lazy: true` with no base → default `mcp-status`
+    printed "(inherited from <proj>/.mcp.json)", `--offline` printed "(declared on
+    the entry in <proj>/.mcp.json)". The tier was right on both; the parenthetical
+    is a claim about WHO declared it.
+
+    REDS ON REVERT: drop `tier_origin=static.tier_origin` from any Verdict `check()`
+    rebuilds, or the `probed.tier_origin` carry after the live probe.
+    """
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True})
+    # The bridge entry takes the PROBED path, which is the carry after `probe()` —
+    # the arm the flagship command actually renders on a working install.
+    monkeypatch.setattr(mcp_selfcheck, "probe", lambda **kw: mcp_selfcheck.Verdict(
+        status=mcp_selfcheck.OK, detail="live call succeeded"))
+
+    offline = mcp_selfcheck.classify("pi", project_dir=project)
+    live = mcp_selfcheck.check("pi", project_dir=project, live=True)
+    assert live.tier == mcp_selfcheck.TIER_LAZY, live.line()
+    assert "inherited" not in live.line(), (
+        "the entry's own file is the only declarer, on the live path too: "
+        + live.line())
+    assert "declared on the entry" in live.line(), live.line()
+    assert live.tier_origin == offline.tier_origin, (
+        f"the offline and live paths must describe the SAME layer: "
+        f"{offline.tier_origin!r} vs {live.tier_origin!r}")
+
+
+def test_a_dry_run_does_not_deny_the_tier_the_entry_itself_CARRIES(project,
+                                                                   sandbox_home):
+    """⛔ A REHEARSAL AND ITS REAL RUN MUST NOT CONTRADICT EACH OTHER.
+
+    The dry-run arm clears `source` when the pending write WINS the field, so a
+    carried value that is not literally `true` (`effective_tier` calls `1`, `"true"`,
+    `0`, `"false"`, `null` EAGER, because the loader tests `cfg.lazy === true`) fell
+    through to the `source == ""` sentence, which said NO layer declares `lazy` and
+    that a machine base WILL re-lazify the entry — two lines below the `tier: kept`
+    line naming that value. Measured: entry `lazy: 1`, base `lazy: true`,
+    `write_config("claude", …, dry_run=True)`; the real run of the same config said
+    "because \u2026 declares `lazy: 1`".
+
+    REDS ON REVERT: report the `source == ""` arm without consulting the entry's own
+    declared value.
+    """
+    result = _base_layer(sandbox_home, {"lazy": True})
+    assert result.exists()
+    for value in (1, "true", 0, "false", None):
+        _write_config(project, {
+            "type": "stdio", "command": "python3",
+            "args": ["-m", "tortoise.mcp_bridge"],
+            "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+            "lazy": value})
+        dry = harness_onboard.write_config("claude", project, dry_run=True)
+        said = " ".join(a for a in dry.actions if a.startswith("eager:"))
+        assert said, (value, dry.actions)
+        assert "NO layer declares" not in said, (
+            f"the entry SETS `lazy: {value!r}`, so something declares it: {said!r}")
+        assert f"lazy: {json.dumps(value)}" in said, (
+            f"the sentence must name the value the entry carries ({value!r}): "
+            f"{said!r}")
+        assert "re-lazify" not in said, (
+            "a field the entry SETS is not re-lazified by a base: " + said)
+        real = harness_onboard.write_config("claude", project)
+        assert ([a.replace(" (planned)", "") for a in dry.actions
+                 if a.startswith("eager:")]
+                == [a for a in real.actions if a.startswith("eager:")]), (
+            f"dry={value!r} {dry.actions!r}\nreal={real.actions!r}")
+
+
 def test_a_no_git_ancestor_layer_is_ranked_the_way_it_was_READ(tmp_path,
                                                              sandbox_home):
     """⛔ THE DRY RUN MUST NOT REFUSE AN INSTALL IT WILL SHADOW — AND SUCCEED.

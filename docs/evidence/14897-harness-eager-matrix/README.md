@@ -63,10 +63,15 @@ is a fact about that process's `$HOME` and its load path, not about this documen
 ⛔ WHICH COPIES EXIST IS A DATED FACT, SO IT IS WRITTEN IN THE PAST TENSE: at those
 readings the 1,376-line build sat under `$HOME` and `orchestrator/state/wt-stallfix`,
 and the 2,192-line one under `$AGENT_INFRA_PATH` and several agent-infra worktrees.
-Re-checked before this line was corrected: the `wt-stallfix` path no longer holds a
-1,376-line file (2,745 lines), so "both exist on this box" would now be false — the
-readings stand, the present-tense inventory does not. That is why §1 no longer asserts a `mergeMcpLayers` line
-number as *the* one.
+That is why §1 no longer asserts a `mergeMcpLayers` line number as *the* one: the
+inventory drifts, so a present-tense claim about it is a claim that expires.
+⛔ THIS PARAGRAPH ONCE ASSERTED A RE-CHECK THAT DOES NOT REPRODUCE, and it is
+removed rather than "corrected" in place: it said the `wt-stallfix` path "no longer
+holds a 1,376-line file (2,745 lines)", measured at head `327e085f04` as
+`1376` lines / `54,537` B, mtime `2026-11-04 04:56:58`, md5 `24b31d70…` — the very
+reading the table above attributes to lane A. A line claiming a re-check it did not
+survive is the same defect as the "CORRECTED" note §1 already lost to a stale copy;
+the remedy is the command, which is published above.
 
 **The consequence that DOES hold, and is the only one the fix needs:**
 
@@ -103,7 +108,7 @@ build.
 ## 2 · The matrix
 
 The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
-`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18767` — the
+`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18771` — the
 `choices=[…]` of the `onboard` group's `--harness`).
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |
