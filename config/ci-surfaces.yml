@@ -98,7 +98,10 @@ version: 1
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
 # ⛔ ONE EMISSION CLAUSE, re-derived on the tree this branch MERGES INTO — `origin/main`
-# `0f1f13ac3b08d`, which carries #14852's row `tests/test_14852_edge_direction.py` (`core`, flat
+# `9c18a0a475b7`, whose manifest is byte-identical to this branch's fork point `0f1f13ac3b08d`'s
+# (`git diff --quiet 0f1f13ac3b08d 9c18a0a475b7 -- config/ci-surfaces.yml` → 0), so the figures are
+# ONE reading at either tree and it was the fold, not a manifest move, that separated the cuts. That
+# base carries #14852's row `tests/test_14852_edge_direction.py` (`core`, flat
 # 2.0 s) — plus this PR's THREE registrations (the #14858 pins above): the verb packs six shards
 # at 789.5 s (b, c, e, g, h, j) and six at 789.4 s (a, d, f, i, k, l), so `ceil(789.5/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
