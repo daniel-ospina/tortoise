@@ -1067,7 +1067,7 @@
       }
     ],
     "ownership_door": {
-      "door": "tortoise_get_entity(id, type='governance') -> sdk._get_owned_entities -> MATCH (s)<-[:ownedBy]-(e)",
+      "door": "tortoise_get_entity(id, type='governance') -> sdk._get_owned_entities -> MATCH (s)<-[:ownedBy]-(e) (the measured head's read; since #14852 a UNION ALL of that branch and the reverse one, each with a `direction`)",
       "owners_asked": [
         "Amara Osei",
         "Dana Whitlock",
@@ -1712,7 +1712,7 @@
           "managedBy",
           "ownedBy"
         ],
-        "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) only (tortoise/navigation.py:172-179)",
+        "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) only (tortoise/navigation.py:204-222 in this tree; the UNION this bundle measured kept `type(r)` only, and #14852 has since added the traversed edge's endpoints to it \u2014 so the range here is the change's, not the measured head's)",
         "expand_relationships": "reports direction, but only for IMPL|NAND|hasPart (tortoise/entity_reads.py:551-559)",
         "the_read_that_can": "entity_reads.entity_relations behind GET /v1/entities/{id}/relations \u2014 no MCP/SDK door"
       }
@@ -1833,7 +1833,7 @@
           "Jonas Bauer": 0,
           "Tomas Ferreira": 0
         },
-        "code_path": "mcp_server.tortoise_get(type='governance') -> sdk._get_owned_entities: MATCH (s)<-[:ownedBy]-(e) (sdk.py:62934-62954), i.e. the DECLARED orientation \u2014 the edges point the other way"
+        "code_path": "mcp_server.tortoise_get(type='governance') -> sdk._get_owned_entities: in THIS tree the method spans sdk.py:62934-63030 and reads `MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)` AND the reverse branch, because #14852 is the change that made it so. At the head this bundle measured (d4fc8fe51ee5) that read was ONE-SIDED: it matched only the declared orientation and answered [] for the inverted rows, so the live range is the change's, not the measured head's."
       }
     },
     {

@@ -550,9 +550,13 @@ def a2_edges() -> dict:
                     row["orientation"] = "UNCLASSIFIABLE"
             other.append(row)
 
-    # (e2) the OWNERSHIP DOOR's own answer — the one product read that can
-    # witness the inversion from the graph side: `type="governance"` reads
-    # `(s:Subject)<-[:ownedBy]-(e)`, the declared orientation.
+    # (e2) the OWNERSHIP DOOR's own answer — at the head this bundle measured,
+    # the one product read that could witness the inversion from the graph side:
+    # `type="governance"` read `(s:Subject)<-[:ownedBy]-(e)`, the declared
+    # orientation, and nothing else. (Since #14852 the read is a UNION ALL of
+    # that branch and the reverse one, each returning a `direction` — so the
+    # `[]` answers below are the measured head's, and the `door` string below
+    # names that head's query, not this tree's.)
     owners = {_norm(o) for _t, o in DECL["ownership"]}
     ownership_door = {}
     ownership_door_unasked = []
@@ -608,7 +612,9 @@ def a2_edges() -> dict:
         "ownership": ownership, "dependency": dependency, "other": other,
         "ownership_door": {
             "door": "tortoise_get_entity(id, type='governance') -> "
-                    "sdk._get_owned_entities -> MATCH (s)<-[:ownedBy]-(e)",
+                    "sdk._get_owned_entities -> MATCH (s)<-[:ownedBy]-(e) "
+                    "(the measured head's read; since #14852 a UNION ALL of that "
+                    "branch and the reverse one, each with a `direction`)",
             "owners_asked": sorted(ownership_door),
             "rows_returned": {k: len(v) for k, v in ownership_door.items()},
             "total_rows": sum(len(v) for v in ownership_door.values()),
@@ -1198,7 +1204,9 @@ def _door_findings() -> list[dict]:
     # `answer_over_mcp` was copied through unread. Measured on `ecf4fd5d92`:
     # reversing D1's answer to "YES — … its direction is visible too" left 79
     # passed, SELF-CONTRADICTING the `the_read_that_can` field beside it in the same
-    # object (that key exists *because* no MCP door reports direction). A prose
+    # object (that key exists *because* no MCP door reported direction AT THE HEAD
+    # THIS BUNDLE MEASURED; since #14852 the governance arm of `tortoise_get_entity`
+    # does, which is why the citation is head-scoped rather than absolute). A prose
     # finding therefore keeps its place only while its answer's polarity matches
     # what its own evidence says, and D4 keeps its place only while a NON-ERRORED
     # witness is still silent — the append path below only ever ADDS, so a stale
@@ -1368,10 +1376,17 @@ def _door_findings() -> list[dict]:
                          "owned_by_rows": len(owned_rows),
                          "rows_returned": {n: 0 for n in sorted(asked_owners)},
                          "code_path": "mcp_server.tortoise_get(type='governance') "
-                                      "-> sdk._get_owned_entities: "
-                                      "MATCH (s)<-[:ownedBy]-(e) "
-                                      "(sdk.py:62934-62954), i.e. the DECLARED "
-                                      "orientation — the edges point the other way"},
+                                      "-> sdk._get_owned_entities: in THIS tree "
+                                      "the method spans sdk.py:62934-63030 and "
+                                      "reads `MATCH (s:Subject "
+                                      "{id:$sid})<-[:ownedBy]-(e)` AND the "
+                                      "reverse branch, because #14852 is the "
+                                      "change that made it so. At the head this "
+                                      "bundle measured (d4fc8fe51ee5) that read "
+                                      "was ONE-SIDED: it matched only the "
+                                      "declared orientation and answered [] for "
+                                      "the inverted rows, so the live range is "
+                                      "the change's, not the measured head's."},
         })
 
     not_found = {}

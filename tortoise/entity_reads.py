@@ -544,10 +544,10 @@ def entity_relations(
     and the two nearest neighbours each answer a different question, stated here
     so a future lane does not "consolidate" onto the wrong one:
 
-    * ``navigation.entityProfile`` follows EVERY edge type but returns no
-      direction: its per-hop query UNIONs ``(n)-[r]->(m)`` with ``(n)<-[r]-(m)``
-      and keeps only ``type(r)``, so which way the edge runs is gone by the time
-      the row is read.
+    * ``navigation.entityProfile`` follows EVERY edge type and (since #14852)
+      reports each hop's edge endpoints in the edge's own order — but as a HOP
+      pair, relative to the walked node (a depth>=2 hop leaves the root), deduped
+      by ``visited``: a profile, not a paginated list of one entity's edges.
     * ``search_engine.get_relationships`` (behind ``sdk._expand_relationships``)
       DOES carry direction, but only for the EPISTEMIC predicates
       (``IMPL|NAND|hasPart``, direct or operator-mediated). An extracted

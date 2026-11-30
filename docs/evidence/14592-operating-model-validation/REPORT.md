@@ -413,7 +413,10 @@ not re-derivable from this bundle** — the two above are, and they are the clai
 words — *"`investment --ownedBy--> fund` means the fund owns the investment (`->`)"* — while
 `projection/edges.py:create_owned_by(entity_id, subject_id)` writes
 `entity -[:ownedBy]-> subject` and `sdk._get_owned_entities(subject_id)` traverses
-`(s:Subject)<-[:ownedBy]-(e)`. Schema.org's `owner`/`owns` pair is the same convention (an inverse
+the declared orientation, `(s:Subject)<-[:ownedBy]-(e)` (at the head this bundle
+measured; since #14852 that door also reads the reverse orientation and reports a
+subject-as-source row as `direction:"out"`, rather than answering `[]` for it).
+Schema.org's `owner`/`owns` pair is the same convention (an inverse
 pair, the passive form pointing at the owner). So a row reading
 `Marta Reyes --ownedBy--> the cold-chain temperature log` asserts **the log owns Marta Reyes** — the
 reverse of the corpus sentence, and the reverse of what a reader querying "who owns the log?" gets

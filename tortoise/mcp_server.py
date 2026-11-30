@@ -8117,8 +8117,15 @@ def tortoise_ingest(bundle: Any = None, granularity: str = "bulk",
                  bundle, granularity=granularity, promotion_policy=promotion_policy)
 
 def tortoise_get_governance(subject_id: str) -> list:
-    """Get all entities owned by a Subject.
-    Alias → get(id, type='governance') (epic #888 W3)."""
+    """Every entity joined to a Subject by an ownedBy edge, each with its direction.
+
+    Alias → get(id, type='governance') (epic #888 W3). Each row carries
+    `direction` relative to `subject_id` (#14852): "in" is the DECLARED
+    orientation (entity --ownedBy--> subject, so the subject owns it); "out"
+    is the reverse, so the row owns the subject. Both are returned — an empty
+    list is a claim that nothing is governed here, and a one-sided read
+    answered exactly that for a graph written in the old stored order.
+    """
     return _safe(_get_org_sdk()._get_owned_entities, subject_id)
 
 
@@ -9455,7 +9462,9 @@ def tortoise_get(id: str, type: str | None = None,
     Returns the node properties (same shape as the legacy tool it replaces).
     type='events': id is optional — recent Events list, id used as an
         eventKind filter when given (get_events(eventKind=id, limit=limit)).
-    type='governance': entities owned by the Subject id.
+    type='governance': entities joined to the Subject id by an ownedBy edge,
+      each row carrying `direction` relative to it ("in" = declared, the Subject
+      owns the row; "out" = the row owns the Subject — #14852).
     """
     if not isinstance(type, str) or not type.strip():
         if not isinstance(id, str) or not id.strip():

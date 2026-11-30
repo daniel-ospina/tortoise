@@ -883,8 +883,14 @@ def relation_pair_verdict(
 # canonical row is `(:Object)-[:ownedBy]->(:Subject)`,
 # `projection.edges.create_owned_by(entity_id, subject_id)` writes entity→subject,
 # and `SDK._get_owned_entities(subject_id)` traverses `(s:Subject)<-[:ownedBy]-(e)`
-# — so an `ownedBy` edge whose SOURCE is the Subject does not merely look odd, it
-# is invisible to the read door that answers "what does this person own?".
+# — so an `ownedBy` edge whose SOURCE is the Subject is the reverse of the row
+# that door reports as owned. ⛔ Since #14852 that door REPORTS the inverted row
+# (as `direction:"out"`) instead of hiding it — so the redirect below does not
+# rest on the row being invisible to any read, and it does NOT rest on an
+# ownership reading either (see the paragraph above: this leg never asks which
+# end OWNS which). It rests on the DECLARATION's spelling — §3.6 puts the
+# labelled end on the target side for `ownedBy` — which is what this leg
+# consumes and all it consumes.
 #
 # It is deliberately narrow, and every narrowing is a residual
 # stated below rather than a guess:
