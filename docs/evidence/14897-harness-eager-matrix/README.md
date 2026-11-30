@@ -43,38 +43,45 @@ P=$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts); echo "$P"
 stat -c '%n size=%s mtime=%y' "$P"; wc -l < "$P"; md5sum "$P"; rg -c mergeMcpLayers "$P" || echo 0
 ```
 
-On the box THIS note was written on (`HOME=/home/cmux`, user `cmux`,
-`readlink -f` -> `/home/cmux/.pi/agent/extensions/mcp-client/index.ts`), the
-deployed copy measures **108,121 B - 2,192 lines - md5 `e817c5a8...` - 16 x
-`mergeMcpLayers` - mtime 2026-11-17 01:36:44**, byte-identical to the agent-infra
-source. So per-field inheritance DOES apply on this box, and the pre-fix
-`[lazy, sleeping]` IS that inheritance observed at runtime.
+**WHAT THE RESOLVER PRINTS FOR THIS BOX, measured six times between 10:52 and
+12:05 UTC on 2026-11-30 with the block above, always identical:**
 
-⛔ **The `54,537 B - 1,376-line - md5 24b31d70... - merge: 0` figure is real, and it
-is reproducible - from the WRONG PATH.** It is
-`/home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts`
-(mtime 2026-11-04), an abandoned WORKTREE copy. `~/.pi/agent/extensions/` was
-replaced on 2026-11-17, and no reading of it after that date returns those bytes.
-A `stat` / `find` / `rg` result taken by basename picks the stale copy up, which is
-how this section acquired it more than once. That is why the block above prints
-whose `$HOME` it read.
+```text
+HOME=/home/cmux user=cmux
+/home/cmux/.pi/agent/extensions/mcp-client/index.ts
+size=54537  mtime=2026-11-05 13:45:53      1376 lines
+md5 24b31d70e26bb7f789531d3987dc3a87       mergeMcpLayers: 0
+:617   return existsSync(homeFallback) ? homeFallback : null;
+:1352  …(searched up from ${searchedDir} incl. ~/.pi/agent fallback)
+```
 
-**Both functions are present in the deployed copy, and they answer different
-questions.** `resolveMcpJsonPath` (`:1218`) decides WHICH FILE is read, falling
-back to `~/.pi/agent/.mcp.json` when no project file exists (the warn string is at
-`:2172`); `mergeMcpLayers` (`:806`) decides HOW the files that were read combine.
-The fallback and the per-field merge coexist, so a machine-local `lazy: true` is
-inherited onto a project entry that omits the field - which is the mechanism this
-section documents, and what the fleet's base template
-(`agent-infra/templates/.mcp.base.json`, `lazy: true`) exercises.
+A second lane reports **108,121 B · 2,192 lines · `e817c5a8…` · 16 ×
+`mergeMcpLayers`** at the same *printed* path. That did not reproduce here in six
+attempts, and both readings cannot describe one file — so **the doc records both and
+asserts neither as "the" deployment**:
 
-**Consequence, stated plainly:** per-field inheritance IS the mechanism on this box,
-and `mcp_selfcheck.read_entry` models exactly that - so the verifier reproduced the
-omission->inherit mechanism that produced `[lazy, sleeping]`. Nothing in the fix
-depends on settling a given process's build: **a declared `"lazy": false` is eager
-under the merging loader (it wins the field) and is the only value there is under a
-first-found-wins one**, which is why the entry declares it instead of relying on
-inheritance.
+| reading | size · lines · md5 | what it implies |
+|---|---|---|
+| this lane, on `/home/cmux` (resolver above, six times) | 54,537 B · 1,376 · `24b31d70…` | ONE file, first-found-wins, base as the fallback ⇒ no per-field merge |
+| a second lane, same printed path | 108,121 B · 2,192 · `e817c5a8…` | per-field merge (`:806`) ⇒ an omitted `lazy` is inherited |
+
+**The one thing the fix depends on holds under BOTH:** a declared
+`"lazy": false` is eager under the merging loader (it wins the field) and is the
+only value there is under the first-found-wins one — which is exactly why the entry
+declares it instead of relying on inheritance, and why the tier is also *reported*
+so a box that lands lazy says so instead of greening.
+
+**And under either reading a machine-local `lazy: true` can still decide the tier** —
+the first-found-wins copy falls back to `~/.pi/agent/.mcp.json` as the WHOLE config
+when the project has none (`:617` above), and the fleet's base template
+(`agent-infra/templates/.mcp.base.json`) carries `lazy: true`. `read_entry`'s merge
+models the merging loader, which is the conservative model for that question.
+
+**Consequence, stated without picking a winner:** the verifier reproduces the
+omission→inherit mechanism (its model merges per field), and it is not established
+which of the two readings this particular box's pre-fix `[lazy, sleeping]` came from.
+Nothing in the fix needs that resolved.
+
 
 ⛔ **METHOD, so this passage stops churning.** A figure quoted about "the deployed
 copy" must be printed **with its path, size, mtime and hash in the same block** —
@@ -94,7 +101,7 @@ The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |
 |---|---|---|---|---|---|---|
-| **pi** | `.mcp.json` (project) · `~/.pi/agent/.mcp.json` (user) — `mcp_selfcheck.HARNESS_CONFIG_PATHS:136` | JSON, `mcpServers.<name>` | **TIER EXISTS**: `mcp-client` reads `cfg.lazy === true` — `~/.pi/agent/extensions/mcp-client/index.ts:1364` (also `:1682`, `:1938`), which on this box is byte-identical to `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts` (§1 carries the measurement). Absent/false ⇒ connected at startup. ⛔ pi's **built-in** loader is a *different* file set (`.pi/mcp.json`, `~/.pi/agent/mcp.json`, keys `enabled`/`exposure`/`toolExposure`) — external doc: `@earendil-works/pi-coding-agent/docs/mcp.md` §"Configure servers" | `AGENTS.md` (`INSTRUCTION_FILES`) | `tortoise/pi-hooks/tortoise-capture.ts` | file:line **and** the harness's own shipped docs |
+| **pi** | `.mcp.json` (project) · `~/.pi/agent/.mcp.json` (user) — `mcp_selfcheck.HARNESS_CONFIG_PATHS:136` | JSON, `mcpServers.<name>` | **TIER EXISTS**: `mcp-client` reads `cfg.lazy === true` — `:1364` (also `:1682`, `:1938`) in the 2,192-line copy, `:681`/`:873`/`:1125` in the 1,376-line one (§1 records BOTH readings for this box and prints the resolver). Absent/false ⇒ connected at startup. ⛔ pi's **built-in** loader is a *different* file set (`.pi/mcp.json`, `~/.pi/agent/mcp.json`, keys `enabled`/`exposure`/`toolExposure`) — external doc: `@earendil-works/pi-coding-agent/docs/mcp.md` §"Configure servers" | `AGENTS.md` (`INSTRUCTION_FILES`) | `tortoise/pi-hooks/tortoise-capture.ts` | file:line **and** the harness's own shipped docs |
 | **claude** / **claude-code** | `.mcp.json` (project) · `~/.claude.json` · `~/.claude/settings.json` — `HARNESS_CONFIG_PATHS:139-140` | JSON, `type: "http"` required for a url entry | **no documented tier** — servers are registered/connected by the client; UNKNOWN whether any deferred-load exists. External: `code.claude.com/docs/en/mcp-servers`, `/mcp-quickstart`, `/settings-reference` | `CLAUDE.md` — **still current**: `code.claude.com/docs/en/debug-your-config`, `/best-practices` ("loaded into every session") | `tortoise/claude-hooks/session-end.sh` (+ per-turn hook) | external docs only (no local install to read) |
 | **cursor** | `.cursor/mcp.json` (project) · `~/.cursor/mcp.json` (user) — `HARNESS_CONFIG_PATHS:144` | JSON; stdio entries need `type: "stdio"`, remote entries must not carry it (`__main__._harness_mcp_config`) | **no documented tier** — UNKNOWN | `AGENTS.md` (ours) — Cursor *also* reads `.cursor/rules/*.mdc`, which take precedence over `AGENTS.md` (external, secondary sources; not corroborated by Cursor's own docs in this pass) | `tortoise/cursor-hooks/session-end.sh` | config path: our code; instruction precedence: **secondary sources only** |
 | **codex** | TOML only: `~/.codex/config.toml` — the installer **refuses** and prints a `[mcp_servers.tortoise]` table to paste (`write_config`, `_TOML_HARNESSES`) | TOML, `[mcp_servers.<name>]` | **no documented tier** — UNKNOWN. External: `learn.chatgpt.com/docs/config-file/config-advanced` (nested `mcp_servers.<n>.enabled`), `shipyard.build` cheat-sheet | `AGENTS.md` (external: `symposium.dev`, `shipyard.build`, `learn.chatgpt.com` all describe `AGENTS.md` discovery) | `tortoise/codex-hooks/session-end.sh` | external docs only |
