@@ -139,14 +139,6 @@ version: 1
 # `30674016dfb7` rebase did to this block: it left `main`'s clause, this branch's, and two older
 # ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
 # splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
-# ⛔ THE ATTRIBUTION CORRECTIONS THAT FOLD CARRIED ARE KEPT, because a corrected attribution is why
-# one is recorded at all: `tests/test_14691_structure_evidence.py` is `main`'s row (already in
-# `git show 344a1c086e06:config/ci-surfaces.yml`), so the `nine-and-two -> seven-and-four` move
-# belongs to `main`'s own commit and not to this lane (#14587 review cycle 10, P2, MEASURED); the
-# sentence that called `tests/test_5058_provider_silent_cost.py` "the registration THIS PR adds" was
-# TRUE on #14855's own branch and is FALSE on this tree, because #14855 landed and the row is on both
-# sides; and `tests/test_14721_superseded_never_outranks.py` is `main`'s row too (it arrived with
-# `f8c750259cf24`).
 # `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
 # name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
 # `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
