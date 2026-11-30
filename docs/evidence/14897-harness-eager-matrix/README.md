@@ -217,16 +217,21 @@ tier AFTER  install: ('eager', '<repo>/.mcp.json')
    is a different root (which file), not this one (which field).
 2. **The print-only and BY-HAND config shapes** emit a pi entry with no tier field,
    so a customer pasting one inherits `lazy` the same way. Same root as this issue,
-   different surface; recorded on #14897 rather than silently half-fixed. The
-   surfaces: `__main__._harness_mcp_config` (mirrored in `website/.../welcome.html`),
-   the **Claude Code** `.mcp.json` recipe in `docs/quickstart-cloud.md` — the same
-   project file `pi`'s extension reads, so pasting it over a lazy machine base
-   reproduces #14897 for `pi` (the recipe now carries a one-line warning; the block
-   itself is unchanged, because writing a `lazy` key into a harness's own entry is
-   the thing the decision's rejected-alternative 2 rules out) — and
-   `tortoise/onboarding/SKILL.md`'s block, whose trailing sentence ("what it writes
-   is this block plus those two fields — for EVERY harness") is false for `pi` now
-   that the regenerated entry also carries `type`/`_comment`/`lazy`/`timeoutMs`.
+   different surface. What this PR fixed and what it did not, stated separately, so
+   the residual does not misdescribe its own diff:
+
+   - **FIXED here:** `tortoise/onboarding/SKILL.md`'s by-hand block. It now shows the
+     `pi` variant with `"lazy": false` and `"timeoutMs": 60000` (measured to be
+     `bridge_entry("pi")` minus `_comment`), says why the budget is there, and its
+     trailing sentence no longer claims the tierless block is what `--harness pi`
+     installs.
+   - **STILL OPEN:** `__main__._harness_mcp_config` (mirrored in
+     `website/.../welcome.html`), and the **Claude Code** `.mcp.json` recipe in
+     `docs/quickstart-cloud.md` — the same project file `pi`'s extension reads, so
+     pasting it over a lazy machine base reproduces #14897 for `pi` (that recipe
+     carries a one-line warning; the block itself is unchanged, because writing a
+     `lazy` key into a harness's own entry is the thing the decision's
+     rejected-alternative 2 rules out).
 3. **`_TOML_HARNESSES` verification**: `tortoise mcp-status` cannot parse Codex's
    TOML and reports `probe-unknown` (an abstention). Unchanged here; the matrix's
    codex row is sourced externally for that reason.
