@@ -482,7 +482,7 @@ appear at session start — that is `#14897` exactly. Pasting the block above on
 `pi` host is therefore only complete once those two fields are added:
 
 ```json
-{ "mcpServers": { "tortoise": { "type": "stdio", "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }, "lazy": false, "timeoutMs": 60000 } } }
+{ "mcpServers": { "tortoise": { "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }, "lazy": false, "timeoutMs": 60000 } } }
 ```
 
 The 60 s budget is not decoration: the hosted endpoint's measured cold start is
