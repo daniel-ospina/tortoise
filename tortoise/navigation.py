@@ -148,13 +148,18 @@ _SAFE_LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 #: The identity expression a hop binds for a node: ``id`` | ``url`` | ``eventId``,
-#: the order `_parse_node_with_identity`, `_resolve_root` and
-#: `sdk._fetch_endpoint_info` all resolve a neighbour by. ⛔ It is THIS module's
-#: order, not a global one: `projection.entities` (`get_entity`) resolves
-#: ``id`` | ``eventId`` | ``url`` and `entity_reads.entity_relations` coalesces
-#: ``id``, ``eventId``, ``url``. A node carrying both ``url`` and ``eventId`` and
-#: no ``id`` would be named differently here than there; no writer in this tree
-#: sets that shape, and the three orders are stated rather than assumed equal.
+#: the order `_parse_node_with_identity` and `sdk._fetch_endpoint_info` resolve a
+#: neighbour by, and the order this module's own `_resolve_root` reaches a
+#: ``:Source`` branch's keys in (its UNION is label-scoped — ``id`` for
+#: Point/Subject/Object/Source/Session, ``eventId`` for Event, ``url`` for a
+#: url-only Source — so ``url`` is tried after ``id``, as this hop tries it).
+#: ⛔ It is THIS module's order, not a global one: `projection`'s
+#: `_RESOLVE_BRANCHES` (consumed by `TortoiseSDK.get_entity`) tries
+#: ``id`` | ``eventId`` | ``url`` — ``eventId`` BEFORE ``url`` — and
+#: `entity_reads.entity_relations` coalesces ``id``, ``eventId``, ``url``. A node
+#: carrying both ``url`` and ``eventId`` and no ``id`` would be named differently
+#: here than there; no writer in this tree sets that shape, and the three orders
+#: are stated rather than assumed equal.
 _HOP_ID = "coalesce({a}.id, {a}.url, {a}.eventId)"
 _HOP_ID_N = _HOP_ID.format(a="n")
 _HOP_ID_M = _HOP_ID.format(a="m")

@@ -650,8 +650,9 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
     # Two arms close it: the documented delta must REPRODUCE `produced_by` when
     # reverted (so any edit other than that one rename reds), and §8's stated
     # CURRENT hash must be the file's real hash.
-    # ⛔ FOUR EDITS, STATED AS FOUR (#14691 review, round 6, P1; the fourth is
-    # #14723's rebase repair). The producer
+    # ⛔ SEVEN EDITS, STATED AS SEVEN (#14691 review, round 6, P1; the fourth is
+    # #14723's rebase repair, and edits five through seven are #14852's re-pointed
+    # citations, below). The producer
     # gained two error-vs-empty guards after the producing commit — `_call()` now
     # keeps the MCP `isError` flag, and the D4 emitter refuses a FAILED witness —
     # so the delta is no longer the rename alone. Each removal below must SUCCEED,
@@ -678,14 +679,15 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
             cited_by_symbol,
             "            # `MATCH (s:Subject)<-[:ownedBy]-(e)` "
             "(sdk.py:62739-62758) — the\n", 1)
-        # ⛔ THE FIFTH EDIT — TWO CITATIONS RE-POINTED, from #14852 (the consumer
-        # half of #14304). That lane added `_hop_query`'s endpoint columns, which
-        # moved the D1 UNION's line range, and it read the ownership door in both
-        # orientations. The citations below now name the head this bundle measured
-        # explicitly, so the record keeps saying what T6 SAW without asserting it of
-        # a tree that has since changed — and the ranges are still live citations
-        # the arms above can check. Both substitutions are asserted present and are
-        # reversed here, so the reverted bytes are the producing commit's.
+        # ⛔ THE FIFTH, SIXTH AND SEVENTH EDITS — THREE CITATIONS RE-POINTED, from
+        # #14852 (the consumer half of #14304). That lane added `_hop_query`'s
+        # endpoint columns, which moved the D1 UNION's line range, and it read the
+        # ownership door in both orientations. The citations below now name the head
+        # this bundle measured explicitly, so the record keeps saying what T6 SAW
+        # without asserting it of a tree that has since changed — and the ranges are
+        # still live citations the arms above can check. Each substitution is
+        # asserted present and is reversed here (three of them), so the reverted
+        # bytes are the producing commit's.
         for new_text, old_text in (
             (
                 '''      (every edge type; `_relationship` = the traversed edge type; NO direction at

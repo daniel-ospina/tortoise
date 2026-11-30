@@ -360,14 +360,14 @@ class TestTheGovernanceDoorAnswers:
         single window over the UNION, 100 declared rows beside 1 inverted row
         returned `100 × "in"` and dropped the `"out"` — the inversion this issue is
         about, lost silently at the cap. Measured on the private lane before the fix
-        and pinned here: 101 declared + 3 inverted must report the 3.
+        and pinned here: 105 declared + 3 inverted must report the 3.
 
         Setup is the same write door every other arm uses (`link_entities`), so
         the arm measures the READ against data no fixture can reshape.
         """
         sdk = sdk_mcp
         owner = _subject(sdk, "Busy owner")
-        # Written through the product's own doors, like every other arm: `103`
+        # Written through the product's own doors, like every other arm: `108`
         # edges either way, which is what the bound has to survive.
         for i in range(105):
             sdk.link_entities("ownedBy", _object(sdk, f"bulk {i}"), owner)
