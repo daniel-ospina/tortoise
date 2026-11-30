@@ -775,11 +775,15 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     """Delete every org `tenant_factory` created, and PROVE each delete (#14858).
 
     The delete goes through the product's own door —
-    ``DELETE /v1/organizations/{org_id}`` — which is owner-session-only and,
-    since #13218, cascades to EVERY graph the org owns (the deprovision list is
-    built before the registry nodes go). That is why the teardown is a delete
-    and not a graph sweep: the graph is the cascade's problem, and the reaper
-    is not this test's janitor.
+    ``DELETE /v1/organizations/{org_id}`` — which is owner-session-only. ⛔ It is
+    a SOFT delete: it revokes keys, removes memberships and stamps
+    ``deleted_at``; the org's graphs are dropped by ``_purge_deleted_orgs``
+    (boot + hourly) once the grace has elapsed. So the door makes the graphs
+    SOMETHING ELSE'S problem on a schedule — it does not make them gone now, and
+    this docstring must not be read as "the graph is deleted". What the teardown
+    can honestly assert is that the org is scheduled-and-not-live; the two
+    paragraphs below state the boundary and why it suffices on the lanes that
+    actually run this suite.
 
     Auth: a register call creates no Supabase user, so the org's only possible
     owner is the deterministic per-email anchor the product itself seeds the
@@ -837,7 +841,21 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
                           f"{t.get('email')!r} — its register response never "
                           f"arrived and this target offers no owner credential, "
                           f"so it can be neither listed nor deleted (#14858)")
-                continue  # asked, and there was nothing: absence is success
+                else:
+                    # ⛔ "ASKED AND NOT FOUND" IS NOT PROOF OF ABSENCE on this
+                    # lane. The listing is built from ACTIVE memberships, and
+                    # `register_user` writes Team → Membership → APIKey → graph
+                    # — so a register that the middleware kept running but whose
+                    # worker died BEFORE the membership write is invisible here
+                    # while its Team row (and possibly its graph) exist
+                    # (#14858 review 11). Say so instead of reporting clean.
+                    _live(f"teardown: could not CONFIRM ABSENCE of an org for "
+                          f"{t.get('email')!r} — its register response never "
+                          f"arrived and the listing (active memberships only) "
+                          f"does not name it. If the handler committed before "
+                          f"writing the membership, that org survives "
+                          f"(#14858)")
+                continue
 
         # ⛔ THE DELETE NEEDS THE SIGNER, AND ONLY THE SIGNER. This is
         # deliberately NOT `_can_tear_down`, which also honours
