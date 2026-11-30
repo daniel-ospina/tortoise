@@ -72,9 +72,12 @@ report the inverted rows as `direction:"out"`.
 
 ### W2 — the supported neighbourhood door cannot see structural edges at all
 
-The retired name `tortoise_recall` still answers through a shim, and its
-`mode="subgraph"` is the only read that returns edge **direction**. Its declared
-replacement, `tortoise_check_confidence(recall=True, …)`, has no subgraph mode.
+The retired name `tortoise_recall` still answers through a shim, and at the head
+this was measured its `mode="subgraph"` was the only read that returned edge
+**direction** (since #14852 `tortoise_explore_connections` publishes each BFS
+neighbour's two edge endpoints, and the governance arm of `tortoise_get_entity`
+publishes a `direction` — so this is the measured head's, not this tree's). Its
+declared replacement, `tortoise_check_confidence(recall=True, …)`, has no subgraph mode.
 The live neighbourhood doors, on the same two nodes:
 
 | Door | `Lumen Core` (3 `hasPart` children) | `Amara Osei` (4 structural edges) |
