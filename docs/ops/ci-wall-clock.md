@@ -895,7 +895,7 @@ add one, correct it in the same change — nothing reads THESE comments, so noth
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
 shard wall: recompute `waves × wall` for each capped matrix (at cap 3: fast `4 × 10.5 m ≈ 42.0 m`
-(`ceil(11/3)` = 4 waves at `fast_shards: 11` — read it off the band pin below, not the 3-wave
+(`ceil(12/3)` = 4 waves at `fast_shards: 12` — read it off the band pin below, not the 3-wave
 reading `ceil(9/3)` an earlier 9-shard shape gave), slow `2 × 8.5933 m ≈ 17.19 m` (the `8.59`
 above is that per-leg figure — `6.5933 m` plus the `2.0 m` setup allowance, printed as `8.59`,
 so take the product on the HIGHER-PRECISION leg, not the 2-dp one: `2 × 8.59` reads 17.18 and is

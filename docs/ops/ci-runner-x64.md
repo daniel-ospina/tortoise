@@ -1289,7 +1289,7 @@ CI_SHARD_ROUTING=pool-split  set 2026-11-18T16:41:44Z
 ```
 
 So the split is **engaged**, and the `test` job's own matrix shows it — five required fast shards ask
-for `[self-hosted, self-hosted-x64]` and six for `ubuntu-latest`:
+for `[self-hosted, self-hosted-x64]` and seven for `ubuntu-latest`:
 
 ```text
 run 45969747799 — every job of the run, grouped by the label class it asked for
