@@ -1239,12 +1239,57 @@ def provision_test_user():
         # sdk.py L1115-1123) — "e2e-tests" would mint the non-test
         # team_e2e-tests graph on the server, shared by the whole suite.
         # URI unset → today's namespace unchanged (P1 zero-change).
+        # ⛔ MIRROR THE REDIRECT'S OWN PREDICATE, not a lookalike. The SDK's
+        # redirect asks `projection._is_supported_uri_scheme` (scheme compared
+        # LOWERCASED); `config.is_db_uri` compares the scheme verbatim, so an
+        # upper-case `DOCKER://…` made `is_db_uri` False while the SDK still
+        # redirected to the server — and this gate would then skip the teardown
+        # entirely, leaking 2-3 graphs per `test_user` call with every test
+        # green (#14858 review 10). Ask the same function the redirect asks; the
+        # `is_db_uri` form stays as a harmless fallback for older trees.
         from tortoise.config import is_db_uri as _is_db_uri
+        from tortoise.projection import (
+            _is_supported_uri_scheme as _supported_uri,
+        )
+        # Recorded as a FACT, not re-derived at teardown: the decision that "a
+        # temp dir reclaims nothing here" belongs to the setup that minted the
+        # graphs, and re-reading the environment later is a second, independent
+        # state read that can disagree with it.
+        _db_uri = os.environ.get("TORTOISE_DB_URI")
+        _uri_backed = bool(_db_uri) and (
+            _supported_uri(_db_uri) or _is_db_uri(_db_uri))
         _ns = "e2e-tests"
-        if _is_db_uri(os.environ.get("TORTOISE_DB_URI")):
+        if _uri_backed:
             _ns = f"test_e2e_{os.urandom(4).hex()}"
         sdk = TortoiseSDK(os.path.join(tmpdir, "e2e.db"), namespace=_ns)
-        team = sdk._org_create(f"e2e-{os.urandom(4).hex()}")
+        # ⛔ RECORD BEFORE ANYTHING CAN RAISE — INCLUDING `_org_create` ITSELF.
+        #
+        # Under a supported URI the SDK's redirect sends this instance to the
+        # SERVER, and `_org_create` materialises graphs *before* it returns: its
+        # first two statements are `_get_proj()` / `_get_registry()`, each of
+        # which creates a graph on the server (`test_e2e_<ns>_tortoise` and its
+        # `_control_plane` twin), and its own rollback deletes only the `Team`
+        # node (sdk.py:51711-51716). Measured (#14858 review 4): a raise inside
+        # `_org_create` leaves BOTH graphs present with nothing naming them, and
+        # a setup ERROR is exactly the state nobody inspects for leaks. The
+        # provisional record carries the namespace, which is enough to find and
+        # drop those graphs even though no org id was ever returned.
+        # ⛔ THE ORG NAME IS GENERATED BEFORE `_org_create` SO IT CAN BE
+        # RECORDED. `_org_create` materialises the org's DEFAULT graph as
+        # `org_<org_name>` — which does NOT start with the fixture's
+        # `test_e2e_<hex>` namespace — so a namespace-only provisional record
+        # could not name it, and a raise after the eager init left it behind
+        # with nothing reporting it (#14858 review 5).
+        _org_name = f"e2e-{os.urandom(4).hex()}"
+        record = {"sdk": sdk, "org_id": None, "namespace": _ns,
+                  "graph_name": f"org_{_org_name}", "uri_backed": _uri_backed}
+        created.append(record)
+
+        team = sdk._org_create(_org_name)
+        # The org exists now, so the record can name it — the teardown can then
+        # use the product's own cascade instead of only dropping graphs.
+        record["org_id"] = team["id"]
+        record["graph_name"] = team["graph_name"]
         lim = tier_limits(tier)
         # #310 (review fix 16b): mirror production CREATE semantics — write
         # max_points (= max_graph_nodes, GAP-B mapping). #4010: max_sessions is
@@ -1267,21 +1312,62 @@ def provision_test_user():
                 pass
         user_id = f"user-{os.urandom(4).hex()}"
         sdk._membership_create(team["id"], user_id, "owner")
-        created.append(sdk)
         return {"sdk": sdk, "org_id": team["id"], "api_key": team["api_key"],
                 "graph_name": team["graph_name"], "org_name": team["name"],
                 "user_id": user_id}
 
     yield factory
-    for sdk in created:
+    # #14858: TEAR DOWN WHAT WAS MINTED, on the store that actually holds it.
+    #
+    # The `rmtree` below reclaims an EMBEDDED store — the graphs live in the
+    # temp dir and vanish with it. It reclaims NOTHING on a RECORD/CLOUD-backed
+    # session: under a supported TORTOISE_DB_URI the SDK's redirect
+    # (projection/__init__.py: explicit_path AND _uri AND TORTOISE_TEST_MODE)
+    # sends `TortoiseSDK(<tmpdir>)` to the SERVER, so one fixture call minted
+    # three graphs on the instance (measured at the #14858 head:
+    # `test_e2e_<hex>_tortoise`, its `_control_plane` twin, and
+    # `org_<name>`) while the temp dir held none of them. That is the leak
+    # `tools/reap_empty_test_graphs.py` measured at 148 empty graphs / 216 MB
+    # (#13205) — the row was reclaimed, the graph was not.
+    #
+    # Strict on purpose: `teardown_org` re-reads presence after every drop and
+    # raises, so a teardown that stops working fails the test that created the
+    # org instead of passing with a leak (#14858 acceptance).
+    #
+    # ⛔ ONE ORG'S FAILURE MUST NOT SKIP THE OTHERS' TEARDOWN, AND MUST NOT SKIP
+    # THE CLOSE/RECLAIM BELOW. A bare `teardown_org(...)` in this loop would
+    # let the first raise abort the remaining orgs (leaking their graphs on the
+    # shared store — the very defect, amplified) and leave every SDK and temp
+    # dir open for the rest of the session. So: attempt EVERY teardown, always
+    # close and reclaim, then re-raise so the test is still red.
+    _teardown_errors: list[str] = []
+    for rec in created:
+        if not rec.get("uri_backed"):
+            continue  # an embedded store died with its temp dir below
+        try:
+            # ⛔ ONE PLACE INTERPRETS A RECORD (`teardown_record`), so the loop
+            # cannot drop the provisional `org_<name>` argument that the
+            # setup-failure path needs — a mutant that removed it here used to
+            # survive every behavioural test (#14858 review 12).
+            from tests._org_teardown import teardown_record
+            teardown_record(rec)
+        except Exception as exc:
+            _teardown_errors.append(f"org {rec.get('org_id')}: {exc}")
+    for rec in created:
         try:  # noqa: SIM105
-            sdk.close()
+            rec["sdk"].close()
         except Exception:
             pass
     # #4096: close first (above), then reclaim — removing the tree under a live
     # redislite server would orphan it.
     for d in tmpdirs:
         shutil.rmtree(d, ignore_errors=True)
+    if _teardown_errors:
+        raise RuntimeError(
+            "provision_test_user teardown left orgs behind on a RECORD/CLOUD-"
+            "backed store (#14858) — the graphs leak on every run. Every org "
+            "was attempted and every SDK/temp dir was reclaimed; the failures "
+            "are:\n  " + "\n  ".join(_teardown_errors))
 
 
 @pytest.fixture

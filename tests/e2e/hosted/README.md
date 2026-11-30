@@ -118,3 +118,61 @@ machine should show 0–2 daemons, not dozens.
 (closed via PR #1108, orphans ~46 → 1); the per-session atexit/lifecycle bound
 for test-spawned daemons remains open (beyond #1003 §4's ops-doc scope) —
 tracked as #1231.
+
+- **Org teardown (#14858):** every org `tenant_factory` registers is DELETED in
+that fixture's finalisation (so it runs on failed tests too) via the product's
+own door, `DELETE /v1/organizations/{org_id}` — owner-session-only. ⛔ That door
+is a **soft** delete: it revokes keys, removes memberships and stamps
+`deleted_at`; the org's graphs are dropped later by the retention sweep
+(`_purge_deleted_orgs`, boot + hourly, after the grace) — it does not make them
+gone now, and nothing here claims it does. The owner
+credential is the deterministic `reg-<sha256(email.lower())[:12]>` identity the
+product seeds the membership with; the harness mints that session from its own
+JWKS in local mode. A run's log carries one `teardown: org <id> delete
+scheduled (202); export -> 410` line per tenant as positive evidence, and any
+refused delete or still-live org FAILS the test — a teardown that silently does
+nothing is the defect this closes. On a REMOTE target the harness cannot sign
+that session, so `tenant_factory` **refuses to create the org at all**
+(`pytest.skip`) rather than sign one up and leak it: red *and* leaking is worse
+than skipping. `E2E_REMOTE_LEAK_ACK=1` is the explicit opt-in that runs anyway
+and declares the leak in the log.
+
+> That positive evidence goes through `_live()` to **fd 2**, which reaches the
+> job log only under CI's `--capture=sys` pairing (#2108). A locally captured
+> passing run therefore shows no `teardown:` line — absence there is capture,
+> not a skipped teardown; `tests/test_14858_hosted_teardown.py` is what proves
+> the body runs.
+
+  ⛔ **That door is a SOFT delete** — it revokes keys, removes memberships and
+  stamps `deleted_at`; the org's rows and graphs are hard-deleted by the
+  retention sweep (boot + hourly). The fixture therefore asserts what the door
+  can promise (deleted-and-not-live), never "the graph is gone this second":
+  on the CI/local lane the harness's own `tempfile.mkdtemp` DB is removed at
+  session end, so nothing outlives the run, and `TORTOISE_TEAM_DELETE_GRACE_HOURS=0`
+  means a harness-booted store that outlives the session waits out no restore
+  window either. The drift reaper (`tools/reap_empty_test_graphs.py`, #14565)
+  is NOT this suite's janitor and is never invoked here.
+
+⛔ **Every org-minting call goes through a fixture.** `tenant_factory` for the
+shared tenants, and `leased_org` (plus its `.provision(user_id)`) for legs that
+must register inside a test body. FIVE doors create an org —
+`POST /v1/register`, `POST /internal/provision`, `POST /v1/organizations`,
+`POST /v1/agent/signup` and `POST /v1/onboarding/team` (a sub-org: Team + owner
+Membership + its graph, keyless by #1716) — and the pin in `tests/test_14858_hosted_teardown.py`
+counts the path TEXT across the whole directory (a superset of every spelling,
+including a `urllib.request.Request(f"{base_url}/v1/register")`), failing when a
+file exceeds its `KNOWN_UNLEASED` allowance. That inventory is not zero —
+`test_01`, `test_03`, `test_06`, `test_08`, `test_09` and `test_13` still mint
+orgs with no fixture teardown, tracked in **#14896**; the pin fails if a *new*
+one appears or an inventoried one grows. (`test_12` appears in the inventory for
+its six door *mentions* — a comment, its leased 409 re-submit, a docstring and
+the import/export paths — and mints nothing unleased: `tenant_factory` makes two of its
+four orgs and `leased_org` the other two, so every one of them is finalised.)
+
+The ledger also records the **intent before the call**: `/v1/register` sits
+inside `WaitBoundMiddleware`, whose handler keeps running when the response is
+withheld ("the work may still complete on the server"), so a 504 can leave a
+committed org behind. The email (or the locally generated provisioned org id)
+is appended first, and the teardown reconciles an unanswered lease by minting
+the `reg-<sha256(email.lower())>` session and deleting the org it finds — absence is
+success.

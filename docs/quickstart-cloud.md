@@ -78,9 +78,31 @@ tortoise onboard --harness pi   # claude | codex | cursor | pi
 > green line names the extension: it proves the **endpoint** answered, not that
 > your agent reads the file. Verify the load the only way it can be verified —
 > restart the client and look for the `tortoise_*` tools.
+>
+> The entry the installer writes **on `pi`** carries **`"lazy": false`** and
+> **`"timeoutMs": 60000`**. That is not decoration: the extension connects a
+> server at session start unless its entry says `lazy`, and it merges the files
+> with *the project's entry winning each field it SETS and inheriting each field it
+> OMITS* — so an entry that merely omits `lazy` inherits `true` from
+> `~/.pi/agent/.mcp.json` and the tools appear only after `mcp_load tortoise`. The
+> 60 s connect budget covers the hosted endpoint's measured cold start (~15–35 s),
+> against the client's 15 s default. `tortoise mcp-status --harness pi` reports
+> the tier in `--json` as `tier` / `tier_source`, and says it in prose on the
+> one line when the entry is **lazy** *and that line is loadable* (OK or
+> `resolves-unprobed`) — "this entry is `lazy` … the tools are NOT present at
+> session start". A DOWN class prints no tier clause, because the clause's
+> remedy (`mcp_load`) needs the entry to start; the tier is still in `--json`.
+> An EAGER entry prints no tier clause on that line at all — read `--json` when
+> you need the answer without restarting.
 
 By hand, the entry is below — `type` is `"stdio"`, there is **no** `headers` block, and the only
 `env` value is the endpoint.
+
+⛔ **If `pi` also reads the file you are about to paste into** (on `claude` the entry goes
+into the same project `.mcp.json` `pi`'s extension reads), this hand-written entry carries **no**
+tier field — so over a machine base that declares `"lazy": true` it inherits it and reproduces #14897
+for `pi`. Add `"lazy": false` (and `"timeoutMs": 60000`) to the block below in that case, or let
+`tortoise onboard --harness pi` write the entry instead.
 
 **Claude Code** — add to `.mcp.json` in your project:
 

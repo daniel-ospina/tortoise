@@ -2054,6 +2054,37 @@ def test_the_9572_seed_surface_pins_are_selected_on_their_own_modules():
         )
 
 
+def test_the_14858_teardown_pins_are_selected_on_the_module_they_pin():
+    """#14858 review P1: the org-teardown pins must run on a `hosted_api.py` diff.
+
+    `tools/ci_selection.py --register` writes a new file under `core` — the
+    FALLBACK that a `SOURCE_PATTERNS` match REPLACES in `select()`. The three
+    #14858 pins exist to guard `tortoise/hosted_api.py`'s org doors (the
+    `/v1/register` owner-membership seed and its rollback, `/internal/provision`,
+    `/v1/organizations`, `/v1/agent/signup`, `/v1/onboarding/team`), and that
+    module is an EXACT `api` match — so a `core`-only registration selected
+    `api`/`onboarding` and NONE of the three (measured, before the `api` rows:
+    `surfaces=['api','onboarding']`, no `test_14858_*` in `test_files`). Deleting
+    the seed tomorrow would then have run nowhere.
+
+    Asserted on the FILES and the SURFACE: `api` is selected without the entries,
+    so a `surfaces` check alone can only pass.
+    """
+    pins = ("test_14858_hosted_teardown.py",
+            "test_14858_org_teardown.py",
+            "test_14858_register_owner_delete.py")
+    changed = "tortoise/hosted_api.py"
+    assert (REPO / changed).exists(), f"pinned file is gone: {changed}"
+    r = _sel([changed])
+    assert "api" in r["surfaces"], (
+        f"{changed} selects {r['surfaces']}, not api — the premise of this pin "
+        "changed; re-derive it")
+    missing = [p for p in pins if p not in r["test_files"]]
+    assert not missing, (
+        f"{changed} does not select {missing} — the teardown pins sleep on the "
+        "one diff that can remove the teardown they guard (#2938 silent-drop)")
+
+
 def test_the_10180_carry_pin_runs_on_the_module_that_carries_it():
     """#10180 review P2: the promote carry must be pinned where it is written.
 

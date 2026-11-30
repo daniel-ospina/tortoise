@@ -64,7 +64,9 @@
       "env": {
         "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"
       },
-      "_comment": "Registered by `tortoise onboard`. Deliberately carries NO credential: the bridge resolves the key on every request from TORTOISE_API_KEY / ./.tortoise / ~/.tortoise/credentials.json (#10605 — a credential in a config is a capture of an env var the harness read once, at spawn). Diagnose with `tortoise mcp-status`."
+      "lazy": false,
+      "timeoutMs": 60000,
+      "_comment": "Registered by `tortoise onboard`. Deliberately carries NO credential: the bridge resolves the key on every request from TORTOISE_API_KEY / ./.tortoise / ~/.tortoise/credentials.json (#10605 — a credential in a config is a capture of an env var the harness read once, at spawn). `\"lazy\": false` is EXPLICIT so a machine-level base config cannot inherit `lazy: true` onto this entry and hide the `tortoise_*` tools behind a manual load (#14897); `timeoutMs` covers the hosted endpoint's measured cold connect. Diagnose with `tortoise mcp-status`."
     },
     "search-console": {
       "_comment": "Google Search Console + Bing + GA4 + AdSense via search-console-mcp (OAuth desktop flow \u2014 NO service account needed). One-time auth: run `npx search-console-mcp setup` in a terminal \u2192 browser login \u2192 token stored in macOS Keychain. Read-only (webmasters.readonly). Tools: search_analytics (up to 25k rows; query/page/country/device/date dimensions; regex filters; quick-wins), list_sites, url_inspection. Domain-property gotcha: siteUrl = sc-domain:tortoise.premiselabs.co. See issue #1862.",

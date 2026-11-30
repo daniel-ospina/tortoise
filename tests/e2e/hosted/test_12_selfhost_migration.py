@@ -31,7 +31,6 @@ from pathlib import Path
 import pytest
 
 from conftest import (
-    INTERNAL_KEY,
     REPO_ROOT,
     SECRET_PEPPER,
     is_remote_mode,
@@ -277,27 +276,29 @@ def test_selfhost_rejects_wrong_and_foreign_keys(api, selfhost_server, tenant_fa
     assert r.status == 401, f"hosted tt_ key must not work on selfhost, got {r.status}"
 
 
-def test_migration_destination_dup_email_409(api):
-    email = f"e2e-mig-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
-    r = api.post("/v1/register", data={"email": email, "password": "E2ePass-303-x"})
-    assert r.status == 200, r.text()
-    r = api.post("/v1/register", data={"email": email, "password": "E2ePass-303-x"})
+def test_migration_destination_dup_email_409(api, leased_org):
+    # #14858 / #14896: the org this leg registers must be leased, so its
+    # fixture tears it down — a direct `/v1/register` here was in no ledger.
+    org_id, _headers = leased_org("mig-dup")
+    assert org_id
+    r = api.post("/v1/register", data={"email": leased_org.last["email"],
+                                      "password": "E2ePass-303-x"})
     assert r.status == 409
 
 
-def _provision_owner_tenant(api, user_id: str) -> dict:
+def _provision_owner_tenant(api, user_id: str, leased_org) -> dict:
     """Team + APIKey + owner Membership via /internal/provision (the E2E-6-D
-    pattern): register-created teams have no Membership node, but the import
-    endpoint is owner-scoped session auth — the parity journey needs a real
-    owner tenant to POST /v1/organizations/{org_id}/import and read the export."""
-    org_id = f"e2e12p-{uuid.uuid4().hex[:10]}"
-    r = api.post("/internal/provision",
-                 headers={"Authorization": f"Bearer {INTERNAL_KEY}"},
-                 data={"org_id": org_id, "org_name": f"E2E12P {org_id[-6:]}",
-                       "api_key_hash": "e2e:unused-placeholder-hash",
-                       "created_by": user_id})
-    assert r.status == 200, f"internal provision: {r.status} {r.text()}"
-    return r.json()
+    pattern). A register-created team's owner is anchored on the deterministic
+    `reg-<sha256(email.lower())>` identity (#14858), which no JWT `sub` this leg can
+    present here owns — and the import endpoint is owner-scoped session auth —
+    so the parity journey still needs an owner tenant provisioned with
+    `created_by = the JWT sub`. (The registry-lane registrant having no human
+    principal at all is #14895.)"""
+    # #14858 / #14896: an org minted through this door is in no ledger
+    # otherwise, so the suite created it and never deleted it. `leased_org`
+    # records it AND authenticates the delete as `user_id` — the principal this
+    # door makes the owner — so there is no unleased path here by construction.
+    return leased_org.provision(user_id)
 
 
 def _seed_parity_source_graph(db_path: str) -> dict:
@@ -362,7 +363,7 @@ def _seed_parity_source_graph(db_path: str) -> dict:
         proj.close()
 
 
-def test_parity_export_import(api, session_jwt, tmp_path):
+def test_parity_export_import(api, session_jwt, tmp_path, leased_org):
     """Epic #1230 Task 3 (#1390) — export→import parity journey.
 
     Beats the E2E-12-D baseline (test_migration_journey_selfhost_to_hosted
@@ -410,7 +411,7 @@ def test_parity_export_import(api, session_jwt, tmp_path):
     #    session auth, mirroring the E2E-6-D export surface).
     user_id, tok = session_jwt()
     h = {"Authorization": f"Bearer {tok}"}
-    org_id = _provision_owner_tenant(api, user_id)["org_id"]
+    org_id = _provision_owner_tenant(api, user_id, leased_org)["org_id"]
 
     # 3. Import the artifact into the fresh team graph.
     r = api.post(
