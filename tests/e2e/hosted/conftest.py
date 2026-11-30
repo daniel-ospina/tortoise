@@ -612,6 +612,43 @@ def _can_tear_down(hosted_env: dict) -> bool:
     return os.environ.get("E2E_REMOTE_LEAK_ACK") == "1"
 
 
+@pytest.fixture
+def leased_org(api, hosted_env):
+    """Register an org OUTSIDE `tenant_factory` and still tear it down (#14858).
+
+    Modules that register directly (onboarding journey, selfhost migration's
+    duplicate-email leg) bypass `tenant_factory`'s ledger, so their orgs were
+    never deleted — on a target whose store outlives the session that is six
+    orgs and six graphs per run, from the very files whose subject is org
+    creation (#14896). This gives them the same contract: one `created` list,
+    torn down in the fixture's finalisation, and a refused delete FAILS the
+    test rather than leaking.
+
+    Returns ``register(label) -> (org_id, headers)`` so a body keeps its shape.
+    """
+    created: list[dict] = []
+
+    def register(label: str, *, key_header: bool = True):
+        """`register(label) -> (org_id, headers)`; `register.last` = last body."""
+        email = (f"e2e-{SUITE_ID}-{label}-{uuid.uuid4().hex[:6]}"
+                 f"@e2e.premise-labs.dev")
+        r = api.post("/v1/register", data={"email": email,
+                                          "password": "E2ePass-303-x"})
+        assert r.status == 200, f"register failed: {r.status} {r.text()}"
+        body = r.json()
+        created.append({"email": email, "api_key": body["api_key"],
+                        "org_id": body["org_id"],
+                        "graph_name": body["graph_name"]})
+        headers = {"Authorization": f"Bearer {body['api_key']}"}
+        # Expose the last registration (email included) for legs that must
+        # re-submit the same address — the duplicate-email 409 case.
+        register.last = {"email": email, **body}
+        return (body["org_id"], headers) if key_header else body
+
+    yield register
+    _teardown_tenants(api, hosted_env, created)
+
+
 def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     """Delete every org `tenant_factory` created, and PROVE each delete (#14858).
 
@@ -659,13 +696,16 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     failures: list[str] = []
     for t in created:
         org_id = t["org_id"]
-        # ⛔ ONE PREDICATE, THE SAME ONE THE GUARD USES. `_can_tear_down` decides
-        # whether an org may be created at all; if THIS check used a different
-        # rule (`remote` hard-overriding it, say), an environment with a remote
-        # target AND a signer — exactly the "owner-credential seam" the skip
-        # text tells operators to add — would create orgs and then take the
-        # LEAK branch, green. Capability is the signer, and nothing else.
-        if not _can_tear_down(hosted_env):
+        # ⛔ THE DELETE NEEDS THE SIGNER, AND ONLY THE SIGNER. This is
+        # deliberately NOT `_can_tear_down`, which also honours
+        # `E2E_REMOTE_LEAK_ACK=1`: that flag grants the right to CREATE WITHOUT
+        # being able to delete (an operator's explicit acknowledgement), so
+        # testing it here would send an ACK=1 run into the mint below with
+        # `jwks is None` → AttributeError → `pytest.fail` on every module, which
+        # is the `red + leaking` outcome the flag exists to avoid, and would
+        # make this LEAK branch unreachable in every real run (#14858 review 7).
+        # Two predicates, one question each: may I create? may I destroy?
+        if hosted_env.get("jwks") is None:
             # Reachable only under E2E_REMOTE_LEAK_ACK=1 (the fixture refuses to
             # create otherwise) — so this is a DECLARED leak, logged loudly and
             # counted, not a silent one. It is not a failure: the run's opt-in
