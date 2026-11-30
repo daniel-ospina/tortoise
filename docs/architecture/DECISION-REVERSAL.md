@@ -90,9 +90,11 @@ row.
 write kinds; the object-kind and event-kind vocabularies are closed lists (§5). There is no `option` kind in
 any of them, and *"extraction emits `statement` only"*.
 
-**(c) `IMPL`/`NAND` are the selection mechanism.** §3.1: `IMPL` — *"A supports/implies B"*; `NAND` —
+**(c) `IMPL`/`NAND` are how competition is expressed, not how a selection is recorded.** §3.1: `IMPL` —
+*"A supports/implies B"*; `NAND` —
 *"A contradicts B (logically mutual …)"*; `mutuallyExclusive` records `<->`, `refutes` records `->` (the
-directed attack, #753).
+directed attack, #753). ⚠️ **Neither operator encodes a selection** — that is the gap §3.4 names, and the
+ranking is an `argmax` **read** of EP's output (§2.3), not something the edges store.
 
 (d) **`dream.py` is EP recompute — its own docstring, verbatim:**
 
@@ -104,7 +106,14 @@ So the sweep is *consolidation* in the sleep-analogy sense and that word is righ
 become is a **dedup/merge** pass: `#14691`'s T1/T2 work is a different lane, and the flip detector below
 is a **reader that runs after** the write-back, writing no belief and no merge.
 
-**(e) AX — a change must be declared, never silent** (`docs/ax/ax-principles.md`, `#10183`).
+**(e) AX — a change is declared, a re-spelling is silent** (`docs/ax/ax-principles.md` Rule 1, `#10183`). ⚠️
+the principle is **two-sided**, and this design only claims one side: Rule 1 requires format-only normalisation
+(*"re-spelling the same value"*, e.g. `2024-3-1` → `2024-03-01`) to be **silent**, and requires
+*meaning-supplying* changes to be echoed. So AX does not say "never silent" — it says do not report an
+**unknown as a known**. That is the half the design leans on: a first sighting must not read as a change
+(§6's `baseline: true`), and an observation must be declared as one (§4.2). A detector that emitted on
+re-spellings would violate Rule 1's silent class; one that stayed quiet on a real move would violate its
+echoed class.
 
 **(f) No MCP/SDK surface change without Daniel's approval.**
 
@@ -326,7 +335,7 @@ Why derived rather than stored:
 |---|---|---|
 | **(a)** decisions are Events, not Objects | **No** | Nothing is added to the decision node. The design *reads* its `about*` edges (§2.4). No re-modelling in either direction, so nothing to reopen. |
 | **(b)** `option`/`criterion`/`evidence` are not kinds | **No** | `option` stays whatever kind the writer gave it (here: a `statement` Point). Being "an option of D" is **membership in D's `about*` set** — a relation, not a type. `criterion` = a reason Point. `evidence` = a Point or a `:Source`. No vocabulary grows. |
-| **(c)** `IMPL`/`NAND` are the selection mechanism | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
+| **(c)** `IMPL`/`NAND` are how competition is expressed, not a recorded selection | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
 | **(d)** `dream.py` is EP recompute, not dedup | **No** | The detector is a **reader that runs after** the write-back. It writes no belief, no dedup, no consolidation. `#14691` T1/T2 untouched. |
 | **(e)** AX — declared, never silent | **No — and it binds the design twice** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed". |
 | **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174)). The doc's own standard for a REST addition (§4.4) applies to this too. |
@@ -492,6 +501,11 @@ must be spelled out or the log is wrong in a user-visible way:
 * **A vanished baseline is a first observation.** If the previous event cannot be read (store pruned, new
   graph), the detector emits `DecisionStanceObserved` with `baseline: true` and **never** a flip. A missing
   baseline is not "no change" and it is not a change.
+* **A vanished *leader* is the same case arrived at differently.** If `leader_prev` is no longer rankable while
+  two or more options still are, there is no `P(now > prev)` to compute — so this is a `DecisionStanceObserved`
+  re-baseline too (§6), **not** the `insufficient_measured_options` delta line, which is reserved for the case
+  where fewer than two options are rankable **now**. Two different states, two different event types; a reader
+  keying on `poll_events(types=…)` sees one or the other.
 
 **Where policy physically lives.** Today `:ContextSubscription` carries `types` — nothing else policy-shaped.
 The minimal path here needs **no** subscription change: the classification constants live in the detector,
@@ -544,7 +558,12 @@ nothing more), which is a journal that cannot rebuild the line it recorded. **Em
 kwargs** (`_emit_event("PreferenceFlipped", id=d, options=…, policy=…)`), so the same fields land in both arms.
 
 **`DecisionStanceObserved`** — the **baseline**. Emitted on the *first* sighting of a decision's option set, on
-a **membership** change, and when a previously-recorded baseline cannot be read (§4.4). Carries the full option
+a **membership** change, when a previously-recorded baseline cannot be read (§4.4), **and when the previous
+leader is no longer rankable** — ⚠️ that fourth trigger was stated only inside §6's payload comment and is
+promoted to a rule here, because §4.2's `insufficient_measured_options` covers a *different* case: that one is
+"fewer than two options are rankable **now**", this one is "two or more are rankable now but `leader_prev` is
+no longer among them", where no `P(now > prev)` exists to compute. Both are re-baselines rather than flips,
+and the next line's baseline chain depends on saying which one fired. Carries the full option
 snapshot and **`baseline: true`**, so no reader can mistake it for a change (AX, ruling (e)).
 
 **`PreferenceFlipped`** — a **delta line**: the option set was re-ranked. `leader_flipped` may be `true` *or*
@@ -669,7 +688,7 @@ costs no new corpus.
 | 5 | Show the belief moved | per option: `mean_prev → mean_now` with `ep_state` **beside every number** (`#11702`: a measured 0.5 and an absent 0.5 are never the same answer) | a table, not a sentence |
 | 6 | Show the ranking **in both forms** | `P(B>A)` independent (§4.2) **and** `NAND`-coupled (`quadrature.tilted_moments` + `phi_nand`) | both numbers. ⚠️ **The two forms run on different pairs, and the step must say which.** The ranked decision Points (`pt_f0a2b965…` / `pt_9a75c361…`) are **not** `NAND`-linked (`REPORT.md` §G1: *"No `NAND`/supersede edge between doc-01's choose-ColdPath and doc-05's revert"*), so the independence form is what the ranking gate actually uses. The coupled form is a **calibration**, and it must run over **all** of the leading node's attack mass, not one edge: `pt_dffe3b5e729…` carries `nand_count 2` — `1a2103889d1…` → `pt_9af28546e85…` **and** `1a210388976…` → `pt_b44d17132b…`, both intra-doc-05 — so compute it over both, or state which is excluded and why. A one-edge number read as the coupled answer would be the modelling gap §9's independence falsifier is judged on |
 | 7 | Show one log line | read it back through a **door** — `poll_events` or a `webhook_delivery` receipt — **not** a logger | the payload, carrying decision id, old→new leader, delta, superiority, and the evidence |
-| 8 | **Negative control — the gate, not an extra** | re-run the corpus with doc-05's claims re-written as **restatements** of doc-01's | **zero** decision-level lines. `#14404` P3 names this test. A detector that cannot be silent is not a detector |
+| 8 | **Negative control — the gate, not an extra**, and it is **two** controls, because they measure different silence | **(a)** re-ingest the **same** graph with its Points and operators written in a different order / spelling — the *"deliberately shuffled-but-equivalent graph"* `#14404` P3's Gate names verbatim — and re-sweep; **(b)** re-write doc-05's claims as **restatements** of doc-01's and re-ingest | **(a) zero decision-level lines** — no new evidence means no posterior moves, so §4.2's inclusive rule records nothing; this is the detector's silence test. ⚠️ **(b) is NOT a zero-line test, and saying it was would be wrong**: it *adds* Points and `IMPL`/`NAND` operators to the decision's family (doc-05's `pt_9af28546e85…`/`pt_b44d17132b…`/`pt_9a75c36123b…` and their operators post-date doc-01's), so §4.2 legitimately emits a line wherever a stored posterior differs. **(b)'s assertion is `leader_flipped: false`** — restated content must not change the ranking. Demanding zero lines from (b) would force a change-**magnitude** filter, which is the notification product by the back door that §4.1 forbids |
 | 9 | **Noise floor** (§4.2) | re-sweep the *static* doc-01 graph N ≥ 5 times, no new evidence | the spread of each option's mean — **the number that retires or confirms the 0.05 deadband**. Without it, `delta_material` is a declared guess |
 
 **What the demonstration is expected to expose, and must then state rather than paper over:**
