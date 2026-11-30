@@ -3386,13 +3386,13 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # of the same two occurrences and the same terminator, and it names unrelated lines both here
     # and on `origin/main` (`56598`/`56637` there), so it is superseded rather than deleted.
     # ⛔ `origin/main`'s own three figures for this sentence describe ITS tree, which does not
-    # carry this branch's insert below `update_knowledge` — the figure at `5a83f07b10fbe` is `+24`
+    # carry this branch's insert below `update_knowledge` — the figure at `5a83f07b10fbe` against `f8c750259cf24` is `+24`
     # above these three rows plus `+146` below them (`182`/`12` additions/deletions), superseded at
     # this head by the `210`/`12` reading below, while the older `+25`
     # reading belongs to the `ov-14600` head, as the HISTORY note below says. They are not a
     # competing measurement of
     # this one. Measured on `origin/main` `f8c750259cf24`: the arm is `56695`, the hint occurrence `56734`,
-    # its `continue` `56704` — and at `origin/main` `18047f9b` (an earlier base, +13 from #14855) the same three read
+    # its `continue` `56704` — and at `origin/main` `18047f9b` (an earlier base) the same three read
     # `56708`/`56747`/`56717`, #14855's +13, which is exactly why the head is NAMED here. ⚠️ The `56598`/`56637`/`56607` triple this note
     # used to call "main's three figures" is NOT main's on that tree — `56598` is a comment line and
     # `56607`/`56637` are prose in the same block — so it describes an EARLIER `origin/main` (the
@@ -3414,7 +3414,7 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # NEITHER `+23` (this branch's reading at `92758323d5dc`) NOR `+41` (main's, at an earlier head
     # of this branch) is this merge result, because both were measurements of other trees. Measured
     # on the tree that carries this table (`5a83f07b10fbe`): `git diff --numstat origin/main --
-    # tortoise/sdk.py` reads **`182  25`** against TODAY's `18047f9b` (it read `182  12` against the
+    # tortoise/sdk.py` reads **`182  25`** against `18047f9b` (it read `182  12` against the
     # `origin/main` of the day, `f8c750259cf24`: `#14855` has since added 13 lines above these rows),
     # of which **+36** sits above those three rows (the hunks
     # at `:52838` +2, `:52841` +1, `:52844` +25, `:52905` +8 — measured per hunk, not carried) and
