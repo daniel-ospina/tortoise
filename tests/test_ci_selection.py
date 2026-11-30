@@ -15482,6 +15482,14 @@ ROWED_BY_THIS_FOLD = (
     # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
     # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
     "test_5058_provider_silent_cost.py",
+    # #8694 (this PR) — delegated-key revocation: the cascade, the lineage gate at
+    # resolution and the two audit rows. Registered on `api`, `core` and `sdk` (one pool
+    # member — the pool is a SET) and rowed in `durations:` at the flat
+    # `DEFAULT_FAST_WEIGHT`, because a file a PR ADDS cannot have a junit reading yet.
+    # ⛔ Until this review round the row was graded by NOTHING: the coverage floor is a
+    # ratio with headroom, so `--integrity` stayed green over a file packed at the flat
+    # default, and this tuple is the only place a row's EXISTENCE is graded.
+    "test_key_revocation_cascade_8694.py",
 )
 
 
