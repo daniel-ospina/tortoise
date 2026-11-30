@@ -228,6 +228,7 @@ def test_one_raising_drop_does_not_abort_the_OTHERS(uri_shaped_sdk):
     nothing names is unrecoverable).
     """
     sdk, namespace = uri_shaped_sdk
+    db = sdk._get_proj().db          # captured once; never re-bound below
     team = _make_org(sdk)
 
     import tests._org_teardown as teardown_mod
@@ -256,8 +257,26 @@ def test_one_raising_drop_does_not_abort_the_OTHERS(uri_shaped_sdk):
     # The retry after the injected fault disposes whatever the first drop missed.
     teardown_org(sdk, team["id"], namespace=namespace,
                  team_graph_name=team["graph_name"])
+    # ⛔ PHYSICAL FIRST, REGISTRY SECOND — AND THAT ORDER IS THE TEST.
+    # `org_nodes_present` binds the registry, and a query on an ABSENT graph
+    # MATERIALISES it (#11113), so the registry read re-creates the empty
+    # control-plane graph. Checking nodes first and graphs second reported a
+    # leftover the teardown had not left (#14858 review 6): the property is
+    # "the teardown dropped everything", measured on a handle that binds
+    # nothing, before any registry read happens.
+    residue = teardown_mod._physical_graphs_for(
+        db, team["id"], namespace=namespace,
+        team_graph_name=team["graph_name"])
+    assert residue == [], f"graphs survived the follow-up teardown: {residue}"
     assert not any(teardown_mod.org_nodes_present(sdk, team["id"]).values()), (
         "registry nodes survived the follow-up teardown")
+    # …and the registry read that check just did re-materialised the control
+    # plane, which is why the graph check above could not come second.
+    assert teardown_mod._physical_graphs_for(
+        db, team["id"], namespace=namespace,
+        team_graph_name=team["graph_name"]), (
+        "the registry read after teardown did NOT re-materialise the control "
+        "plane — the ordering hazard this test documents has changed")
 
 
 def test_teardown_drops_a_CUSTOM_graph_named_by_its_registry_node(uri_shaped_sdk):
@@ -424,6 +443,47 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
              if isinstance(g, str)
              and (g.startswith(namespace) or g == f"org_{org_name}")]
     assert after == [], f"graphs still present after the teardown: {after}"
+
+
+def test_a_graph_CREATED_AFTER_the_listing_is_still_dropped(uri_shaped_sdk,
+                                                           monkeypatch):
+    """The registry read materialises a graph the first listing cannot see r6.
+
+    `sdk._get_registry()` binds a graph, and a query on an ABSENT graph creates
+    its key (#11113). So the ordering matters: a name list built BEFORE the
+    registry work cannot contain the graph that work just created, and that name
+    is then missing from the drop loop, the survivor check, the raise and the
+    returned list — a clean report over a graph the teardown itself minted.
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+
+    import tests._org_teardown as teardown_mod
+
+    real = teardown_mod._registry_graph_rows
+    late_name = f"{namespace}_late"
+
+    def _materialise_a_graph(_sdk, _tid):
+        # Exactly what the bind does: a graph absent at enumeration time comes
+        # into existence during the registry work.
+        _sdk._get_proj().db.select_graph(late_name).query("RETURN 1")
+        return real(_sdk, _tid)
+
+    monkeypatch.setattr(teardown_mod, "_registry_graph_rows",
+                        _materialise_a_graph)
+    try:
+        dropped = teardown_org(sdk, team["id"], namespace=namespace,
+                               team_graph_name=team["graph_name"])
+    finally:
+        monkeypatch.setattr(teardown_mod, "_registry_graph_rows", real)
+
+    assert late_name in dropped, (
+        f"the graph created during the registry read was not dropped: "
+        f"dropped={dropped}")
+    residue = teardown_mod._physical_graphs_for(
+        sdk._get_proj().db, team["id"], namespace=namespace,
+        team_graph_name=team["graph_name"])
+    assert residue == [], f"graphs survived: {residue}"
 
 
 def test_a_NAMELESS_graph_row_also_fails_closed(uri_shaped_sdk, monkeypatch):
