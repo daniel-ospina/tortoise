@@ -95,8 +95,11 @@ version: 1
 # ⛔ ONE ROW MOVED THE BINS AND ONLY A RE-EMISSION CAN SAY SO: the pool changed, so the sentence is
 # re-emitted here rather than nudged. Four spellings exist and NO TWO AGREE, which is exactly why
 # neither parent's can be carried into a third tree: #14723 measured seven-and-four, #14790 measured
-# five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), this branch's pre-merge cut measured
-# one-and-ten, and this merged tree emits five-and-six at DIFFERENT seconds than either parent states, not
+# five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's pre-FOLD cut at
+# `1254b340ef72a` measured one-and-ten (10 shards at 828.7 / 1 at 828.6) — while its own PRE-MERGE tip
+# `f7311b3827e7a` measured three-and-eight at 828.8/828.9, the same split `18047f9` emits. This merged
+# tree emits NATIVE
+# five-and-six at DIFFERENT seconds than either parent states, not
 # at the pairing they name. ⚠️ An earlier cut of this sentence said `three-and-eight` here, which is `main`'s
 # spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and not a figure any branch state
 # produced — a carried number under an attribution that does not hold, which is the decay this
