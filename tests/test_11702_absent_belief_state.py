@@ -5246,7 +5246,9 @@ def test_the_volunteer_reflex_never_fires_on_a_claim_with_no_belief(sdk):
     identical. A floor in (0, 0.5] is what distinguishes the branch.
 
     MUTANT THAT REDS THIS: `mean = float(raw_mean) if raw_mean is not None else
-    None` → `else NEUTRAL_CONFIDENCE` in `tortoise/volunteer.py::_eligible`.
+    None` → `else 0.5` in `tortoise/volunteer.py::_eligible`. (#14857 deleted the
+    `NEUTRAL_CONFIDENCE` constant this recipe used to name, so it must spell the
+    neutral value out; the mutant fabricates a mean where #11702 forbids one.)
 
     A MEASURED claim rides the same window/stub as the CONTROL: without it this
     test would pass just as happily if the resolve leg returned nothing at all.
