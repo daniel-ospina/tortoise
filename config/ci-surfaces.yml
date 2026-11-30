@@ -84,8 +84,8 @@ version: 1
 # the row is present in `origin/main`'s
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
-# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
-# #14790) — so this tree holds `main`'s rows, and this PR adds only its OWN three registrations on
+# `tests/test_relation_orientation_14304.py` (`core`, #14790) — so this tree holds `main`'s rows,
+# and this PR adds only its OWN three registrations on
 # top of them: `tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py` and
 # `tests/test_14858_register_owner_delete.py` (its #14858 pins); ⛔
 # `tests/test_14721_superseded_never_outranks.py` is `main`'s row (it arrived with
