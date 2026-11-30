@@ -11014,6 +11014,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     master = master or build_master_list()
     idx = _index_search(search)
     warnings: list[str] = []
+    # #14910 stage 2 — the identity-outcome ladder for the cheap outcomes
+    # (NOOP / ATTACH_SOURCE / UPDATE / NEW). Imported here, not at module top,
+    # because `batch_normalise` reads this module's committed bands lazily and a
+    # top-level back-edge would close the cycle.
+    from tortoise.batch_normalise import identity_outcome
     # #11653: the entity population S3 could not identify, normalised to
     # `{name: reason}` so the hold record carries WHY it is unresolved.
     if isinstance(held_entities, Mapping):  # keys NORMALISED (F3)
@@ -11618,11 +11623,25 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # point_ids maps the content to the EXISTING id so operators
             # referencing the folded point resolve to the canonical one.
             pid = decision.prior_id or pid
+            # #14910 stage 2: the SOURCE axis the D1 verdict has no input for.
+            # This stage can answer it only as far as it can SEE it: the graph's
+            # source links are not on the S3 rows, so the honest state here is
+            # `unknown`, and the outcome stays NOOP. The write seam — which does
+            # hold the canonical's sources — refines it to ATTACH_SOURCE and
+            # writes the link (`_capture_session`). Fabricating `new source`
+            # here would mint a link nothing in this stage could justify.
+            _stage2 = identity_outcome(
+                {"content": content}, [],
+                decision={"decision": "NOOP", "prior_id": pid,
+                          "overlap": decision.overlap,
+                          "reason": decision.reason,
+                          "evidence": decision.evidence})
             noops.append({
                 "point_id": pid, "session_ref": session_id,
                 "overlap": decision.overlap,
                 "evidence": decision.evidence,
                 "content": _prior_row_content(idx["points"], pid, content),
+                "identity_outcome": _stage2,
                 "reason": decision.reason})   # "identical" | "paraphrase"
             point_ids[n] = pid
             link_before_create.append({
@@ -15874,6 +15893,56 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
             _bump_census_class(error_census, "classify_error")
 
+    # ── batch normalisation (#14910 stage 1) — the "both new" fix ────────
+    # The batch is ONE DOCUMENT (`batch_normalise.BATCH_BOUNDARY`). Before the
+    # D3 resolution pass and before S5 materialises anything, the batch's typed
+    # mentions are clustered (a) against each other and (b) against S3's
+    # kind-constrained candidates, and the RENAME MAP that falls out is applied
+    # here — so *"feature X belongs to product Y"* with neither endpoint
+    # existing lands as two canonical entities and one edge, and two spellings
+    # of one entity (`Acme` / `Acme Corp`) land as ONE node.
+    #
+    # ⛔ It runs BEFORE D3 on purpose (`#14398`'s ladder): the deterministic
+    # band decides the easy majority, and a cluster whose store binding is still
+    # ambiguous is left UN-NORMALISED — its spellings then reach `resolve_entities`
+    # exactly as before, which is the LLM rung and already carries the bounded
+    # candidate table, the strict JSON contract and the validation. Building a
+    # second escalation here would be a second decision path for one decision.
+    # ⛔ "Held" in this stage means *not normalised*, never *not created*: the
+    # entity still flows through D3's hold population and S5's create gate,
+    # which own that verdict — so a stage-1 refusal can lose normalisation but
+    # never a node.
+    batch_norm: dict = {"stats": {}, "clusters": [], "warnings": []}
+    if complete_list:
+        try:
+            from tortoise.batch_normalise import plan_batch
+            _bn = plan_batch(complete_list, search)
+            if _bn.get("rename_map"):
+                # ONE rename implementation: the same builder D3's resolution
+                # uses, so the two stages cannot disagree about which channels
+                # carry a name (entity names, about_entities, slots, and the
+                # #10999 relation endpoints).
+                complete_list = _apply_entity_resolution(
+                    complete_list,
+                    {_old: {"id": "", "name": _new}
+                     for _old, _new in _bn["rename_map"].items()})
+            batch_norm["stats"] = _bn.get("stats") or {}
+            batch_norm["warnings"] = list(_bn.get("warnings") or [])
+            batch_norm["clusters"] = [
+                {"names": list(_c.get("names") or ()),
+                 "canonical": _c.get("canonical"),
+                 "decision": (_c.get("plan") or {}).get("decision"),
+                 "id": (_c.get("plan") or {}).get("id"),
+                 "band": (_c.get("plan") or {}).get("band"),
+                 "rung": (_c.get("plan") or {}).get("rung"),
+                 "evidence": (_c.get("plan") or {}).get("evidence")}
+                for _c in (_bn.get("clusters") or [])]
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"batch normalisation failed: {type(e).__name__}: {e} — kept "
+                "the un-normalised list (pre-#14910 behaviour)")
+            _bump_census_class(error_census, "batch_normalisation_failed")
+
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +
     # about_entities/slot refs to canonical existing names so execute_embed's
@@ -16102,6 +16171,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   # #10999: no relations when S5 itself failed — the channel
                   # is S5's output and nothing upstream can stand in for it.
                   "relations": [],
+                  "batch_normalisation": batch_norm,
                   "minted_kinds": [], "stats": {},
                   "held": [], "held_drained": [],
                   "hold": {"store_supplied": False, "store": None}}
@@ -16212,6 +16282,21 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                            if isinstance(c, dict)]
         result["chain_notes"] = chain_enforcer_notes + llm_chain_notes
     result["session_id"] = session_id
+    # #14910 stage 1: the batch-normalisation surface (additive; empty block when
+    # the batch named no entities). It says which clusters the run formed, which
+    # one bound to an existing id and by WHICH rung, so "the batch normalised"
+    # is a record rather than a claim.
+    result["batch_normalisation"] = batch_norm
+    if batch_norm.get("warnings"):
+        # The run-level channel is where a normalisation note belongs (it is
+        # not an error: the batch still landed). Appended at PUBLISH time —
+        # this function has no run-level `warnings` list at the stage-1 site.
+        result.setdefault("warnings", []).extend(batch_norm["warnings"])
+    if isinstance(result.get("stats"), dict):
+        _bn = batch_norm.get("stats") or {}
+        for _k in ("clusters", "in_batch_merges", "store_reuses",
+                   "scope_split", "scope_ambiguous"):
+            result["stats"][f"batch_norm_{_k}"] = _bn.get(_k, 0)
     result["story_arc"] = story_arc
     result["embed_list"] = complete_list
     result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop
