@@ -821,23 +821,37 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
                 tier, source = mcp_selfcheck.TIER_EAGER, ""
     if tier == mcp_selfcheck.TIER_LAZY:
         origin = f"inherited from {source}" if source else "declared on the entry"
+        # ⛔ NAME THE READER THE VERDICT IS ABOUT. On a non-tiered harness this arm
+        # reports ANOTHER harness's reader (that is the whole point of the shared
+        # file), so a bare "the tools are not present at session start" asserts a
+        # consequence for a harness whose tier nobody knows — and sends the reader
+        # to edit a machine-wide file for an agent they may not use. Measured:
+        # `write_config("claude", …)` over a lazy base said exactly that.
+        subject = (f"for `{tiered}` — which also reads {path or 'this file'} — "
+                   if tiered != canonical_harness(harness) else "")
         # ⛔ THE REMEDY MUST WORK WHERE IT IS PRINTED. "Re-run without `--dry-run`"
         # is the command that just ran on the real path — measured: a real
         # `--scope user` install over a repo layer declaring `lazy: true` refuses
         # with that instruction, and re-running reproduces the identical refusal.
-        remedy = ("re-run without `--dry-run`" if dry_run
+        # On the non-tiered arm re-running can NEVER change the answer (the entry
+        # carries no tier field, so the dry run's own precedence test cannot flip),
+        # so only a real run gets the re-run advice.
+        remedy = ("re-run without `--dry-run`"
+                  if dry_run and tiered == canonical_harness(harness)
                   else f"set `\"lazy\": false` on {source or 'the entry'}")
         out.refusals.append(
             f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is `lazy` "
-            f"({origin}), so the `{mcp_selfcheck.SERVER_NAME}_*` tools are NOT "
-            f"present at session start — the agent has to know to call "
+            f"({origin}), so {subject}the `{mcp_selfcheck.SERVER_NAME}_*` tools are "
+            f"NOT present at session start — the agent has to know to call "
             f"`mcp_load {mcp_selfcheck.SERVER_NAME}` first (#14897). The endpoint "
             f"verifies either way, which is why this is said separately. Fix: "
             f"{remedy}")
         return
     out.actions.append(
         f"eager: `{mcp_selfcheck.SERVER_NAME}` is connected at SESSION START "
-        f"(`\"lazy\": false` on the entry, so a machine-level base config cannot "
+        + (f"for `{tiered}` — which also reads {path} — "
+           if tiered != canonical_harness(harness) and path is not None else "")
+        + f"(`\"lazy\": false` on the entry, so a machine-level base config cannot "
         f"inherit `lazy: true` onto it) — the `{mcp_selfcheck.SERVER_NAME}_*` "
         f"tools need no `mcp_load`" + (" (planned)" if dry_run else ""))
 

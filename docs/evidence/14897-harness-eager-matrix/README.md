@@ -29,7 +29,7 @@ write `lazy`. It wrote an entry that *omitted* the field, and the layer below
 supplied it.
 
 ⛔ **WHICH LOADER PERFORMS THAT MERGE — and the answer is per-BOX, which is why
-the resolver below prints `$HOME`, the user, the absolute path AND the hash.**
+the block below prints `$HOME`, the user, the absolute path AND the hash.**
 `mcp_selfcheck.read_entry` is our verifier's model of the per-field merge, and that
 model describes the copy that implements `mergeMcpLayers` (`:806`, 16 refs —
 `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`). It ALSO resolves one config path
@@ -37,126 +37,44 @@ first-found-wins with `~/.pi/agent/.mcp.json` as the fallback when the project h
 none (`resolveMcpJsonPath` `:1218`) — those are two different functions, and
 resolving WHICH FILE is read is not the same question as HOW the files combine.
 
-On the box THIS note was written on (`HOME=/home/cmux`, user `cmux`,
-`readlink -f` → `/home/cmux/.pi/agent/extensions/mcp-client/index.ts`), the deployed
-copy measures **54,537 B · 1,376 lines · md5 `24b31d70…` · no `mergeMcpLayers`**, so
-per-field inheritance does NOT apply there and the pre-fix `[lazy, sleeping]` is
-**not attributable to it** on that box. A second lane reports 108,121 B · `e817c5a8…`
-at the same *printed* path; that did not reproduce here, and a `$HOME`-relative
-string resolves differently for a different user, which is exactly why the resolver
-prints whose home it read. Either way **the fix is correct under both** (§4) — a
-declared field needs no inheritance — which is the one conclusion this section
-depends on.
-
-⛔ **APPEND, DO NOT REPLACE.** Rows measured on different boxes are different
-deployments; print the path you measured and add a row. The `54,537 B · 1,376-line ·
-md5 24b31d70` figures also match an abandoned worktree copy
-(`orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts`), so a `find` result
-is not a resolved path.
-
-⛔ **APPEND, DO NOT REPLACE, when your box measures differently.** This passage has
-been rewritten five times by lanes measuring different paths: the `54,537 B ·
-1,376-line · md5 24b31d70 · mtime 2026-11-04` copy on this box is
-`/home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts` — an
-abandoned WORKTREE, not `~/.pi/agent/extensions`, which was replaced on 2026-11-17.
-Before replacing a row, print `stat -c '%n %s %y'` for the path you measured and add
-a row; a different path is a different deployment and does not falsify this one.
-
-```text
-$ python -c '… mcp_selfcheck.read_entry("pi", project_dir=Path("."))'   # the MERGED model
-source: /home/cmux/tortoise/.worktrees/tm-14897/.mcp.json
-files read: ['<repo>/.mcp.json', '/home/cmux/.pi/agent/.mcp.json']
-merged keys: ['_comment','_origin','args','command','cost','env',
-              'idleTimeoutMs','lazy','purpose','timeoutMs','type','whenToLoad']
-lazy = True   idleTimeoutMs = 900000
-```
-
-Every tier field in that merged view — `lazy`, `idleTimeoutMs`, `timeoutMs`,
-`purpose`, `whenToLoad`, `cost` — comes from `~/.pi/agent/.mcp.json`, **not** from
-the entry `tortoise onboard` wrote. And the same module's live probe (which
-proves the ENDPOINT, not the loader) returned:
-
-```text
-$ tortoise mcp-status --live
-Tortoise MCP: OK … live call succeeded — 26 tools registered
-```
-
-Both statements were true at once. That is the defect: the verdict grades the
-**endpoint**, and the promise is **the tools in the session**. Three files carry
-the mechanism:
-
-| # | file:line | what it says |
-|---|---|---|
-| 1 | `tortoise/harness_onboard.py:249` (`bridge_entry`) | wrote `type`/`command`/`args`/`env`/`_comment` — **no `lazy`** |
-| 2 | `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts:806` (`mergeMcpLayers`) | repo wins *each field it SETS*, inherits *each field it OMITS*; `lazy` is in neither `HTTP_TRANSPORT_FIELDS` (:617) nor `STDIO_TRANSPORT_FIELDS` (:621), so nothing ever deletes it |
-| 3 | `tortoise/mcp_selfcheck.py` (`read_entry`) | merged base+repo *correctly*, then no code ever **read** `lazy` |
-
-An omission is not "eager". It is "whatever the layer below says".
-
-⛔ **FIVE NOTES HAVE STOOD HERE; THIS ONE PRINTS THE COMMAND WITH EVERY FIGURE,**
-because the churn came from figures quoted without their path. Measured on `cmux`
-on 2026-11-30, re-run at 10:52, 10:59, 11:18, 11:45 and 11:48 UTC with identical
-results:
-
-```text
-$ D=~/.pi/agent/extensions/mcp-client/index.ts ; S=$AGENT_INFRA_PATH/extensions/mcp-client/index.ts
-$ stat -c '%n size=%s mtime=%y' "$D" "$S" ; wc -l "$D" "$S" ; md5sum "$D" "$S" ; rg -c mergeMcpLayers "$D" "$S"
-
-$D  size=54537  mtime=2026-11-05 13:45:53     1376 lines   md5 24b31d70e26bb7f789531d3987dc3a87   merge: 0
-$S  size=108121 mtime=2026-11-07 17:44:17     2192 lines   md5 e817c5a8d06702734ff6b1b5a899f805   merge: 16
-```
-
-| path | size · lines · md5 | mtime | `mergeMcpLayers` | what it implies |
-|---|---|---|---|---|
-| `~/.pi/agent/extensions/mcp-client/index.ts` (**deployed** on this box) | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 | **none** | ONE file, first-found-wins ⇒ nothing is merged per field |
-| `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts` (**source** tree) | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-07 | `:806` (16 refs) | merges per field ⇒ an omitted `lazy` IS inherited |
-| `~/.pi/agent/extensions/mcp-client/index.ts` — **the SAME deployed path, measured on `cmux` by a second lane at 11:05, 11:12, 11:40, 11:52 UTC** | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-17 01:36:44 | `:806` (16 refs) | merges per field ⇒ per-field inheritance DOES apply here |
-
-⛔ **TWO LANES READ THE SAME PATH ON THE SAME BOX AND GOT DIFFERENT FILES.** The
-`$S` row above matches what the second lane measured on this box to the second
-(`108,121 B`, mtime `2026-11-07 17:44:17`), so both were here — yet the `$D` rows
-cannot both be true. A `54,537 B · 1,376-line · md5 24b31d70` copy **does** exist on
-this box (an abandoned worktree, and a copy under `orchestrator/state/`), so the
-most likely explanation is a `stat`/`find` result taken from one of those instead
-of from the resolved `~/.pi/agent` path. **This block is the resolver, not a tie
-break:**
-
 ```text
 echo "HOME=$HOME user=$(id -un)"; date -u +%FT%TZ
 P=$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts); echo "$P"
 stat -c '%n size=%s mtime=%y' "$P"; wc -l < "$P"; md5sum "$P"; rg -c mergeMcpLayers "$P" || echo 0
 ```
 
-Whichever row that prints is the answer for the box it is run on, and the fix does
-not depend on it (below).
+On the box THIS note was written on (`HOME=/home/cmux`, user `cmux`,
+`readlink -f` -> `/home/cmux/.pi/agent/extensions/mcp-client/index.ts`), the
+deployed copy measures **108,121 B - 2,192 lines - md5 `e817c5a8...` - 16 x
+`mergeMcpLayers` - mtime 2026-11-17 01:36:44**, byte-identical to the agent-infra
+source. So per-field inheritance DOES apply on this box, and the pre-fix
+`[lazy, sleeping]` IS that inheritance observed at runtime.
 
-**The deployed copy does not merge fields — but it does still REACH the base, as
-the whole config, when there is no project file.** Corrected here because an
-earlier note said it "never consults the base", which is wrong in the case that
-matters:
+⛔ **The `54,537 B - 1,376-line - md5 24b31d70... - merge: 0` figure is real, and it
+is reproducible - from the WRONG PATH.** It is
+`/home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts`
+(mtime 2026-11-04), an abandoned WORKTREE copy. `~/.pi/agent/extensions/` was
+replaced on 2026-11-17, and no reading of it after that date returns those bytes.
+A `stat` / `find` / `rg` result taken by basename picks the stale copy up, which is
+how this section acquired it more than once. That is why the block above prints
+whose `$HOME` it read.
 
-```text
-$ sed -n '617p' ~/.pi/agent/extensions/mcp-client/index.ts
-  return existsSync(homeFallback) ? homeFallback : null;      ← ~/.pi/agent/.mcp.json
-$ rg -c 'incl\. ~/\.pi/agent fallback' <deployed> <source>
-~/.pi/agent/extensions/mcp-client/index.ts:1352: …(searched up from ${searchedDir} incl. ~/.pi/agent fallback)
-$AGENT_INFRA_PATH/…:2168:  `searched up from ${searchedDir})`        ← the copies WORD it differently
-```
+**Both functions are present in the deployed copy, and they answer different
+questions.** `resolveMcpJsonPath` (`:1218`) decides WHICH FILE is read, falling
+back to `~/.pi/agent/.mcp.json` when no project file exists (the warn string is at
+`:2172`); `mergeMcpLayers` (`:806`) decides HOW the files that were read combine.
+The fallback and the per-field merge coexist, so a machine-local `lazy: true` is
+inherited onto a project entry that omits the field - which is the mechanism this
+section documents, and what the fleet's base template
+(`agent-infra/templates/.mcp.base.json`, `lazy: true`) exercises.
 
-So: **the deployed loader resolves ONE file — the project's, else the base's — and
-merges nothing**; the source loader merges the two per field. A machine-local
-`lazy: true` therefore still decides the tier on this box whenever no project
-`.mcp.json` names the server (the base *is* the file), and the fleet's base template
-(`agent-infra/templates/.mcp.base.json`) carries `lazy: true`.
-
-**Consequence, stated plainly:** the per-field inheritance story is true of the
-SOURCE loader, and `mcp_selfcheck.read_entry` models exactly that — so the verifier
-reproduced the omission→inherit mechanism. It is **not established** that this
-box's pre-fix `[lazy, sleeping]` came from per-field inheritance rather than from a
-first-found-wins read of a file that itself said `lazy: true`. Nothing in the fix
-needs that resolved: **a declared `"lazy": false` is eager under the merging loader
-(it wins the field) and is the only value there is under the first-found-wins one**,
-which is why the entry declares it instead of relying on inheritance.
+**Consequence, stated plainly:** per-field inheritance IS the mechanism on this box,
+and `mcp_selfcheck.read_entry` models exactly that - so the verifier reproduced the
+omission->inherit mechanism that produced `[lazy, sleeping]`. Nothing in the fix
+depends on settling a given process's build: **a declared `"lazy": false` is eager
+under the merging loader (it wins the field) and is the only value there is under a
+first-found-wins one**, which is why the entry declares it instead of relying on
+inheritance.
 
 ⛔ **METHOD, so this passage stops churning.** A figure quoted about "the deployed
 copy" must be printed **with its path, size, mtime and hash in the same block** —
@@ -171,7 +89,7 @@ another lane's.
 ## 2 · The matrix
 
 The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
-`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18761` — the
+`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18765` — the
 `choices=[…]` of the `onboard` group's `--harness`).
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |

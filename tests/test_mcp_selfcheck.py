@@ -3687,6 +3687,10 @@ def test_a_CLAUDE_FIRST_install_cannot_green_a_lazy_pi_landing(project, sandbox_
         "into the file `pi` reads inherits `lazy: true` from the base — that must "
         "be SAID, not greened: " + repr(result.refusals))
     assert "mcp_load" in refusals[0], refusals[0]
+    assert "`pi`" in refusals[0], (
+        "the refusal is about ANOTHER harness's reader, so it must name it — a bare "
+        "\"not present at session start\" asserts a consequence for the harness "
+        "the user just installed, whose tier nobody knows: " + refusals[0])
     assert str(sandbox_home / ".pi/agent/.mcp.json") in refusals[0], (
         "the refusal must name the LAYER that supplied `lazy`, or the reader "
         "edits the file that is already correct: " + refusals[0])
