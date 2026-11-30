@@ -378,7 +378,7 @@ Three routes, **all deliberately deferred**:
 | route | what it costs | verdict |
 |---|---|---|
 | **R1 — one structural predicate** `(:Event:decision)-[:selected]->(:Option)` | A new predicate in `docs/ONTOLOGY.md` §3.2's table. **Not** a kind, **not** an `IMPL`/`NAND` change, **not** an epistemic edge. | Defer. Cheapest *correct* home; not needed for the delta or the log. |
-| **R2 — the Event's `object_name` / `object_type`** (*"What was acted on / produced"*, `docs/ONTOLOGY.md` §4.5) | Zero addition — the fields exist. | **Populated, but for a different job** — and *measured*, not assumed: `object_name` is a caller-supplied parameter of `api.add_event`, and `ingest.py` passes **`object_name=source_id` with `object_type="Document"`** on the `sessionCaptured` event it writes (`tortoise/ingest.py:1361-1366`), so **on that path** the field means *"which Document this capture came from"*. ⚠️ **Not a family-wide fact**: `sdk.capture_session` mints the same `sessionCaptured` kind with **no** `object_name` (`tortoise/sdk.py`), so the field is populated by *one writer*, not by the kind. What is true of every writer so far is the negative: it never means *"which option the decision selected"*. On a `decision` Event it is **unmeasured** — §3.1 absence 3 is that the run could not read the Events at all — so R2 is not "free", it is "already spoken for, and inconsistently". |
+| **R2 — the Event's `object_name` / `object_type`** (*"What was acted on / produced"*, `docs/ONTOLOGY.md` §4.5) | Zero addition — the fields exist. | **Populated, but for a different job** — and *measured*, not assumed: `object_name` is a caller-supplied parameter of `api.add_event`, and `ingest.py` passes **`object_name=source_id` with `object_type="Document"`** on the `sessionCaptured` event it writes (`tortoise/ingest.py:1361-1366`), so **on that path** the field means *"which Document this capture came from"*. ⚠️ **Not a family-wide fact**: `TortoiseSDK._capture_session` (`tortoise/sdk.py:19553`, mint at `:19931`) mints the same `sessionCaptured` kind with **no** `object_name`, so the field is populated by *one writer*, not by the kind. ⚠️ It is the **private** name — `sdk.capture_session` is retired and raises (`tortoise/sdk_retired.py:191`), the same `AttributeError` class §7 step 4 warns about for `sdk.dream`. What is true of every writer so far is the negative: it never means *"which option the decision selected"*. On a `decision` Event it is **unmeasured** — §3.1 absence 3 is that the run could not read the Events at all — so R2 is not "free", it is "already spoken for, and inconsistently". |
 | **R3 — parse the decision text** | Zero schema cost. | **Rejected outright.** This is the `#8175` class: a gate that read prose and had to be *deleted*. The fleet's standing wording for why (from the agent instructions, **not** from `#8175` itself): *"a probability that only the caller can interpret is not a mechanical answer."* |
 
 **🔴 §8.2 says "no new predicate", and R1 is a new predicate — so the honest statement is: R1 is a *future*
@@ -441,7 +441,18 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   `∫₀¹ f_B(x; a_B, b_B) · F_A(x; a_A, b_A) dx` on a Gauss–Jacobi grid from
   `quadrature.gauss_jacobi_01(n, alpha, beta)` — **its** parameter is `n`; `n_quad` is
   `tilted_moments`' parameter and is where EP's own edge projection calls it, so `n_quad=8` names the
-  *convention*, not an evaluator. ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
+  *convention*, not an evaluator. ⛔ **Two traps, both measured, and the "a few lines" summary below is
+  wrong without them:**
+  **(i) the weights are UN-NORMALISED.** `gauss_jacobi_01` returns weights for the raw Beta kernel, so
+  `Σw = 2^(α+β−2)·B(α,β)` — for `Beta(8.1, 1.9)` that is `Σw = 4.186035`. A plain weighted sum is **not**
+  a probability: on the fixture's own pair it returns `3.84…` instead of `0.917`, and the error is
+  pair-dependent, so it flips the label **both** ways (`Beta(4,4)` vs `Beta(6,2)`: naive `1.32` reads
+  credible, true `0.867` is not). ⇒ **divide by `Σw`.** With that, the fixture reproduces exactly:
+  `0.917302140` against `scipy.integrate.quad`'s `0.917302148`.
+  **(ii) the grid belongs to the measure in the DENOMINATOR.** `P(B > A) = ∫ f_B · F_A`, so the nodes must
+  come from **`gauss_jacobi_01(n, a_B, b_B)`** and the CDF is `A`'s. Passing `A`'s parameters returns
+  `1 − P(B > A)`, which on the fixture is `0.083` rather than `0.917` — a silently inverted verdict.
+  ⇒ the verified recipe is: `x, w = gauss_jacobi_01(8, a_B, b_B)`; `P = Σ wᵢ·F_A(xᵢ) / Σ w`. ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
   φ-**coupled** moments of both nodes, which is §7 step 6's *other* form; the independence integral is
   **new code** (a few lines: grid nodes, `betainc`, a weighted sum). `scipy.special.betainc` is reachable
   through `tortoise/heavy_imports.py::import_scipy_special()` — the same helper that supplies
@@ -605,20 +616,22 @@ classification fields say which case it is.
     // classification the rule cannot emit.)
 
     // The classification (§4.2) — labels, not a filter.
-    "reason":         null,       // WHY this line cannot make its primary claim; null on a
-                                  // normal line. Exactly two values, and they are NOT the same
-                                  // shape — the parenthetical is the distinction:
-                                  //   "insufficient_measured_options" — no ranking is admissible
-                                  //      (§4.2), so leader_now AND leader_prev are null;
-                                  //   "edge_messages_invalidated"     — an `op="clear"`
-                                  //      EdgeMessageChanged could not be attributed to one edge
-                                  //      (§6 moved_by), so the RANKING IS FINE and both leaders
-                                  //      keep their values; only `moved_by` is withheld.
-                                  // ⚠️ §7 step 2's `decision_not_an_event` is NOT a value of this
-                                  // field: it is the outcome of a measurement on the corpus, not a
-                                  // payload — a decision that is not an :Event cannot supply this
-                                  // payload's `decision_id`/`decision_node` at all (§3.1 absence 3).
-                                  // A reader keys on this field, so it is part of the shape.
+    // ⛔ TWO fields, not one, because the two conditions are about DIFFERENT
+    //    subjects and can co-occur on the same line (a sweep can both leave
+    //    <2 rankable options AND emit an `op="clear"` bulk invalidation).
+    //    One field would silently drop whichever fired second.
+    "reason":         null,       // LINE-LEVEL: why this line cannot make its primary claim.
+                                  //   null | "insufficient_measured_options" (§4.2)
+                                  //   — when set, leader_now AND leader_prev are null.
+                                  // ⚠️ §7 step 2's `decision_not_an_event` is NOT a value here: it
+                                  //    is the outcome of a measurement on the corpus, not a payload
+                                  //    (a decision that is not an :Event cannot supply this
+                                  //    payload's `decision_id`/`decision_node` — §3.1 absence 3).
+    "moved_by_withheld": null,    // EVIDENCE-LEVEL: why `moved_by` carries no causal word.
+                                  //   null | "edge_messages_invalidated" (§6 moved_by) — an
+                                  //   `op="clear"` EdgeMessageChanged could not be attributed to
+                                  //   one edge. The RANKING IS FINE and both leaders keep their
+                                  //   values; only the cause is withheld.
     "leader_flipped":  true,
     "leader_credible": true,      // P(leader_now > leader_prev) >= 0.90
     "delta_material":  true,      // |Δmean| >= 0.05
@@ -671,7 +684,9 @@ Notes that are load-bearing rather than decorative:
   from three ordinary call sites (`scope` = `"all"`, `"touching"`, `"operator-neighbourhood"`) reachable
   from an ordinary write. ⇒ **a `clear` record must be skipped or surfaced as
   `reason: "edge_messages_invalidated"` — never read as one operator edge**, or a bulk invalidation
-  attributes an unrelated edge from the same window as this line's cause. ⛔ **And even `op="set"` is
+  attributes an unrelated edge from the same window as this line's cause — set
+  `moved_by_withheld: "edge_messages_invalidated"` and emit no causal word (§6's payload carries the
+  field for exactly this, distinct from `reason`, because the two can co-occur). ⛔ **And even `op="set"` is
   graph-wide over the sweep window**, not scoped to the decision: it must be intersected with the
   decision's operator neighbourhood exactly as arm (2) below requires. ⛔ **And it carries the edge's
   IDENTITY, not an operator node id** — `ep.py::_emit_edge_message`'s own docstring says the edge *"has no
@@ -716,7 +731,7 @@ costs no new corpus.
 decision is a `statement` Point, not an `:Event` with `eventKind: "decision"` — ⚠️ **a step-2 RESULT, not a
 `reason` value on a payload**: §6's field carries exactly two runtime values and this is neither of them (a
 decision that is not an `:Event` cannot supply `decision_id`/`decision_node` at all, §3.1 absence 3; §8.11
-goverbs the emit path it would take). The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
+governs the emit path it would take). The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
   treats a `statement` Point with an 8-row / 6-operator `IMPL` expansion as a decision with options. It is not: those `IMPL` sources
   are **reasons** (`"ColdPath offers a 9pm cutoff"` ⇒ the decision; `"our own van needs 48k"` ⇒ the decision),
   not **alternatives** — which is exactly why the option set is not recoverable from `IMPL` and why ruling (c)
