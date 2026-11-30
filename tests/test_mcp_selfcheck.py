@@ -3409,10 +3409,15 @@ def test_the_dry_run_does_not_promise_what_the_install_will_not_deliver(project,
 
     dry = harness_onboard.write_config("pi", project, dry_run=True, scope="user")
     real = harness_onboard.write_config("pi", project, scope="user")
-    assert [r.split("—")[0] for r in dry.refusals] == [
-        r.split("—")[0] for r in real.refusals], (
-        "the dry run must refuse exactly what the real run refuses: "
-        f"dry={dry.refusals!r} real={real.refusals!r}")
+    # ⛔ WHOLE STRINGS, NOT UP TO THE EM DASH. The old comparison took
+    # `r.split("—")[0]`, which is the text BEFORE the remedy — so the two paths
+    # could print different FIXES and still compare equal, and one of them told the
+    # operator to re-run the command that had just refused. The refusals are now
+    # byte-identical by construction, so nothing is truncated away.
+    assert dry.refusals == real.refusals, (
+        "the dry run must refuse exactly what the real run refuses, remedy "
+        f"included: dry={dry.refusals!r} real={real.refusals!r}")
+    assert dry.refusals, "this fixture must actually refuse"
     assert not [a for a in dry.actions if "connected at SESSION START" in a], (
         "a dry run must not claim a tier the write cannot deliver: "
         + repr(dry.actions))
@@ -3681,19 +3686,26 @@ def test_a_CLAUDE_FIRST_install_cannot_green_a_lazy_pi_landing(project, sandbox_
     _base_layer(sandbox_home, {"lazy": True, "idleTimeoutMs": 900000})
     result = harness_onboard.write_config("claude", project)
 
-    refusals = [r for r in result.refusals if r.startswith("eager")]
-    assert refusals, (
+    # ⛔ REPORTED, NOT REFUSED. This sentence is about `pi`, on a `claude` install,
+    # and a refusal now carries a non-zero exit — so it must not fail the install
+    # the user actually asked for. It must still be SAID: greening it is the defect.
+    said = [r for r in result.actions + result.refusals if r.startswith("eager")]
+    assert said, (
         "a FIRST `claude` install has nothing to carry, so the entry it writes "
         "into the file `pi` reads inherits `lazy: true` from the base — that must "
-        "be SAID, not greened: " + repr(result.refusals))
-    assert "mcp_load" in refusals[0], refusals[0]
-    assert "`pi`" in refusals[0], (
-        "the refusal is about ANOTHER harness's reader, so it must name it — a bare "
+        "be SAID, not greened: " + repr((result.actions, result.refusals)))
+    assert not result.refusals, (
+        "another harness's machine config must not refuse the harness the user "
+        "installed — that is a non-zero exit for a claude bootstrap: "
+        + repr(result.refusals))
+    assert "mcp_load" in said[0], said[0]
+    assert "`pi`" in said[0], (
+        "the message is about ANOTHER harness's reader, so it must name it — a bare "
         "\"not present at session start\" asserts a consequence for the harness "
-        "the user just installed, whose tier nobody knows: " + refusals[0])
-    assert str(sandbox_home / ".pi/agent/.mcp.json") in refusals[0], (
-        "the refusal must name the LAYER that supplied `lazy`, or the reader "
-        "edits the file that is already correct: " + refusals[0])
+        "the user just installed, whose tier nobody knows: " + said[0])
+    assert str(sandbox_home / ".pi/agent/.mcp.json") in said[0], (
+        "the message must name the LAYER that supplied `lazy`, or the reader "
+        "edits the file that is already correct: " + said[0])
     # ⛔ …and the fix REPORTS, it does not invent: `claude` has no lifecycle tier,
     # so the field must not appear in claude's own config as a side effect.
     entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["tortoise"]
@@ -3742,10 +3754,14 @@ def test_a_SUBDIRECTORY_dry_run_predicts_the_refusal_before_the_file_exists(tmp_
 
     dry = harness_onboard.write_config("claude", sub, dry_run=True)
     real = harness_onboard.write_config("claude", sub)
-    assert [r.split("—")[0] for r in dry.refusals] == [
-        r.split("—")[0] for r in real.refusals], (
+    assert dry.refusals == real.refusals, (
         f"dry={dry.refusals!r} real={real.refusals!r}")
-    assert dry.refusals, "the dry run must predict the refusal"
+    told = [a for a in dry.actions if "mcp_load" in a]
+    assert told, (
+        "the dry run must predict what the install will say about the tier, not "
+        "stay silent where the real run speaks: " + repr(dry.actions))
+    assert dry.actions == real.actions, (
+        f"dry={dry.actions!r} real={real.actions!r}")
 
 
 def test_the_eager_action_names_the_LAYER_when_one_declares_the_field(project,
@@ -3766,3 +3782,147 @@ def test_the_eager_action_names_the_LAYER_when_one_declares_the_field(project,
     assert str(sandbox_home / ".pi/agent/.mcp.json") in said, (
         "the action must NAME the layer that declares the field: " + said)
     assert "lazy: false" in said, said
+
+
+def test_the_eager_action_renders_the_value_the_layer_actually_declares(project,
+                                                                      sandbox_home):
+    """⛔ THE ACTION HARD-CODED `lazy: false` ABOUT A FILE THAT SAID SOMETHING ELSE.
+
+    `effective_tier` compares with `is True` — the loader's own `cfg.lazy === true`
+    — so `1` and `"true"` read EAGER, and the eager action then announced that the
+    layer "declares `lazy: false`". Measured: base `{"lazy": 1}` → exactly that
+    sentence, about a file holding `1`.
+
+    REDS ON REVERT: restore the literal `declares \u0060lazy: false\u0060` in the
+    `if source:` arm of `_report_tier`.
+    """
+    _base_layer(sandbox_home, {"lazy": 1})
+    result = harness_onboard.write_config("claude", project)
+    said = " ".join(a for a in result.actions if "SESSION START" in a)
+    assert said, result.actions
+    assert "`lazy: 1`" in said, (
+        "the action must render the value the layer declares, not a boolean it "
+        "assumed: " + said)
+    assert "lazy: false`" not in said, said
+
+
+def test_the_carry_says_a_kept_lazy_true_is_STILL_lazy(project, sandbox_home):
+    """⛔ THE CARRY ARGUED FOR THE VALUE IT KEPT, WHICHEVER IT WAS.
+
+    `_carry_tier_fields` keeps whatever the existing entry declares — including
+    `lazy: true` — and then said "dropping the field would put the `tortoise_*`
+    tools back behind `mcp_load`", which is backwards: they are already behind it,
+    and dropping the field is what makes the reader eager. The same command then
+    reports the tools are NOT present at session start. Measured: repo entry
+    `lazy: true`, `write_config("claude", …)` printed both sentences.
+
+    REDS ON REVERT: drop the `is False` gate on the carry message.
+    """
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True})
+    result = harness_onboard.write_config("claude", project)
+    kept = " ".join(a for a in result.actions if a.startswith("tier: kept"))
+    assert kept, result.actions
+    assert "back behind `mcp_load`" not in kept, (
+        "the carry must not claim it rescued the tools from the state it just "
+        f"preserved: {kept!r}")
+    assert "stay behind `mcp_load`" in kept, kept
+    assert "`lazy: true`" in kept, kept
+
+
+def test_a_pi_dry_run_never_advises_the_re_run_that_refuses_identically(project,
+                                                                      sandbox_home):
+    """⛔ THE REMEDY MUST WORK WHERE IT IS PRINTED — AND DID NOT.
+
+    The tiered dry-run arm printed `Fix: re-run without --dry-run`, but that arm is
+    only reachable when the write does NOT win the field (the precedence test flips
+    the tier to EAGER exactly when it does) — so the command it recommends is the
+    one that reproduces the identical refusal. Measured over base ∈ {none, true,
+    false} × repo entry ∈ {absent, lazy:true, no-lazy} × scope ∈ {project, user}:
+    all 3 reachable pi dry-run refusals advised the re-run, and all 3 refused
+    identically when re-run.
+
+    REDS ON REVERT: restore the `dry_run and tiered == canonical_harness(harness)`
+    arm on `remedy`.
+    """
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True})
+    dry = harness_onboard.write_config("pi", project, dry_run=True, scope="user")
+    assert dry.refusals, ("fixture check: this shape must refuse: "
+                          + repr(dry))
+    for said in dry.refusals:
+        assert "re-run without" not in said, (
+            "the dry run must not advise the one command whose whole job is to "
+            f"reproduce this refusal: {said!r}")
+        assert '`"lazy": false` on ' in said, (
+            "the remedy must name the LAYER to edit: " + said)
+    real = harness_onboard.write_config("pi", project, scope="user")
+    assert real.refusals == dry.refusals, (
+        f"dry={dry.refusals!r} real={real.refusals!r}")
+
+
+def test_an_unresolvable_layer_rank_is_not_a_prediction_of_eager(tmp_path,
+                                                                sandbox_home):
+    """⛔ A DRY RUN THAT CANNOT PROVE ITS WRITE WINS MUST NOT PREDICT A LANDING.
+
+    `_layer_rank` is bounded to the repo root while `read_entry` walks up to the
+    filesystem root, so outside a git work tree the layer that supplies `lazy` can
+    rank `None` — and `theirs is None` used to fall through to EAGER. Measured: no
+    git anywhere, an ancestor `.mcp.json` declaring `lazy: true`, `--scope user`
+    from `<anc>/work` → `DRY refusals: []` and "eager (planned)", `REAL refusals:
+    ['… inherited from <anc>/.mcp.json']`.
+
+    REDS ON REVERT: restore `or theirs is None` in the precedence test.
+    """
+    ancestor = tmp_path / "anc"
+    work = ancestor / "work"
+    work.mkdir(parents=True)
+    (ancestor / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True}}}), encoding="utf-8")
+    _base_layer(sandbox_home, {"lazy": True})
+
+    dry = harness_onboard.write_config("pi", work, dry_run=True, scope="user")
+    real = harness_onboard.write_config("pi", work, scope="user")
+    assert real.refusals, "fixture check: the real run must refuse here"
+    assert dry.refusals == real.refusals, (
+        f"dry={dry.refusals!r} real={real.refusals!r}")
+
+
+def test_the_live_green_carries_the_tier_the_probe_cannot_see(project, sandbox_home,
+                                                             monkeypatch):
+    """⛔ THE TWO LINES THAT CLOSE #14897 HAD NO PIN AT ALL.
+
+    `probe()` grades the ENDPOINT and reads no harness file, so `26 tools
+    registered` was true while the entry sat behind a manual `mcp_load`. The fix is
+    the carry in `check()` — and deleting it left every test green: the tier tests
+    all go through `classify()`, and `mcp-status --json` monkeypatches `check`
+    itself, so nothing reached the probe.
+
+    REDS ON REVERT: delete `probed.tier = static.tier` (or the `tier_source` line)
+    from `check`.
+    """
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-14897")
+    _base_layer(sandbox_home, {"lazy": True})
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"}})
+    monkeypatch.setattr(mcp_selfcheck, "probe", lambda **kw: mcp_selfcheck.Verdict(
+        status=mcp_selfcheck.OK, detail="26 tools registered"))
+
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=True)
+    assert verdict.status == mcp_selfcheck.OK, verdict.line()
+    assert verdict.tier == mcp_selfcheck.TIER_LAZY, verdict.line()
+    assert "mcp_load" in verdict.line(), (
+        "a green that cannot say the tools are absent until `mcp_load` IS the "
+        f"#14897 false promise: {verdict.line()!r}")
+    assert str(sandbox_home / ".pi/agent/.mcp.json") in verdict.line(), verdict.line()
