@@ -2371,14 +2371,15 @@ surfaces:
   # class). Dual-registered with `core`.
   - test_credential_store_mode_5109.py
   - test_key_write_pins_tripwire.py  # #2299: server-side session key-write ?org_id= pin parity tripwire
-  # #8694: delegated-key revocation. Every file it pins —
-  # `tortoise/hosted_api.py` (the revoke endpoint + the registry resolve lane),
-  # `tortoise/supabase_control.py` (`resolve_api_key`, `revoke_api_key`) — is an
-  # EXACT `api` SOURCE_PATTERN match, so an either-file-only diff REPLACES the
+  # #8694: delegated-key revocation. Two of the files it pins —
+  # `tortoise/hosted_api.py` (the revoke endpoint + the registry resolve lane) and
+  # `tortoise/supabase_control.py` (`resolve_api_key`, `revoke_api_key`) — are
+  # EXACT `api` SOURCE_PATTERN matches, so an either-file-only diff REPLACES the
   # `core` fallback and would skip this file entirely without this arm. The
   # `core` arm below is the dual registration for `tortoise/auth.py`
   # (`KEY_LINEAGE_MAX_DEPTH`, the shared bound the two lanes must not disagree
-  # on), which selects `core` on its own.
+  # on), which selects `core` on its own, and for `tortoise/sdk.py`, which
+  # selects the whole matrix on its own.
   - test_key_revocation_cascade_8694.py
   - test_org_graph_open_tripwire.py  # #3645: bare-verdict-then-open silent-empty-graph tripwire (hosted_api org graph open)
   # #13205: the tenant-graph PROVISIONING class — the name composer's double
