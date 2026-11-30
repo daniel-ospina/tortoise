@@ -55,23 +55,25 @@ verdicts (each lane ran the block above):
 
 | reading (attribution) | size · lines · md5 | mtime | `mergeMcpLayers` | what it implies |
 |---|---|---|---|---|
-| lane A, on `$HOME=/home/cmux`, seven times 10:52–12:18 | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 | 0 | one file, first-found-wins, base as fallback ⇒ no per-field merge |
+| lane A, on `$HOME=/home/cmux`, seven times 10:52–12:18 | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 — lane A's own reading; see below, that path now holds lane B's build | 0 | one file, first-found-wins, base as fallback ⇒ no per-field merge |
 | lane B, same printed path | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-17 | 16 (`:806`) | per-field merge ⇒ an omitted `lazy` IS inherited |
 
 Neither lane's reading can be dismissed, and **which one a given process executes
 is a fact about that process's `$HOME` and its load path, not about this document.**
-⛔ WHICH COPIES EXIST IS A DATED FACT, SO IT IS WRITTEN IN THE PAST TENSE: at those
-readings the 1,376-line build sat under `$HOME` and `orchestrator/state/wt-stallfix`,
-and the 2,192-line one under `$AGENT_INFRA_PATH` and several agent-infra worktrees.
-That is why §1 no longer asserts a `mergeMcpLayers` line number as *the* one: the
-inventory drifts, so a present-tense claim about it is a claim that expires.
-⛔ THIS PARAGRAPH ONCE ASSERTED A RE-CHECK THAT DOES NOT REPRODUCE, and it is
-removed rather than "corrected" in place: it said the `wt-stallfix` path "no longer
-holds a 1,376-line file (2,745 lines)", measured at head `327e085f04` as
-`1376` lines / `54,537` B, mtime `2026-11-04 04:56:58`, md5 `24b31d70…` — the very
-reading the table above attributes to lane A. A line claiming a re-check it did not
-survive is the same defect as the "CORRECTED" note §1 already lost to a stale copy;
-the remedy is the command, which is published above.
+⛔ THE ROWS ARE DATED READINGS BY A NAMED LANE, NOT AN INVENTORY, AND NOTHING IN THEM
+REPRODUCES AT THE PATH IT NAMES TODAY. Measured at this head: `$HOME`'s copy is
+`108,121` B · `2,192` · `e817c5a8…`, mtime `2026-11-17 01:36:44` — lane B's build —
+and the 1,376-line one survives only at `orchestrator/state/wt-stallfix`:
+`54,537` B · `1,376` · `24b31d70…`, mtime `2026-11-04 04:56:58`. So a row's `$HOME`
+attribution and its mtime are THAT lane's observation about THAT path at THAT time,
+and a present-tense claim about either is a claim that expires — which is why §1 no
+longer asserts a `mergeMcpLayers` line number as *the* one, and why the command above
+is the answer for your box.
+⛔ AN EARLIER REVISION OF THIS PARAGRAPH CLAIMED A RE-CHECK AND DID NOT SURVIVE ITS
+OWN: it said the `wt-stallfix` path "no longer holds a 1,376-line file (2,745
+lines)". It does, with the figures above. Removed rather than "corrected" in place —
+a line claiming a re-check it did not survive is the same defect as the "CORRECTED"
+note §1 already lost to a stale copy.
 
 **The consequence that DOES hold, and is the only one the fix needs:**
 
@@ -163,8 +165,16 @@ All in the same PR as this doc:
    **3** when the probe could not run), so an install that
    landed lazy cannot exit 0 with the refusal only in prose (an unattended caller
    reads the status, not the message). `--uninstall` already did exactly that.
-4. The installer reports the tier after the write: an `action` when eager, a
-   **refusal** naming the layer that supplied `lazy` when not.
+4. The installer reports the tier after the write: an `action` when eager, and when
+   the effective entry is `lazy` a sentence naming the layer that supplied it — a
+   **refusal** (install exits non-zero) when the lazy tier is THIS install's own
+   harness's, and a reported `action` when it belongs to a DIFFERENT harness that
+   merely shares the written file (`harness_onboard.py:1026-1029`). ⛔ THE ASYMMETRY
+   IS DELIBERATE, not an oversight: a `claude` install cannot fix a machine-level
+   `pi` setting, so failing it would red a legitimate configuration — the same
+   objection that rejected "make a lazy verdict exit non-zero" on the issue, one
+   step further out. Measured: `write_config("claude", …)` over a base declaring
+   `lazy: true` → `refusals=0`, one `action` naming the inherited layer and `pi`.
 5. **The tier field belongs to the FILE, not to whoever installs next.** `pi` and
    `claude`/`claude-code` all declare the project `.mcp.json`, so a `claude`
    install replaces the entry `pi` reads — measured: it dropped `lazy`/`timeoutMs`

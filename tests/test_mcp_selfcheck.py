@@ -4058,29 +4058,40 @@ def test_the_LIVE_verdict_does_not_re_attribute_the_tier_it_carried(project,
     the entry in <proj>/.mcp.json)". The tier was right on both; the parenthetical
     is a claim about WHO declared it.
 
-    REDS ON REVERT: drop `tier_origin=static.tier_origin` from any Verdict `check()`
-    rebuilds, or the `probed.tier_origin` carry after the live probe.
+    REDS ON REVERT: drop the `tier_origin` carry from EITHER arm this test exercises
+    — the local-stdio early return, or the post-probe verdict. `check()`'s other two
+    refusal arms are NOT pinned here and cannot be with a lazy tier: the configs that
+    reach them are short-circuited by `check()`'s own
+    `static.status not in (OK, RESOLVES_UNPROBED)` guard first (measured: an `http`
+    entry with no readable endpoint classifies `command-missing`; an entry whose
+    header interpolates an unset variable classifies `env-unset`), so no lazy-tier
+    config survives to them.
     """
-    _write_config(project, {
-        "type": "stdio", "command": "python3",
-        "args": ["-m", "tortoise.mcp_bridge"],
-        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
-        "lazy": True})
-    # The bridge entry takes the PROBED path, which is the carry after `probe()` —
-    # the arm the flagship command actually renders on a working install.
-    monkeypatch.setattr(mcp_selfcheck, "probe", lambda **kw: mcp_selfcheck.Verdict(
-        status=mcp_selfcheck.OK, detail="live call succeeded"))
+    # Two entry shapes, so BOTH reachable carries are pinned: the bridge entry is the
+    # arm the post-probe carry renders on a working install, and the local stdio
+    # server returns at the `not _forwards_over_http` refusal before any probe.
+    for entry in (
+            {"type": "stdio", "command": "python3",
+             "args": ["-m", "tortoise.mcp_bridge"],
+             "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+             "lazy": True},
+            {"type": "stdio", "command": "python3",
+             "args": ["-m", "http.server"],
+             "lazy": True}):
+        _write_config(project, entry)
+        monkeypatch.setattr(mcp_selfcheck, "probe", lambda **kw: mcp_selfcheck.Verdict(
+            status=mcp_selfcheck.OK, detail="live call succeeded"))
 
-    offline = mcp_selfcheck.classify("pi", project_dir=project)
-    live = mcp_selfcheck.check("pi", project_dir=project, live=True)
-    assert live.tier == mcp_selfcheck.TIER_LAZY, live.line()
-    assert "inherited" not in live.line(), (
-        "the entry's own file is the only declarer, on the live path too: "
-        + live.line())
-    assert "declared on the entry" in live.line(), live.line()
-    assert live.tier_origin == offline.tier_origin, (
-        f"the offline and live paths must describe the SAME layer: "
-        f"{offline.tier_origin!r} vs {live.tier_origin!r}")
+        offline = mcp_selfcheck.classify("pi", project_dir=project)
+        live = mcp_selfcheck.check("pi", project_dir=project, live=True)
+        assert live.tier == mcp_selfcheck.TIER_LAZY, (entry, live.line())
+        assert "inherited" not in live.line(), (
+            "the entry's own file is the only declarer, on the live path too: "
+            + live.line())
+        assert "declared on the entry" in live.line(), (entry, live.line())
+        assert live.tier_origin == offline.tier_origin, (
+            f"the offline and live paths must describe the SAME layer: "
+            f"{offline.tier_origin!r} vs {live.tier_origin!r}")
 
 
 def test_a_dry_run_does_not_deny_the_tier_the_entry_itself_CARRIES(project,
