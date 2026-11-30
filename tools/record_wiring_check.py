@@ -140,6 +140,16 @@ _CALL_NAMES = frozenset({"write_live_record", "write_records", "write", "replay"
 #: (`position=seq is not None`), which is the point of a single door.
 _POSITION_NAMES = frozenset({"write_records", "write", "replay", "replay_plan"})
 
+#: The ONE frame `write_live_record` may put between itself and the seam: the
+#: bounded-retry wrapper (#14860). The door calls it instead of `write_records`
+#: directly (a retry has to re-issue the WHOLE call, flags included), so the
+#: position/allocate rules below must hold at THAT call too — otherwise the
+#: flags would be verified at the door and silently dropped one frame in, which
+#: is the same false PASS #12894 review cycle 3 measured, one frame out.
+#: :func:`retry_wrapper_forwards_the_seam_flags` is the other half: it holds the
+#: wrapper itself to forwarding those three flags unchanged.
+_RETRY_WRAPPER = "_write_records_with_retry"
+
 #: The one LIVE door: the helper every journal-append site calls. Its existence
 #: is what the position check anchors on.
 _LIVE_DOOR = "write_live_record"
@@ -379,6 +389,79 @@ def _tables_of(mutation: object) -> tuple[set[str], str | None]:
 _LIVE_DOOR_REL = "tortoise/record_writer.py"
 
 
+def retry_wrapper_forwards_the_seam_flags(
+        source: str | None = None) -> list[str]:
+    """The bounded-retry wrapper must forward the door's three seam flags (#14860).
+
+    WHY THIS IS A SEPARATE RULE. `write_live_record` no longer calls
+    `write_records(...)` directly: it calls `_write_records_with_retry(...)`,
+    because a bounded retry has to re-issue the WHOLE call. That moves the seam
+    call one frame away from the door, and every rule in
+    :func:`live_door_writes_the_journals_position` is about the ARGUMENTS AT that
+    call. Checking only the door's own bindings would bless a wrapper that bound
+    `allocate=` and then discarded it — the flags verified at the door and gone
+    one frame in, which is the false PASS #12894 review cycle 3 measured, moved
+    one level down: on a cut-over graph the door would allocate nothing, prove
+    no position, and write no row.
+
+    So the wrapper's own seam call must pass each flag as the parameter of the
+    same name — `position=position`, `first_seq=first_seq`, `allocate=allocate`.
+    Not "an expression mentioning it": a wrapper that rewrites any of the three
+    is deciding a value the door bound, which is the defect in slow motion.
+
+    ``source`` is the INJECTION SEAM, same reason as its siblings: a rule that
+    can only run against the compliant real tree cannot prove it FIRES.
+    """
+    if source is None:
+        try:
+            source = (REPO_ROOT / _LIVE_DOOR_REL).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return [f"{_LIVE_DOOR_REL} could not be read ({exc})"]
+    try:
+        tree = ast.parse(source, filename=_LIVE_DOOR_REL)
+    except SyntaxError as exc:
+        return [f"{_LIVE_DOOR_REL} could not be parsed ({exc})"]
+    wrapper = next(
+        (node for node in ast.walk(tree)
+         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+         and node.name == _RETRY_WRAPPER),
+        None,
+    )
+    if wrapper is None:
+        return [
+            f"{_LIVE_DOOR_REL} defines no {_RETRY_WRAPPER}() — the live door "
+            f"calls it, so the seam moved and this check no longer holds the "
+            f"flags it forwards"
+        ]
+    problems: list[str] = []
+    calls = [
+        node for node in ast.walk(wrapper)
+        if isinstance(node, ast.Call) and _call_name(node) in _POSITION_NAMES
+    ]
+    if not calls:
+        return [
+            f"{_RETRY_WRAPPER}() calls no seam entry point — the retry wrapper "
+            "is the only path the live door has to the record, so a wrapper "
+            "that issues nothing writes nothing"
+        ]
+    for call in calls:
+        bound = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+        for flag in ("position", "first_seq", "allocate"):
+            value = bound.get(flag)
+            if isinstance(value, ast.Name) and value.id == flag:
+                continue
+            problems.append(
+                f"{_RETRY_WRAPPER}() calls {_call_name(call)}(…) with "
+                f"{flag}={ast.unparse(value) if value is not None else '<unset>'}"
+                f" — the door binds `{flag}` and this wrapper is the only frame "
+                f"between it and the seam, so it must forward "
+                f"`{flag}={flag}` unchanged. A value invented or dropped here "
+                "is a flag bound at the door and discarded one frame in, "
+                "which is a switch that does nothing (#12894 review cycle 3)"
+            )
+    return problems
+
+
 def live_door_writes_the_journals_position(
         source: str | None = None) -> list[str]:
     """The LIVE door must write layer 1 from the append's ordinal (#9190).
@@ -428,7 +511,8 @@ def live_door_writes_the_journals_position(
     problems: list[str] = []
     calls = [
         node for node in ast.walk(door)
-        if isinstance(node, ast.Call) and _call_name(node) in _POSITION_NAMES
+        if isinstance(node, ast.Call)
+        and _call_name(node) in (_POSITION_NAMES | {_RETRY_WRAPPER})
     ]
     if not calls:
         return [
@@ -808,7 +892,18 @@ def the_door_reads_the_allocate_flag(
             for scope, call in _calls_by_scope(door):
                 if scope is not door:
                     continue
-                if not (_call_name(call) or "").endswith("write_records"):
+                name = _call_name(call) or ""
+                # ⛔ THE FORWARDING CALL MAY BE ONE FRAME OUT (#14860).
+                # `write_live_record` now calls `_write_records_with_retry`, which
+                # re-issues the seam call on a bounded retry, so the flag reaches
+                # the write through that wrapper. That is not a licence to drop
+                # the check: `retry_wrapper_forwards_the_seam_flags` holds the
+                # wrapper to forwarding `allocate=allocate` unchanged, so the two
+                # rules together still prove the name bound from the FLAG reaches
+                # `write_records(...)`. Without the wrapper arm this fact would
+                # report a false NOT-WIRED on a correct tree — and a gate that
+                # reds on correct code gets disabled (#10114's class).
+                if not (name.endswith("write_records") or name == _RETRY_WRAPPER):
                     continue
                 keyword = {kw.arg: kw.value for kw in call.keywords if kw.arg}
                 value = keyword.get("allocate")
@@ -1409,6 +1504,7 @@ def check() -> tuple[int, dict[str, object]]:
                 "standing exemption turns a future missing writer into a pass"
             )
     position_problems = (live_door_writes_the_journals_position()
+                         + retry_wrapper_forwards_the_seam_flags()
                          + live_call_sites_pass_the_ordinal()
                          + production_callers_defer_the_position()
                          + the_door_reads_the_allocate_flag()

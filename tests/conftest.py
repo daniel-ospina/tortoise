@@ -841,9 +841,10 @@ def _no_ambient_record_refusal():
 
     * the REFUSAL STAMP the window verdict is read from (#10185) — clearing a
       counter does NOT clear it;
-    * the CUMULATIVE counter, per reported reason through the public
-      ``remove(reason)``, so a reason added later is cleared too rather than
-      silently re-introducing the bleed;
+    * the CUMULATIVE counter, through the module's own
+      ``clear_record_write_failure_counters()`` — ONE call, because the family
+      carries TWO labels now and ``Counter.remove`` takes the full set, so a
+      per-reason ``remove(reason)`` raises ``ValueError`` (#14860);
     * …on BOTH sides, because a leg that stamps a refusal must not hand it to the
       next one either (the per-file copies this replaces cleared at setup only
       in ``test_9548``, which is exactly how the stamp outlived its file).
@@ -860,7 +861,6 @@ def _no_ambient_record_refusal():
 
 def _clear_record_refusal_state() -> None:
     """Clear the record seam's process-global refusal state (both facts)."""
-    import contextlib
     import sys
 
     monitoring = sys.modules.get("tortoise.monitoring")
@@ -872,13 +872,14 @@ def _clear_record_refusal_state() -> None:
     # Isolation hygiene must never be the thing that errors: this teardown runs
     # before a later-created `monkeypatch` is undone, and a raise here would
     # report that leg as an ERROR for a reason unrelated to what it asserts.
+    # ⛔ ONE CALL, NOT A PER-REASON `remove()` LOOP (#14860): the family carries
+    # TWO labels now, and `Counter.remove` takes the full label set — removing by
+    # reason alone raises ``ValueError: Incorrect label count``, which this
+    # teardown would have surfaced as an ERROR on a leg that had just passed.
     try:
-        reasons = list(monitoring.record_write_failure_counts())
+        monitoring.clear_record_write_failure_counters()
     except Exception:  # a snapshot this test broke on purpose
         return
-    for reason in reasons:
-        with contextlib.suppress(KeyError):  # already gone — nothing to do
-            monitoring.RECORD_WRITE_FAILURE_COUNT.remove(reason)
 
 
 @pytest.fixture(autouse=True)
