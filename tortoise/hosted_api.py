@@ -17208,6 +17208,16 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
     from tortoise.status_vocabulary import STATUS_DEGRADED as _STATUS_DEGRADED
     from tortoise.truncation import truncation_field
 
+    # #14033: the STATE-QUESTION report's sink. Always on, for the same reason the
+    # truncation marker below is: the defect it fixes is a SILENT decline — a caller
+    # who asked an ending question that the router did not recognise gets relevance
+    # rows, which may be empty or unrelated, and nothing in the reply distinguishes
+    # that from "nothing has ended". Gating it behind a flag would preserve exactly
+    # the silence (#14033 acceptance item 4). The payload is minted in
+    # `tortoise/state_intent.py` (its ONE home) and is written whenever the ROUTE published it
+    # (a `commitments` shape fires with `state_cue()` None); so a plain query stays byte-identical.
+    state_out: dict = {}
+
     # The sink is the READ PATH's carrier for both fields; each field is
     # emitted only under its own flag. The ONE exception is the impairment
     # term: a residency-only deployment that could not assess the store still
@@ -17297,7 +17307,8 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
             results = await _read_offload(
                 lambda: sdk._tortoise_fts_query(
                     q, limit=limit, read_status_out=status_out,
-                    _truncation_out=trunc_out),
+                    _truncation_out=trunc_out,
+                    _state_question_out=state_out),
                 op="search")
         except HTTPException:
             # #10602 review P1: the read lane's capacity refusal is an
@@ -17334,6 +17345,12 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
     # is unreachable by any follow-up call: exempted pagination (which reports
     # ``total``/``hasMore``) is a different surface, see ``truncation.py``.
     response.update(truncation_field(trunc_out))
+    # #14033: the state-question report — present whenever the READ published one,
+    # which the ROUTE decides (a commitments shape fires with `state_cue()` None);
+    # absent where neither a shape nor a cue was seen or a knob was supplied, so a
+    # caller who never asks about state gets a byte-identical response.
+    if state_out.get("state_question"):
+        response["state_question"] = state_out["state_question"]
     if status_out is not None:
         # The SDK sets `status` on every return path; a missing term is a bug,
         # not a reason to emit null under a vocabulary of exactly four terms.
@@ -55418,7 +55435,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 208 tracked files (487 distinct
+# ABSOLUTE line number from 208 tracked files (488 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

@@ -164,7 +164,12 @@ from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 
-__all__ = ["LiveWrite", "write"]
+__all__ = [
+    "LiveWrite",
+    "not_landed_arm_detail",
+    "raise_write_not_landed",
+    "write",
+]
 
 #: The append a caller hands this module. It MUST return the record's journal
 #: position (1-based) or ``None`` when the append succeeded but could not PROVE
@@ -838,3 +843,126 @@ def write(event: Mapping[str, Any], *,
                      record=outcome, folded=folded, refusal=refusal,
                      unprojected=unprojected, cache_fold=denial,
                      deferred=deferred)
+
+
+def not_landed_arm_detail(write_sink: list | None) -> str:
+    """WHICH store refused a write, for a door whose commit signal said "no" (#14163).
+
+    ``_emit_event`` answers the #7951 commit signal as ONE boolean, and the
+    refusal built from it — ``WriteNotLandedError``'s ``record_committed=False``
+    text — named BOTH journal arms ("the JSONL journal append FAILED … or this
+    SDK has no journal configured at all") while, since **#14002**, a THIRD
+    producer exists the text never mentioned: on a CUT-OVER graph the append is
+    SKIPPED by design (the record owns the graph's positions), so a ``False``
+    there means **the RECORD refused the row**.
+
+    Measured cost of leaving them OR-ed (#14163, 2026-11-21 → 2026-11-24): a P1
+    spent four turns and a self-correction establishing that the journal was NOT
+    the failing store — ``journal_write_failures`` stayed 0 across every sample
+    while ``record_write_failures.write_failed`` incremented per attempt. The
+    refusal text pointed every reader at the store that was healthy.
+
+    So the door hands over its ``write_sink`` (the chokepoint's own ``LiveWrite``,
+    appended only on the arm it actually took) and this names that arm:
+
+    * **empty sink** — the chokepoint RAISED before producing an outcome; the
+      append is the documented cause and the door counted it, so the RECORD was
+      never asked and the refusal is the JOURNAL's;
+    * **``appended=False``** — the record-only arm: no line exists. This arm has
+      THREE producers and they are not the same fact: the seam **declined** the
+      row (``record`` present, its ``refusal`` token a decision); the seam
+      **RAISED / never answered** (``record is None``, refusal
+      ``projection_raised``, ``armed`` ``None`` — the module says so at
+      ``LiveWrite``), named as an outage with the remedy the chokepoint's own
+      log names; or ``armed`` is ``False`` with ``refusal=None`` — nothing
+      answered for the row at all (an unarmed deployment, or a ``project=``
+      that returned ``None``), where no store is named and ``armed`` is the
+      measurement rather than an inference from ``record is None``
+      (#14846 review round 12 — this list said TWO until the third arrived);
+    * **``appended=True``** — unreachable through ``_emit_event`` (it answers
+      ``True`` there); reported as an internal disagreement rather than dressed
+      up as a store refusal.
+
+    Read-only and never raises: it runs on a path that has ALREADY failed, so a
+    second failure here would replace the refusal with a traceback.
+    """
+    try:
+        write = write_sink[-1] if write_sink else None
+    except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
+        write = None
+    if write is None:
+        return (
+            "the chokepoint raised before it produced an outcome — the JSONL "
+            "journal append is this arm (it is counted in "
+            "journal_write_failures), so the RECORD was never asked and this "
+            "refusal is the JOURNAL's")
+    if getattr(write, "appended", True):
+        return (
+            "the chokepoint reports this write as not-landed although a journal "
+            "line was appended — an internal disagreement, not a store refusal")
+    refusal = getattr(write, "refusal", None)
+    # ⛔ NO DECISION WAS TAKEN, SO THERE IS NOTHING TO CALL A REFUSAL (#14846
+    # R10, corrected in R11). `armed` is READ here — never inferred from
+    # `record is None`, which the class forbids in as many words (:attr:`armed`
+    # is the three-state answer) — because that pair is also the shape of a door
+    # whose own ``project=`` returned ``None``, where the record was never
+    # asked. An earlier revision keyed this arm on `record is None and refusal
+    # is None` and then ASSERTED "the seam is UNARMED on this deployment" from
+    # it: a fact the object it already holds can answer, claimed by inference.
+    if getattr(write, "armed", None) is False and refusal is None:
+        # And it is NOT "the healthy shape of this arm": when the append was
+        # skipped, `appended=False` together with `applied=False` means the write
+        # is in NEITHER store — the one shape this module refuses to report as a
+        # disagreement, and not a shape to call healthy.
+        return (
+            "the RECORD took no decision on this write (refusal=None, "
+            f"armed={getattr(write, 'armed', None)!r}) — no record answered "
+            "for this row, so there is no refusal and no store is named. "
+            "`armed`, not `record is None`, is the measurement: it answers "
+            "False for an UNARMED deployment and for a door whose own "
+            "`project=` returned None. No journal line exists on this arm "
+            "either (#14002 skips the append when the record owns the graph's "
+            "positions), so this write is in NEITHER store — re-emit it once "
+            "the record is armed or its project answers")
+    if getattr(write, "record", None) is None and refusal == PROJECTION_RAISED:
+        # ⛔ AN OUTAGE IS NOT A REFUSAL (#14163 review round 8, measured). Both
+        # producers set `appended=False`, but only one is a decision: here the
+        # seam RAISED and never answered, so `armed` is UNMEASURED (`None`) and
+        # nothing declined anything. Telling an operator "the record refused"
+        # sends them to refusals and policy for a failure whose documented
+        # remedy is a re-emit after `record_allocator_cli status`.
+        return (
+            "the RECORD never answered for this write — the record seam RAISED "
+            "(it did not decline the row) and the append was SKIPPED because "
+            "the record owns this graph's positions (#14002), so this write is "
+            "in NEITHER store and no journal replay can heal it; the remedy is "
+            "the record itself (record_allocator_cli status, then a re-emit)")
+    return (
+        f"the RECORD refused this write (refusal={refusal!r}); the journal "
+        f"append was SKIPPED because the record owns this graph's positions "
+        f"(#14002), so no journal line exists that the record could have "
+        f"failed — the failure is the RECORD's, and journal_write_failures "
+        f"staying 0 is the healthy shape of this arm, not a false green")
+
+
+def raise_write_not_landed(point_id: str, graph: str | None,
+                           write_sink: list | None, *,
+                           operation: str = "create_point") -> None:
+    """Raise ``WriteNotLandedError`` naming the arm THIS write took (#14163).
+
+    Two lines of call site on purpose: ``sdk.py``'s line count is itself pinned
+    by the documentation corpus's ``sdk.py:<line>`` cites (the module says so at
+    its reserved-prop block), so a paragraph added there moves every one of them.
+    The arm's own explanation therefore lives here, beside the type it explains.
+
+    ``operation`` exists because more than one door reads the same signal: the
+    create door and — since #14846 review round 12 — the revision door. It
+    defaults to ``create_point`` so the original call site is unchanged, and a
+    door that omits it on another verb would name the wrong door in a message
+    whose whole purpose is telling the caller which door refused (#7209).
+    """
+    from .exceptions import WriteNotLandedError
+
+    raise WriteNotLandedError(point_id, graph,
+                              detail=not_landed_arm_detail(write_sink),
+                              operation=operation)

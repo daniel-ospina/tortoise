@@ -3922,8 +3922,8 @@ def _scrub_error(msg: str) -> str:
     """#43 sanitize: strip hostnames, ports, passwords from error messages."""
     import re
     msg = re.sub(r'://[^@]*@', '://***@', msg)  # password in URI
-    msg = re.sub(r'(host=|at |to )[\w.-]+(:\d+)?', r'\1***', msg)  # host:port
-    return msg
+    # `host=…` (any token) and a bare host after `at `/`to ` — the rule, its
+    return _scrub_error_hosts(msg)  # stoplist and why they sit BELOW are below.
 
 
 class _SafeError(dict):
@@ -12574,6 +12574,171 @@ if not getattr(mcp, "_retired_tool_transform_registered", False):
 # import blocks, because each imports modules this body has not (e.g.
 # `tortoise._embedded`, imported only when `main()` runs).
 _code_freshness.observe(deep=True)
+
+# ── bare-host redaction for `_scrub_error` (#43) ──────────────────────────────
+#
+# ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
+# the same reason `live_write.py` carries the #14163 arm-naming helpers. This
+# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
+# references under `docs/` (measured 2026-11-29 at this head AND at `origin/main`,
+# which agree: `git grep -oh -E 'mcp_server\.py:[0-9]+' <rev> -- docs` → 187
+# occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
+# is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
+# address is `:8137` (the highest LINE-NUMBER address anywhere in the tree is
+# `:10879`, in a TEST row — `tests/test_capture_session.py:6833` — and the SAME
+# PATTERN RUN OVER THE WHOLE TREE returns two larger hits, both `served_from:`
+# git shas at `config/surface-manifest.yml:2002,2270`, not line numbers; the cite
+# suites grade neither, they grade `sdk.py` rows and symbol-anchored anchors),
+# addressed by NUMBER and re-derived
+# by no test, so a shift in this file reddens NOTHING while every address past it
+# silently points at different code (fresh-context review of #14846, measured: a
+# 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
+# cited as `:4543` and living at `:4561`).
+#
+# ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
+# `_scrub_error`'s own body IS rewritten (two lines for two, at `:3925-3926`),
+# which is exactly why the COUNT is what has to hold — and nothing mechanically
+# checks it, so a comment claiming more than that would read as if something did.
+#
+# ⛔ AND BELOW THE GUARD IS NOT AN OPTION (finding P1, same review, verified):
+# `main()` blocks in `mcp.run(transport="stdio")`, so on `python -m
+# tortoise.mcp_server` / `python tortoise/mcp_server.py` the guard runs FIRST and
+# anything defined after it is never bound while the server serves — the first
+# error through `_scrub_error` (the LAST transform on every MCP error, `_safe`)
+# raised `NameError: name '_scrub_error_hosts' is not defined`, replacing the whole
+# error surface of that door, this PR's own headline refusal included. The block
+# sat there in the first cut of this fix. `test_the_scrub_helpers_are_bound_before
+# _the_main_guard` is the instrument: it grades the ORDER, which is the control.
+#
+# The rule they replace was `(host=|at |to )[\w.-]+`, which has NO word boundary
+# before `at`/`to` and no notion of what a host looks like, so it rewrote ordinary
+# ENGLISH: a refusal's own instruction came back as ``configured at ***`` (from
+# ``at all``) and ``treat *** call`` (from the tail of ``treat this``). Two repo
+# tests exist only to keep message wording OUT of those forms — the workaround
+# signature — while every message that did not know about it was mangled silently
+# (measured 2026-11-29 on the hosted graph's own refusal text).
+
+#: The preposition and the token that follows it, with the token's optional port
+#: so `10.0.1.5:6379` is redacted whole — and NOT a trailing full stop, which the
+#: old `[\w.-]+` class swallowed: `at all.` tokenised as `all.`, missed the
+#: stoplist, and came back `at ***` with the sentence's own terminator
+#: deleted — a redaction of prose that IS on the list, contradicting this
+#: block's contract, on the last transform before a caller reads the text
+#: (#14846 review round 6).
+#:
+#: ⛔ THE BRACKETED ALTERNATIVE IS SHAPED, NOT "ANYTHING IN BRACKETS" (#14846
+#: review round 11). A bracketed token is host-shaped only when it is an IPv6
+#: literal, and an IPv6 literal always carries a colon: `[::1]`, `[::ffff:192.0.2.1]
+#: (an IPv4-mapped address — dots inside the brackets) and `[fe80::1%eth0]` (a
+#: zone id) are addresses, while `at [a] rate` and `at [0]` are prose and must
+#: survive. The first cut of this alternative was `\[[0-9a-fA-F:]+\]`, which
+#: leaked the dotted and zone-id forms (fail-OPEN, the direction this rule exists
+#: to close) while redacting `[a]` and `[0]` (prose eaten). The 5326 decision
+#: already counts "a bracketed IPv6 literal" as host-shaped
+#: (`docs/scoping/2026-10-11-5326-connection-url-redaction.md:115`), so this is
+#: that shape test applied, not a new rule.
+#:
+#: ⛔ THE COLON TEST IS A LOOKAHEAD, NOT A SECOND QUANTIFIED CLASS (#14846 review
+#: round 12, measured). Written as `[0-9A-Fa-f:.]*` `:` `[0-9A-Fa-f:.]*`, the
+#: SAME class sits on both sides of a required literal, so every colon in a run
+#: is a split point and each split rescans the tail: on the shipped
+#: `_scrub_error` with `"at [" + ":"*n` and no closing bracket, n=2000 took
+#: 108 ms and n=8000 took 1,977 ms — quadratic. ⛔ THE SLOW FORM IS THIS
+#: BRANCH'S OWN, NOT `main`'s, BUT IT IS NOT ROUND 11's EITHER (#14846 round
+#: 13, corrected after measurement): round 11 shipped a SINGLE class,
+#: `\[[0-9a-fA-F:]+\]`, where the one `+` backtracks one colon at a time — that
+#: measured 0.02 / 0.10 / 0.13 ms at n=2,000 / 8,000 / 16,000, i.e. LINEAR. The
+#: two-class form above is round 12's, and it measured 83 / 1,250 / 4,906 ms at
+#: the same sizes. `main` has no bracket alternative at all (~0.035 ms). So the
+#: quadratic form was introduced here, one round later than the comment first
+#: said, and an earlier revision of this paragraph claimed round 11 was the
+#: slow one — that inverted the measurement this paragraph exists to record.
+#: The lookahead: 0.09 / 0.35 / 0.66 ms.
+#: `_scrub_error` is the LAST transform on
+#: every MCP error (`_safe`) and message text interpolates caller-supplied
+#: strings, so a crafted `at [` + a long colon run stalls the error path. The
+#: lookahead asks the colon question once, then consumes linearly; the pin is
+#: `test_the_bracketed_alternative_does_not_backtrack_quadratically`.
+#:
+#: ⛔ THERE IS NO `\b` HERE, DELIBERATELY (#14846 review round 3, measured). A
+#: boundary is tempting — ``treat this`` matches the `at ` fused inside
+#: ``treat`` — but it also stops the rule matching ANY preposition fused to a
+#: preceding word, and those positions leak real hosts that `main` masked:
+#: ``went into falkordb``, ``written onto cache``, ``that db refused`` all came
+#: back unchanged with it. The prose control is the STOPLIST, per token, not a
+#: boundary: `at all` → `all`, ``treat this`` → `this`, `what next` → `next`, all
+#: exempt by `_SCRUB_PROSE` while the fused-preposition host is still caught
+#: (`into` ends in `to`, so `into falkordb` → `into ***`). Measured: with the
+#: boundary dropped, every prose row is still unchanged and every host row is
+#: still redacted; with it kept, three leak rows returned unchanged.
+_SCRUB_AFTER_PREP = (r'(at |to )'
+                    r'(\[(?=[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?::\d+)?'
+                    r'|[\w-]+(?:\.[\w-]+)*(?::\d+)?)')
+
+#: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
+#:
+#: ⛔ THE SECOND HALF OF THE FIX IS A STOPLIST, NOT A SHAPE GATE. A single-label
+#: service name (`falkordb`, `cache`, `db`) has the SAME shape as an English word,
+#: so requiring a dot or a port (the first cut of this fix) silently stopped
+#: redacting the fleet's own container/k8s names — which is exactly what a
+#: tenant-facing error must not leak, and the leak `docs/scoping/
+#: 2026-10-11-5326-connection-url-redaction.md` rejected for the sibling scrubber
+#: ("deliberately no dotted-host gate"). So every token IS redacted unless it is
+#: on this list: redundancy over recall.
+#:
+#: Deliberately PROSE AND MESSAGE VOCABULARY — the words a refusal's own
+#: instruction uses (`at all`, `at build time`, `to the record`, `at scale`) —
+#: never a service label. `write`/`read`/`build`/`deploy`/`compile` are here
+#: because they name a MOMENT in our messages (`at write time`), not a host; the
+#: boundary is enforced by the direction of the miss, not by the word's class: a
+#: word missing from here reads as a host and IS redacted (fail-SAFE), so adding
+#: `db`/`cache`/`redis`/`falkordb`/`disk`/`run` to this list is the one edit that
+#: re-opens the leak `docs/scoping/2026-10-11-5326-connection-url-redaction.md`
+#: rejected — do not make it.
+#:
+#: ⛔ Every member is a fail-OPEN exemption, so this set IS the control's
+#: boundary; both directions are pinned (`at write time` unchanged, `to db`
+#: redacted), because an unpinned boundary rots into "the list is function words
+#: only, so `db` belongs here".
+_SCRUB_PROSE = frozenset({
+    'a', 'an', 'any', 'all', 'also', 'least', 'most', 'more',
+    'less', 'both', 'each', 'some', 'no', 'not', 'now', 'then',
+    'once', 'the', 'this', 'that', 'these', 'those', 'there', 'here',
+    'what', 'which', 'who', 'whom', 'when', 'where', 'why', 'how',
+    'us', 'we', 'it', 'its', 'them', 'their', 'one', 'two',
+    'three', 'zero', 'first', 'last', 'next', 'same', 'only', 'just',
+    'times', 'scale', 'speed', 'runtime', 'hand', 'build', 'startup', 'boot',
+    'shutdown', 'write', 'read', 'deploy', 'compile', 'best', 'worst', 'minimum',
+    'maximum', 'be', 'is', 'are', 'was', 'were', 'been', 'being', 'am', 'does',
+    'do', 'did', 'has', 'have', 'had', 'for', 'would', 'could', 'should', 'can',
+    'may', 'might', 'must', 'will', 'shall', 'with', 'from', 'and', 'or', 'so',
+    'if', 'of', 'in', 'on', 'by', 'as', 'than',
+})
+
+
+def _scrub_error_hosts(msg: str) -> str:
+    """Redact ``host=<any token>`` and a bare host after `at `/`to ` (#43).
+
+    ``host=`` is EXPLICIT — whatever follows it is a host, so ``host=db`` stays
+    redacted with no shape requirement at all. ⛔ AND SO IS A BRACKETED LITERAL
+    (#14846 review round 11): the plain token class stops at `]`, so
+    ``host=[::1]:6379`` came back ``host=***]:6379`` — the address redacted, the
+    bracket and port left dangling in the operator's text. A bracketed group is
+    therefore its own alternative when `<host=` is explicit. After `at `/`to `
+    the token is redacted unless `_SCRUB_PROSE` says it is prose. Split out of
+    `_scrub_error` for the line-count reason stated at the block above;
+    behaviour is the same one call later.
+    """
+    import re
+
+    msg = re.sub(r'host=(?:\[[^\]]*\](?::\d+)?|[^\s,;)\]}"\']+)', 'host=***', msg)
+
+    def _redact(m: re.Match) -> str:
+        return (m.group(0) if m.group(2).lower() in _SCRUB_PROSE
+                else m.group(1) + "***")
+
+    return re.sub(_SCRUB_AFTER_PREP, _redact, msg)
+
 
 if __name__ == "__main__":
     main()
