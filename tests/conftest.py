@@ -1260,11 +1260,18 @@ def provision_test_user():
         # a setup ERROR is exactly the state nobody inspects for leaks. The
         # provisional record carries the namespace, which is enough to find and
         # drop those graphs even though no org id was ever returned.
+        # ⛔ THE ORG NAME IS GENERATED BEFORE `_org_create` SO IT CAN BE
+        # RECORDED. `_org_create` materialises the org's DEFAULT graph as
+        # `org_<org_name>` — which does NOT start with the fixture's
+        # `test_e2e_<hex>` namespace — so a namespace-only provisional record
+        # could not name it, and a raise after the eager init left it behind
+        # with nothing reporting it (#14858 review 5).
+        _org_name = f"e2e-{os.urandom(4).hex()}"
         record = {"sdk": sdk, "org_id": None, "namespace": _ns,
-                  "graph_name": None, "uri_backed": _uri_backed}
+                  "graph_name": f"org_{_org_name}", "uri_backed": _uri_backed}
         created.append(record)
 
-        team = sdk._org_create(f"e2e-{os.urandom(4).hex()}")
+        team = sdk._org_create(_org_name)
         # The org exists now, so the record can name it — the teardown can then
         # use the product's own cascade instead of only dropping graphs.
         record["org_id"] = team["id"]
@@ -1329,7 +1336,11 @@ def provision_test_user():
                 # there is no org id to cascade through, but the namespace is
                 # still the name of everything it minted, so drop those.
                 from tests._org_teardown import drop_namespace_graphs
-                left = drop_namespace_graphs(rec["sdk"], rec["namespace"])
+                # `graph_name` is the provisional `org_<org_name>` — a graph the
+                # org's namespace does NOT cover, so it must be named explicitly.
+                left = drop_namespace_graphs(
+                    rec["sdk"], rec["namespace"],
+                    also=tuple(n for n in (rec.get("graph_name"),) if n))
                 if left:
                     _teardown_errors.append(
                         f"namespace {rec['namespace']}: graphs still present "

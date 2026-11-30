@@ -215,14 +215,17 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
         ns_candidate = row[0] if row else None
         graph_name = row[1] if len(row) > 1 else None
         if not isinstance(ns_candidate, str) or not ns_candidate.strip():
-            # A row with no usable namespace is not silently dropped: it is
-            # REPORTED, because the cascade below is about to delete it and the
-            # physical graph it names would then be unnameable.
-            logger.warning(
-                "[#14858] :Graph %r of org %s carries no usable namespace — "
-                "check it by hand before the row is deleted",
-                graph_name, org_id)
-            continue
+            # ⛔ FAIL CLOSED, exactly as its sibling below does. A row with NO
+            # usable namespace is the same hazard as one with a foreign
+            # namespace: the cascade deletes the row moments later, and after
+            # that the physical graph it names is unnameable by anything —
+            # including the reaper, which refuses a graph mapping to no org.
+            # Logging and continuing was the fail-open hole round 4 closed on
+            # the sibling branch and left open here (#14858 review 5).
+            raise OrgTeardownError(
+                f"org {org_id!r} has a :Graph node {graph_name!r} with no usable "
+                f"namespace — deleting the row would leave its graph unnameable; "
+                f"the org is left intact for a human. Nothing was dropped.")
         if (ns_candidate in owned_prefixes
                 or ns_candidate.startswith(tuple(p + "_" for p in owned_prefixes))
                 or ns_candidate == team_graph_name
@@ -249,8 +252,9 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
     return [n for n in names if not (n in seen or seen.add(n))]
 
 
-def drop_namespace_graphs(sdk, namespace: str | None) -> list[str]:
-    """Drop every graph in ``namespace``'s family; return what survived.
+def drop_namespace_graphs(sdk, namespace: str | None, *,
+                          also: tuple[str, ...] = ()) -> list[str]:
+    """Drop every graph in ``namespace``'s family plus ``also``; return survivors.
 
     The teardown for a fixture call that FAILED INSIDE ``_org_create``: the SDK
     redirected to the server and its own first lookups created
@@ -258,16 +262,27 @@ def drop_namespace_graphs(sdk, namespace: str | None) -> list[str]:
     existed, so there is no org id to cascade through — but those names are
     enough (#14858 review 4).
 
+    ⛔ ``also`` EXISTS BECAUSE THE NAMESPACE IS NOT THE WHOLE STORY. `_org_create`
+    also materialises the org's DEFAULT graph, named ``org_<org_name>`` —
+    which does NOT start with the fixture's `test_e2e_<hex>` namespace. A raise
+    after the eager init therefore left that graph behind while this function
+    reported ``[]``: a permanent leak, and one the reaper refuses (a graph
+    mapping to no org is never reaped). The caller passes the name it generated
+    before calling `_org_create`, so it can name that graph even though no org
+    id was ever returned (#14858 review 5). Absent is success, so passing a name
+    for a graph that was never created is safe.
+
     ``*_control_plane`` is dropped LAST for the same reason as in
     :func:`teardown_org`: a projection bind re-materialises an absent graph
     (#11113), so dropping the registry first keeps it from re-creating its own
     twin.
     """
-    if not namespace:
+    if not namespace and not also:
         return []
     db = sdk._get_proj().db
     names = [g for g in db.list_graphs()
-             if isinstance(g, str) and g.startswith(namespace)]
+             if isinstance(g, str)
+             and ((namespace and g.startswith(namespace)) or g in also)]
     for name in sorted(names, key=lambda n: n.endswith("_control_plane")):
         try:
             _drop_graph(db, name)
