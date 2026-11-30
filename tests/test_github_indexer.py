@@ -3412,7 +3412,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # NEITHER `+23` (this branch's reading at `92758323d5dc`) NOR `+41` (main's, at an earlier head
     # of this branch) is this merge result, because both were measurements of other trees. Measured
     # on the tree that carries this table (`5a83f07b10fbe`): `git diff --numstat origin/main --
-    # tortoise/sdk.py` reads **`182  12`**, of which **+36** sits above those three rows (the hunks
+    # tortoise/sdk.py` reads **`182  25`** against TODAY's `18047f9b` (it read `182  12` against the
+    # `origin/main` of the day, `f8c750259cf24`: `#14855` has since added 13 lines above these rows),
+    # of which **+36** sits above those three rows (the hunks
     # at `:52838` +2, `:52841` +1, `:52844` +25, `:52905` +8 — measured per hunk, not carried) and
     # **+146** below them (the single hunk at `:63675`, itself `146` additions). ⚠️ The `168  12` /
     # `+10` reading this paragraph used to carry is SUPERSEDED, not
