@@ -245,17 +245,17 @@ write the same 3.6 GB archive on a cold key — it is whether the shipped cap al
 SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the refresh's
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
-parenthetical). At **`fast_shards: 11`** — the shipped shape — the row reads: 10 m
-last-failed pre-phase + the emitted **28 m** per-shard
+parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 10 m
+last-failed pre-phase + the emitted **27 m** per-shard
 watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
-plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **59.6 m against
-90, x 1.5 = 89.5** — 0.5 m of headroom, where the refreshed map at 9 shards stood at
+plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **58.6 m against
+90, x 1.5 = 88.0** — 2.0 m of headroom, where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **28 m** at
-the 2026-11-23 head (`--emit-push-matrix` reads 28 m on all eleven shards); the last re-cut recorded
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **27 m** at
+the 2026-11-30 head (`--emit-push-matrix` reads 27 m on all twelve shards); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is
 the watchdog: it read **26 m** until #10999 registered its own fast suite
@@ -369,7 +369,16 @@ the terms' own total, 59.64 m — ⛔ the × 1.5 is taken on the 2-dp total the 
 block states, 59.64 → 89.46 →
 **89.5 m**, headroom 90 − 89.46 = 0.54 → **0.5 m**: multiplying the 1-dp 59.6 instead reads
 89.4 m / 0.6 m and overstates the headroom by 0.06 m, which is how this one sentence came
-to disagree with the row above it. At the 56.64 m total that clause read `84.9 / 5.1`
+to disagree with the row above it. ⛔ **THE **2026-11-30** SWEEP THEN RE-PACKED THE POOL AGAIN, AND
+THAT MAP'S OWN WEIGHTS BROKE S=11**: on it S=11 emits **29 m** on all eleven shards, so the hand-added
+trio is **60.6 m / 90.96 m** — the arm-2 SUM no longer clears the 90 m cap — and `#14899` raised
+S 11 → 12 for that reason (the third raise of this kind, after `#11602` and `#11576`). At S=12 the
+same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 2)` = 27), and the
+trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
+**2.0 m**). The two copies named in the sentence above (`config/ci-surfaces.yml`'s header block and
+the `test_demo_session_read_exclusion_8290.py` row) were re-cut with THIS trio, so the row above and
+this paragraph agree again. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
 branch corrected it independently, to the same pair — ⛔ NOT the sum of the four ROUNDED
