@@ -58,16 +58,29 @@ the mechanism:
 
 An omission is not "eager". It is "whatever the layer below says".
 
-⛔ **THE CITATION NAMES THE SOURCE TREE, AND THE DEPLOYED COPY CAN LAG IT.**
-`mergeMcpLayers` is the merge that decides this, and on 2026-11-30 it lived in the
-agent-infra **source** (`$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`, 2,192
-lines); the **deployed** copy `~/.pi/agent/extensions/mcp-client/index.ts` (1,376
-lines) contained no `mergeMcpLayers` at all — it resolves its config first-found-
-wins (`resolveMcpJsonPath`) and tests `cfg.lazy === true` at `:681`, `:873`,
-`:1125`. **The fix is correct under both**, and that is worth stating rather than
-citing one line range that does not resolve where a reader will look: a reader who
-checked the deployed path concluded the inheritance mechanism did not exist.
-Where a copy sits is a deployment artefact, not a property of this change.
+⛔ **CORRECTED — a review of this doc claimed the deployed copy had no
+`mergeMcpLayers`, and that claim is FALSE as measured.** The passage that stood
+there said the deployed `~/.pi/agent/extensions/mcp-client/index.ts` was 1,376
+lines and resolved its config first-found-wins. Re-measured at this head:
+
+```text
+$ wc -l  ~/.pi/agent/extensions/mcp-client/index.ts      # deployed
+2192    /home/cmux/.pi/agent/extensions/mcp-client/index.ts
+$ wc -l  $AGENT_INFRA_PATH/extensions/mcp-client/index.ts # source
+2192    /home/cmux/agent-infra/extensions/mcp-client/index.ts
+$ md5sum <both>
+e817c5a8d06702734ff6b1b5a899f805   (each)
+$ grep -n '^export function mergeMcpLayers' <deployed>
+806:export function mergeMcpLayers(
+```
+
+The two paths hold the **same bytes** (108,121 B, 2,192 lines) and the deployed
+copy DOES contain the merge, at `:806`, with `const carry = { ...inherited }` at
+`:937` and `const projected = { ...carry, ...delta }` at `:970`. So the citation
+below resolves at the path a reader will actually open, and the inheritance
+mechanism is present in the copy that runs on this box — which is the whole
+reason the measured entry was lazy. Nothing in the fix depends on which copy is
+deployed; the correction here is to the CLAIM, not to the mechanism.
 
 ---
 
