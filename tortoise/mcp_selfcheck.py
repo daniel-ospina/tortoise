@@ -216,7 +216,16 @@ class Verdict:
         # #14897 shape, where `26 tools registered` and an empty tool list were
         # both true at once. Said on the OK line, because that is the line the
         # reader believes.
-        if self.tier == TIER_LAZY:
+        #
+        # ⛔ AND ONLY ON A LOADABLE LINE. The clause's remedy is `mcp_load`, which
+        # requires the entry to START. On a DOWN class it cannot work, so printing
+        # it there is the same "remedy that does not work where it is printed"
+        # defect one layer up: measured on a missing interpreter over a lazy base,
+        # `DOWN [command-missing] … the command does not exist on this machine —
+        # ⚠️ this entry is `lazy` … they appear only after `mcp_load tortoise``.
+        # The tier itself stays on the verdict (and in `--json`) either way — it is
+        # a separate fact; only the promise is gated.
+        if self.tier == TIER_LAZY and self.status in (OK, RESOLVES_UNPROBED):
             line += f" — ⚠️ {self.tier_note()}"
         if self.fix and not self.ok:
             line += f" — {self.fix}"
@@ -226,8 +235,17 @@ class Verdict:
         """The one clause a LAZY verdict must carry. Empty for every other tier."""
         if self.tier != TIER_LAZY:
             return ""
-        origin = (f"inherited from {self.tier_source}" if self.tier_source
-                  else "declared on the entry")
+        # ⛔ "INHERITED" IS A CLAIM ABOUT TWO FILES. `tier_source` is the layer that
+        # SUPPLIED the field, which for a field the entry's own file declares is
+        # that same file — nothing was inherited. Measured: a project entry
+        # declaring `lazy: true` with no base at all → "inherited from
+        # <proj>/.mcp.json", about the file the reader is looking at.
+        if not self.tier_source:
+            origin = "declared on the entry"
+        elif self.source and self.tier_source == self.source:
+            origin = f"declared on the entry in {self.tier_source}"
+        else:
+            origin = f"inherited from {self.tier_source}"
         return (
             f"this entry is `{TIER_FIELD}` ({origin}), so the {SERVER_NAME}_* tools "
             f"are NOT present at session start — they appear only after "

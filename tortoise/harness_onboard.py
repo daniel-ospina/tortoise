@@ -208,32 +208,54 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
     if carried:
         kept = ", ".join(f"`{c}`" for c in carried)
         reader_list = ", ".join(readers)
-        if entry.get(mcp_selfcheck.TIER_FIELD) is False:
-            out.actions.append(
-                f"tier: kept {kept} on the "
-                f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
-                f"{reader_list}, and dropping the field would put the "
-                f"`{mcp_selfcheck.SERVER_NAME}_*` tools back behind `mcp_load` "
-                f"(#14897)")
-        else:
-            # ⛔ WHAT WAS KEPT IS NOT EAGER, SO SAY THAT. The sentence above was
-            # written for the `false` `bridge_entry` sets and then printed for
-            # EVERY carried value — including the `lazy: true` an existing entry
-            # already declares, where it is exactly backwards (dropping the field
-            # is what makes the reader eager) and contradicts the refusal the
-            # SAME command emits about the same file. Measured: repo entry
-            # `lazy: true`, `write_config("claude", …)` → "kept `lazy` … dropping
-            # the field would put the tools back behind `mcp_load`" printed next
-            # to "… the `tortoise_*` tools are NOT present at session start".
-            value = entry.get(mcp_selfcheck.TIER_FIELD)
+        value = entry.get(mcp_selfcheck.TIER_FIELD)
+        # ⛔ ASK THE LOADER'S QUESTION, NOT A LITERAL. The gate used to be
+        # `value is False`, so every other carried value — `1`, `"true"`, `0`,
+        # `"false"`, `null` — was announced as "NOT eager", while the loader's own
+        # `cfg.lazy === true` (and `effective_tier`) calls all of them EAGER. The
+        # same command then printed the opposite sentence about the same file.
+        # Measured: existing entry `lazy: 1`, `write_config("claude", …)` → "the
+        # value kept is `lazy: 1`, which is NOT eager … stay behind `mcp_load`"
+        # alongside "connected at SESSION START because … declares `lazy: 1`".
+        if value is True:
+            # The value IS the lazy landing: say so, and say what fixes it.
             out.actions.append(
                 f"tier: kept {kept} on the "
                 f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
                 f"{reader_list}, and the value kept is "
-                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`, which is NOT "
-                f"eager: the `{mcp_selfcheck.SERVER_NAME}_*` tools stay behind "
-                f"`mcp_load` for that reader until "
-                f"`\"{mcp_selfcheck.TIER_FIELD}\": false` is declared on {path} "
+                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`, which IS lazy: "
+                f"the `{mcp_selfcheck.SERVER_NAME}_*` tools stay behind `mcp_load` "
+                f"for that reader until `\"{mcp_selfcheck.TIER_FIELD}\": false` is "
+                f"declared on {path} (#14897)")
+        else:
+            # ⛔ TWO DIFFERENT REASONS THE KEPT VALUE IS NOT LAZY, AND NEITHER IS
+            # "the field is protecting you" unless the value is literally `false`.
+            #   * `false` — a DECLARATION: it is what stops a base that sets
+            #     `lazy: true`. Drop it and the entry is eager only until such a
+            #     base appears — which is the honest cost, not "back behind
+            #     `mcp_load`" (measured: entry `lazy: false` and NO base at all →
+            #     dropping the field leaves `('eager', '')`).
+            #   * anything else (`1`, `"true"`, `0`, `"false"`, `null`) — the loader
+            #     compares `cfg.lazy === true`, so all of these read EAGER, but none
+            #     of them SAYS eager. The old gate was `value is False`, so all of
+            #     them were announced as "NOT eager … stay behind `mcp_load`" while
+            #     `effective_tier` reported the same file EAGER in the next line.
+            if value is False:
+                why = ("that DECLARES the tier, so a machine-level base that sets "
+                       f"`\"{mcp_selfcheck.TIER_FIELD}\": true` cannot re-lazify it; "
+                       "dropping the field would leave the tools eager only until "
+                       "such a base appears")
+            else:
+                why = ("the loader compares `cfg.lazy === true`, so this value reads "
+                       "EAGER — but it is not a declaration of `false`, so it is "
+                       f"not immune to a base that sets "
+                       f"`\"{mcp_selfcheck.TIER_FIELD}\": true`; declaring "
+                       "`false` is what pins it")
+            out.actions.append(
+                f"tier: kept {kept} on the "
+                f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
+                f"{reader_list}, and the value kept is "
+                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`; {why} "
                 f"(#14897)")
 
 
@@ -857,6 +879,23 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
         if not readers:
             return
         tiered = readers[0]
+    # ⛔ AN ENTRY THE LOADER DISCARDS HAS NO TIER TO REPORT. `read_entry` re-classes
+    # a dropped entry (non-string transport, …) as `entry-absent`, and `_with_tier`
+    # already skips the tier there — this function called `effective_tier` DIRECTLY
+    # and so bypassed that guard, attributing `lazy` to a layer the merge discarded
+    # and prescribing "edit that file" for a drop its `lazy` field cannot cause.
+    # Measured: project `.mcp.json` = `{"lazy": true, "url": ["…"]}`, `--harness pi
+    # --scope user` → the DRY run refused (exit 1, "inherited from <proj>/.mcp.json")
+    # while the REAL run landed eager (exit 3) without touching the drop. A
+    # rehearsal that refuses where the install succeeds is the asymmetry this
+    # function's heading claims is closed, one layer up.
+    try:
+        _r_src, _r_entry, _r_read, _r_status = mcp_selfcheck.read_entry(
+            tiered, project_dir=project_dir)
+    except Exception:                 # an unreadable layer is not a claim
+        _r_status = None
+    if _r_status == mcp_selfcheck.ENTRY_ABSENT:
+        return
     tier, source = mcp_selfcheck.effective_tier(tiered, project_dir=project_dir)
     if dry_run:
         # Nothing was written yet, so the merged entry still describes the state
@@ -883,7 +922,16 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
             if ours is not None and theirs is not None and ours <= theirs:
                 tier, source = mcp_selfcheck.TIER_EAGER, ""
     if tier == mcp_selfcheck.TIER_LAZY:
-        origin = f"inherited from {source}" if source else "declared on the entry"
+        # ⛔ "INHERITED" IS A CLAIM ABOUT TWO FILES. `source` is the layer that
+        # SUPPLIED the field — for a field the entry's own file declares, that same
+        # file, and nothing was inherited (measured: a repo entry declaring
+        # `lazy: true` with no base at all → "inherited from <proj>/.mcp.json").
+        if not source:
+            origin = "declared on the entry"
+        elif path is not None and Path(source).resolve() == Path(path).resolve():
+            origin = f"declared on the entry in {source}"
+        else:
+            origin = f"inherited from {source}"
         # ⛔ NAME THE READER THE VERDICT IS ABOUT. On a non-tiered harness this arm
         # reports ANOTHER harness's reader (that is the whole point of the shared
         # file), so a bare "the tools are not present at session start" asserts a
