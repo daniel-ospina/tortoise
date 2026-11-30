@@ -51,10 +51,16 @@ RULE_RELATION = ("An expected relation is FOUND iff a persisted edge connects th
                  "resolved entities in the declared direction and its label is in the "
                  "family's accepted set (the profile's declared predicate, the family's "
                  "mechanism label, or a declared alias). A `related` edge satisfies none.")
-RULE_ALIAS = ("alias-merge accuracy = merged groups / groups. A group is merged iff every "
-              "declared surface form resolves and the union of their ids is exactly ONE id.")
+RULE_ALIAS = ("alias-merge accuracy = merged groups / groups. A group is merged iff EVERY "
+              "declared surface form resolves AND the union of their ids is exactly ONE id "
+              "— both legs, because one entity with the second surface form unaddressable "
+              "is a lossy merge, not a merge (the first cut of this rule dropped that leg "
+              "and scored a vacuous 1.0).")
 RULE_OVERMERGE = ("over-merge count = must_stay_distinct pairs whose two sides resolve to "
-                  "the SAME entity id. Reported as a count; the threshold is 0.")
+                  "the SAME entity id. Reported as a count; the threshold is 0. ⛔ A pair "
+                  "where either side does NOT resolve leaves the guard UNEXERCISED: the "
+                  "count is still reported, and the gate's verdict is UNMEASURED because a "
+                  "guard that never ran is not a guard that held.")
 RULE_NOOP = ("NOOP correctness for one item = the second document's ingestion adds 0 Points "
              "AND 0 Objects/Subjects. Event growth is not counted (a re-ingestion is an "
              "occurrence).")
@@ -62,7 +68,11 @@ RULE_ENRICH = ("ENRICH correctness for one item = 0 Objects/Subjects added, the 
                "by exactly ONE point, and at least one new Source registered.")
 RULE_NAND = ("A declared NAND pair is FOUND iff a NAND operator connects the two points the "
              "pair's statements produced (read back through the point-expand door). A pair "
-             "with no locatable point on either side is UNRESOLVED, never a pass.")
+             "whose statements resolve only to raw transcript turns — or to nothing — is "
+             "UNRESOLVED, never a pass. A statement resolves to a point whose content "
+             "tokens include every content token of the needle (`says`), never by "
+             "substring, because a substring test pairs a claim needle with a turn and "
+             "reports a NAND that exists as absent.")
 RULE_EP = ("EP ordering is CORRECT iff the sourced claim appears in the retrieval answer and "
            "the unsourced claim appears below it (or does not appear).")
 RULE_MINUTIAE = ("minutiae-as-node rate = non_entities strings that appear inside an entity's "
@@ -109,6 +119,84 @@ def contains_text(haystack, needle) -> bool:
     return norm_hyphen(needle) in norm_hyphen(haystack)
 
 
+def says(haystack, needle) -> bool:
+    """Does `haystack` SAY `needle`? Content tokens of the needle, all present.
+
+    ⛔ Why this is not `contains_text`. A statement needle is a phrase a human wrote
+    in the corpus (`slow onboarding causes the churn`); the mechanism's own sentence
+    for the same claim (`Slow onboarding causes customer churn`) differs by function
+    words and by one noun, and a SUBSTRING test therefore reported "the mitigation
+    never landed" about a mitigation that had landed as a NAND operator on the claim.
+    That is a scorer defect manufacturing a mechanism failure, so the rule is stated
+    and deterministic: every CONTENT token of the needle must appear in the haystack
+    (order-insensitive, function words ignored). It is applied to statement needles
+    only — entity names keep the exact-after-normalisation rule of PREREGISTRATION
+    §2.1, where a tight band is the point.
+    """
+    want = set(content_tokens(needle))
+    if not want:
+        return contains_text(haystack, needle)
+    return want <= set(content_tokens(haystack))
+
+
+def is_episodic_turn(pid: str, text: str) -> bool:
+    """A raw transcript turn stored as a Point — the capture's episodic layer.
+
+    `mine_knowledge_from_session` writes BOTH the turns (`<doc>_t<N>`, content
+    prefixed `[user]`/`[assistant]`) AND the extracted claims. A statement needle
+    matches the turn trivially, and the turn carries no operator — so resolving to
+    it reported "no NAND" about a NAND that the CLAIM points hold. Excluded from
+    resolution, with the count reported so the exclusion is visible.
+    """
+    if re.search(r"_t\d+$", str(pid or "")):
+        return True
+    return bool(re.match(r"^\s*\[(user|assistant|system)\]", str(text or ""), re.I))
+
+
+def says_tokens(text, tokens) -> bool:
+    want = {str(t).lower() for t in tokens}
+    return want <= set(content_tokens(text))
+
+
+def resolve_any(point_rows: dict, specs: list[list[str]]) -> tuple[list[str], list[str]]:
+    """Ids of points matching ANY declared token set: (claim points, episodic turns).
+
+    A pair's sides are declared as DISCRIMINATING TOKEN SETS in the corpus
+    (`a_any` / `b_any`) rather than as a phrase, because the extractor RENARRATES:
+    the source says "we will use red for the dashboard palette" and the claim comes
+    back as "Red was believed to be the right dashboard palette…", so a phrase
+    needle is un-matchable against the very point the operator was attached to. The
+    token set is ground truth ("any claim asserting a red palette"), it is visible in
+    the corpus, and it is the same declaration the human reviewer would write.
+    """
+    claims: list[str] = []
+    turns: list[str] = []
+    for pid, text in point_rows.items():
+        if not any(says_tokens(text, spec) for spec in specs):
+            continue
+        if is_episodic_turn(pid, text):
+            turns.append(pid)
+        else:
+            claims.append(pid)
+    return claims, turns
+
+
+def resolve_statements(point_rows: dict, needle: str, any_specs=None) -> tuple[list[str], list[str]]:
+    """Ids of points that SAY `needle` (or match one of `any_specs`)."""
+    if any_specs:
+        return resolve_any(point_rows, any_specs)
+    claims: list[str] = []
+    turns: list[str] = []
+    for pid, text in point_rows.items():
+        if not says(text, needle):
+            continue
+        if is_episodic_turn(pid, text):
+            turns.append(pid)
+        else:
+            claims.append(pid)
+    return claims, turns
+
+
 # ── content-token cosine: the one baseline this box can actually compute ────
 
 _TOKEN = re.compile(r"[a-z0-9]+")
@@ -147,20 +235,26 @@ def best_threshold_accuracy(pairs: list[dict]) -> dict:
     """
     if not pairs:
         return {"tau": None, "recall": None, "false_positives": None}
-    best = {"tau": None, "recall": -1.0, "false_positives": None, "f1": -1.0}
+    positives = sum(1 for p in pairs if p["positive"])
+    zero_fp: list[dict] = []
+    by_f1: list[dict] = []
     for i in range(50, 96):
         tau = i / 100
         tp = sum(1 for p in pairs if p["positive"] and p["similarity"] >= tau)
         fp = sum(1 for p in pairs if not p["positive"] and p["similarity"] >= tau)
-        positives = sum(1 for p in pairs if p["positive"])
         recall = tp / positives if positives else 0.0
         precision = tp / (tp + fp) if (tp + fp) else 0.0
         f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
-        if fp == 0 and recall > best["recall"]:
-            best = {"tau": tau, "recall": recall, "false_positives": fp, "f1": f1}
-        elif fp > 0 and best["recall"] < 0 and f1 > best["f1"]:
-            best = {"tau": tau, "recall": recall, "false_positives": fp, "f1": f1}
-    return best
+        row = {"tau": tau, "recall": recall, "false_positives": fp, "f1": f1}
+        by_f1.append(row)
+        if fp == 0:
+            zero_fp.append(row)
+    # ⛔ Two populations, not one pass with an `elif`: the zero-FP arm is the bound the
+    # issue is about ("similarity cannot separate X is from X is not"), and a fallback
+    # that can leave an fp>0 row in `best` would report a threshold that mis-flags.
+    if zero_fp:
+        return max(zero_fp, key=lambda r: (r["recall"], r["tau"]))
+    return max(by_f1, key=lambda r: (r["f1"], r["tau"]))
 
 
 # ── artifact readers ───────────────────────────────────────────────────────
@@ -184,7 +278,17 @@ def entity_index(artifact: dict) -> dict:
 
 
 def edges(artifact: dict, index: dict) -> list[dict]:
-    """Persisted entity→entity edges, read back through `explore_connections`."""
+    """Persisted entity→entity edges, read back through `explore_connections`.
+
+    ⛔ PROVENANCE EDGES ARE NOT RELATIONS. `aboutObject` / `aboutSubject` / `mentions`
+    are how a Point names the entity it is about — they have no source entity (the
+    walk reports an empty `_from`), and counting them inflated the first cut of this
+    scorer's `written` population from 14 real relations to 25 rows, which would
+    have made relation precision look four times worse than it is. They are excluded
+    here, and the exclusion is stated because it changes a headline number.
+    """
+    provenance = ("aboutObject", "aboutSubject", "aboutEvent", "mentions",
+                  "CONTAINS", "EXTRACTED_FROM")
     seen: dict[tuple, dict] = {}
     for eid, entry in (artifact.get("neighbours") or {}).items():
         reply = ((entry or {}).get("walk") or {}).get("reply") or {}
@@ -195,6 +299,8 @@ def edges(artifact: dict, index: dict) -> list[dict]:
                 src = row.get("_from")
                 dst = row.get("_to")
                 if not (pred and src and dst):
+                    continue
+                if pred in provenance:
                     continue
                 seen.setdefault((pred, src, dst), {
                     "predicate": pred, "src_id": src, "dst_id": dst,
@@ -208,7 +314,7 @@ def edges(artifact: dict, index: dict) -> list[dict]:
         for edge in ((res.get("relation_write") or {}).get("edges") or []):
             src, dst = edge.get("src_id"), edge.get("dst_id")
             pred = edge.get("predicate") or edge.get("mechanism")
-            if not (pred and src and dst):
+            if not (pred and src and dst) or pred in provenance:
                 continue
             seen.setdefault((pred, src, dst), {
                 "predicate": pred, "src_id": src, "dst_id": dst,
@@ -322,16 +428,45 @@ def resolve_name(index: dict, name: str) -> list[str]:
 
 def children(index: dict, edge_rows: list[dict], family_accept: set, parent: str,
              child_name: str) -> list[str]:
-    """Ids of an entity named `child_name` reached from `parent` by a family edge."""
+    """Ids of an entity named `child_name` reached from `parent` by a family edge.
+
+    TWO resolutions, applied in order, and the second one is DECLARED rather than
+    hidden because it is what makes the over-merge guard measurable at all:
+
+    1. exact-after-normalisation name equality (PREREGISTRATION §2.1);
+    2. the entity's name CONTAINS the surface noun — parent-scoped, so the parent
+       link is still what disambiguates two `login` features.
+
+    ⛔ Why (2) exists: the mechanism names a feature for its parent
+    (`Alpha's passwordless magic-link login`), so a strict rule resolves neither
+    side and the over-merge gate passes VACUOUSLY — reporting "no over-merge" about
+    a test that never ran. The substring form is only ever applied to an entity the
+    parent edge already reaches, and both resolved id sets are printed, so a
+    reviewer can see exactly what was matched.
+    """
     parents = set(resolve_name(index, parent))
     out: list[str] = []
+
+    def _linked(edge: dict, near: set, want_name_in: str) -> str | None:
+        if edge["dst_id"] in near and contains_text(index.get(edge["src_id"], {}).get("name"), want_name_in):
+            return edge["src_id"]
+        if edge["src_id"] in near and contains_text(index.get(edge["dst_id"], {}).get("name"), want_name_in):
+            return edge["dst_id"]
+        return None
+
     for edge in edge_rows:
         if edge["predicate"] not in family_accept and edge["predicate"].upper() not in family_accept:
             continue
-        if edge["src_id"] in parents and names_match(index.get(edge["dst_id"], {}).get("name"), child_name):
-            out.append(edge["dst_id"])
-        elif edge["dst_id"] in parents and names_match(index.get(edge["src_id"], {}).get("name"), child_name):
-            out.append(edge["src_id"])
+        exact = _linked(edge, parents, child_name)
+        if exact and names_match(index.get(exact, {}).get("name"), child_name):
+            out.append(exact)
+    if not out:
+        for edge in edge_rows:
+            if edge["predicate"] not in family_accept and edge["predicate"].upper() not in family_accept:
+                continue
+            loose = _linked(edge, parents, child_name)
+            if loose:
+                out.append(loose)
     return list(dict.fromkeys(out))
 
 
@@ -386,6 +521,7 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         else:
             objects = resolve_name(index, want["object"])
         matched = None
+        rev = None
         for edge in edge_rows:
             label_ok = (edge["predicate"] in accept
                         or edge["predicate"].upper() in accept)
@@ -394,28 +530,49 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
             if edge["src_id"] in subjects and edge["dst_id"] in objects:
                 matched = edge
                 break
+            if edge["dst_id"] in subjects and edge["src_id"] in objects:
+                rev = rev or edge
         rel_rows.append({"subject": want["subject"], "object": want["object"],
                          "family": want.get("family"), "accept": sorted(accept),
                          "subject_ids": subjects, "object_ids": objects,
                          "found": bool(matched),
-                         "predicate": (matched or {}).get("predicate")})
+                         "predicate": (matched or {}).get("predicate"),
+                         "reversed": bool(rev)})
     if rel_rows:
         result["measured"]["relation_recall"] = round(
             sum(1 for r in rel_rows if r["found"]) / len(rel_rows), 4)
+        # DESCRIPTIVE, not a threshold: the declared direction is the pre-registered
+        # test, and this second number says whether a miss is "not found at all" or
+        # "found with the arrow backwards" — a distinction the #14852 orientation
+        # work makes load-bearing, and one no single number can carry.
+        result["measured"]["relation_recall_orientation_agnostic"] = round(
+            sum(1 for r in rel_rows if r["found"] or r["reversed"]) / len(rel_rows), 4)
+        result["measured"]["relation_reversed"] = sum(1 for r in rel_rows if r["reversed"])
     result["relations"] = rel_rows
 
-    # 3. alias merge
+    # 3. alias merge — BOTH legs: one entity, AND every surface form addressable
     alias_rows = []
     for group in expect.get("alias_groups") or []:
         ids: list[str] = []
+        resolved_forms = 0
         for name in group.get("names") or []:
-            ids += resolve_name(index, name)
-        merged = len(set(ids)) == 1 and bool(ids)
-        alias_rows.append({"names": group.get("names"), "ids": list(dict.fromkeys(ids)),
+            got = resolve_name(index, name)
+            if got:
+                resolved_forms += 1
+            ids += got
+        distinct = list(dict.fromkeys(ids))
+        merged = len(distinct) == 1 and resolved_forms == len(group.get("names") or [])
+        alias_rows.append({"names": group.get("names"), "ids": distinct,
+                           "distinct_entities": len(distinct),
+                           "surface_forms": len(group.get("names") or []),
+                           "surface_forms_resolved": resolved_forms,
                            "merged": merged})
     if alias_rows:
         result["measured"]["alias_merge_accuracy"] = round(
             sum(1 for r in alias_rows if r["merged"]) / len(alias_rows), 4)
+        result["measured"]["alias_surface_form_coverage"] = round(
+            sum(r["surface_forms_resolved"] for r in alias_rows)
+            / max(1, sum(r["surface_forms"] for r in alias_rows)), 4)
     result["alias_groups"] = alias_rows
 
     # 4. over-merge guard
@@ -431,9 +588,13 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                           "both_resolved": bool(a) and bool(b)})
     if over_rows:
         result["measured"]["over_merge_count"] = sum(1 for r in over_rows if r["same_id"])
+        result["measured"]["over_merge_unresolved"] = sum(
+            1 for r in over_rows if not r["both_resolved"])
     result["must_stay_distinct"] = over_rows
 
-    # 5. reuse (cross-document + portfolio)
+    # 5. reuse (cross-document + portfolio). ⛔ `ok` REQUIRES the entity to exist:
+    # `len(ids) == 0 <= max_entities` was a vacuous PASS in the first cut — it
+    # reported "reused, not re-created" about an entity the graph never had.
     reuse_rows = []
     for want in expect.get("reuse") or []:
         ids: list[str] = []
@@ -448,7 +609,7 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                 elif edge["src_id"] == eid and edge["predicate"] in family_accept(profile, "hasPart"):
                     parents.append(edge["dst_id"])
         parents = list(dict.fromkeys(parents))
-        ok = len(ids) <= int(want.get("max_entities") or 1)
+        ok = bool(ids) and len(ids) <= int(want.get("max_entities") or 1)
         if want.get("min_parents"):
             ok = ok and len(parents) >= int(want["min_parents"])
         reuse_rows.append({"names": want.get("names"), "ids": ids,
@@ -461,8 +622,8 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     # 6. NAND + the cosine baseline
     pair_rows = []
     for pair in expect.get("nand_pairs") or []:
-        a_ids = [pid for pid, text in pt.items() if contains_text(text, pair["a_contains"])]
-        b_ids = [pid for pid, text in pt.items() if contains_text(text, pair["b_contains"])]
+        a_ids, a_turns = resolve_statements(pt, pair["a_contains"], pair.get("a_any"))
+        b_ids, b_turns = resolve_statements(pt, pair["b_contains"], pair.get("b_any"))
         hit = None
         for rel in rels:
             if (rel["mechanism"] or "").upper() != "NAND":
@@ -476,6 +637,8 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         b_text = pt[b_ids[0]] if b_ids else _sentence_with(tier, pair["b_contains"])
         pair_rows.append({"a": pair["a_contains"], "b": pair["b_contains"],
                           "a_ids": a_ids, "b_ids": b_ids,
+                          "a_turn_only": bool(a_turns) and not a_ids,
+                          "b_turn_only": bool(b_turns) and not b_ids,
                           "resolved": bool(a_ids) and bool(b_ids),
                           "found": bool(hit), "operator_id": (hit or {}).get("operator_id"),
                           "similarity": round(token_cosine(a_text, b_text), 4),
@@ -483,8 +646,8 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                           "why": pair.get("why")})
     para_rows = []
     for pair in expect.get("paraphrase_pairs") or []:
-        a_ids = [pid for pid, text in pt.items() if contains_text(text, pair["a_contains"])]
-        b_ids = [pid for pid, text in pt.items() if contains_text(text, pair["b_contains"])]
+        a_ids, _a_turns = resolve_statements(pt, pair["a_contains"], pair.get("a_any"))
+        b_ids, _b_turns = resolve_statements(pt, pair["b_contains"], pair.get("b_any"))
         flagged = None
         for rel in rels:
             if (rel["mechanism"] or "").upper() != "NAND":
@@ -498,6 +661,8 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         para_rows.append({"a": pair["a_contains"], "b": pair["b_contains"],
                           "similarity": round(token_cosine(a_text, b_text), 4),
                           "positive": False, "flagged": bool(flagged),
+                          "label_defect": pair.get("label_defect"),
+                          "resolved": bool(a_ids) and bool(b_ids),
                           "a_text": a_text[:300], "b_text": b_text[:300],
                           "why": pair.get("why")})
     if pair_rows:
@@ -505,6 +670,14 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
             sum(1 for r in pair_rows if r["found"]) / len(pair_rows), 4)
         result["measured"]["nand_unresolved"] = sum(1 for r in pair_rows if not r["resolved"])
         result["measured"]["nand_false_positives"] = sum(1 for r in para_rows if r["flagged"])
+        result["measured"]["paraphrase_unresolved"] = sum(
+            1 for r in para_rows if not r.get("resolved"))
+        # The count under the COMMITTED labels, and the same count with the pairs a
+        # reviewer has declared mislabelled removed. Both are reported: correcting a
+        # label is not the same act as tuning a threshold, and neither number is
+        # allowed to hide the other.
+        result["measured"]["nand_false_positives_label_corrected"] = sum(
+            1 for r in para_rows if r["flagged"] and not r.get("label_defect"))
     result["nand_pairs"] = pair_rows
     result["paraphrase_pairs"] = para_rows
     if pair_rows or para_rows:
@@ -550,8 +723,7 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         after = taxonomy_at(artifact, len(series) - 1)
         delta = {k: after.get(k, 0) - before.get(k, 0)
                  for k in ("Point", "Object", "Subject", "Event", "Source")}
-        fact_points = [pid for pid, text in pt.items()
-                       if contains_text(text, enrich_spec.get("fact_contains"))]
+        fact_points, _ft = resolve_statements(pt, enrich_spec.get("fact_contains"))
         entity_delta = delta.get("Object", 0) + delta.get("Subject", 0)
         correct = (entity_delta == 0 and len(fact_points) == 1
                    and delta.get("Source", 0) >= 1)
@@ -567,16 +739,21 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         hits = row_list((artifact.get("probes") or {}).get(ep_spec.get("query")))
         win, lose = ep_spec["ranked_above"]["winner_contains"], ep_spec["ranked_above"]["loser_contains"]
         i_win = next((i for i, r in enumerate(hits)
-                      if contains_text(r.get("content") or r.get("text"), win)), None)
+                      if says(r.get("content") or r.get("text"), win)), None)
         i_lose = next((i for i, r in enumerate(hits)
-                       if contains_text(r.get("content") or r.get("text"), lose)), None)
+                       if says(r.get("content") or r.get("text"), lose)), None)
         correct = i_win is not None and (i_lose is None or i_win < i_lose)
         result["ep_order"] = {"query": ep_spec.get("query"), "hits": len(hits),
                               "winner_index": i_win, "loser_index": i_lose,
                               "correct": correct,
                               "ranked": [{"i": i,
                                           "content": (r.get("content") or r.get("text") or "")[:160],
-                                          "confidence": r.get("confidence")}
+                                          "confidence": r.get("confidence")
+                                          or (r.get("peer") or {}).get("confidence"),
+                                          "ep_state": r.get("ep_state")
+                                          or (r.get("peer") or {}).get("ep_state"),
+                                          "variance": r.get("variance")
+                                          or (r.get("peer") or {}).get("variance")}
                                          for i, r in enumerate(hits)],
                               "measure": ep_spec.get("measure")}
         result["measured"]["ep_order_correct"] = 1.0 if correct else 0.0
@@ -594,29 +771,38 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                        "points": [pid for pid, text in pt.items() if contains_text(text, t)][:3]}
                       for t in wanted]
         point_hits = [r for r in point_hits if r["points"]]
+        entity_names = sorted({m.get("name") for m in index.values()})
         result["minutiae"] = {"total": len(wanted), "admitted": admitted,
                               "rate": round(len(admitted) / len(wanted), 4),
                               "as_points": point_hits,
-                              "entity_names": sorted({m.get("name") for m in index.values()})[:40]}
-        result["measured"]["minutiae_as_node_rate"] = result["minutiae"]["rate"]
+                              "entities_present": len(entity_names),
+                              "entity_names": entity_names[:40]}
+        # ⛔ A rate over an EMPTY node layer is 0/0 read as 0.0 — a PASS about a test
+        # that never ran. The metric is only measured when the tier put SOMETHING in
+        # the node layer for the minutiae to have been mistaken for.
+        if entity_names:
+            result["measured"]["minutiae_as_node_rate"] = result["minutiae"]["rate"]
+        else:
+            result["unmeasured"].append(
+                "minutiae_as_node_rate — the tier created ZERO entity nodes, so the "
+                "admission test's node axis was never exercised (the minutiae did land "
+                "as Points: see `as_points`, reported descriptively)")
 
     # 10. mitigation
     mit_spec = expect.get("mitigation_contains") or (expect.get("claim_contains") and None)
     if expect.get("claim_contains") and expect.get("mitigation_contains"):
-        claim_ids = [pid for pid, text in pt.items()
-                     if contains_text(text, expect["claim_contains"])]
-        mit_ids = [pid for pid, text in pt.items()
-                   if contains_text(text, expect["mitigation_contains"])]
+        claim_ids, _ct = resolve_statements(pt, expect["claim_contains"])
+        mit_ids, _mt = resolve_statements(pt, expect["mitigation_contains"])
         landed = []
         for mid in mit_ids:
             for rel in rels:
                 if rel["src_id"] == mid and (rel["dst_id"] in claim_ids
-                                             or contains_text(rel["dst_text"], expect["claim_contains"])):
+                                             or says(rel["dst_text"], expect["claim_contains"])):
                     landed.append({"mitigation_id": mid, "via": rel["mechanism"],
                                    "operator_id": rel.get("operator_id"),
                                    "claim_id": rel["dst_id"]})
                 if rel["dst_id"] == mid and (rel["src_id"] in claim_ids
-                                             or contains_text(rel["src_text"], expect["claim_contains"])):
+                                             or says(rel["src_text"], expect["claim_contains"])):
                     landed.append({"mitigation_id": mid, "via": rel["mechanism"],
                                    "operator_id": rel.get("operator_id"),
                                    "claim_id": rel["src_id"]})
@@ -625,12 +811,22 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                                 "measure": expect.get("why")}
         result["measured"]["mitigation_lands"] = 1.0 if landed else 0.0
 
-    # 11. relation precision (planned vs unplanted), over persisted entity edges
+    # 11. relation precision (planted vs unplanted), over persisted entity edges.
+    # Planted pairs are resolved the SAME way the relations are — including the
+    # parent-scoped form for the two-`login` tier — so a correct edge to a
+    # parent-named feature is not scored as an invention.
     planted_pairs = set()
     for want in expect.get("relations") or []:
-        for s in resolve_name(index, want["subject"]):
-            for o in resolve_name(index, want["object"]):
+        subjects = resolve_name(index, want["subject"])
+        if want.get("object_parent"):
+            objects = children(index, edge_rows, family_accept(profile, "hasPart"),
+                               want["object_parent"], want["object"])
+        else:
+            objects = resolve_name(index, want["object"])
+        for s in subjects:
+            for o in objects:
                 planted_pairs.add((s, o))
+                planted_pairs.add((o, s))     # orientation is counted separately
     written = [e for e in edge_rows
                if e["src_id"] in index and e["dst_id"] in index]
     planted = [e for e in written if (e["src_id"], e["dst_id"]) in planted_pairs]
@@ -666,31 +862,51 @@ def _sentence_with(tier: dict, needle: str) -> str:
 
 # ── JEV: the leg this box cannot run, reported rather than substituted ────
 
-def jev_reliability(artifacts: list[dict]) -> dict:
-    try:
-        from tortoise.s2_decision_seam import _api_key
-    except Exception as exc:                        # a seam that will not import
+_JEV_DECISIONS = ["entity match", "predicate selection", "NLI triage"]
+_JEV_SEAM_NOTE = (
+    "The seam's public primitives are `vet_verdicts` (noul+score per candidate) and "
+    "`classify_tail` (a choice over offered kinds). Neither answers 'same entity?', "
+    "'which predicate?' or 'does this contradict that?' — so even with a credential "
+    "these three decision types have no door in the seam today. That is itself a "
+    "finding for the issue.")
+
+
+def jev_reliability(run_index: dict | None = None) -> dict:
+    """The JEV row, read from the PROBE THE RUN RECORDED — never re-probed here.
+
+    ⛔ Purity, and why it is not pedantry: the seam's credential resolver reads the
+    environment, the 0600 store and the repo `.env`. Calling it from the scorer made
+    `out/scores.json` depend on the ambient box, so a reviewer holding a key
+    regenerated the committed evidence file with a different status while nothing had
+    changed. The probe is a property of the RUN (`run-index.json`, written by
+    `run_tiers.py --probe-jev`), and scoring reads it from disk. Measured, not
+    assumed: pytest's purity test re-scores with every socket/subprocess patched shut
+    and requires byte-equality.
+    """
+    probe = (run_index or {}).get("jev_probe") or {}
+    if probe.get("error"):
         return {"status": "unmeasured",
-                "reason": f"seam unimportable: {type(exc).__name__}: {exc}",
-                "tried": ["import tortoise.s2_decision_seam"]}
-    if not _api_key():
-        return {
-            "status": "unmeasured",
-            "reason": "no credential resolves",
-            "tried": ["$TYPESAFE_API_KEY", "$JEV_API_KEY",
-                      "~/.pi/agent/jev-config.json", "<repo>/.env"],
-            "decision_types": ["entity match", "predicate selection", "NLI triage"],
-            "note": ("The seam's public primitives are `vet_verdicts` (noul+score per "
-                     "candidate) and `classify_tail` (a choice over offered kinds). Neither "
-                     "answers 'same entity?', 'which predicate?' or 'does this contradict "
-                     "that?' — so even with a credential these three decision types have no "
-                     "door in the seam today. That is itself a finding for the issue."),
-        }
+                "reason": f"probe failed: {probe['error']}",
+                "tried": probe.get("tried") or [], "decision_types": _JEV_DECISIONS}
+    if not probe:
+        return {"status": "unmeasured",
+                "reason": ("no probe recorded in run-index.json — this artifact predates the "
+                           "recorded probe, or the run never took one"),
+                "tried": [], "decision_types": _JEV_DECISIONS}
+    if not probe.get("api_key_resolves"):
+        return {"status": "unmeasured",
+                "reason": "no credential resolves",
+                "probed_at": probe.get("probed_at"),
+                "tried": probe.get("tried") or [],
+                "decision_types": _JEV_DECISIONS,
+                "note": _JEV_SEAM_NOTE}
     return {"status": "measured-but-unsupported",
             "reason": ("a credential resolves, but the seam exposes no primitive for the three "
                        "decision types the issue names; wiring one is a surface change and needs "
                        "the owner's approval (AGENTS.md: MCP/SDK surface)"),
-            "decision_types": ["entity match", "predicate selection", "NLI triage"]}
+            "probed_at": probe.get("probed_at"),
+            "decision_types": _JEV_DECISIONS,
+            "note": _JEV_SEAM_NOTE}
 
 
 def deterministic_decisions(scores: list[dict]) -> dict:
@@ -779,13 +995,25 @@ def apply_thresholds(scores: list[dict]) -> list[dict]:
             if score["tier"] != tier:
                 continue
             value = _metric_value(score, metric)
+            measured = score.get("measured") or {}
             verdict = "UNMEASURED"
-            if value is not None:
+            # ⛔ The over-merge gate is only EXERCISED when both sides of every
+            # must_stay_distinct pair resolved. A 0 with an unresolved pair is the
+            # absence of a test, not a passed test.
+            unexercised = (metric == "over_merge_count"
+                           and measured.get("over_merge_unresolved"))
+            if value is not None and not unexercised:
                 ok = (value >= bar) if op == ">=" else (value <= bar) if op == "<=" else (value == bar)
                 verdict = "PASS" if ok else "FAIL"
+            note = None
+            if unexercised:
+                note = "guard unexercised: an expected side did not resolve"
+            elif verdict == "UNMEASURED":
+                note = next((row for row in score.get("unmeasured") or []
+                             if metric in row), None)
             rows.append({"ref": ref, "tier": tier, "profile": score["profile"],
                          "metric": metric, "op": op, "bar": bar,
-                         "value": value, "verdict": verdict})
+                         "value": value, "verdict": verdict, "note": note})
     return rows
 
 
@@ -805,6 +1033,15 @@ def _metric_value(score: dict, metric: str):
 
 
 # ── main ─────────────────────────────────────────────────────────────────
+
+def _run_index() -> dict:
+    """The RUN's own record (probes, DB label, tier index) — committed with `out/`."""
+    path = OUT / "run-index.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
 
 def main(argv: list[str]) -> int:
     corpus = json.loads((CORPUS / "corpus.json").read_text())
@@ -846,13 +1083,17 @@ def main(argv: list[str]) -> int:
         usage["calls_without_cost"] += int(u.get("calls_without_cost") or 0)
         usage["wall_s"] += float(artifact.get("wall_s") or 0.0)
 
+    jev = jev_reliability(_run_index())
+    thresholds = apply_thresholds(scores)
+    thresholds += global_thresholds(usage, _aggregate_edges(scores))
+    thresholds += jev_threshold_rows(jev)
     report = {
         "issue": 14911,
         "preregistration": "docs/evidence/14911-layered-eval/PREREGISTRATION.md",
         "artifacts": [a.get("graph") for a in artifacts],
         "scores": scores,
-        "thresholds": apply_thresholds(scores),
-        "jev": jev_reliability(artifacts),
+        "thresholds": thresholds,
+        "jev": jev,
         "deterministic_decisions": deterministic_decisions(scores),
         "usage": usage,
         "aggregate_edges": _aggregate_edges(scores),
@@ -860,6 +1101,49 @@ def main(argv: list[str]) -> int:
     (OUT / "scores.json").write_text(json.dumps(report, indent=1))
     print(_render(report))
     return 0
+
+
+def jev_threshold_rows(jev: dict) -> list[dict]:
+    """Rows 20-22 of the pre-registration, PRESENT and explicitly UNMEASURED.
+
+    ⛔ Why they are emitted even when nothing could be measured: a pre-registered row
+    that is silently absent from the artifact is indistinguishable from a row that was
+    dropped because it failed. Each carries the reason the run could not measure it.
+    """
+    verdict = "UNMEASURED" if jev.get("status") != "measured" else "MEASURED-ELSEWHERE"
+    reason = jev.get("reason") or ""
+    return [
+        {"ref": str(20 + i), "tier": "(all tiers)", "profile": "(all)",
+         "metric": metric, "op": ">=", "bar": 0.90, "value": None,
+         "verdict": verdict,
+         "note": f"JEV reliability, decision type `{metric}` — {reason}"}
+        for i, metric in enumerate(("jev_entity_match", "jev_predicate_selection",
+                                    "jev_nli_triage"))
+    ]
+
+
+def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
+    """The two pre-registered rows that are not per-tier: precision over ALL written
+    edges (row 19) and the cost ceiling (row 23). Both are quoted from
+    PREREGISTRATION.md verbatim and neither is adjusted here."""
+    tokens = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
+    precision = aggregate.get("precision")
+    return [
+        {"ref": "19", "tier": "(all tiers)", "profile": "(all)",
+         "metric": "relation_precision", "op": ">=", "bar": 0.60,
+         "value": precision,
+         "verdict": ("UNMEASURED" if precision is None else
+                     "PASS" if precision >= 0.60 else "FAIL"),
+         "note": "planted edge pairs / every persisted entity edge, endpoints both declared"},
+        {"ref": "23a", "tier": "(all tiers)", "profile": "(all)", "metric": "cost_usd",
+         "op": "<=", "bar": 2.00, "value": round(usage.get("cost_usd") or 0.0, 6),
+         "verdict": ("PASS" if (usage.get("cost_usd") or 0.0) <= 2.00 else "FAIL"),
+         "note": "the product's own per-call cost, summed"},
+        {"ref": "23b", "tier": "(all tiers)", "profile": "(all)", "metric": "tokens",
+         "op": "<=", "bar": 2000000, "value": tokens,
+         "verdict": "PASS" if tokens <= 2_000_000 else "FAIL",
+         "note": "prompt+completion over every write receipt"},
+    ]
 
 
 def _aggregate_edges(scores: list[dict]) -> dict:

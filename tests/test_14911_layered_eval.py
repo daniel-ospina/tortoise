@@ -1,0 +1,520 @@
+"""#14911 — the layered eval's own claims, pinned to its own artifacts.
+
+WHY THIS FILE EXISTS. `docs/evidence/14911-layered-eval/REPORT.md` reports 36
+threshold verdicts, a NAND recall against a baseline, two alias numbers and a cost,
+and every one of them is a claim about a committed artifact. Prose has no compiler:
+nothing would redden if a scorer rule drifted from the pre-registration, if a
+"1.0" became a vacuous pass over an empty population, or if the report quoted a
+number the artifacts no longer contain.
+
+Each test names the mutation that reds it. Every one settles from committed files
+only — no DB, no docker, no model, no network — and the bundle root is resolved from
+this file, so a moved bundle reds loudly instead of pinning nothing.
+
+⛔ Several tests pin a FAILING measurement. That is deliberate: #14911's most
+valuable output is the tiers that fail, and a fix that flips one should red here and
+force the report and the numbers to move together.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BUNDLE = REPO / "docs" / "evidence" / "14911-layered-eval"
+
+
+def _module(name: str = "score_tiers"):
+    path = BUNDLE / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"e14911_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _corpus() -> dict:
+    return json.loads((BUNDLE / "corpus" / "corpus.json").read_text())
+
+
+def _packs() -> dict:
+    return json.loads((BUNDLE / "corpus" / "packs.json").read_text())
+
+
+def _score() -> dict:
+    return json.loads((BUNDLE / "out" / "scores.json").read_text())
+
+
+def _report() -> str:
+    return (BUNDLE / "REPORT.md").read_text()
+
+
+# ── synthetic artifacts (the shape `run_tiers.py` commits) ──────────────────
+
+def artifact(entities=(), links=(), points=(), tax=None, tax_series=None,
+             probes=None, expanded=None) -> dict:
+    """A minimal tier artifact: entities, entity→entity links, points, counts.
+
+    `links` are (predicate, src_id, dst_id); every link is emitted from BOTH
+    endpoints' walks, which is what the real door does, so a test that passes here
+    is not passing on a one-sided fixture.
+    """
+    index = {e["id"]: e for e in entities}
+    neighbours: dict = {}
+    for eid in index:
+        neighbours[eid] = {"walk": {"ok": True, "reply": {
+            "entity": {"id": eid, "name": index[eid]["name"],
+                       "type": index[eid].get("layer", "Object").capitalize(),
+                       "objectKind": index[eid].get("kind", "")},
+            "connected": {"objects": [], "subjects": [], "points": []}}}}
+    for pred, src, dst in links:
+        for me, other in ((src, dst), (dst, src)):
+            row = {"id": other, "name": index.get(other, {}).get("name", ""),
+                   "_relationship": pred, "_from": src, "_to": dst}
+            layer = "subjects" if index.get(other, {}).get("layer") == "subject" else "objects"
+            neighbours[me]["walk"]["reply"]["connected"][layer].append(row)
+    tax = tax or {}
+    return {
+        "graph": "t14911_test_x",
+        "ok": True,
+        "entities": [{"id": e["id"], "name": e["name"],
+                      "kind": e.get("kind", ""), "layer": e.get("layer", "object")}
+                     for e in entities],
+        "neighbours": neighbours,
+        "receipts": [{"ok": True, "result": {"points": [
+            {"id": p["id"], "text": p["text"], "kind": "statement"} for p in points]}}],
+        "expanded": expanded or {},
+        "probes": probes or {},
+        "taxonomy_final": tax,
+        "taxonomy_series": tax_series or [tax],
+        "overview_sections": {"taxonomy": tax},
+    }
+
+
+PROFILE = {"id": "test", "families": {
+    "hasPart": {"declared": None, "accept": ["hasPart", "IMPL"]},
+    "opposes": {"declared": None, "accept": ["NAND"]}}}
+
+
+def tier(expect: dict, name: str = "T-x") -> dict:
+    return {"tier": name, "expect": expect,
+            "docs": [{"doc_id": "d1", "turns": [{"role": "user",
+                                                 "content": "the corpus text"}]}]}
+
+
+# ── the two guards that decide where a write can land ──────────────────────
+
+def test_live_v5_is_refused_by_name():
+    """Reddens if someone relaxes the URI guard: a lane default URI is `live-v5`."""
+    module = _module("run_tiers")
+    assert module.refusable_uri("docker://:@127.0.0.1:6379/live-v5")
+    assert module.refusable_uri("bolt://host:6379/live_v5")
+
+
+def test_a_private_lane_uri_is_not_refused():
+    """The FALSE BLOCK. A lane's URI ends in `tortoise_test_matrix`; the per-tier
+    graph is passed as `graph_name=`. A prefix rule applied to the URI would refuse
+    every correct lane, which is why the prefix lives on `graph_name()` only."""
+    module = _module("run_tiers")
+    assert module.refusable_uri(
+        "docker://:@127.0.0.1:16416/tortoise_test_matrix") is None
+
+
+def test_per_tier_graph_name_carries_the_prefix():
+    """Reddens if the isolation prefix is dropped from the graph this runner mints."""
+    module = _module("run_tiers")
+    name = module.graph_name("Product Strategy", "T-same-name-different-parent")
+    assert name.startswith("t14911_")
+    assert re.fullmatch(r"t14911_[a-z0-9_]+", name)
+
+
+def test_freshness_refusal_raises_on_content_and_on_an_unmeasured_section():
+    """Reddens if the guard stops refusing a populated graph, or if an ABSENT
+    taxonomy section starts counting as 'measured empty'."""
+    module = _module("run_tiers")
+    empty = {"taxonomy": {"Point": 0, "Object": 0, "Subject": 0, "Event": 0, "Source": 0},
+             "structure": {"total": 0}, "status": {"connected": True}}
+    module.refuse_if_not_fresh(empty, "t14911_x")
+
+    populated = json.loads(json.dumps(empty))
+    populated["taxonomy"]["Point"] = 3
+    try:
+        module.refuse_if_not_fresh(populated, "t14911_x")
+    except SystemExit as exc:
+        assert "NOT FRESH" in str(exc)
+    else:                                              # pragma: no cover
+        raise AssertionError("a populated graph was accepted as fresh")
+
+    unmeasured = {"taxonomy": {}, "structure": {}, "status": {"connected": True}}
+    try:
+        module.refuse_if_not_fresh(unmeasured, "t14911_x")
+    except SystemExit as exc:
+        assert "no measurement" in str(exc)
+    else:                                              # pragma: no cover
+        raise AssertionError("an unmeasured graph was accepted as fresh")
+
+
+# ── the matching rules the pre-registration fixed ─────────────────────────
+
+def test_entity_match_is_exact_after_normalisation_with_no_fuzzy_band():
+    """Reddens if a fuzzy band is reintroduced (it would score a near-miss as a hit,
+    which is how a precision number gets manufactured)."""
+    module = _module()
+    assert module.names_match("The Tortoise", "tortoise.")
+    assert module.names_match("memory re-injection", "memory re injection")
+    assert not module.names_match("login", "login feature")
+    assert not module.names_match("Tortoise", "Tortoise Cloud")
+
+
+def test_the_hyphen_fold_only_joins_spellings_of_one_string():
+    module = _module()
+    assert module.norm_hyphen("hot-region compaction") == module.norm_hyphen(
+        "hot region compaction")
+    assert module.norm_hyphen("red") != module.norm_hyphen("blue")
+
+
+def test_a_statement_needle_ignores_function_words_but_not_content():
+    """Reddens if the scorer goes back to substring matching, which paired the
+    mitigation needle with nothing and reported a landed mitigation as absent."""
+    module = _module()
+    point = "Slow onboarding causes customer churn: every account that reached value renewed"
+    assert module.says(point, "slow onboarding causes the churn")
+    assert not module.says(point, "slow onboarding causes price rises")
+
+
+def test_a_raw_transcript_turn_is_not_a_claim_point():
+    """Reddens if episodic turns are allowed to satisfy a statement needle: the turn
+    carries no operator, so resolving to it reported a NAND that exists as absent."""
+    module = _module()
+    assert module.is_episodic_turn("nand-01_t1", "[assistant] We will use red.")
+    assert module.is_episodic_turn("x", "  [user] hello")
+    assert not module.is_episodic_turn(
+        "pt_1", "Red was believed to be the right dashboard palette")
+
+
+def test_an_episodic_turn_never_satisfies_a_declared_pair():
+    """The end-to-end form of the two tests above, through `score_tier`."""
+    module = _module()
+    art = artifact(
+        points=[{"id": "nand-01_t1", "text": "[assistant] We will use red for the palette."},
+                {"id": "nand-01_t2", "text": "[assistant] On reflection, blue is the right palette."}])
+    score = module.score_tier(
+        tier({"nand_pairs": [{"a_contains": "we will use red for the palette",
+                              "a_any": [["red", "palette"]],
+                              "b_contains": "blue is the right palette",
+                              "b_any": [["blue", "palette"]]}]}),
+        art, PROFILE)
+    assert score["measured"]["nand_recall"] == 0.0
+    assert score["measured"]["nand_unresolved"] == 1
+    assert score["nand_pairs"][0]["a_turn_only"] is True
+
+
+# ── the cosine baseline, and what it is allowed to claim ──────────────────
+
+def test_token_cosine_is_high_on_both_a_paraphrase_and_a_negation():
+    """Pins the baseline's OWN claim: similarity does not separate 'X is' from
+    'X is not'. If a future change makes this test fail, the comparison the issue
+    asks for has changed shape and the report must say so."""
+    module = _module()
+    paraphrase = module.token_cosine("the dashboard palette is red",
+                                     "the dashboard palette is red and blue")
+    negation = module.token_cosine("the dashboard palette is red",
+                                   "the dashboard palette is not red")
+    assert paraphrase > 0.6 and negation > 0.6
+    # …and the reversal in the corpus, which a threshold at 0.80 misses entirely
+    assert module.token_cosine("we will use red for the dashboard palette",
+                               "on reflection blue is the right palette for the dashboard") < 0.8
+
+
+def test_best_threshold_is_the_baselines_upper_bound_not_a_pre_registered_number():
+    module = _module()
+    pairs = [{"similarity": 0.9, "positive": True},
+             {"similarity": 0.85, "positive": False},
+             {"similarity": 0.2, "positive": False}]
+    best = module.best_threshold_accuracy(pairs)
+    # The sweep reports the best achievable recall subject to ZERO false positives —
+    # here recall 1.0 at tau 0.90, the point that separates the positive from the
+    # nearer negative. It is an upper bound, and this test pins that it is found.
+    assert best["recall"] == 1.0 and best["false_positives"] == 0
+    assert 0.85 < best["tau"] <= 0.90
+
+    # …and when no tau catches the positive without flagging a negative, the same
+    # sweep must report the ZERO-FP arm with recall 0.0 — never a threshold that
+    # buys recall by mis-flagging a paraphrase
+    unseparable = [{"similarity": 0.70, "positive": True},
+                   {"similarity": 0.85, "positive": False},
+                   {"similarity": 0.90, "positive": False}]
+    worst = module.best_threshold_accuracy(unseparable)
+    assert worst["recall"] == 0.0 and worst["false_positives"] == 0
+    assert 0.90 < worst["tau"] <= 0.95   # ties break to the MOST conservative tau
+
+
+# ── the metrics that were vacuous in earlier cuts, and must never be again ──
+
+def test_a_related_edge_does_not_satisfy_hasPart():
+    """The #14691 T6 collapse: `team -> role` landed as `related`. Crediting it would
+    score the failure as a success."""
+    module = _module()
+    art = artifact(
+        entities=[{"id": "a", "name": "Tortoise", "kind": "product"},
+                  {"id": "b", "name": "memory re-injection", "kind": "feature"}],
+        links=[("related", "a", "b")])
+    score = module.score_tier(
+        tier({"entities": [{"role": "product", "names": ["Tortoise"]},
+                           {"role": "feature", "names": ["memory re-injection"]}],
+              "relations": [{"subject": "Tortoise", "object": "memory re-injection",
+                             "family": "hasPart"}]}), art, PROFILE)
+    assert score["measured"]["relation_recall"] == 0.0
+    assert score["relations"][0]["found"] is False
+
+
+def test_a_reversed_edge_is_reported_reversed_not_as_a_plain_miss():
+    """Pins the orientation axis the real run turned up (a `hasPart` written
+    feature->product). The pre-registered number stays the directional one; the
+    orientation-agnostic number exists so a miss can be read correctly."""
+    module = _module()
+    art = artifact(
+        entities=[{"id": "a", "name": "Tortoise", "kind": "product"},
+                  {"id": "b", "name": "the graph", "kind": "architecture"}],
+        links=[("hasPart", "b", "a")])
+    score = module.score_tier(
+        tier({"entities": [{"role": "product", "names": ["Tortoise"]},
+                           {"role": "feature", "names": ["the graph"]}],
+              "relations": [{"subject": "Tortoise", "object": "the graph",
+                             "family": "hasPart"}]}), art, PROFILE)
+    assert score["measured"]["relation_recall"] == 0.0
+    assert score["measured"]["relation_recall_orientation_agnostic"] == 1.0
+    assert score["measured"]["relation_reversed"] == 1
+
+
+def test_reuse_requires_the_entity_to_exist():
+    """Reddens on the vacuous pass: `len(ids)=0 <= max_entities` reported 'reused,
+    not re-created' about an entity the graph never had."""
+    module = _module()
+    art = artifact()
+    score = module.score_tier(
+        tier({"reuse": [{"role": "product", "names": ["Tortoise"], "max_entities": 1}]}),
+        art, PROFILE)
+    assert score["measured"]["reuse_ok"] == 0.0
+
+
+def test_alias_merge_requires_every_surface_form_to_resolve():
+    """Reddens if one entity plus an unaddressable second spelling starts scoring as
+    a merge — the lossy merge the real run produced."""
+    module = _module()
+    art = artifact(entities=[{"id": "a", "name": "Acme", "kind": "customer"}])
+    score = module.score_tier(
+        tier({"alias_groups": [{"role": "org", "names": ["Acme", "Acme Corp"]}]}),
+        art, PROFILE)
+    assert score["measured"]["alias_merge_accuracy"] == 0.0
+    assert score["measured"]["alias_surface_form_coverage"] == 0.5
+    assert score["alias_groups"][0]["distinct_entities"] == 1
+
+
+def test_over_merge_gate_is_unmeasured_when_it_was_never_exercised():
+    """The hard gate. A 0 with an unresolved side is the absence of a test."""
+    module = _module()
+    art = artifact(entities=[{"id": "a", "name": "Alpha", "kind": "product"},
+                             {"id": "b", "name": "Beta", "kind": "product"}])
+    score = module.score_tier(
+        tier({"must_stay_distinct": [{"name": "login", "parent_a": "Alpha",
+                                      "parent_b": "Beta"}]},
+             "T-same-name-different-parent"), art, PROFILE)
+    assert score["measured"]["over_merge_unresolved"] == 1
+    rows = module.apply_thresholds([score])
+    gate = [r for r in rows if r["metric"] == "over_merge_count"]
+    assert gate and gate[0]["verdict"] == "UNMEASURED"
+
+
+def test_over_merge_gate_passes_when_two_parent_scoped_features_are_distinct():
+    module = _module()
+    art = artifact(
+        entities=[{"id": "a", "name": "Alpha", "kind": "product"},
+                  {"id": "b", "name": "Beta", "kind": "product"},
+                  {"id": "la", "name": "Alpha's magic-link login", "kind": "feature"},
+                  {"id": "lb", "name": "Beta's SSO-only login", "kind": "feature"}],
+        links=[("hasPart", "a", "la"), ("hasPart", "b", "lb")])
+    score = module.score_tier(
+        tier({"must_stay_distinct": [{"name": "login", "parent_a": "Alpha",
+                                      "parent_b": "Beta"}]},
+             "T-same-name-different-parent"), art, PROFILE)
+    assert score["measured"]["over_merge_count"] == 0
+    assert score["measured"]["over_merge_unresolved"] == 0
+    gate = [r for r in module.apply_thresholds([score]) if r["metric"] == "over_merge_count"]
+    assert gate[0]["verdict"] == "PASS"
+
+
+def test_minutiae_is_unmeasured_when_the_tier_created_no_entities():
+    """0/0 read as 0.0 was a PASS about a test that never ran."""
+    module = _module()
+    score = module.score_tier(tier({"non_entities": ["build #812", "TICKET-4471"]}),
+                              artifact(), PROFILE)
+    assert "minutiae_as_node_rate" not in score["measured"]
+    assert any("minutiae_as_node_rate" in row for row in score["unmeasured"])
+
+
+def test_noop_invariance_reads_the_taxonomy_series_not_a_self_report():
+    module = _module()
+    art = artifact(tax={"Point": 5, "Object": 1, "Subject": 0, "Event": 2, "Source": 2},
+                   tax_series=[{"Point": 3, "Object": 1, "Subject": 0, "Event": 1, "Source": 1},
+                               {"Point": 5, "Object": 1, "Subject": 0, "Event": 2, "Source": 2}])
+    score = module.score_tier(
+        tier({"noop": {"kind": "invariance", "restated_doc": "d2"}}), art, PROFILE)
+    assert score["noop"]["delta"]["Point"] == 2
+    assert score["measured"]["noop_correct"] == 0.0
+
+
+# ── the corpus and the packs ──────────────────────────────────────────────
+
+ISSUE_TIERS = {
+    "T-easy", "T-cross-sentence", "T-cross-paragraph", "T-cross-document", "T-alias",
+    "T-same-name-different-parent", "T-portfolio-reuse", "T-nand", "T-mitigation",
+    "T-noop", "T-enrich", "T-evidence-ordering", "T-minutiae",
+}
+
+
+def test_corpus_carries_every_tier_the_issue_names_with_ground_truth():
+    corpus = _corpus()
+    tiers = {t["tier"]: t for t in corpus["tiers"]}
+    assert set(tiers) == ISSUE_TIERS
+    for name, spec in tiers.items():
+        assert spec.get("expect"), f"{name} has no declared ground truth"
+        assert spec.get("docs"), f"{name} has no document"
+        for doc in spec["docs"]:
+            assert doc.get("turns"), f"{name}/{doc.get('doc_id')} has no turns"
+
+
+def test_the_negative_tiers_are_present_as_negatives():
+    """A set that only rewards recall measures nothing. These four are the ones that
+    can PASS while the mechanism is wrong, so they must carry real declarations."""
+    tiers = {t["tier"]: t for t in _corpus()["tiers"]}
+    assert tiers["T-same-name-different-parent"]["expect"]["must_stay_distinct"]
+    assert tiers["T-minutiae"]["expect"]["non_entities"]
+    assert tiers["T-noop"]["expect"]["noop"]
+    assert tiers["T-enrich"]["expect"]["enrich"]
+
+
+def test_two_pack_profiles_and_one_is_an_explicit_empty_set():
+    profiles = {p["id"]: p for p in _packs()["profiles"]}
+    assert len(profiles) >= 2
+    assert profiles["core"]["packs"] == []
+    assert profiles["product-strategy"]["packs"][0]["namespace"] == "product-strategy"
+    assert profiles["product-strategy"]["families"]["hasPart"]["declared"] == "contains"
+
+
+def test_no_fixture_names_live_v5_and_no_script_bakes_a_credential():
+    """Reddens if a fixture starts pointing at the production graph, or if a
+    credential literal is committed. The refusal itself is pinned BEHAVIOURALLY by
+    `test_live_v5_is_refused_by_name` — scanning prose for a keyword would red on a
+    docstring that merely explains the guard, which is not a defect."""
+    for path in (BUNDLE / "corpus").glob("*.json"):
+        for line in path.read_text().splitlines():
+            if "live-v5" in line or "live_v5" in line:
+                assert re.search(r"never|refus|forbid", line, re.I), \
+                    f"{path.name} names the production graph without refusing it: {line.strip()[:80]}"
+    for path in (BUNDLE / "run_tiers.py", BUNDLE / "score_tiers.py",
+                 BUNDLE / "run.sh", *((BUNDLE / "corpus").glob("*.json"))):
+        text = path.read_text()
+        assert not re.search(r"(sk-[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{20,})", text), \
+            f"{path.name} appears to carry a credential literal"
+
+
+# ── the recorded run, and the report that quotes it ──────────────────────
+
+def test_every_artifact_was_written_to_its_own_prefixed_graph():
+    for path in (BUNDLE / "out").glob("tier-*.json"):
+        art = json.loads(path.read_text())
+        assert art["graph"].startswith("t14911_"), path.name
+        assert art["graph"] == f"t14911_{art['profile'].replace('-', '_')}_" \
+                               f"{art['tier'].lower().replace('-', '_')}", path.name
+
+
+def test_the_run_covers_thirteen_tiers_on_two_profiles():
+    artifacts = [json.loads(p.read_text()) for p in (BUNDLE / "out").glob("tier-*.json")]
+    pairs = {(a["profile"], a["tier"]) for a in artifacts}
+    assert len({p for p, _ in pairs}) == 2
+    assert len({t for _, t in pairs}) == len(ISSUE_TIERS)
+    assert len(pairs) == 2 * len(ISSUE_TIERS)
+
+
+def test_verdicts_are_a_closed_set_and_an_unmeasured_metric_never_reads_as_a_pass():
+    for row in _score()["thresholds"]:
+        assert row["verdict"] in {"PASS", "FAIL", "UNMEASURED"}
+        if row["value"] is None:
+            assert row["verdict"] == "UNMEASURED", row
+
+
+def test_jev_is_reported_unmeasured_with_the_order_it_tried():
+    """Reddens if a credential-less box starts reporting a JEV number, or if the
+    metric is quietly dropped from the artifact instead of named."""
+    jev = _score()["jev"]
+    if jev["status"] == "unmeasured":
+        assert jev["tried"], "an unmeasured metric must name what it tried"
+        assert "no credential" in jev["reason"] or "unimportable" in jev["reason"]
+
+
+def test_deterministic_agreement_is_never_labelled_as_jev():
+    """Reddens if the deterministic proxy starts being reported as a JEV number —
+    the substitution this lane refused to make."""
+    blurb = _module().deterministic_decisions([])
+    assert set(blurb) == {"entity_match", "predicate_selection", "nli_triage"}
+    report = _report()
+    assert "deterministic decision agreement" in report
+    assert "None of those three numbers is a JEV reliability figure" in report
+
+
+def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
+    """⛔ The purity gate, and it was a real defect: the JEV probe used to be taken
+    from the SCORER, so `out/scores.json` flipped status on a reviewer's box that
+    merely held a key — an evidence file describing the machine instead of the run.
+    The probe is now recorded by the run (`run-index.json`). This test patches every
+    socket and process-creation path shut and requires the artifact to come out
+    byte-identical."""
+    import socket
+    import subprocess
+
+    module = _module()
+    scores_path = BUNDLE / "out" / "scores.json"
+    before = scores_path.read_bytes()
+
+    def boom(*args, **kwargs):                         # noqa: ANN001, ARG001
+        raise AssertionError("the scorer reached outside the committed files")
+
+    monkeypatch.setattr(socket.socket, "connect", boom)
+    monkeypatch.setattr(socket.socket, "connect_ex", boom)
+    monkeypatch.setattr(socket, "create_connection", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+
+    assert module.main([]) == 0
+    capsys.readouterr()
+    assert scores_path.read_bytes() == before, \
+        "re-scoring changed out/scores.json — it is not a pure function of the artifacts"
+
+    # …and with a credential in the environment the answer must NOT move: the probe
+    # belongs to the run, not to whoever re-scores it.
+    monkeypatch.setenv("TYPESAFE_API_KEY", "dummy-for-the-purity-test")
+    assert module.main([]) == 0
+    capsys.readouterr()
+    assert scores_path.read_bytes() == before
+
+
+def test_the_report_quotes_the_numbers_the_artifacts_hold():
+    """The drift guard. Reddens when a number moves in the artifacts and the report
+    still quotes the old one — the failure mode a prose report cannot avoid alone."""
+    score = _score()
+    report = _report()
+    usage = score["usage"]
+    tokens = usage["prompt_tokens"] + usage["completion_tokens"]
+    assert f"{tokens:,}" in report or str(tokens) in report, \
+        f"report does not quote the run's {tokens} tokens"
+    agg = score["aggregate_edges"]
+    assert f"{agg['written']}" in report and f"{agg['planted']}" in report, \
+        "report does not quote the written/planted edge counts"
+    for row in score["thresholds"]:
+        if row["verdict"] == "FAIL" and row["value"] is not None:
+            where = row["tier"] if row["tier"] != "(all tiers)" else row["metric"].replace("_", " ")
+            assert where in report, f"failed row {where} absent from report"

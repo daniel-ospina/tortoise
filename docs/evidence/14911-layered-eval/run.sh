@@ -15,8 +15,8 @@
 #                     questions on purpose: a private lane's URI legitimately ends
 #                     in `tortoise_test_matrix`, so a prefix rule applied to the URI
 #                     would refuse every correct lane (see `refusable_uri`).
-#   DEEPSEEK_API_KEY  the extraction LLM credential — required ONLY by
-#                     `run_tiers.py`. `score_tiers.py` makes no model call at all.
+#   DEEPSEEK_API_KEY  the extraction LLM credential — required ONLY by a real
+#                     `run_tiers.py` run (`--probe-jev`/`--reindex` need none). `score_tiers.py` makes no model call at all.
 #                     Never read from a file by this script.
 # Optional:
 #   TORTOISE_VENV     interpreter root (default: <worktree>/.venv)
@@ -53,7 +53,8 @@ fi
 
 # The credential belongs to the phase that makes the LLM call, not to the driver:
 # the scorer must be runnable with no key at all.
-if [ "$(basename "${1:-}")" = "run_tiers.py" ]; then
+case " $* " in *" --probe-jev "*|*" --reindex "*) NEEDS_LLM=0 ;; *) NEEDS_LLM=1 ;; esac
+if [ "$(basename "${1:-}")" = "run_tiers.py" ] && [ "$NEEDS_LLM" = 1 ]; then
   export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY — this script reads no credential store}"
 fi
 

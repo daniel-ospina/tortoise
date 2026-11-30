@@ -1,0 +1,335 @@
+# #14911 — the layered synthetic eval set: mechanism conformance, measured
+
+**Head measured:** `96e6fd833a52` (`test/14911-layered-eval`) · **Corpus:** `corpus/corpus.json`,
+13 tiers, 24 documents, 1 corpus run under **2 pack profiles** · **Graphs:** one per
+(profile, tier), `t14911_<profile>_<tier>` on this lane's own container
+(`docker://:@127.0.0.1:16416`, `fdb-lane-285a61b6f6`) — **never `live-v5`, never the shared 6379
+instance** · **Model:** `deepseek-v4-flash` (the extraction default; the provider served
+`deepseek-flash`, which the product reports as a substitution) · **Cost:** 767,403 prompt +
+47,431 completion = **814,834 tokens over 108 calls, `cost_usd` 0.0411**, 324 s of ingest wall
+clock.
+
+**Thresholds:** `PREREGISTRATION.md` at `8cded3eb160b`, committed and posted on the issue
+(comment 7291642095) **before the first execution**. Nothing in it was edited after the run; two
+disclosures that a reader must see are in §7.
+
+Every write went through `mine_knowledge_from_session`; every read through `graph_overview`,
+`search_knowledge`, `get_entity`, `explore_connections` or `list_knowledge` — the SDK doors the MCP
+tools map onto. No Cypher was hand-built, no HTTP was hand-rolled, no graph other than a `t14911_`
+one was addressed. A question those doors could not answer is a **gap**, recorded in §6, never
+worked around.
+
+---
+
+## 1. The answer in one sentence
+
+**The mechanism is much stronger than the real-corpus failures suggested on contradiction and on
+mitigation, and much weaker on the thing the issue calls the headline: a pack's declared relation is
+found only on the same-sentence tier, and two of the three cross-sentence / cross-paragraph finds are
+stored with the arrow BACKWARDS — while with NO pack installed the extractor mints almost no entities
+at all and drops the very relation it correctly extracted.**
+
+Three of the four tiers the issue treats as the hard cases (cross-sentence, cross-paragraph,
+cross-document) fail their pre-registered bar on the business pack and fail harder on core; the
+over-merge guard holds, but by *naming* each feature after its parent rather than by resolving a
+shared noun — which is the same behaviour that makes a genuine portfolio reuse impossible, and it
+appears in this run as `T-portfolio-reuse` scoring **0/1 on both profiles**.
+
+## 2. The pre-registered verdicts — 42 rows over 13 tiers × 2 pack profiles
+
+`PASS` = the metric cleared the bar fixed in `PREREGISTRATION.md` §3. `UNMEASURED` = the metric
+could not be computed; it is never counted as a pass.
+
+| tier | metric | bar | core | product-strategy |
+|---|---|---|---|---|
+| T-easy | relation recall | ≥ 0.80 | **0.000 FAIL** | **1.000 PASS** |
+| T-easy | entity recall | ≥ 0.80 | **0.000 FAIL** | **1.000 PASS** |
+| T-cross-sentence | relation recall | ≥ 0.60 | **0.000 FAIL** | **0.000 FAIL** (orientation-agnostic 1.000, **reversed**) |
+| T-cross-paragraph | relation recall | ≥ 0.40 | **0.000 FAIL** | **0.000 FAIL** (orientation-agnostic 1.000, **reversed**) |
+| T-cross-document | reuse (one product id) | ≥ 0.80 | **0.000 FAIL** | **1.000 PASS** |
+| T-cross-document | relation recall | ≥ 0.40 | **0.000 FAIL** | **0.000 FAIL** |
+| T-alias | alias-merge accuracy | ≥ 0.80 | **0.000 FAIL** | **0.000 FAIL** |
+| T-same-name-different-parent | **over-merge count** | == 0 | **UNMEASURED** (no entities) | **0 PASS** |
+| T-portfolio-reuse | one module, two edges | ≥ 0.80 | **0.000 FAIL** | **0.000 FAIL** |
+| T-nand | NAND recall | ≥ 0.70 | **1.000 PASS** | **1.000 PASS** |
+| T-nand | recall − cosine@0.80 | ≥ +0.20 | **+1.000 PASS** | **+1.000 PASS** |
+| T-nand | recall − cosine best-τ | ≥ +0.10 | **+1.000 PASS** | **+1.000 PASS** |
+| T-nand | false positives on paraphrases | ≤ 1 | **1 PASS** (see §7.2) | **1 PASS** (see §7.2) |
+| T-mitigation | lands on the operator/claim | ≥ 0.50 | **0.000 FAIL** | **1.000 PASS** |
+| T-noop | node-count invariance | ≥ 0.90 | **0.000 FAIL** | **0.000 FAIL** |
+| T-enrich | same entities + a source | ≥ 0.80 | **0.000 FAIL** | **0.000 FAIL** |
+| T-evidence-ordering | sourced outranks unsourced | ≥ 0.80 | **1.000 PASS** | **0.000 FAIL** |
+| T-minutiae | minutiae-as-node rate | ≤ 0.10 | **UNMEASURED** (0 entities) | **UNMEASURED** (0 entities) |
+| (all) | relation precision | ≥ 0.60 | **0.200 FAIL** (5 planted / 25 written) | |
+| (all) | cost | ≤ $2.00 | **$0.0411 PASS** | |
+| (all) | tokens | ≤ 2,000,000 | **814,834 PASS** | |
+| (JEV) | entity match / predicate / NLI | ≥ 0.90 each | **UNMEASURED — no credential** | |
+
+Tally over `scores.json.thresholds` (42 rows): **16 PASS, 20 FAIL, 6 UNMEASURED**, broken down as
+
+- **36 per-tier rows** (18 thresholds × 2 profiles): 14 PASS / 19 FAIL / 3 UNMEASURED — the three are
+  ref 8 (`T-same-name-different-parent`, core, guard unexercised: no entities) and ref 18
+  (`T-minutiae`, both profiles, no entities to admit);
+- **3 global rows**: precision (19) FAIL, cost (23a) PASS, tokens (23b) PASS;
+- **3 JEV rows** (20–22): all UNMEASURED, emitted explicitly with the reason rather than dropped —
+  a pre-registered row that is silently absent is indistinguishable from one removed because it
+  failed.
+
+The failing rows concentrate in exactly the layered tiers the issue was built to test.
+
+## 3. The five findings, each with its evidence
+
+### 3.1 With no pack installed, the mechanism writes no entities — and drops the relation it got right
+
+On `T-easy` (core) the extractor **did** extract the relation and then discarded it:
+
+> `"drops": [{"src": "Tortoise", "dst": "memory re-injection", "predicate": "hasPart", "reason":
+> "the endpoint 'Tortoise' names no entity this capture wrote — an edge to nothing is not written
+> (#11237)"}]`
+
+`graph_overview("taxonomy")` after the run: `Point 8, Object 0, Subject 0, Event 0, Source 1` — the
+node layer is empty. Across all 13 tiers the core profile produced **17 Objects and 5 Subjects**
+against the business pack's **38 Objects and 6 Subjects**, and in five tiers it produced **none at
+all** (`T-easy`, `T-cross-sentence`, `T-cross-paragraph`, `T-nand`, `T-minutiae`).
+
+This is the issue's "which packs work, which break" answered at the mechanism level: the admission
+path for an entity depends on a pack declaring its kind, and the core vocabulary does not declare
+`product`/`feature`. The extractor recognises the endpoints and has nowhere to put them. **The
+drop is fail-visible** — the receipt names the reason — which is the right failure direction, but it
+means a core-only install cannot build a product model at all.
+
+### 3.2 The cross-sentence / cross-paragraph relation is found with the arrow BACKWARDS
+
+`T-cross-sentence` (product-strategy) has both endpoints and exactly one `hasPart` edge between them:
+
+- written: **`salience decay → Tortoise`** (feature → product)
+- asserted by the corpus and by the receipt's own `stated_predicate`: **`Tortoise → salience decay`**
+
+The receipt reports `written: 1` and the door reads the same edge back, so this is not a
+self-report/reality mismatch — it is the *orientation*. `T-cross-paragraph` reproduces it
+(`graph compaction → Tortoise`). The pre-registered directional metric therefore scores 0.000 with
+`relation_recall_orientation_agnostic` = 1.000 and `relation_reversed` = 1, which is why both numbers
+are in `out/scores.json`: a backwards `hasPart` is a different defect from a missing one, and
+collapsing them into one number would have reported "not found" about a relation that is right there.
+
+`T-cross-document` is a third variant: the feature (`hot-region compaction`) is re-created as a
+`core:workflow` with no edge to the product at all, and the product id **is** reused (one `Tortoise`,
+`reuse_ok` 1.000). So the both-new + reuse case splits: the *entity* reuse works, the *edge* never
+lands.
+
+### 3.3 The over-merge guard holds — but by renaming, not by resolving, and that breaks genuine reuse
+
+`T-same-name-different-parent` (product-strategy) PASSES the hard gate: two products, two features,
+zero over-merges. The way it passes is the finding:
+
+```
+Beta  --hasPart--> "Beta's SSO-only login"
+Alpha --hasPart--> "Alpha's passwordless magic-link login"
+```
+
+Neither feature is called `login`; each is named after its parent. Nothing was disambiguated at
+resolution time — the ambiguity never formed. Held from the opposite side, on
+`T-portfolio-reuse`, a module genuinely serving **two** products:
+
+```
+entities: the platform team, Beta, Alpha        ← the audit-log module is ABSENT
+```
+
+**One module, two parents is impossible under the same rule that makes two `login`s safe.** The
+mechanism that prevents the over-merge is the mechanism that prevents the merge. On the business pack
+it scores 0/1; on core 0/1 (core also created no module). The two numbers the issue asked to be
+reported separately — alias-merge accuracy and over-merge count — therefore do not trade off here;
+they are two ends of one rule, and this run shows the rule's cost.
+
+`T-alias` fails for a related reason: exactly **one** `Acme` entity exists (so nothing multiplied),
+but `Acme Corp` is not addressable — `surface_forms_resolved` 1 of 2. The merge happened at
+*filing* time and left no second name behind, so a later mention of "Acme Corp" has nothing to bind
+to. Reported as `alias_merge_accuracy` 0.000 **and** `alias_surface_form_coverage` 0.500, because
+"one entity" and "both spellings work" are different facts.
+
+### 3.4 NAND and mitigation are where the mechanism does what the design says
+
+`T-nand` (both profiles): the NAND is found, read back through the point-expand door as an operator
+edge, on the very points the reversal produced —
+
+```
+NAND  "Red was believed to be the right dashboard palette … red reads as urgent"
+   ↔  "Red was wrong for an alerting surface … every tile look[s] critical"
+```
+
+and the cosine baseline catches **nothing** at the pre-registered τ = 0.80 (`recall_at_tau` 0.000,
+best-τ upper bound also 0.000 with 0 false positives). That is the issue's headline claim, and it
+holds — with the caveat in §5 that **N = 1 pair per profile**.
+
+`T-mitigation` (product-strategy): the argument that weakens the claim lands **on the claim**, as a
+NAND operator against the point carrying it (`"Slow onboarding causes customer churn…"` ↔ `"The
+churn figure covers only the first quarter…"`) — not as a floating point. On core the claim's
+endpoints were extracted (`IMPL: slow onboarding → customer churn`) but nothing landed, so it is
+0.000 there.
+
+`T-evidence-ordering` splits by profile and the difference is the finding: core ranks the sourced
+claim **first** (index 0 vs 3); the business pack ranks the *unconfirmed* red belief **above** the
+sourced blue position (index 1 vs 2) — with the evidence note itself at index 0. Ranking the source
+note first and the unsourced belief above the sourced claim is not evidence-ordering; it is
+closeness to the evidence. Recorded as FAIL with the full ranked list in `out/scores.json` so a
+reader can judge the ordering rather than the label.
+
+### 3.5 A restatement still multiplies the claim layer — and a second source adds a new fact
+
+`T-noop` (`Δ` after re-ingesting a byte-identical document in a new session):
+
+| profile | ΔPoint | ΔObject | ΔSubject | ΔEvent | ΔSource |
+|---|---|---|---|---|---|
+| core | **+2** | **+1** | 0 | +1 | +1 |
+| product-strategy | **+4** | **+1** | 0 | +1 | +1 |
+
+The `+1 Source` is expected and not counted as noise. The Point/Object growth is the #14691 T1
+failure reproduced at tier granularity: `noop_correct` 0.000 on both profiles, against a
+pre-registered bar of 0.90.
+
+`T-enrich` fails its second leg in the same direction: the restated fact becomes **3 points on core
+and 2 on the business pack** (`fact_points`), with `ΔObject +1`, `ΔSubject +2`, so "the same fact, a
+new source" arrives as new entities rather than as an added source. Entity growth and claim
+duplication are not separable here: both fail together.
+
+## 4. Relation precision: 5 planted of 25 written (0.200, bar 0.60)
+
+Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dependsOn` 4.
+
+Of the 20 unplanted edges, **6 name an endpoint the tier's own text does not contain** — the
+invention axis the issue's T5 asked about:
+
+| tier | profile | predicate | endpoints |
+|---|---|---|---|
+| T-alias | product-strategy | dependsOn | `private deployment in Acme's own region` → `the launch` |
+| T-alias | product-strategy | dependsOn | `one-year schema freeze` → `the launch` |
+| T-cross-document | product-strategy | dependsOn | `platform teams running agents in production` → `durable memory across redeploys` |
+| T-cross-document | product-strategy | hasPart | `agent-memory for production agents` → `durable memory across redeploys` |
+| T-mitigation | core | IMPL | `slow onboarding` → `customer churn` |
+| T-mitigation | product-strategy | IMPL | `slow onboarding` → `customer churn` |
+
+The remaining 14 are *stated but unplanted* — real phrases from the text that connect entities the
+tier's ground truth does not plant (e.g. `Kimmy → 12 March design review`, `hot-region compaction →
+the read path`). **The 0.200 is therefore a floor, not a verdict on invention**: the precision rule
+is deliberately conservative (it credits only the tier's planted pair), and the six invented names
+are the honest signal that the extractor still manufactures entities — `the launch` is a phrase, not
+a thing, and it is created twice.
+
+## 5. The two baselines, and what they can and cannot support
+
+**Cosine baseline (NAND).** Pre-registered at τ = 0.80 on the product's embedding model. That model
+is **not installed on this box** (`EmbeddingModel.get()` → `None`; no `torch`, no
+`sentence-transformers`), so the dense variant is **UNMEASURED** and the baseline actually computed
+is **token-cosine over content-token counts**, reported under its own name. The deviation makes the
+baseline *harder* to beat, not easier — token overlap is higher on a negation pair than a dense
+embedding's similarity is — so the result is not a lenient win. Numbers: mechanism **1.000**,
+token-cosine@0.80 **0.000**, token-cosine best-τ **0.000** (with 0 false positives at every τ that
+would catch the pair). **N = 1 declared pair per profile**: the margin is unanimous but the sample is
+one, and the report treats it that way — the metric passed its bar, the *evidence* for the design's
+NLI claim rests on a single pair until the corpus grows more of them.
+
+**JEV reliability: UNMEASURED, for two independent reasons.**
+
+1. **No credential resolves.** `tortoise.s2_decision_seam._api_key()` was asked **once, by the run**,
+   and its full resolution order — `$TYPESAFE_API_KEY` → `$JEV_API_KEY` →
+   `~/.pi/agent/jev-config.json` → `<repo>/.env` — yields nothing on this cell. The probe is recorded
+   in `out/run-index.json` (`jev_probe`) and read back by the scorer, so `out/scores.json` is a pure
+   function of the committed files rather than of the box that re-scores it (a reviewer holding a key
+   used to flip this status without any work changing; `tests/test_14911_layered_eval.py` now patches
+   every socket shut and requires byte-equality). The instrument reports the list it tried rather than
+   substituting another model for the cheap one.
+2. **The seam has no primitive for the three decision types.** Its public surface is
+   `vet_verdicts` (a `noul` + `score` per candidate) and `classify_tail` (a `choice` over offered
+   kinds). None of them answers *"same entity?"*, *"which predicate?"* or *"does this contradict
+   that?"*. So even with a key, "per-decision JEV reliability" is not measurable through the seam as
+   it stands — **that is itself an answer to the issue's question**, and it is the escalation
+   signal: the cascade cannot be judged because the seam does not expose the decisions the cascade
+   makes.
+
+What *is* measured, on the same denominators, is the **deterministic decision agreement** — the
+product's own decisions against the adjudicated answer:
+
+| decision type | n | agreement | what it means |
+|---|---|---|---|
+| entity match (merge vs keep-apart) | 4 | **0.500** | the two over-merge cases are correctly kept apart; both alias cases are losses (§3.3) |
+| predicate selection (family correct) | 16 | **0.188** | 3 of 16 — the orientation and missing-edge findings above |
+| NLI triage (contradiction vs not) | 10 | **0.700** | 7 of 10; the 3 misses are the `T-evidence-ordering` direct red↔blue pair (both profiles) and the mislabelled paraphrase in §7.2 |
+
+⛔ None of those three numbers is a JEV reliability figure and none is reported as one.
+
+## 6. Gaps, and the doors that could not answer
+
+| # | gap | consequence |
+|---|---|---|
+| G1 | `graph_overview("namespaces")` cannot drive a kind scan (no kind names in the reply) — worked around exactly as #14691 did, via `pack_registry`'s declared kinds | none on the numbers; recorded so the gap is not rediscovered |
+| G2 | `explore_connections(include_content=True)` returns `[]` for an **entity** id — it is a point-only door | entity edges are read from `hops=1` walks instead; operators from point expands |
+| G3 | the `sources` door reports per-Source POINT COUNTS, not point→Source links | `T-enrich`'s "a source is attached to *this* fact" is measured as "a new Source exists AND the fact is carried by one point" — a proxy, stated |
+| G4 | JEV: no credential, and no seam primitive for the three decision types (§5) | rows 20–22 UNMEASURED; the escalation path cannot be judged from this run |
+| G5 | the dense embedding model is absent (`torch`/`sentence-transformers` not installed) | baseline is token-cosine (§5), labelled |
+| G6 | the extractor RENARRATES: the source's sentence never appears verbatim in a claim point | pair sides are declared as discriminating token sets in the corpus (`a_any`/`b_any`) rather than as phrases — declared ground truth, not a scorer relaxation |
+| G7 | research **rung 2 refused**: `web_search` (`sonar`) returns `PERPLEXITY_API_KEY not set`, and rung 1 (`seo-intelligence` MCP) is unavailable | the tier ladder is grounded in this repo's own measured failures and is **not** corroborated against an external benchmark's tier structure — as stated in `PREREGISTRATION.md` §6 |
+| G8 | `$AGENT_INFRA_PATH` is unset and the two mandate files named by the dispatch (`~/.pi/agent/state/LANE-BRIEF-PREAMBLE.md`, `TORTOISE-GRAPH-BRIEF.md`) do not exist on this box and are provisioned by nothing (agent-infra#3377 / #1193) | those two readings **could not be performed**; they are not claimed anywhere in this report |
+
+## 7. Disclosures — what changed after the first run, and what did not
+
+**7.1 Two tier graphs were deleted and re-run.** The first smoke pass (one tier, both profiles)
+populated `t14911_core_t_easy` and `t14911_product_strategy_t_easy`; the freshness guard then
+**correctly refused** the full sweep on those two graphs (`REFUSING TO MEASURE A GRAPH THAT IS NOT
+FRESH`). Both were dropped (`redis-cli GRAPH.DELETE` on this lane's own container — harness
+housekeeping, not a product read) and re-run. The guard's refusal is itself evidence for
+`PREREGISTRATION.md` §4.2.
+
+**7.2 One paraphrase label was found WRONG after the run, and is reported both ways.** The
+`T-nand` hard negative meant to be a restatement resolved to two points that genuinely contradict
+(A: *"…red reads as urgent"*, B: *"red was wrong for an alerting surface"*). The pair carries a
+`label_defect` record in the corpus with the evidence, and the score keeps **both** counts:
+`nand_false_positives` = 1 (committed labels) and `nand_false_positives_label_corrected` = 0. The
+verdict (bar ≤ 1) is PASS either way, which is why correcting the label is not used to change a
+verdict — only to stop a reader concluding the mechanism mis-flagged a paraphrase.
+
+**7.3 Three scorer defects were fixed after the first score, all in the direction of removing a
+manufactured failure or a manufactured pass** — and each is pinned by a test in
+`tests/test_14911_layered_eval.py`:
+- **statement matching** was substring-based, which paired a claim needle with the raw transcript
+  turn and reported "the mitigation never landed" about a landed mitigation (`says`, `a_any`);
+- **episodic turn points** (`<doc>_t<N>`, `[assistant] …`) were allowed to satisfy a statement
+  needle although they carry no operator;
+- **three vacuous passes** were removed: `reuse_ok` on zero entities, `alias_merge` on an
+  unaddressable second form, and `minutiae_as_node_rate` = 0/0 on a tier with no entities at all.
+- provenance edges (`aboutObject`/`aboutSubject`) were excluded from the written-edge population.
+
+**No threshold was changed. No ground-truth expectation was changed except the disclosed label
+defect. Nothing in `PREREGISTRATION.md` was edited.**
+
+## 8. What would falsify this report
+
+- Re-running at a later head and finding `T-same-name` over-merges → the guard's mechanism changed.
+- Finding `hasPart` stored in the declared direction on `T-cross-sentence` → §3.2's orientation
+  finding was a head-specific defect, and the tier now passes.
+- A NAND recall below token-cosine on a larger T-nand set → §3.4/§5's unanimous margin was an
+  artifact of N = 1.
+- `T-noop` reaching ΔPoint = 0 → §3.5 is fixed and this report is stale.
+
+## 9. Reproduce
+
+```bash
+# 1. a private lane container (never 6379, never live-v5)
+eval "$(uv run python tools/test_lane.py uri)"
+cd docs/evidence/14911-layered-eval
+
+# 2. the run — 13 tiers × 2 pack profiles = 26 tier runs, fresh graph each,
+#    ~5.5 min, ~815k tokens
+DEEPSEEK_API_KEY=… ./run.sh run_tiers.py
+
+# 3. the score — pure function of out/, no graph, no key, no network
+TORTOISE_DB_URI="docker://:@127.0.0.1:PORT/x" ./run.sh score_tiers.py
+
+# …and, when the artifact set is older than the index:
+TORTOISE_DB_URI="docker://:@127.0.0.1:PORT/x" ./run.sh run_tiers.py --reindex
+
+# 4. the claims pinned
+uv run pytest tests/test_14911_layered_eval.py -v
+```
+
+Artifacts: `out/tier-<profile>-<tier>.json` (26), `out/scores.json`, `out/run.log`. The raw SDK
+event log is gitignored scratch, not evidence.

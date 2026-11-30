@@ -452,6 +452,28 @@ def usage_of(artifact: dict) -> dict:
     return totals
 
 
+def probe_jev() -> dict:
+    """ONE credential probe, recorded into `run-index.json` so scoring stays pure.
+
+    ⛔ Why it lives here and not in the scorer: `_api_key()` reads the environment,
+    `~/.pi/agent/jev-config.json` and the repo-root `.env`, so calling it from
+    `score_tiers.py` made `out/scores.json` depend on the AMBIENT BOX — a reviewer
+    holding a JEV key regenerated the committed evidence file with a different status
+    and no work had changed. The probe is a property of the RUN, so it is taken once,
+    recorded, and read back by the scorer from the committed index.
+    """
+    probe: dict = {"probed_at": time.time()}
+    try:
+        from tortoise.s2_decision_seam import _api_key
+        probe["api_key_resolves"] = bool(_api_key())
+        probe["tried"] = ["$TYPESAFE_API_KEY", "$JEV_API_KEY",
+                          "~/.pi/agent/jev-config.json", "<repo>/.env"]
+    except Exception as exc:
+        probe["api_key_resolves"] = None
+        probe["error"] = f"{type(exc).__name__}: {exc}"
+    return probe
+
+
 def main(argv: list[str]) -> int:
     only_tier = None
     only_profile = None
@@ -460,6 +482,42 @@ def main(argv: list[str]) -> int:
             only_tier = argv[i + 1]
         if arg == "--profile" and i + 1 < len(argv):
             only_profile = argv[i + 1]
+
+    if "--reindex" in argv:
+        rebuilt = []
+        for path in sorted(OUT.glob("tier-*.json")):
+            art = json.loads(path.read_text())
+            rebuilt.append({"profile": art.get("profile"), "tier": art.get("tier"),
+                            "path": str(path.relative_to(HERE)),
+                            "ok": art.get("ok"), "refused": art.get("refused"),
+                            "error": art.get("error"),
+                            "usage": art.get("usage") or {},
+                            "wall_s": art.get("wall_s")})
+        index_path = OUT / "run-index.json"
+        existing = {}
+        if index_path.exists():
+            try:
+                existing = json.loads(index_path.read_text())
+            except ValueError:
+                existing = {}
+        existing.setdefault("jev_probe", probe_jev())
+        existing.update({"issue": 14911, "reindexed_at": time.time(), "runs": rebuilt})
+        index_path.write_text(json.dumps(existing, indent=1))
+        print(f"reindexed {len(rebuilt)} tier artifact(s)")
+        return 0
+
+    if "--probe-jev" in argv:
+        index_path = OUT / "run-index.json"
+        existing: dict = {}
+        if index_path.exists():
+            try:
+                existing = json.loads(index_path.read_text())
+            except ValueError:
+                existing = {}
+        existing["jev_probe"] = probe_jev()
+        index_path.write_text(json.dumps(existing, indent=1))
+        print(json.dumps(existing["jev_probe"], indent=1))
+        return 0
 
     uri = os.environ.get("TORTOISE_DB_URI") or ""
     if not uri:
@@ -501,14 +559,29 @@ def main(argv: list[str]) -> int:
             print(f"    ok={artifact.get('ok')} wall={artifact.get('wall_s')}s "
                   f"tokens={artifact['usage']['prompt_tokens']}"
                   f"+{artifact['usage']['completion_tokens']}", flush=True)
-    (OUT / "run-index.json").write_text(json.dumps({
+    index_path = OUT / "run-index.json"
+    existing: dict = {}
+    if index_path.exists():
+        try:
+            existing = json.loads(index_path.read_text())
+        except ValueError:
+            existing = {}
+    existing.setdefault("jev_probe", probe_jev())
+    merged = {(r.get("profile"), r.get("tier")): r
+              for r in existing.get("runs") or []}
+    for row in ran:
+        merged[(row["profile"], row["tier"])] = row
+    all_runs = [merged[key] for key in sorted(merged)]
+    index_path.write_text(json.dumps({
         "issue": 14911,
         "db": uri.split("@")[-1],
         "python": sys.version.split()[0],
-        "started_index_at": time.time(),
-        "runs": ran,
+        "updated_index_at": time.time(),
+        "jev_probe": existing.get("jev_probe"),
+        "runs": all_runs,
     }, indent=1))
-    print(f"\n{len(ran)} tier run(s) recorded in {OUT}")
+    print(f"\n{len(ran)} tier run(s) recorded in {OUT} "
+          f"({len(all_runs)} in the merged index)")
     return 0 if all(r["ok"] for r in ran) else 1
 
 
