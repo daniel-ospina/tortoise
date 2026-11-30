@@ -402,9 +402,10 @@ def _assemble_conflicts(rows: list, by_id: dict[str, dict]) -> None:
             continue
         pid = row[0]
         nid = row[1]
-        # #14857 review (round 4): the self-peer filter is NOT here. `nid` and
-        # `pid` are coalesced DISPLAY identities, and ``live.EPISTEMIC_ID_KEYS``
-        # states they are not unique and must never carry a COMPARISON — two
+        # #14857 review (round 4): the self-peer filter is NOT here. `nid` is
+        # the COALESCED display identity and `pid` is the target's BARE `n.id`
+        # — itself one of ``live.EPISTEMIC_ID_KEYS`` (``("id", "eventId")``),
+        # so neither is a unique key and neither may carry a COMPARISON — two
         # distinct Events can coalesce to one value (#8879's ``:Event {id:'X'}``
         # beside ``:Event {eventId:'X'}``, and ``_event_guarded_merge``'s suffix
         # branch), and a value collision would silently drop a GENUINE
