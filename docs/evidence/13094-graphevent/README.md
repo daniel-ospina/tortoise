@@ -372,7 +372,7 @@ no longer carries a typed count or a typed file list, which is why the earlier r
 (a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves
 were true of the head they were measured at and neither is a claim about the tree now. Each block carries a
 count this PR re-derived
-(`8` distinct cite targets above the pivot from `488` in all, over `208` citing files —
+(`8` distinct cite targets above the pivot from `487` in all, over `208` citing files —
 `uv run python tools/hosted_api_cite_census.py --json` prints every one of those three, and
 `--check` grades the two note blocks against the same measurement, so none of them is a hand
 count), not a
