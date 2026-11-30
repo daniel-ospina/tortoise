@@ -43,22 +43,41 @@ P=$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts); echo "$P"
 stat -c '%n size=%s mtime=%y' "$P"; wc -l < "$P"; md5sum "$P"; rg -c mergeMcpLayers "$P" || echo 0
 ```
 
-**WHAT THE RESOLVER PRINTS FOR THIS BOX, measured six times between 10:52 and
-12:05 UTC on 2026-11-30 with the block above, always identical:**
+**WHAT THE RESOLVER PRINTS FOR THIS BOX**, run verbatim at 12:10:43Z on
+2026-11-30 (and identically at 11:05, 11:12, 11:40 and 11:52):
 
 ```text
 HOME=/home/cmux user=cmux
+2026-11-30T12:10:43Z
 /home/cmux/.pi/agent/extensions/mcp-client/index.ts
-size=54537  mtime=2026-11-05 13:45:53      1376 lines
-md5 24b31d70e26bb7f789531d3987dc3a87       mergeMcpLayers: 0
-:617   return existsSync(homeFallback) ? homeFallback : null;
-:1352  …(searched up from ${searchedDir} incl. ~/.pi/agent fallback)
+size=108121 mtime=2026-11-17 01:36:44.682215371 +0000
+2192
+e817c5a8d06702734ff6b1b5a899f805  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
+16
 ```
 
-A second lane reports **108,121 B · 2,192 lines · `e817c5a8…` · 16 ×
-`mergeMcpLayers`** at the same *printed* path. That did not reproduce here in six
-attempts, and both readings cannot describe one file — so **the doc records both and
-asserts neither as "the" deployment**:
+⛔ **A note here previously recorded `size=54537 mtime=2026-11-05 13:45:53`,
+`1,376 lines`, `md5 24b31d70…`, `mergeMcpLayers: 0` for this same block, and said
+it had reproduced six times.** It does not reproduce: the block above is that
+block, and it prints 108,121 B / 2,192 lines / `e817c5a8…` / 16 refs on this
+`$HOME`. The `54,537 B · 1,376-line · 24b31d70… · merge: 0` file is real, and it is
+
+```text
+/home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts   (mtime 2026-11-04)
+```
+
+— an abandoned WORKTREE copy. The deployed path was replaced on 2026-11-17, so no
+reading of it after that date returns those bytes; a by-basename `stat`/`find`/`rg`
+picks the stale copy up. Its line numbers are the `:617`/`:1352`/`:681`/`:873`/
+`:1125` cited in earlier drafts of this section, which is how the misattribution
+propagated.
+
+The recorded readings, with the reproducible one marked:
+
+| reading | size · lines · md5 | reproduced? |
+|---|---|---|
+| the resolver above, on `/home/cmux` | 108,121 B · 2,192 · `e817c5a8…` · 16 × `mergeMcpLayers` | **yes — 12:10:43Z, and four earlier runs** |
+| an earlier note's figures, attributed to the same printed path | 54,537 B · 1,376 · `24b31d70…` · 0 × `mergeMcpLayers` | no at that path; reproducible at the abandoned worktree above |
 
 | reading | size · lines · md5 | what it implies |
 |---|---|---|
@@ -72,8 +91,9 @@ declares it instead of relying on inheritance, and why the tier is also *reporte
 so a box that lands lazy says so instead of greening.
 
 **And under either reading a machine-local `lazy: true` can still decide the tier** —
-the first-found-wins copy falls back to `~/.pi/agent/.mcp.json` as the WHOLE config
-when the project has none (`:617` above), and the fleet's base template
+the config resolver falls back to `~/.pi/agent/.mcp.json` as the WHOLE config when
+the project has none (`resolveMcpJsonPath` `:1218`; the fallback assignment is at
+`:1289`, and the warn string at `:2172`), and the fleet's base template
 (`agent-infra/templates/.mcp.base.json`) carries `lazy: true`. `read_entry`'s merge
 models the merging loader, which is the conservative model for that question.
 
