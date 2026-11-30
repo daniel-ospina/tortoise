@@ -98,7 +98,7 @@ door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\()")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
 1,655 occurrences of the door predicate across 113 files
-2,415 occurrences of the verb predicate across 153 files   (upper-bound shape, see below)
+2,416 occurrences of the verb predicate across 154 files   (upper-bound shape, see below)
 
 1,655  regex door-pattern occurrences
   −55  occurrences on a line carrying NO door call (comments and docstrings)
@@ -119,8 +119,8 @@ the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reprodu
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
-* `rg -io '\b(MATCH|MERGE)\s*\(' <those 319 files>` → **2,402** across **152** files, while the tool
-reports 2,415 / 153. The 13-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
+* `rg -io '\b(MATCH|MERGE)\s*\(' <those 319 files>` → **2,403** across **153** files, while the tool
+reports 2,416 / 154. The 13-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
 string concatenation, which this paragraph claimed until now: all 13 CROSS-LINE matches (a line that
 ends on the verb whose next line opens the parenthesis) are a comment, docstring or wrapped Cypher
 example — **ten** are wrapped English sentences / docstring prose (e.g. `oauth.py`'s “limits match” /
@@ -142,11 +142,11 @@ them, so the count does not ride on that file — and none of the 13 is an execu
 split by implicit
 concatenation (`"… MATCH " "("` occurs nowhere in this tree): the break is prose or a wrapped Cypher
 example INSIDE a docstring, which is why the tool's verb total is an upper bound.
-(A bare case-sensitive `rg` gives 2,127, and `-i` without the exclusion 2,492 — ⛔ both over
+(A bare case-sensitive `rg` gives 2,127, and `-i` without the exclusion 2,493 — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
-number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 318
-`.py` files the same two predicates read **2,124** and **2,402**; with `-t py` and the test-module
-exclusion dropped they read **2,126** and **2,405**. The 87-occurrence 2,405→2,492 gap is entirely
+number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 319
+`.py` files the same two predicates read **2,124** and **2,403**; with `-t py` and the test-module
+exclusion dropped they read **2,126** and **2,406**. The 87-occurrence 2,406→2,493 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 49,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 32, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,

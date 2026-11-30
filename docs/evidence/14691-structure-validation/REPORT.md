@@ -1218,6 +1218,10 @@ applied: `out/t6-score.json` → `door_findings[D6].code_path`, §3/A2's prose, 
 and `VERIFICATION-independent.md`. The five earlier references above remain records of the site
 they were written at.
 
+⛔ **THE D6 LIVE CITATION IS THE METHOD SPAN, not the 21-line query window** — #14852's docstring sits
+between the `def` and the `MATCH` arms, so the window no longer reaches a `MATCH` and the span is the
+citation on every later head. The records below apply that rule; they do not each re-state it.
+
 ⛔ **THE SITE MOVED A SEVENTH TIME, ON THE MERGE OF `origin/main` `30674016dfb` INTO THIS BRANCH —
 `62882-62978` → `62934-63030`, and the SAME re-derivation was repeated, BY CONTENT.** That merge is
 the one that brings `#14852` into this branch: this side's method was still the ONE-SIDED read, so
