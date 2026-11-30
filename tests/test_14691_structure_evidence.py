@@ -689,31 +689,23 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
         # reversed here, so the reverted bytes are the producing commit's.
         for new_text, old_text in (
             (
-                "      (every edge type; `_relationship` = the traversed edge type; "
-                "NO direction —\n"
-                "      `tortoise/navigation.py:198-216` UNIONs `-[r]->` with `<-r-`, "
-                "at the head this\n"
-                "      bundle measured; #14852 has since added the edge's endpoints "
-                "there).",
-                "      (every edge type; `_relationship` = the traversed edge type; "
-                "NO direction —\n"
-                "      `tortoise/navigation.py:172-179` UNIONs `-[r]->` with "
-                "`<-r-`).",
+                '''      (every edge type; `_relationship` = the traversed edge type; NO direction at
+      the head this bundle measured — `tortoise/navigation.py:198-216` UNIONs
+      `-[r]->` with `<-r-` there; in THIS tree that range keeps `type(r)` and
+      #14852 has since added the traversed edge's endpoints).''',
+                '''      (every edge type; `_relationship` = the traversed edge type; NO direction —
+      `tortoise/navigation.py:172-179` UNIONs `-[r]->` with `<-r-`).''',
             ),
             (
-                '                "explore_connections": "UNIONs -[r]-> with <-r- and '
-                'keeps type(r) "\n'
-                '                                       "only '
-                '(tortoise/navigation.py:198-216, at "\n'
-                '                                       "the head this bundle measured '
-                '\u2014 #14852 "\n'
-                '                                       "has since added the edge\'s '
-                'endpoints to the "\n'
-                '                                       "same UNION)",',
-                '                "explore_connections": "UNIONs -[r]-> with <-r- and '
-                'keeps type(r) "\n'
-                '                                       "only '
-                '(tortoise/navigation.py:172-179)",',
+                '''                "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
+                                       "only (tortoise/navigation.py:198-216 in "
+                                       "this tree; the UNION this bundle "
+                                       "measured kept `type(r)` only, and #14852 "
+                                       "has since added the traversed edge's "
+                                       "endpoints to it — so the range here "
+                                       "is the change's, not the measured head's)",''',
+                '''                "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
+                                       "only (tortoise/navigation.py:172-179)",''',
             ),
         ):
             assert new_text in text, (

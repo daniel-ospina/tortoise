@@ -158,6 +158,32 @@ class TestTheProfileDoorStatesTheDirection:
         assert node["_to"] == feature
         assert _direction_of(node, feature) == "in"
 
+    def test_the_QUERY_arm_carries_the_same_pair(self, sdk_mcp):
+        """`query=` resolves a name and then rides the SAME walk, pair included.
+
+        ⛔ The surface row (`config/surface-manifest.yml`, the
+        `tortoise_explore_connections` response fields) recorded that the pair
+        also rides the `query=` arm — and NO arm drove `query=`, so the claim had
+        no test behind it (#14854 review, finding 3). What differs between the
+        two arms is the entry-point RESOLUTION; the walk below it is one call, so
+        the pair must arrive here exactly as it does from `node_id=`.
+        """
+        sdk = sdk_mcp
+        anchor = sdk.create_entity(
+            "point",
+            "The BalticFreight account is settled through the billing queue",
+        )["node"]["id"]
+        target = _object(sdk, "BalticFreight billing queue")
+        sdk.link_entities("dependsOn", anchor, target)
+
+        reply = ms.tortoise_explore_connections(
+            query="BalticFreight account is settled", hops=1)
+        node = _by_id(reply)[target]
+
+        assert node["_from"] == anchor
+        assert node["_to"] == target
+        assert _direction_of(node, anchor) == "out"
+
     def test_the_ends_are_the_hops_own_edge_at_depth_two(self, sdk_mcp):
         """A depth-2 neighbour's `_from`/`_to` name ITS edge, not the root's hop.
 

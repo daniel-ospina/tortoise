@@ -1368,11 +1368,17 @@ def _door_findings() -> list[dict]:
                          "owned_by_rows": len(owned_rows),
                          "rows_returned": {n: 0 for n in sorted(asked_owners)},
                          "code_path": "mcp_server.tortoise_get(type='governance') "
-                                      "-> sdk._get_owned_entities: "
-                                      "MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
-                                      "(sdk.py:62780-62876, at the head this bundle "
-                                      "measured), i.e. the DECLARED orientation — "
-                                      "the edges point the other way"},
+                                      "-> sdk._get_owned_entities: in THIS tree "
+                                      "the method spans sdk.py:62780-62876 and "
+                                      "reads `MATCH (s:Subject "
+                                      "{id:$sid})<-[:ownedBy]-(e)` AND the "
+                                      "reverse branch, because #14852 is the "
+                                      "change that made it so. At the head this "
+                                      "bundle measured (d4fc8fe51ee5) that read "
+                                      "was ONE-SIDED: it matched only the "
+                                      "declared orientation and answered [] for "
+                                      "the inverted rows, so the live range is "
+                                      "the change's, not the measured head's."},
         })
 
     not_found = {}

@@ -19,7 +19,7 @@
           "managedBy",
           "ownedBy"
         ],
-        "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) only (tortoise/navigation.py:198-216, at the head this bundle measured \u2014 #14852 has since added the edge's endpoints to the same UNION)",
+        "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) only (tortoise/navigation.py:198-216 in this tree; the UNION this bundle measured kept `type(r)` only, and #14852 has since added the traversed edge's endpoints to it \u2014 so the range here is the change's, not the measured head's)",
         "expand_relationships": "reports direction, but only for IMPL|NAND|hasPart (tortoise/entity_reads.py:551-559)",
         "the_read_that_can": "entity_reads.entity_relations behind GET /v1/entities/{id}/relations \u2014 no MCP/SDK door"
       }

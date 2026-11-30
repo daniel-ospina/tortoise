@@ -237,9 +237,12 @@ def entityProfile(
     the edge's own order, so a caller can state whether it runs `A → B` or
     `B → A` **from this payload** rather than inferring it from the order two
     nodes happen to be listed in. Both are identity strings (``id`` | ``url`` |
-    ``eventId``), the same values ``node.id`` carries, and ``None`` only for an
-    endpoint carrying none of the three — the shape this read already skips as
-    unaddressable.
+    ``eventId``), the same values ``node.id`` carries. ⛔ NEITHER IS NULL on a
+    live row: `_hop_query`'s ``WHERE NOT coalesce(m.id, m.url, m.eventId) IN
+    $visited`` drops a neighbour carrying none of the three BEFORE it can be
+    emitted, and the frontier end is non-null by construction. A ``None`` here is
+    therefore a SHORT/MALFORMED row (the pre-#14852 mock shape), never a
+    null-identity endpoint — which is what the manifest row states.
     """
     g = db.select_graph(graph_name)
 

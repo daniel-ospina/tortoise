@@ -84,12 +84,13 @@ version: 1
 # (1680 / 828.9 = 2.0268) on every one of the eleven shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-MEASURED, not carried, when #14852 landed its own row
 # (`tests/test_14852_edge_direction.py`, `core`, flat 2.0 s): one more registration moves the bins,
-# and the partition printed above is this tree's — the pair it replaced was one-at-828.6 (j) and
-# ten-at-828.5, which is what the SAME verb emitted before that row existed. The MINUTE and the
-# headroom are unchanged: the fold that brought `main`'s #14721 row in moved the governing estimate
-# from 828.7 s to 828.9 s, and `ceil(828.9 / 60 x 2)` still rounds to 28 m — but the RATIO moved
-# with the estimate, which is why both figures are re-derived from the emission above rather than
-# carried (the ratio stated in the sentence above is this tree's). ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# and the partition printed above is this tree's. ⛔ TWO PREDECESSOR GENERATIONS, each named by its
+# SOURCE rather than spliced in as a competing figure: before that row existed
+# (`git show 53e6b20359^:config/ci-surfaces.yml`) the verb emitted one-at-828.6 and ten-at-828.5;
+# the ROW LANDING moved the governing estimate to 828.7 s; and the LAST `origin/main` fold on this
+# branch moved it to 828.9 s. THE MINUTE and the headroom are unchanged: `ceil(828.9 / 60 x 2)`
+# still rounds to 28 m — but the RATIO moved with the estimate, which is why both figures are
+# re-derived from the emission above rather than carried. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured three-and-eight — so the two sides do NOT share a figure, which is exactly

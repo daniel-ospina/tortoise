@@ -250,8 +250,9 @@ response_fields:
   emitted_when: 'ALWAYS on every neighbour the entityProfile arm returns — that is `node_id=` without include_content=True,
     AND `query=` once it resolves an entry point (it falls through to the same call) — the traversed
     edge''s two endpoint ids in the EDGE''s own order, so `A -> B` and `B -> A` are distinguishable FROM THE REPLY. Both
-    are identity strings (id | url | eventId, the same value the node''s own `id` carries); both are null only for an endpoint
-    carrying none of the three — the shape this read already skips as unaddressable. ⛔ THE PAIR, not a direction token:
+    are identity strings (id | url | eventId, the same value the node''s own `id` carries); ⛔ NEITHER CAN BE NULL: `_hop_query`''s
+    `WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited` drops an endpoint that carries none of the three BEFORE it can be
+    emitted, so a null here is unreachable rather than possible. ⛔ THE PAIR, not a direction token:
     the walk dedupes on `visited`, so a depth-2 neighbour''s edge runs from the depth-1 node, which the payload does not
     identify — a token would be unreadable there. The REST door''s `direction` (GET /v1/entities/{id}/relations) is the
     same fact stated relative to the entity that request names: `_from == <anchor>` is its "out", `_to == <anchor>`
