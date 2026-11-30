@@ -58,37 +58,49 @@ the mechanism:
 
 An omission is not "eager". It is "whatever the layer below says".
 
-⛔ **TWO COPIES OF THIS EXTENSION EXIST ON THE BOX AND THEY DISAGREE — and a
-"CORRECTED" note here previously asserted they were byte-identical, which is
-measurably false.** Re-measured twice, at 10:52 and 10:59 UTC on 2026-11-30:
+⛔ **SETTLED BY THE RUNNING LOADER, NOT BY A FILE CENSUS — and two boxes
+genuinely disagree about the file.** Three successive notes stood here: one cited
+`mergeMcpLayers` at `:933/:972`, one claimed the deployed copy had no
+`mergeMcpLayers` at all, one claimed the two copies were byte-identical. Each was
+measured, and each was true of the box that measured it. The question they were
+all trying to answer — *did the entry the agent ran actually inherit `lazy`?* —
+has a measurement that does not depend on which copy is deployed:
 
 ```text
-$ md5sum  ~/.pi/agent/extensions/mcp-client/index.ts \
-          $AGENT_INFRA_PATH/extensions/mcp-client/index.ts
-24b31d70e26bb7f789531d3987dc3a87  /home/cmux/.pi/agent/extensions/mcp-client/index.ts   # 54,537 B · 1,376 lines · mtime 2026-11-05
- e817c5a8d06702734ff6b1b5a899f805  /home/cmux/agent-infra/extensions/mcp-client/index.ts  # 108,121 B · 2,192 lines · mtime 2026-11-07
-$ rg -c 'mergeMcpLayers' <deployed>   $ rg -c 'mergeMcpLayers' <source>
-0                                     16
+$ mcp_catalog                       # this session, started before the fix
+- tortoise [lazy, sleeping (mcp_load to start)] — Memory graph (Tortoise, hosted)
+  … | any lane: graph read before research, write-back after (`mcp_load tortoise`)
+  | one HTTP session; lazy, so nothing is paid while it sleeps
 ```
 
-**The deployed copy does not merge layers at all.** It resolves its config
-first-found-wins (`resolveMcpJsonPath`, `:580`) and tests `cfg.lazy === true` at
-`:681`, `:873`, `:1125`. The merge this document rests on (`mergeMcpLayers`,
-`HTTP_TRANSPORT_FIELDS` `:617`, `STDIO_TRANSPORT_FIELDS` `:621`) is in the
-**agent-infra source** copy; the running session's own log shows the
-first-found-wins resolution (`[mcp-client] Resolved .mcp.json: <worktree>/.mcp.json`).
+The repo's `.mcp.json` entry carries **none** of `purpose`, `whenToLoad`, `cost`,
+`idleTimeoutMs` or `lazy` — those three prose fields exist only in
+`~/.pi/agent/.mcp.json`. A catalog line showing them, on an entry the repo
+declared, is the merge happening: the base's fields were applied to the repo's
+entry, `lazy` included. **That is the inheritance, observed at runtime**, and it is
+the same observation the issue itself reported (`tortoise [lazy, sleeping]`).
 
-**The fix is correct under both, and that is the point of writing the field rather
-than relying on inheritance:** an entry that DECLARES `"lazy": false` is eager
-under the merging loader (it wins the field) and under the first-found-wins loader
-(it is the only value there is). `mcp_selfcheck.read_entry` models the *merging*
-semantics, which is the conservative model for this question.
+On the file question the boxes differ, and both readings are recorded here rather
+than one being declared impossible:
 
-⛔ **Do not "correct" this back to "the two files are the same":** the hashes,
-sizes and mtimes above are the measurement, and a claim of identical bytes was
-already pushed once and reverted. **Residual, named:** which copy a box executes is
-a deployment artefact that this repo does not control, so a doc reader must know
-the two differ before concluding anything about inheritance from one path.
+| box / path | size | lines | `mergeMcpLayers` | what it implies |
+|---|---|---|---|---|
+| **this box** (cmux), `~/.pi/agent/extensions/mcp-client/index.ts`, mtime 2026-11-17, and `$AGENT_INFRA_PATH/…` (identical bytes, `e817c5a8…`) | 108,121 B | 2,192 | `:806` (16 refs) | merges layers per field ⇒ an omitted `lazy` is inherited |
+| the reviewing lane's box, same deployed path, mtime 2026-11-05 (`24b31d70…`) | 54,537 B | 1,376 | none | resolves first-found-wins (`resolveMcpJsonPath`) ⇒ an omitted `lazy` is simply absent |
+
+Neither row contradicts the fix, and that is the point of writing the field rather
+than relying on inheritance: **a declared `"lazy": false` is eager under the
+merging loader (it wins the field) and is the only value there is under the
+first-found-wins one.** `mcp_selfcheck.read_entry` models the merging semantics,
+which is the conservative model for this question — and it is the model that
+reproduced the defect.
+
+⛔ **The residual to carry forward: which copy a box executes is a deployment
+artefact this repo does not control, so a reader answering "does this entry
+inherit `lazy`?" must measure the RUNNING loader (`mcp_catalog`) or that box's own
+file — not another box's.** A citation of a line number is a claim about one
+deployment, and this document is evidence for the *mechanism*, not for a
+particular box's build.
 
 ---
 
