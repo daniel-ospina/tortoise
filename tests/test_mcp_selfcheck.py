@@ -3459,3 +3459,75 @@ def test_mcp_status_json_carries_the_tier_without_parsing_prose(monkeypatch, cap
     assert payload["tier"] == mcp_selfcheck.TIER_LAZY, payload
     assert payload["tier_source"].endswith(".mcp.json"), payload
     assert rc == verdict.exit_code, "the tier must not change the exit code"
+
+
+def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_home,
+                                                 tmp_path, capsys):
+    """⛔ A REFUSAL THAT EXITS 0 IS NOT A REFUSAL (#14897).
+
+    `_cmd_onboard_harness` returns `verdict.exit_code`, which grades the
+    **endpoint** and cannot see the tier refusal — an install that landed lazy
+    printed `⛔ eager: …` and exited **0**, so an unattended caller (CI, a customer
+    bootstrap) read success. The `--uninstall` arm of the same function already
+    folded refusals into a non-zero exit for this exact reason; the install arm
+    now says the same thing.
+
+    REDS ON REVERT: delete the `if result.refusals: return 1` arm from
+    `tortoise/__main__.py::_cmd_onboard_harness`. Measured 2026-11-30: with that
+    arm removed the whole of `test_mcp_selfcheck.py` + `test_cli_context.py`
+    passed (202 tests), i.e. the exit contract was UNPINNED — which is why this
+    test exists and asserts BOTH arms, so it cannot be satisfied by "always 1".
+    """
+    from types import SimpleNamespace
+
+    from tortoise import __main__ as cli
+
+    # ⛔ chdir to an EMPTY scratch dir: the write must land in `project` only
+    # because `dir` was honoured, so a `dir` regression reds here instead of
+    # passing on a cwd coincidence, and nothing can ever land in this checkout.
+    scratch = tmp_path / "not-the-checkout"
+    scratch.mkdir()
+    monkeypatch.chdir(scratch)
+
+    def _args(**over):
+        base = dict(harness="pi", dir=str(project), url=None, dry_run=False,
+                    verify=False, no_verify=True, no_hooks=True,
+                    no_instructions=True, uninstall=False, scope="project")
+        base.update(over)
+        return SimpleNamespace(**base)
+
+    # ── the NO-REFUSAL arm: without a refusal the exit is the VERDICT's own
+    # code, untouched. Here `no_verify=True` means the probe did not run, so that
+    # is 3 (`resolves-unprobed`) — the documented "could not probe" integer, NOT
+    # the refusal's 1. Pinning 3 rather than 0 is deliberate: the assertion that
+    # matters is `!= 1`, so the refusal arm below cannot be satisfied by an
+    # implementation that always returns 1.
+    no_refusal_rc = cli._cmd_onboard_harness(_args())
+    assert no_refusal_rc != 1, (
+        "a clean install that lands eager must NOT report a refusal")
+    assert no_refusal_rc == 3, (
+        "with the probe not run the verdict's own code is 3 — the refusal arm "
+        f"must not be the only reachable integer; got {no_refusal_rc}")
+    capsys.readouterr()
+
+    # ── the REFUSAL arm: the pre-fix shape (an entry that omits `lazy`) over a
+    # lazy base is exactly the state every install used to land in.
+    _base_layer(sandbox_home, {"lazy": True})
+    real = harness_onboard.bridge_entry
+    monkeypatch.setattr(harness_onboard, "bridge_entry",
+                        lambda **kw: {k: v for k, v in real(**kw).items()
+                                      if k != "lazy"})
+    rc = cli._cmd_onboard_harness(_args())
+    out = capsys.readouterr().out
+    assert "eager" in out and "mcp_load" in out, (
+        "the refusal must still be SAID on the install path: " + out[-400:])
+    assert rc == 1, (
+        "an install whose effective tier is lazy must exit NON-ZERO — a refusal "
+        f"that exits 0 is read as success by every unattended caller; got rc={rc}")
+
+    # ── and a DRY RUN of that same install rehearses the same verdict ────
+    rc = cli._cmd_onboard_harness(_args(dry_run=True))
+    capsys.readouterr()
+    assert rc == 1, (
+        "a dry run that predicts a refusal must not exit 0 — the caller decides "
+        f"whether to run the real install on that integer; got rc={rc}")
