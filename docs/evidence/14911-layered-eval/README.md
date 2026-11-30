@@ -1,3 +1,15 @@
+---
+title: "#14911 — the layered synthetic eval set: mechanism conformance, measured"
+type: evidence
+domain: platform
+doc_status: live
+created: 2026-11-30
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph, epistemic belief layer, mechanism conformance
+aboutObjects: "#14911, #14910, mine_knowledge_from_session, graph_overview, search_knowledge, explore_connections, docs/evidence/14911-layered-eval/out/scores.json"
+ownedBy: epistemic-team
+---
+
 # #14911 — the layered synthetic eval set
 
 A **mechanism-conformance** instrument: does the write path do what the design
