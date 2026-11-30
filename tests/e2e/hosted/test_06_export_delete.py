@@ -4,7 +4,7 @@ Reconstructed case (#303; E2E-6-D marker survives in tests/test_export_delete.py
 + hosted_api.py:3379 — those run in-process with dependency overrides; THIS
 leg exercises the real socket + real session-JWT auth). A register-created team
 DOES now carry an `owner` Membership (#14858), but anchored on the deterministic
-`reg-<sha256(email)>` identity — not on any JWT `sub` this leg can present — so
+`reg-<sha256(email.lower())>` identity — not on any JWT `sub` this leg can present — so
 the owner tenant here is still provisioned via /internal/provision with
 created_by = the JWT sub, which also covers the internal provision surface +
 FASTAPI_INTERNAL_KEY contract. (The register-anchored owner is what makes the

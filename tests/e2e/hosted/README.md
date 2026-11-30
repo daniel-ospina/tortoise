@@ -174,5 +174,5 @@ inside `WaitBoundMiddleware`, whose handler keeps running when the response is
 withheld ("the work may still complete on the server"), so a 504 can leave a
 committed org behind. The email (or the locally generated provisioned org id)
 is appended first, and the teardown reconciles an unanswered lease by minting
-the `reg-<sha256(email)>` session and deleting the org it finds — absence is
+the `reg-<sha256(email.lower())>` session and deleting the org it finds — absence is
 success.

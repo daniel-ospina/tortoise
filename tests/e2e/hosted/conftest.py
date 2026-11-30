@@ -555,7 +555,7 @@ def tenant_factory(api, hosted_env):
     pool_idx = {"i": 0}
 
     # ⛔ DO NOT CREATE WHAT YOU CANNOT DESTROY (#14858). This fixture signs up a
-    # REAL org, and its only possible owner is the `reg-<sha256(email)>`
+    # REAL org, and its only possible owner is the `reg-<sha256(email.lower())>`
     # identity — a session that requires THIS deployment's JWKS signing key. On
     # a REMOTE target (`E2E_BASE_URL`) that key is not ours, so the finalisation
     # could not delete the org it just created: the run would report "red" on
@@ -568,7 +568,7 @@ def tenant_factory(api, hosted_env):
         pytest.skip(
             f"remote target ({hosted_env['base_url']}): this suite cannot "
             f"authenticate `DELETE /v1/organizations/{{id}}` there (a "
-            f"register-created org's owner is `reg-<sha256(email)>`, whose "
+            f"register-created org's owner is `reg-<sha256(email.lower())>`, whose "
             f"session needs the target's JWKS signing key), so signing up a "
             f"real org would leave it — and its graph — behind forever "
             f"(#14858). Refusing to create what cannot be torn down. Run the "
@@ -597,7 +597,7 @@ def tenant_factory(api, hosted_env):
         # repeatedly on this lane under load) can leave a real org + graph
         # behind while this fixture raises BEFORE recording it. The email is all
         # the teardown needs to find that org again: it mints the
-        # `reg-<sha256(email)>` session, lists the principal's orgs, and deletes
+        # `reg-<sha256(email.lower())>` session, lists the principal's orgs, and deletes
         # the match. Absence is success, so a call that truly never landed
         # reconciles to nothing (#14858 review 9).
         tenant = {"email": email, "api_key": None, "org_id": None,
@@ -714,13 +714,13 @@ def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, b
     `/v1/register` runs inside `WaitBoundMiddleware`: on a 504 the handler KEEPS
     RUNNING and may well commit, so the org can exist while the fixture never
     saw its id. The email is generated before the call and recorded, so the
-    recovery is deterministic: mint the `reg-<sha256(email)>` session — the
+    recovery is deterministic: mint the `reg-<sha256(email.lower())>` session — the
     principal the product anchors the membership on — list that principal's
     orgs, and take the one whose NAME matches.
 
     ⛔ THE ROW KEY IS `org_name`, NOT `name`/`email`. `list_my_orgs` returns
     `{org_id, org_name, tier, role, subscription_status, graph_count,
-    default_graph_id, suspended_at}` (hosted_api.py:31440-31452, the `out.append` row) — a matcher
+    default_graph_id, suspended_at}` (hosted_api.py:31510-31522, the `out.append` row) — a matcher
     written against `name`/`email` is False for every row and the function can
     only ever return None, which re-opens the silent-no-op this helper exists to
     close (measured in review 9). The name is the email's local part, sanitised
@@ -749,7 +749,7 @@ def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, b
             return None, False
         # ⛔ MIRROR THE PRODUCT'S NAME DERIVATION EXACTLY. `register_user`
         # stores `re.sub(r'[^a-zA-Z0-9_-]','-', local_part)[:48]`
-        # (hosted_api.py:19741), so comparing against the FULL local part
+        # (hosted_api.py:19811), so comparing against the FULL local part
         # mis-classifies a committed org as "never landed" once the local part
         # exceeds 48 characters — the org and its graph then survive while the
         # run is green (#14858 review 10).

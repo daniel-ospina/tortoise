@@ -18,7 +18,7 @@ What is pinned here, so a refactor cannot drop it silently:
    graph fails the test").
 3. **Wiring** — both fixtures still call their teardown from a finalisation.
 4. **No drift from the product** — the owner anchor the hosted teardown signs
-   in as is the product's own ``reg-<sha256(email)[:12]>`` identity, and the
+   in as is the product's own ``reg-<sha256(email.lower())[:12]>`` identity, and the
    registry node cascade covers the labels the product's cascade covers
    (``hosted_api._purge_registry_org``, #13218).
 """
@@ -556,7 +556,7 @@ def test_drop_namespace_graphs_disposes_a_FAILED_setup(uri_shaped_sdk):
 def test_register_identity_is_the_products_own_anchor():
     """The hosted teardown signs in as the identity the PRODUCT seeds.
 
-    ``hosted_api.register_user`` passes ``p_identity=f"reg-{sha256(email)
+    ``hosted_api.register_user`` passes ``p_identity=f"reg-{sha256(email.lower())
     [:12]}"`` to ``provision_org`` (Supabase lane) and, since #14858, writes
     the same anchor as the registry lane's OWNER membership. A teardown that
     derived its own string would 403 on the delete door — so the derivation is

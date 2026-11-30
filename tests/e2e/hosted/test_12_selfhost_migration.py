@@ -289,7 +289,7 @@ def test_migration_destination_dup_email_409(api, leased_org):
 def _provision_owner_tenant(api, user_id: str, leased_org) -> dict:
     """Team + APIKey + owner Membership via /internal/provision (the E2E-6-D
     pattern). A register-created team's owner is anchored on the deterministic
-    `reg-<sha256(email)>` identity (#14858), which no JWT `sub` this leg can
+    `reg-<sha256(email.lower())>` identity (#14858), which no JWT `sub` this leg can
     present here owns — and the import endpoint is owner-scoped session auth —
     so the parity journey still needs an owner tenant provisioned with
     `created_by = the JWT sub`. (The registry-lane registrant having no human

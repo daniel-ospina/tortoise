@@ -19952,8 +19952,8 @@ async def register_user(request: Request, response: Response):
             )
 
             # #14858: the register lane seeds the OWNER MEMBERSHIP, exactly as
-            # the Supabase lane does. `provision_org` is handed
-            # `p_identity=f"reg-{sha256(email)[:12]}"` below, and the migration
+            # the Supabase lane does. `provision_org` is handed, ABOVE at `:19864`,
+            # `p_identity=f"reg-{sha256(email.lower())[:12]}"`, and the migration
             # upserts an OWNER membership anchored on it — so on Supabase an
             # API-registered org HAS an owner row. The registry lane never
             # wrote one, which made the org unclosable through
@@ -19964,10 +19964,10 @@ async def register_user(request: Request, response: Response):
             #
             # ⛔ WHAT THIS DOES **NOT** DO — do not read it as "the human who
             # registered can now administer and close the org". On the registry
-            # lane (self-host) they cannot: `/v1/claim` and `/v1/claim/email`
-            # are gated on `is_supabase_enabled()`, which is exactly the case
-            # this branch is NOT (the Supabase branch above handles it), so no
-            # account can ever be assigned `sub = reg-<sha256(email)>`. The
+            # lane (self-host) they cannot: `/v1/claim/email` 400s on
+            # `is_supabase_enabled()` (`:40924`); `/v1/claim` is instead refused
+            # by `_gotrue_email_confirmed` (`:40779`), which fails closed on an
+            # unreachable GoTrue — so no account is assigned `reg-<sha256(email.lower())>`. The
             # principals that CAN hold that session are the ones that can sign
             # with this deployment's JWKS key: an operator, or the test harness
             # (which is what makes the #14858 teardown work on the CI lane).
@@ -19980,7 +19980,7 @@ async def register_user(request: Request, response: Response):
             # `_membership_create` writes `joinedAt` (sdk.py), while
             # `_org_members_sync` SELECTS `joined_at` and `/internal/provision`
             # writes `joined_at` (hosted_api.py:7727-7729), and `_org_members_sync` returns it
-            # from `:37358-37361`. Writing only `joinedAt`
+            # from `:37428-37431`. Writing only `joinedAt`
             # exported an owner entry with `joined_at: null` for exactly the
             # principal this change introduces (#14858 review 9).
             import hashlib as _hl_owner
