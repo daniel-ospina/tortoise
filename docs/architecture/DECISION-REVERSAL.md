@@ -292,7 +292,7 @@ picks the one the delta computation needs.
 | push delivery + retry + receipts | `tortoise/webhook_delivery.py`; subscriptions filter by event **type** (`_validated_types` → `shared_state.events.event_types()`) | exists |
 | three-valued belief presence | `search_engine.ep_state` — `measured` / `baseline` / `absent` (`#11702`) | exists |
 | pairwise-Beta quadrature on `[0,1]` | `tortoise/quadrature.py::gauss_jacobi_01` / `tilted_moments` / `phi_nand` / `phi_impl` | exists |
-| one entity's belief + why | `GET /v1/entities/{id}/belief` (`#14592` Phase B) | exists |
+| one entity's belief + why | `GET /v1/entities/{id}/belief` (`#14592` Phase A) | exists |
 
 Three measured absences that shape the design:
 
@@ -815,7 +815,8 @@ product the comment forbids; the correction is recorded here rather than silentl
 (contradiction closes the older interval — merged), `#14854` (edge direction readable — merged), `#14198`,
 `#10183`, `#8175`, `#7813`, `#13100`, `#11702`, `#531`, `#5025`, `#1417`, `#10399`.
 **Corpus + measurements:** `docs/evidence/14592-operating-model-validation/` — `out/census.json`,
-`out/census2.json`, `out/census3.json`, `out/readback.json`, `out/ingest-receipt.json` and `REPORT.md` §5/§G1.
+`out/census2.json`, `out/census3.json`, `out/readback.json`, `out/ingest-receipt.json` and `REPORT.md`
+§5/§6 (rows 17–18)/§G1.
 Every **corpus measurement** quoted in §2.2 and §4.2 comes from those files, by node id, not from a re-run.
 ⚠️ **The three constants in §4.2 are NOT from the corpus and are labelled so where they are stated** —
 `0.90` is the rule *shape* taken from research rung 3 (not measured here), `0.05` is a **declared guess** pending
