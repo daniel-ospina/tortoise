@@ -2,11 +2,14 @@
 
 Reconstructed case (#303; E2E-6-D marker survives in tests/test_export_delete.py
 + hosted_api.py:3379 — those run in-process with dependency overrides; THIS
-leg exercises the real socket + real session-JWT auth). Register-created teams
-have NO Membership node (register provisions Team+APIKey only), so the owner
-tenant here is provisioned via /internal/provision with created_by = the JWT
-sub — which also covers the internal provision surface + FASTAPI_INTERNAL_KEY
-contract.
+leg exercises the real socket + real session-JWT auth). A register-created team
+DOES now carry an `owner` Membership (#14858), but anchored on the deterministic
+`reg-<sha256(email.lower())>` identity — not on any JWT `sub` this leg can present — so
+the owner tenant here is still provisioned via /internal/provision with
+created_by = the JWT sub, which also covers the internal provision surface +
+FASTAPI_INTERNAL_KEY contract. (The register-anchored owner is what makes the
+suite's own teardown able to delete its orgs; a registry-lane registrant having
+no human principal is #14895.)
 
 Negatives: export without auth → 401; export with a tt_ key (non-session) →
 401; export by a non-member JWT → 403; export of a deleted team → 410.
@@ -70,7 +73,7 @@ def test_owner_export_and_delete_lifecycle(api, session_jwt):
     assert export.get("team", {}).get("id") == org_id
 
     # Owner deletion → 202 (soft delete + grace window)
-    r = api.delete(f"/v1/organizations/{org_id}", headers=h)
+    r = api.fetch(f"/v1/organizations/{org_id}", method="DELETE", headers=h)
     assert r.status == 202, f"team delete: {r.status} {r.text()}"
 
     r = api.get(f"/v1/organizations/{org_id}/export", headers=h)
