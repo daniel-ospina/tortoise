@@ -1628,13 +1628,13 @@ def unapproved_kind_refusal(prop: str, kind,
     # The remedy is a LIST of what the caller can do (the owner ruling's third
     # element), so the punctuation cannot drift as clauses are added.
     # ⛔ The wording ALSO has to survive the MCP layer's error scrubber
-    # (``mcp_server._scrub_error``): its rule is ``(host=|at |to )[\w.-]+``,
-    # which -- because the alternation has no word boundary -- bites any
-    # ``at ``/``to `` SUBSTRING, i.e. "Wh**at **next" and "th**at **pack".
-    # This message crosses that boundary on every MCP tool call, and a scrubbed
-    # remedy is the one half of Option A a writer acts on. Hence "Next
-    # steps:"/"install the pack"/"for this graph", never "What next"/"that
-    # pack"/"to this graph"/"What to do". The rule is mechanical, so it is
+    # (``mcp_server._scrub_error``): it redacts whatever follows ``at ``/``to ``
+    # -- with no word boundary, so a SUBSTRING counts (the ``at`` in
+    # "th**at **pack") -- unless that token is on its prose stoplist. "What next"
+    # and "to this graph" are safe now ("next"/"this" are listed); "that pack" is
+    # NOT ("pack" is a plausible label and is redacted). A scrubbed remedy is the
+    # one half of Option A a writer acts on, so the message says "install the
+    # pack"/"for this graph"/"Next steps:". The rule is mechanical, so it is
     # PINNED: the door tests assert the raw message is a fixed point of
     # ``_scrub_error``.
     remedies = [

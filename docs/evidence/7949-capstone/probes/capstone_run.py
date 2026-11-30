@@ -24,16 +24,16 @@ the corrected reading:
 1. **A single entry point DOES exist.** The body says *"whether any single
    entry point … can drive all eight in one pass"* is an open question. It can:
    ``TortoiseSDK.capture_session`` → ``sdk._extract_session_v2``
-   (the ``def`` at ``sdk.py:21157``, called at ``:20046``) →
-   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15115``) calls
-   ``_edus_from_conversation`` (S0, ``:15238``) and then ``_arm_extract`` — the
+   (the ``def`` at ``sdk.py:21170``, called at ``:20059``) →
+   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15128``) calls
+   ``_edus_from_conversation`` (S0, ``:15256``) and then ``_arm_extract`` — the
    S1→S2→S2.2 prefix, which it calls twice since `#11002`: the first arm and the
-   retry — and that one function drives ``run_s1`` (S1, ``:18407``), ``run_s2``
-   (S2.1, ``:18439``) and ``_run_vet_pass`` (S2.2, ``:18493``).
+   retry — and that one function drives ``run_s1`` (S1, ``:18588``), ``run_s2``
+   (S2.1, ``:18620``) and ``_run_vet_pass`` (S2.2, ``:18674``).
    ``extract_session_v2`` itself calls ``kind_classifier.classify_items`` (S2.3,
-   ``:15692``), ``_apply_classify_kinds`` (S2.3, ``:15693``), ``search_graph``
-   (S3, ``:15709``), ``run_s4`` (the gap filler, ``:15730``), and
-   ``execute_embed`` (S5+S6, ``:16067``). ONE cite per symbol, on the line that symbol is on:
+   ``:15710``), ``_apply_classify_kinds`` (S2.3, ``:15711``), ``search_graph``
+   (S3, ``:15727``), ``run_s4`` (the gap filler, ``:15748``), and
+   ``execute_embed`` (S5+S6, ``:16085``). ONE cite per symbol, on the line that symbol is on:
    S2.3 makes TWO calls two lines apart, and the single ``:NNNN`` a
    ``a``/``b`` pair cite could carry is only ever checkable for one of them —
    that pair form is how ONE number came to stand for BOTH of S2.3's calls, two lines apart,

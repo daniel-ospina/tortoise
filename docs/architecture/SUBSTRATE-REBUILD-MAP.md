@@ -209,7 +209,7 @@ each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
 `extractor_v2.py:157` (`from . import vet_gate as _vet_gate`, a module-level
 import beside `value_gate`), which is what reaches
 `vet_gate.vet_candidates` at `extractor_v2.py:8464` (⛔ as-of the PIN — §5's numbers below are
-`measured_at_commit`'s by rule, while at HEAD the same call is `:14498`, so re-pointing this one names
+`measured_at_commit`'s by rule, while at HEAD the same call is `:14958`, so re-pointing this one names
 two heads in a single paragraph; `e87d8108c0` did exactly that, `#14183` final review). That importer is L3's
 declared family (§3), so the single inbound edge is inside one lane rather than
 across the dependency graph: a `vet_gate` interface change is L3's business.
@@ -314,16 +314,16 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4543`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38009` and `_file_human_approval`'s `:38051`, one line each in a file this population already
+`tortoise/sdk.py:38022` and `_file_human_approval`'s `:38064`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4448` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4543`; `sdk.py:37509` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37540`
+`:Document` retirement prose is at `:4543`; `sdk.py:37522` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37553`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38009` in `record_decision` (opening `:37989`;
-`:38008` is the `:Source` line immediately above it) and `:38051` in `_file_human_approval`
-(opening `:38029`)**), whose
+`:Document` docstring lines are `:38022` in `record_decision` (opening `:38002`;
+`:38021` is the `:Source` line immediately above it) and `:38064` in `_file_human_approval`
+(opening `:38042`)**), whose
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
