@@ -360,7 +360,7 @@ FUNNEL_QUERY = (
 # directly on a real embedded engine), and a ``params=…`` argument there does not
 # fit in 100 columns, so it wraps and pushes later lines down. Measured over every
 # ``hosted_api.py:<line>`` cite in the tracked tree: **8** distinct cite
-# targets have a line number LARGER than 30089 (37492 … 99999) and those are the
+# targets have a line number LARGER than 30089 (37509 … 99999) and those are the
 # ones that shift; **477** have a number smaller than it (26 … 28614) and cannot
 # move. (486 distinct targets in all — the remainder is 30089 itself, which this
 # very comment names. NEVER re-take these by hand — that is how they went wrong
