@@ -58,29 +58,37 @@ the mechanism:
 
 An omission is not "eager". It is "whatever the layer below says".
 
-⛔ **CORRECTED — a review of this doc claimed the deployed copy had no
-`mergeMcpLayers`, and that claim is FALSE as measured.** The passage that stood
-there said the deployed `~/.pi/agent/extensions/mcp-client/index.ts` was 1,376
-lines and resolved its config first-found-wins. Re-measured at this head:
+⛔ **TWO COPIES OF THIS EXTENSION EXIST ON THE BOX AND THEY DISAGREE — and a
+"CORRECTED" note here previously asserted they were byte-identical, which is
+measurably false.** Re-measured twice, at 10:52 and 10:59 UTC on 2026-11-30:
 
 ```text
-$ wc -l  ~/.pi/agent/extensions/mcp-client/index.ts      # deployed
-2192    /home/cmux/.pi/agent/extensions/mcp-client/index.ts
-$ wc -l  $AGENT_INFRA_PATH/extensions/mcp-client/index.ts # source
-2192    /home/cmux/agent-infra/extensions/mcp-client/index.ts
-$ md5sum <both>
-e817c5a8d06702734ff6b1b5a899f805   (each)
-$ grep -n '^export function mergeMcpLayers' <deployed>
-806:export function mergeMcpLayers(
+$ md5sum  ~/.pi/agent/extensions/mcp-client/index.ts \
+          $AGENT_INFRA_PATH/extensions/mcp-client/index.ts
+24b31d70e26bb7f789531d3987dc3a87  /home/cmux/.pi/agent/extensions/mcp-client/index.ts   # 54,537 B · 1,376 lines · mtime 2026-11-05
+ e817c5a8d06702734ff6b1b5a899f805  /home/cmux/agent-infra/extensions/mcp-client/index.ts  # 108,121 B · 2,192 lines · mtime 2026-11-07
+$ rg -c 'mergeMcpLayers' <deployed>   $ rg -c 'mergeMcpLayers' <source>
+0                                     16
 ```
 
-The two paths hold the **same bytes** (108,121 B, 2,192 lines) and the deployed
-copy DOES contain the merge, at `:806`, with `const carry = { ...inherited }` at
-`:937` and `const projected = { ...carry, ...delta }` at `:970`. So the citation
-below resolves at the path a reader will actually open, and the inheritance
-mechanism is present in the copy that runs on this box — which is the whole
-reason the measured entry was lazy. Nothing in the fix depends on which copy is
-deployed; the correction here is to the CLAIM, not to the mechanism.
+**The deployed copy does not merge layers at all.** It resolves its config
+first-found-wins (`resolveMcpJsonPath`, `:580`) and tests `cfg.lazy === true` at
+`:681`, `:873`, `:1125`. The merge this document rests on (`mergeMcpLayers`,
+`HTTP_TRANSPORT_FIELDS` `:617`, `STDIO_TRANSPORT_FIELDS` `:621`) is in the
+**agent-infra source** copy; the running session's own log shows the
+first-found-wins resolution (`[mcp-client] Resolved .mcp.json: <worktree>/.mcp.json`).
+
+**The fix is correct under both, and that is the point of writing the field rather
+than relying on inheritance:** an entry that DECLARES `"lazy": false` is eager
+under the merging loader (it wins the field) and under the first-found-wins loader
+(it is the only value there is). `mcp_selfcheck.read_entry` models the *merging*
+semantics, which is the conservative model for this question.
+
+⛔ **Do not "correct" this back to "the two files are the same":** the hashes,
+sizes and mtimes above are the measurement, and a claim of identical bytes was
+already pushed once and reverted. **Residual, named:** which copy a box executes is
+a deployment artefact that this repo does not control, so a doc reader must know
+the two differ before concluding anything about inheritance from one path.
 
 ---
 
