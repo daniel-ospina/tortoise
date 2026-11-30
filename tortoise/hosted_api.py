@@ -19905,6 +19905,13 @@ async def register_user(request: Request, response: Response):
             # a human principal at all — is a product question tracked in
             # #14895; it is NOT created or widened here (before this row
             # existed, nobody could own such an org either).
+            #
+            # ⛔ BOTH SPELLINGS, because the two readers disagree:
+            # `_membership_create` writes `joinedAt` (sdk.py), while
+            # `_org_members_sync` SELECTS `joined_at` and `/internal/provision`
+            # writes `joined_at` (hosted_api.py:37307). Writing only `joinedAt`
+            # exported an owner entry with `joined_at: null` for exactly the
+            # principal this change introduces (#14858 review 9).
             import hashlib as _hl_owner
             _reg_identity = ("reg-" + _hl_owner.sha256(
                 email.lower().encode()).hexdigest()[:12])
@@ -19913,7 +19920,7 @@ async def register_user(request: Request, response: Response):
                 CREATE (m:Membership {
                     id: $mid, user_id: $uid, org_id: $tid,
                     role: 'owner', status: 'active',
-                    joinedAt: $now, created_at: $now
+                    joinedAt: $now, joined_at: $now, created_at: $now
                 })
                 """,
                 params={

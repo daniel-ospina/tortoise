@@ -590,12 +590,23 @@ def tenant_factory(api, hosted_env):
             pool_idx["i"] += 1
             return t
         email = f"e2e-{SUITE_ID}-{label}-{uuid.uuid4().hex[:6]}@e2e.premise-labs.dev"
+        # ⛔ RECORD THE INTENT BEFORE THE CALL. `/v1/register` sits inside
+        # `WaitBoundMiddleware`, whose contract is that the HANDLER KEEPS RUNNING
+        # and "the work may still complete on the server" — so a 504 (measured
+        # repeatedly on this lane under load) can leave a real org + graph
+        # behind while this fixture raises BEFORE recording it. The email is all
+        # the teardown needs to find that org again: it mints the
+        # `reg-<sha256(email)>` session, lists the principal's orgs, and deletes
+        # the match. Absence is success, so a call that truly never landed
+        # reconciles to nothing (#14858 review 9).
+        tenant = {"email": email, "api_key": None, "org_id": None,
+                  "graph_name": None}
+        created.append(tenant)
         r = api.post("/v1/register", data={"email": email, "password": "E2ePass-303-x"})
         assert r.status == 200, f"register failed: {r.status} {r.text()}"
         body = r.json()
-        tenant = {"email": email, "api_key": body["api_key"],
-                  "org_id": body["org_id"], "graph_name": body["graph_name"]}
-        created.append(tenant)
+        tenant.update({"api_key": body["api_key"], "org_id": body["org_id"],
+                       "graph_name": body["graph_name"]})
         if hosted_env["remote"]:
             pool.append(tenant)
         return tenant
@@ -654,13 +665,17 @@ def leased_org(api, hosted_env):
         """`register(label) -> (org_id, headers)`; `register.last` = last body."""
         email = (f"e2e-{SUITE_ID}-{label}-{uuid.uuid4().hex[:6]}"
                  f"@e2e.premise-labs.dev")
+        # ⛔ INTENT FIRST (see `tenant_factory._register`): a withheld response
+        # must not be able to hide an org from the ledger.
+        tenant = {"email": email, "api_key": None, "org_id": None,
+                  "graph_name": None}
+        created.append(tenant)
         r = api.post("/v1/register", data={"email": email,
                                           "password": "E2ePass-303-x"})
         assert r.status == 200, f"register failed: {r.status} {r.text()}"
         body = r.json()
-        created.append({"email": email, "api_key": body["api_key"],
-                        "org_id": body["org_id"],
-                        "graph_name": body["graph_name"]})
+        tenant.update({"api_key": body["api_key"], "org_id": body["org_id"],
+                       "graph_name": body["graph_name"]})
         headers = {"Authorization": f"Bearer {body['api_key']}"}
         # Expose the last registration (email included) for legs that must
         # re-submit the same address — the duplicate-email 409 case.
@@ -675,19 +690,75 @@ def leased_org(api, hosted_env):
         authenticate as THAT principal, not as the register anchor.
         """
         org_id = f"e2e12p-{uuid.uuid4().hex[:10]}"
+        # ⛔ INTENT FIRST — and here the org id is generated LOCALLY, so there is
+        # no excuse for learning it only from a response that may never arrive.
+        created.append({"email": None, "api_key": None, "org_id": org_id,
+                        "graph_name": None, "owner_user_id": user_id})
         r = api.post("/internal/provision",
                      headers={"Authorization": f"Bearer {INTERNAL_KEY}"},
                      data={"org_id": org_id, "org_name": f"E2E12P {org_id[-6:]}",
                            "api_key_hash": "e2e:unused-placeholder-hash",
                            "created_by": user_id})
         assert r.status == 200, f"internal provision: {r.status} {r.text()}"
-        created.append({"email": None, "api_key": None, "org_id": org_id,
-                        "graph_name": None, "owner_user_id": user_id})
         return r.json()
 
     register.provision = provision
     yield register
     _teardown_tenants(api, hosted_env, created)
+
+
+def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, bool]:
+    """Find the id of an org whose register call never returned one (#14858 r9).
+
+    `/v1/register` runs inside `WaitBoundMiddleware`: on a 504 the handler KEEPS
+    RUNNING and may well commit, so the org can exist while the fixture never
+    saw its id. The email is generated before the call and recorded, so the
+    recovery is deterministic: mint the `reg-<sha256(email)>` session — the
+    principal the product anchors the membership on — list that principal's
+    orgs, and take the one whose NAME matches.
+
+    ⛔ THE ROW KEY IS `org_name`, NOT `name`/`email`. `list_my_orgs` returns
+    `{org_id, org_name, tier, role, subscription_status, graph_count,
+    default_graph_id, suspended_at}` (hosted_api.py:31396-31409) — a matcher
+    written against `name`/`email` is False for every row and the function can
+    only ever return None, which re-opens the silent-no-op this helper exists to
+    close (measured in review 9). The name is the email's local part, sanitised
+    by `register_user` (`re.sub(r'[^a-zA-Z0-9_-]','-',…)[:48]`) — the harness
+    emails contain only those characters, so the two agree.
+
+    Returns ``(org_id | None, asked)``. ``asked`` distinguishes "I looked and
+    there is nothing" (a call that never landed — nothing to do) from "I could
+    not look" (no signer, or the listing failed — the org may exist and must be
+    DECLARED rather than silently dropped).
+    """
+    from tests._org_teardown import register_identity
+
+    email = t.get("email")
+    if not email:
+        return None, False
+    if hosted_env.get("jwks") is None:
+        return None, False  # cannot ask at all (remote, no owner credential)
+    try:
+        tok = hosted_env["jwks"].mint(
+            hosted_env["supabase_url"], register_identity(email), email=email)
+        r = api.get("/v1/organizations", headers={"Authorization": f"Bearer {tok}"})
+        if r.status != 200:
+            _live(f"teardown: could not list orgs to reconcile an unanswered "
+                  f"register for {email} ({r.status}) (#14858)")
+            return None, False
+        wanted = email.split("@", 1)[0]
+        for row in r.json() or []:
+            if row.get("deleted_at"):
+                continue
+            if (row.get("org_name") == wanted or row.get("name") == wanted
+                    or row.get("email") == email):
+                return row.get("org_id") or row.get("id"), True
+        return None, True  # asked, and the register never landed
+    except Exception as exc:
+        _live(f"teardown: could not reconcile an unanswered register for "
+              f"{email} ({exc!r}) — its org (if it committed) is NOT being "
+              f"deleted (#14858)")
+        return None, False
 
 
 def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
@@ -737,6 +808,24 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     failures: list[str] = []
     for t in created:
         org_id = t["org_id"]
+        if org_id is None:
+            # The register response never arrived. Find the org the handler may
+            # still have committed, or establish that there is none.
+            org_id, asked = _reconcile_unanswered(api, hosted_env, t)
+            t["org_id"] = org_id
+            if org_id is None:
+                if not asked:
+                    # There MAY be an org we cannot name or delete. Declaring it
+                    # is the only honest option — continuing silently would hide
+                    # it, and this branch is reachable on an acknowledged-leak
+                    # run (no signer) where the declaration IS the evidence
+                    # (#14858 review 9).
+                    _live(f"teardown: LEAKING an UNRESOLVED org for "
+                          f"{t.get('email')!r} — its register response never "
+                          f"arrived and this target offers no owner credential, "
+                          f"so it can be neither listed nor deleted (#14858)")
+                continue  # asked, and there was nothing: absence is success
+
         # ⛔ THE DELETE NEEDS THE SIGNER, AND ONLY THE SIGNER. This is
         # deliberately NOT `_can_tear_down`, which also honours
         # `E2E_REMOTE_LEAK_ACK=1`: that flag grants the right to CREATE WITHOUT
