@@ -3700,3 +3700,48 @@ def test_a_CLAUDE_FIRST_install_cannot_green_a_lazy_pi_landing(project, sandbox_
     assert "lazy" not in entry, (
         "reporting the pi tier must not write a `lazy` field into a non-tiered "
         f"harness's entry: {entry!r}")
+
+
+def test_the_eager_ACTION_only_claims_the_field_the_entry_actually_carries(project):
+    """⛔ A GREEN THAT DESCRIBES A KEY THE FILE DOES NOT HAVE.
+
+    A non-tiered install reports a TIERED reader's tier, and on a first such
+    install the entry it wrote carries NO `lazy`. The action claimed
+    "`\"lazy\": false` on the entry" there — measured: `claude` install, no base →
+    the written entry had no `lazy` key while the line said it did, promising
+    exactly the immunity the file lacks (a base declaring `lazy: true` re-lazifies
+    it, which is why the same command then refuses).
+    """
+    result = harness_onboard.write_config("claude", project)
+    entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["tortoise"]
+    said = " ".join(a for a in result.actions if "SESSION START" in a)
+    assert said, result.actions
+    assert "lazy" not in entry, (
+        "fixture check: a claude entry carries no tier field")
+    assert "`\"lazy\": false` on the entry" not in said, (
+        "the action must not claim a field the entry does not carry: " + said)
+    assert "NO layer declares" in said and "WILL re-lazify" in said, said
+
+
+def test_a_SUBDIRECTORY_dry_run_predicts_the_refusal_before_the_file_exists(tmp_path,
+                                                                          sandbox_home):
+    """⛔ THE REHEARSAL MUST NOT STAY SILENT WHERE THE INSTALL REFUSES.
+
+    `_layer_path` fell back to `project_dir` while the writer falls back to the git
+    top-level, so from a subdirectory with NO project file yet, `_tiered_readers_of`
+    answered `[]` and the dry run emitted nothing — measured: dry `refusals: []`,
+    real run `inherited from ~/.pi/agent/.mcp.json`. REDS ON REVERT: restore the
+    `project_dir` fallback in `_layer_path`.
+    """
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sub = repo / "tortoise"
+    sub.mkdir()
+    _base_layer(sandbox_home, {"lazy": True})
+
+    dry = harness_onboard.write_config("claude", sub, dry_run=True)
+    real = harness_onboard.write_config("claude", sub)
+    assert [r.split("—")[0] for r in dry.refusals] == [
+        r.split("—")[0] for r in real.refusals], (
+        f"dry={dry.refusals!r} real={real.refusals!r}")
+    assert dry.refusals, "the dry run must predict the refusal"

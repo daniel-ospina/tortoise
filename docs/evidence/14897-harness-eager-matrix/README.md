@@ -118,7 +118,7 @@ figure from another lane's block as a verdict on yours.
 ## 2 · The matrix
 
 The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
-`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18765` — the
+`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18767` — the
 `choices=[…]` of the `onboard` group's `--harness`).
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |
@@ -168,7 +168,8 @@ All in the same PR as this doc:
    `tier_source`. The **`mcp-status` exit codes stay 0/1/3** — that integer grades
    **loadability**, and folding a deliberate lazy choice into it would make the two
    indistinguishable. The **install** verb is a different caller with a different
-   promise: it now exits **1** whenever it refused anything, so an install that
+   promise: it now exits **non-zero** whenever it refused anything (1, or the verdict's own
+   **3** when the probe could not run), so an install that
    landed lazy cannot exit 0 with the refusal only in prose (an unattended caller
    reads the status, not the message). `--uninstall` already did exactly that.
 4. The installer reports the tier after the write: an `action` when eager, a

@@ -137,7 +137,16 @@ def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
     if candidate.is_absolute():
         return candidate.resolve()
     layer = mcp_selfcheck.write_layer(project_dir, rel)
-    return (layer or (Path(project_dir).resolve() / candidate)).resolve()
+    if layer is not None:
+        return layer.resolve()
+    # ⛔ THE SAME ROOT `_config_path` FALLS BACK TO. Falling back to `project_dir`
+    # here (while the writer falls back to `_repo_root`) made `_tiered_readers_of`
+    # answer `[]` for a subdirectory install BEFORE the repo file exists — so the
+    # DRY RUN stayed silent where the real run refuses (measured: subdir + lazy
+    # base + no project file → `refusals: []` dry, `inherited from
+    # ~/.pi/agent/.mcp.json` real).
+    root = mcp_selfcheck._repo_root(Path(project_dir).resolve()) or Path(project_dir).resolve()
+    return (root / candidate).resolve()
 
 
 def _tiered_readers_of(path: Path, project_dir: Path) -> list[str]:
@@ -846,6 +855,22 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
             f"`mcp_load {mcp_selfcheck.SERVER_NAME}` first (#14897). The endpoint "
             f"verifies either way, which is why this is said separately. Fix: "
             f"{remedy}")
+        return
+    if entry.get(mcp_selfcheck.TIER_FIELD) is not False:
+        # ⛔ THE ENTRY MAY CARRY NO TIER AT ALL. The non-tiered arm reports a
+        # TIERED reader's tier, and on a FIRST such install the entry just written
+        # declares no `lazy` — so the old sentence ("`\"lazy\": false` on the entry")
+        # was a false statement about the file, promising exactly the immunity it
+        # does not have. Measured: `claude` install, no base → entry key `lazy`
+        # ABSENT while the action claimed it.
+        out.actions.append(
+            f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is connected "
+            f"at SESSION START because NO layer declares "
+            f"`{mcp_selfcheck.TIER_FIELD}` — {path if path is not None else 'the entry just written'} "
+            f"itself declares no tier, so a machine-level base that sets "
+            f"`\"{mcp_selfcheck.TIER_FIELD}\": true` WILL re-lazify it; re-run "
+            f"`tortoise onboard --harness {tiered}` to pin it"
+            + (" (planned)" if dry_run else ""))
         return
     out.actions.append(
         f"eager: `{mcp_selfcheck.SERVER_NAME}` is connected at SESSION START "
