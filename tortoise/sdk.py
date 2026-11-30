@@ -12337,6 +12337,16 @@ def _decorate_fallback_hits(results: list[dict], graph) -> list[dict]:
         # fallback owes the same terminality signal as the primary path.
         if st.get("outdated"):
             r["outdated"] = True
+        # #14796: the POSITION axis, forwarded exactly as the primary
+        # decoration does — ``isClosed`` always in the map (bool, default
+        # false), ``pipelineSlot`` only when a slot is stored. Without this a
+        # degraded read cannot tell a record ended by position from a live one,
+        # so ask_lane's D8 gate and time_aware's page-slot demotion answered
+        # from the lifecycle word alone on every hit this tier served.
+        if st.get("isClosed") is not None:
+            r["isClosed"] = bool(st["isClosed"])
+        if st.get("pipelineSlot") is not None:
+            r["pipelineSlot"] = st["pipelineSlot"]
         # E6 (#1538) D7: promoted window fields — additive, only when present.
         # #9741 review P3-2: PRESENT, not truthy. ``if st.get(key):`` dropped a
         # stored falsy bound outright (``validFrom=0``), so the fallback hit

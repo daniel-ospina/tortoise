@@ -215,6 +215,57 @@ def test_stale_on_the_position_axis_from_the_state_map():
     assert not is_stale_entry({"status": "live"})
 
 
+def test_the_embedded_fallback_forwards_the_position_axis(monkeypatch):
+    """FAIL VALUE: both keys ABSENT from an embedded-fallback hit.
+
+    #14796 (review round 9, P1): the state map gained ``isClosed`` /
+    ``pipelineSlot``, but only the PRIMARY decoration forwarded them —
+    ``sdk._decorate_fallback_hits`` reads the same map and forwarded
+    ``status`` / ``superseded_by`` / ``supersedes`` / ``outdated`` / the window
+    fields / ``subject``, never the position pair. So on BOTH degraded tiers
+    (the snapshot and legacy-TF-IDF arms) an ordinary Point ended by
+    ``isClosed`` or a terminal stage read as CURRENT: ``is_stale_entry``
+    answered False and ask_lane's D8 gate answered from the lifecycle word
+    alone, on a read surface that advertises the same promoted state.
+
+    Hermetic: the state map is stubbed, so this pins the FORWARDING (the half
+    that was missing), not the query that fills it.
+    """
+    from tortoise import search_engine
+    from tortoise.sdk import _decorate_fallback_hits
+
+    state = {"closed": {"status": "live", "isClosed": True,
+                        "pipelineSlot": "terminal"},
+             "current": {"status": "live", "isClosed": False,
+                         "pipelineSlot": None}}
+    monkeypatch.setattr(search_engine, "fetch_point_epistemic_state",
+                        lambda graph, ids: state)
+    monkeypatch.setattr(search_engine, "subject_binding_available",
+                        lambda graph: True)
+
+    hits = {h["id"]: h for h in _decorate_fallback_hits(
+        [{"id": "closed"}, {"id": "current"}], object())}
+
+    # the FORWARDING, asserted field by field (not only end-to-end): a
+    # truthiness gate would drop a stored `false`, and the pair must land
+    # normalised exactly as `SearchResult.to_dict` normalises it.
+    assert hits["closed"]["isClosed"] is True, hits["closed"]
+    assert hits["closed"]["pipelineSlot"] == "terminal", hits["closed"]
+    assert is_stale_entry(hits["closed"])
+    # the control: an ordinary live hit now CARRIES isClosed=False (it did not
+    # before — the key is always in the map), and still carries no slot.
+    assert hits["current"]["isClosed"] is False, hits["current"]
+    assert "pipelineSlot" not in hits["current"], hits["current"]
+    assert not is_stale_entry(hits["current"])
+
+    # the stored INTEGER normalises to a bool on the wire, as on the primary
+    # path — the props passthrough really writes `1`.
+    state["closed"]["isClosed"] = 1
+    ints = {h["id"]: h for h in _decorate_fallback_hits(
+        [{"id": "closed"}], object())}
+    assert ints["closed"]["isClosed"] is True, ints["closed"]
+
+
 def test_falsy_numeric_window_is_still_a_window():
     """FAIL VALUE: ``False`` for a falsy epoch (``0``) — a truthiness test
     (``if not raw``) reads the 1970-01-01 epoch as "no window". Reachable:
