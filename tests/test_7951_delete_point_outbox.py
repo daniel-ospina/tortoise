@@ -96,8 +96,10 @@ Plan of record: `docs/plans/2026-10-18-7951-delete-point-outbox.md`.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util as _ilu
 import inspect
+import re as _re
 from pathlib import Path
 
 import pytest
@@ -454,6 +456,258 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
         "the `DETACH DELETE` DID raise on this path — the clause is false here "
         f"even though it is true when the statement returns: {msg!r}")
     assert ".." not in msg, f"a doubled period in a caller-facing message: {msg!r}"
+    # ⛔ AND THE WHOLE MESSAGE IS A FIXED POINT OF THE MCP SCRUBBER (#14846 R11).
+    # The T3c arm's test below pins its own message with this same assertion; THIS
+    # arm did not, which is how "Nothing was written by this door that asserts
+    # more…" shipped and reached tenants as "…that *** more…". `_scrub_error`
+    # redacts whatever follows ANY `at `/`to ` — the `at` fused inside "that"
+    # included — unless the token is on its prose stoplist, and this refusal is
+    # rendered through `_safe` on every MCP error. Reword the sentence; do NOT
+    # widen the stoplist, whose members are fail-OPEN exemptions.
+    from tortoise.mcp_server import _scrub_error
+    assert _scrub_error(msg) == msg, (
+        f"the landed-destroy refusal is mangled by the MCP scrubber: "
+        f"{_scrub_error(msg)!r}")
+    # ⛔ AND THE `armed` CLAUSE NAMES THE ARM, NOT THE DEPLOYMENT (#14846 R13).
+    # `armed` is `None` exactly when the seam RAISED (`projection_raised`), and a
+    # deployment can be unarmed and still land in THAT arm when its `project=`
+    # raises — so "an UNARMED deployment is never `None`" is false, and the true
+    # statement is arm-scoped: `armed is False` with `refusal=None` IS a
+    # measurement (an unarmed deployment, or a `project=` that answered
+    # nothing), and it is not this arm. Reverting the sentence to the round-12
+    # wording ("a seam OUTAGE or an UNARMED record …") reddens here.
+    assert "`armed=False` arm" in msg, (
+        f"the `armed` clause must name the measurement arm: {msg!r}")
+    assert "UNARMED record leaves" not in msg, (
+        f"an unarmed deployment can sit in the unmeasured arm too: {msg!r}")
+    # ⛔ AND THIS ARM'S CUT-OVER REPAIR IS PINNED TOO (#14846 R15, mutation-proven).
+    # Until this pin existed the sibling T3c arm's clause was guarded and THIS one
+    # was not: reverting it to the unconditional "The repair is a DESTRUCTIVE
+    # `rebuild_all` … the delete must then be re-issued" (the exact P2 text round
+    # 11 filed, on the arm that CAN resurrect a deleted Point) left 58/58 green
+    # across this file, `test_7209_write_landing.py` and
+    # `test_mcp_safe_error_telemetry_8135.py`. The cut-over half must name what a
+    # rebuild does there, and a remedy that can write — not the read-only
+    # `record_allocator_cli status` pair round 13 prescribed.
+    # ⛔ ALL OF IT IS SCOPED TO THE CONTRACT, NOT THE WHOLE MESSAGE (#14846 R16,
+    # measured): this arm's own `_cause` already contains "on a CUT-OVER graph
+    # the append never ran", so an unscoped `"CUT-OVER" in msg` is true whatever
+    # the contract says — a probe inside the mutant run reported
+    # `cut_over=True resurrects=False`, i.e. only `RESURRECTS` was doing the
+    # work. Splitting on the contract's own marker keeps every word meaningful,
+    # and the marker assertion keeps this from silently degrading back to the
+    # whole message if that heading is reworded.
+    assert "THE REPAIR FOLLOWS THE GRAPH" in msg, (
+        f"the contract marker moved — rescope this pin to the new one: {msg!r}")
+    # ⛔ AND IT OCCURS EXACTLY ONCE (#14846 R19, measured). A second occurrence —
+    # e.g. the phrase copied into the SDK `detail` or this arm's `_cause` — makes
+    # `split(MARKER, 1)[1]` read an AMBIGUOUS tail, measured to re-admit `_cause`
+    # prose into the slice and let the positive pins PASS on a contract that had
+    # lost its own `CUT-OVER` (1 passed under `split(...,1)[1]`, 1 failed under
+    # `split(...)[-1]`) — placement-dependent, so a duplicate AFTER the word it
+    # stands in for is still caught by the positive pin, while one BEFORE it is
+    # not. Either split form is only luck without this count.
+    assert msg.count("THE REPAIR FOLLOWS THE GRAPH") == 1, (
+        "the contract marker must be unique, or the slice below is ambiguous: "
+        f"count={msg.count('THE REPAIR FOLLOWS THE GRAPH')}")
+    # ⛔ AND THE SLICE IS BOUNDED AT THE CLASS'S OWN TAG (#14846 R17; the figures
+    # re-measured at R19): the class renders `f"{_cause}. {_contract} (#7209)"`
+    # and the SDK appends its `detail` as a bracketed suffix AFTER that (delete's
+    # `_detail_is_cause` is False), so an unbounded `split(...)[-1]` carries text
+    # that is NOT the contract — measured on this arm's rendered message: 2,996
+    # chars total, 1,422 sliced, 1,172 contract, `(#7209)` at offset 2,746 and
+    # 243 non-contract chars beyond it (17.1% of the slice). A two-file mutant
+    # (contract word dropped AND `sdk.py`'s detail carrying it) stayed green
+    # through that tail; bounding at `(#7209)` is what makes the pin read only
+    # the contract.
+    contract = msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[1].split("(#7209)")[0]
+    # ⛔ AND THE TAG THAT BOUNDS IT IS PINNED TOO (#14846 R18, measured): the
+    # bound above is only as good as the tag, and TWO different edits defeat it:
+    # REWORDING it (`(#7209-fixed)`) and RELOCATING it before the contract. The
+    # reword leaves no tag at all; the relocation leaves the count at 1 and makes
+    # `split("(#7209)")[0]` return the WHOLE tail — the pre-R17 slice, silently.
+    # Measured under the two-file mutant (contract word dropped AND `sdk.py`'s
+    # detail carrying it): tag intact → 1 failed / 22 passed; reworded → RED at
+    # the count below; relocated before the contract → the count stays 1 (so the
+    # count alone does NOT catch it) and only the ORDER assertion does. Together
+    # they are what makes all three red.
+    assert msg.count("(#7209)") == 1, (
+        "the class's tag is not unique or is gone — rescope this pin: without it "
+        f"the split falls back to the whole tail, the pre-R17 slice: {msg!r}")
+    assert -1 < msg.index("THE REPAIR FOLLOWS THE GRAPH") < msg.index("(#7209)"), (
+        "the class's tag must FOLLOW the contract, or the split returns the "
+        "whole tail — the pre-R17 slice. Count alone cannot see a relocation: "
+        f"tag at {msg.index('(#7209)')}, marker at "
+        f"{msg.index('THE REPAIR FOLLOWS THE GRAPH')}")
+    # ⛔ THE NEGATIVE PIN BELOW STAYS ON THE WHOLE MESSAGE (#14846 R18, measured):
+    # narrowing it to `contract` in R16 removed real coverage for no gain — a
+    # negative assertion can never be tautological (one occurrence ANYWHERE
+    # falsifies it), so the "CUT-OVER is satisfied by `_cause`" reason does not
+    # apply to it. While the slice was unbounded it still reached the SDK
+    # `detail`; bounding it at `(#7209)` (R17) would have left
+    # `record_allocator_cli status` in that bracket unpinned (measured: with
+    # `not in contract` + the pair moved into `sdk.py:24941`, 4 passed GREEN).
+    # `split(MARKER, 1)` states the intent too: read the FIRST tail.
+    assert "CUT-OVER" in contract and "RESURRECTS" in contract, (
+        "the landed arm's repair must follow the graph: a rebuild on a cut-over "
+        f"graph re-creates the Point this delete removed: {contract!r}")
+    assert "record-restore" in contract, (
+        "the cut-over remedy must be the record-sourced step that can write, "
+        f"not a read-only diagnostic: {contract!r}")
+    assert "record_allocator_cli status" not in msg, (
+        "`record_allocator_cli status` is read-only and answers the ordinal "
+        f"divergence, not this arm's fault. The pin reads the WHOLE message, so "
+        f"the offender can sit in `_cause` (1.1k before the end) or in the SDK "
+        f"`detail` bracket rather than in the contract, and a tail would reach "
+        f"only the second — the WHOLE message is printed for that reason "
+        f"(#14846 R20/R21, measured): {msg!r}")
+    # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16). The
+    # recommended verb WIPES the cache graph, and #2944's L2 guard REFUSES that
+    # wipe on every production name (`org_<org_id>`), so a remedy that omitted
+    # the refusal sends an operator on a production graph straight into
+    # `RestoreRefused` — the same "remedy that cannot complete" defect one layer
+    # down (`tortoise/record_restore.py::_ask_the_wipe_guard` →
+    # `_assert_test_graph`). Reverting the caveat reddens here.
+    assert "#2944" in contract and "REFUSES" in contract, (
+        f"the record-restore remedy must name #2944's pre-wipe refusal: "
+        f"{contract!r}")
+    # ⛔ AND THE SIBLING DESTRUCTIVE STEP CARRIES IT TOO (#14846 R17). The
+    # journal-backed half prescribes `rebuild_all`, and L2 refuses THAT verb
+    # pre-wipe on every production name as well
+    # (`projection/__init__.py::_rebuild_all_replay` → `_assert_test_graph`
+    # unconditionally, before `_wipe_all_nodes`). Omitting the caveat there
+    # taught the reader that one destructive step was guarded while the adjacent
+    # one looked available — the same "remedy that cannot complete" one clause
+    # up. Deleting the parenthetical drops the count to 1 and reddens here.
+    assert contract.count("#2944") >= 2, (
+        "both destructive remedies must name #2944's pre-wipe refusal — the "
+        f"journal-backed `rebuild_all` is refused too: {contract!r}")
+    # ⛔ AND EVERY PIN ABOVE BINDS A WORD TO ITS CLAIM, NOT JUST TO PRESENCE
+    # (#14846 R22, mutation-proven). Rounds 15-21 pinned that the words are
+    # THERE; they did not pin that each one still says what it stands for, and a
+    # fresh review measured four polarity mutants that left all 17 earlier
+    # predicates true and 79 tests green: the two graph halves SWAPPED (a
+    # cut-over operator sent to the resurrecting `rebuild_all` — round 11's own
+    # P2), the second `#2944` caveat changed from REFUSES to PERMITS, the WIPES
+    # disclosure replaced by "rebuilds in place", and "no delete record"
+    # inverted while `RESURRECTS` stayed. So bind each remedy to its graph, each
+    # disclosure to its verb, and the premise that makes `RESURRECTS` true.
+    assert (contract.index("JOURNAL-BACKED") < contract.index("rebuild_all")
+            < contract.index("CUT-OVER")), (
+        "the journal-backed half must prescribe `rebuild_all` and the cut-over "
+        f"half must come after it — swapping them sends a cut-over graph to the "
+        f"resurrecting rebuild: {contract!r}")
+    assert "cut-over remedy is therefore RECORD-SOURCED" in contract, (
+        "the cut-over half's remedy must be the RECORD, not a journal replay: "
+        f"{contract!r}")
+    # ⛔ AND THE CUT-OVER HALF MAY NOT HAND BACK THE REPLAY ANYWHERE (#14846 R23,
+    # measured): the order pin above binds token POSITION, so a sentence ADDED
+    # inside the cut-over half — "a `rebuild_all` is nonetheless SAFE here" —
+    # left every other predicate true and 298 tests green, while telling a
+    # cut-over operator to run the verb that resurrects the Point the delete
+    # removed. Nothing after the CUT-OVER word may name it.
+    assert "rebuild_all" not in contract.split("CUT-OVER", 1)[1], (
+        "the cut-over half must prescribe the RECORD only — a `rebuild_all` "
+        f"there is the resurrecting replay this arm warns about: {contract!r}")
+    # ⛔ AND NOTHING BEFORE THE REPAIR SECTION MAY PRESCRIBE A REPLAY EITHER
+    # (#14846 R23, measured): the positive pins read only the post-marker slice,
+    # so a prescription appended to `_cause` (before the marker) is read by no
+    # pin — measured: "The repair for this arm is a DESTRUCTIVE `rebuild_all` …
+    # on either graph" shipped green (298 passed).
+    assert "rebuild_all" not in msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[0], (
+        "no part of the message BEFORE the repair section may prescribe a "
+        f"replay: {msg.split('THE REPAIR FOLLOWS THE GRAPH', 1)[0]!r}")
+    # ⛔ EACH #2944 CAVEAT REFUSES, PER CAVEAT — NOT AS A GLOBAL TALLY (#14846
+    # R23, measured): `count("refuses") >= count("#2944")` pairs the two TOTALS,
+    # so a "refuses" in one caveat covers a "PERMITS" in the other — measured:
+    # the second caveat changed to PERMITS with `and refuses it` added to the
+    # first shipped green (298 passed), i.e. a production wipe described as
+    # permitted. Bind the verb INSIDE each caveat's own window.
+    _caveats = contract.split("#2944")[1:]
+    assert len(_caveats) >= 2, (
+        f"both destructive remedies must carry a #2944 caveat: {contract!r}")
+    for _caveat in _caveats:
+        assert "refuses" in _caveat[:230].lower(), (
+            "every #2944 caveat must say the guard REFUSES the wipe — "
+            f"'PERMITS' is the same token with the opposite instruction: {_caveat[:230]!r}")
+    assert "WIPES" in contract, (
+        "the record-restore disclosure must say it WIPES the graph — that is "
+        f"the fact that makes the recommendation safe to follow: {contract!r}")
+    # ⛔ AND THE JOURNAL HALF'S CONSEQUENCE IS PINNED TOO (#14846 R23, measured):
+    # the WIPES disclosure is pinned because replacing a consequence with its
+    # opposite is the dangerous reword — the journal half has the same shape and
+    # had no pin: "which permanently destroys the Point, and no replay restores
+    # it" shipped green (298 passed) while `_rebuild_all_replay` wipes and then
+    # replays the journal, so the Point IS restored.
+    assert "re-creates the Point from the journal" in contract, (
+        "the journal-backed rebuild's consequence is that it RE-CREATES the "
+        f"Point from the journal, not that it destroys it: {contract!r}")
+    assert "no delete record for a replay" in contract, (
+        "`RESURRECTS` depends on the journal holding NO delete record; with the "
+        f"token kept and the premise inverted the sentence contradicts itself: "
+        f"{contract!r}")
+    # ⛔ AND THE COMPLETION STEP IS PINNED (#14846 R24, measured): the clause that
+    # says how the destruction finally gets RECORDED was unpinned, so inserting
+    # `NOT ` — three characters, no new sentence — inverted it and every pin
+    # stayed green (23 / 58 / 189 passed): a cut-over operator restores the Point
+    # and is then told never to re-issue the delete, so the Point stays and the
+    # destruction is never recorded — the resurrection this contract exists to
+    # prevent, reached by following its own last instruction.
+    assert "the delete must be re-issued once" in contract, (
+        "the completion step: without the re-issue the restored Point stays and "
+        f"the destruction is never recorded: {contract!r}")
+    # ⛔ AND THE REFUSAL'S TIMING IS PINNED (#14846 R24, measured): the
+    # load-bearing fact about #2944's guard is that it refuses BEFORE any
+    # destructive statement (`_assert_test_graph` precedes `_wipe_all_nodes`;
+    # `record_restore._ask_the_wipe_guard` is documented as a PRE-WIPE
+    # attribution). One word — `pre-wipe` -> `post-wipe` — invents a data-loss
+    # diagnosis for a production operator and stayed green (23 / 189 passed).
+    assert "refuses it, pre-wipe" in contract, (
+        "the guard refuses BEFORE the wipe; 'post-wipe' invents a destruction "
+        f"that did not happen: {contract!r}")
+    # ⛔ AND THE CAUSE'S ONE LOAD-BEARING CLAIM IS PINNED (#14846 R24, measured):
+    # this arm is reachable only because the destroy LANDED — `the destroy MAY
+    # have landed` is the OTHER arm's message and stayed green (23 passed).
+    # ⛔ AND THE TWO "THIS DOES NOT REPAIR IT" CLAIMS ARE PINNED (#14846 R25,
+    # measured): on a production graph BOTH destructive remedies are refused
+    # pre-wipe by #2944's guard, so "accept the counted divergence" is the only
+    # option the message leaves — and it was the one remedy-bearing sentence with
+    # NO pin. Rewording it to "run `record-reconcile`, which repairs the
+    # divergence in place" (it does not: it compares and reports, exit 3) shipped
+    # green (23 / 58 / 132 passed), and so did prescribing `recover_from_log`
+    # ("rebuilds only an EMPTY graph" — `consistency.py:3333-3338`; on a populated
+    # cache missing one Point it is a silent no-op).
+    assert "nothing repairs in place" in contract, (
+        f"`record-reconcile` COUNTS the divergence; nothing repairs it in "
+        f"place: {contract!r}")
+    assert "NOTHING repairs that by itself" in msg, (
+        f"neither recovery verb repairs this state on a populated cache: {msg!r}")
+    assert "rebuilds only an EMPTY graph" in msg, (
+        "`recover_from_log` leaves a partial divergence alone, so it must not "
+        f"be offered as the repair here: {msg!r}")
+    # ⛔ AND THE WHOLE MESSAGE IS PINNED BY DIGEST (#14846 R25; widened in R26).
+    # R25 digested the post-marker slice and called it "the whole contract" — it
+    # was 72.6% of it. The contract's OPENING (415 chars: "…landing is UNCONFIRMED
+    # rather than absent…") and the whole `_cause` sat outside the slice, and an
+    # in-place edit there shipped green (measured: "`reconcile` only counts the
+    # divergence" → "`reconcile` repairs the divergence"; "claims a decline" →
+    # "IS a decline"). The digest is now over the WHOLE message, with only the
+    # quoted identifiers normalised (they vary per call), so the cause, the
+    # contract's opening, its body, the class tag and the SDK detail bracket are
+    # all covered. Recompute it (the failure prints the value) when you
+    # deliberately change this text — a change here changes what an operator is
+    # told to do, and it must not be able to happen silently.
+    assert "nothing here claims a decline" in msg, (
+        "the cut-over arm must not assert the RECORD declined — this door "
+        f"measures no decline: {msg!r}")
+    _normalised = _re.sub(r"'[0-9A-Za-z_][0-9A-Za-z_\-]*'", "'<ref>'", msg)
+    assert hashlib.sha256(_normalised.encode()).hexdigest() == "928bc7cba4423f136686489feb53a3dadc1bef64fa5070a207ae560d2ab35b91", (
+        "the landed-destroy refusal changed — if that was deliberate, update "
+        "this digest; if not, it is exactly the silent reword this pin exists "
+        f"for: {hashlib.sha256(_normalised.encode()).hexdigest()}")
+    assert "the destroy LANDED in the cache" in msg, (
+        "this arm IS the landed one — 'may have landed' moves the reader to the "
+        f"unverified arm: {msg!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
@@ -524,6 +778,23 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     # branch names the direction CORRECTLY — cache destroyed with no record is
     # `missing_in_cache` (the record holds the Point, the cache does not), i.e.
     # the cache is BEHIND the TRUTH, not ahead of it.
+    # ⛔ THE `detail` ON THIS DOOR IS A FACT BESIDE THE CLASS'S PROSE, NOT ITS
+    # CAUSE (#14163 review round 3). `_detail_is_cause` starts False and only the
+    # generic create/update branch sets it from `detail`, so a `delete_point`
+    # detail is appended as a bracketed suffix. If `detail` ever migrated into
+    # that branch, `bool(detail)` would swallow this bracket and nothing else
+    # would notice — so the bracket is asserted here, on the door that uses it.
+    assert "the destruction is UNVERIFIED and no record was written]" in msg, msg
+    # ⛔ AND THE WHOLE MESSAGE IS A FIXED POINT OF THE MCP SCRUBBER (#14846 R10).
+    # `_safe` runs every error through `_scrub_error` before a tenant sees it, and
+    # that rule redacts whatever follows ANY `at `/`to ` — the `at` fused inside
+    # "that" counts — unless the token is on its prose stoplist. Three clauses of
+    # this door's own prose lost their action that way ("that claims more…",
+    # "before that returns `False`…", "if that record did not land…"), so the
+    # wording is written around the rule and pinned here rather than re-derived.
+    from tortoise.mcp_server import _scrub_error
+    assert _scrub_error(msg) == msg, (
+        f"the delete refusal is mangled by the MCP scrubber: {_scrub_error(msg)!r}")
     present_branch = msg.split("PRESENT")[-1].split("ABSENT")[0]
     # SCOPED to `present_branch` and CASED to the ARM under test: the ABSENT
     # branch is SUPPOSED to say `the cache is BEHIND the TRUTH` (uppercase, in
@@ -545,6 +816,71 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
         f"BEHIND the truth, and the message must not invert it: {absent_branch!r}")
     assert "ahead" not in absent_branch.lower(), (
         f"the inverted direction came back: {absent_branch!r}")
+    # ⛔ AND THE ABSENT BRANCH'S REPAIR FOLLOWS THE GRAPH (#14846 R13). The arm
+    # states BOTH branches — a DESTRUCTIVE `rebuild_all` on a journal-backed
+    # graph, the RECORD itself on a cut-over one, where a replay would RESURRECT
+    # the Point just removed — because this clause used to prescribe the rebuild
+    # UNCONDITIONALLY while the sibling landed arm 65 lines below said a rebuild
+    # resurrects. Reverting it to the single-branch wording reddens only here: no
+    # other assertion in the tree reads this sentence.
+    assert "CUT-OVER" in absent_branch and "RESURRECTS" in absent_branch, (
+        "the ABSENT branch's repair must follow the graph — a rebuild only on "
+        f"a journal-backed one, the RECORD on a cut-over one: {absent_branch!r}")
+    assert "the repair just restored" not in absent_branch, (
+        "on the cut-over branch the repair is a re-emit, which restores nothing "
+        f"to the cache: {absent_branch!r}")
+    # ⛔ AND THE CUT-OVER REMEDY NAMES A STEP THAT CAN ACTUALLY WRITE (#14846 R15).
+    # `record_allocator_cli status` is READ-ONLY and answers the ORDINAL-divergence
+    # fault (`tools/record_allocator_cli.py`), and a re-emit of the delete records
+    # nothing on an absent node — every delete door probes the cache first — so the
+    # round-13 pair ended on "do not treat this call as a completed delete" with no
+    # step that could complete it. The executable, record-sourced step is
+    # `record-restore` (record → cache, the cut-over sibling of `rebuild_all`'s
+    # journal replay), then a re-issue. Reverting to the read-only pair reddens here.
+    assert "record-restore" in absent_branch, (
+        "the cut-over remedy must be a step that can write, not a read-only "
+        f"diagnostic: {absent_branch!r}")
+    assert "record_allocator_cli status" not in absent_branch, (
+        "`record_allocator_cli status` is read-only and answers a different "
+        f"fault; it is not this arm's remedy: {absent_branch!r}")
+    # ⛔ AND THE RECORD-SOURCED STEP NAMES ITS OWN GUARD (#14846 R16): the verb
+    # WIPES the graph, and #2944's L2 guard REFUSES that wipe on every production
+    # name (`org_<org_id>`) — omit the refusal and the "remedy that can write"
+    # becomes a remedy that raises `RestoreRefused` on the deployment #14163 was
+    # filed against. Reverting the caveat reddens here.
+    assert "#2944" in absent_branch and "REFUSES" in absent_branch, (
+        f"the record-restore remedy must name #2944's pre-wipe refusal: "
+        f"{absent_branch!r}")
+    # ⛔ AND SO DOES THE JOURNAL-BACKED HALF (#14846 R17): `rebuild_all` is
+    # refused pre-wipe by the same L2 guard on every production name, so naming
+    # it without the caveat left one destructive remedy looking available while
+    # the other was disclosed as blocked. Deleting either caveat drops the count
+    # below 2 and reddens here.
+    assert absent_branch.count("#2944") >= 2, (
+        "both destructive remedies must name #2944's pre-wipe refusal — "
+        f"`rebuild_all` is refused too: {absent_branch!r}")
+    # ⛔ AND THE "NOTHING REPAIRS IT IN PLACE" CLAIM IS PINNED (#14846 R25,
+    # measured): with both destructive remedies refused pre-wipe on production,
+    # the counted divergence is what the operator is left with — and rewording it
+    # into a repair ("run `record-reconcile`, which repairs the divergence in
+    # place") shipped GREEN (23 / 58 passed) on this arm too, while
+    # `record-reconcile` only compares and reports (exit 3).
+    assert "nothing repairs in place" in absent_branch, (
+        "`record-reconcile` COUNTS the divergence; nothing repairs it in "
+        f"place: {absent_branch!r}")
+    # ⛔ AND THE WHOLE MESSAGE IS PINNED BY DIGEST (#14846 R25; widened in R26).
+    # The branch slice missed this arm's OPENING (256 chars: "Neither store is
+    # known to be consistent. Do NOT read this call as a completed delete…") — the
+    # arm's ONLY instruction — and an in-place edit there shipped green (measured:
+    # → "Both stores are known to be consistent. You may read this call…"): an
+    # UNVERIFIED destroy reported as done, the exact #9207 claim this arm exists to
+    # forbid. The digest now covers the whole message, quoted identifiers
+    # normalised, so the opening, the cause and the contract are all pinned.
+    _normalised = _re.sub(r"'[0-9A-Za-z_][0-9A-Za-z_\-]*'", "'<ref>'", msg)
+    assert hashlib.sha256(_normalised.encode()).hexdigest() == "fa398b0651712b1adedb78d335c51bc3772e484f005c1ed3f4396096fe8a49ec", (
+        "the delete door's unverified-destroy refusal changed — if that was "
+        "deliberate, update this digest; if not, it is the silent reword this "
+        f"pin exists for: {hashlib.sha256(_normalised.encode()).hexdigest()}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (

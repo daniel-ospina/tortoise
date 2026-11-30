@@ -562,7 +562,15 @@ def test_g2_reports_the_owned_by_rows_its_own_receipt_carries():
     assert '"ownedBy": "->"' in registry
     assert "means *the fund owns the investment*" in registry
     sdk = (REPO / "tortoise" / "sdk.py").read_text()
-    assert 'MATCH (s)<-[:ownedBy]-(e) RETURN properties(e) LIMIT 100' in sdk
+    # ⛔ THE DECLARED ORIENTATION IS STILL ONE OF THE TWO BRANCHES (#14852). The
+    # single-line literal this pinned (`MATCH (s)<-[:ownedBy]-(e) RETURN
+    # properties(e) LIMIT 100`) no longer exists: that door now reads BOTH
+    # orientations — `(e)-[:ownedBy]->(s)` ("in", the DECLARED one this test is
+    # about, so the object owns the person) and `(s)-[:ownedBy]->(e)` ("out", the
+    # inversion it reports rather than swallowing) — each with its own LIMIT.
+    # The property pinned here is unchanged and is what the literal was FOR: the
+    # inbound branch still traverses the declared sense.
+    assert 'MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)' in sdk
 
     report = _report()
     g2 = report.split("### G2")[1].split("### G3")[0]

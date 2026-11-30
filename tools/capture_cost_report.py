@@ -19,7 +19,10 @@ $0 one.
         session_id, harness,    # #3843: which harness captured it
         calls, retries, prompt_tokens, completion_tokens,
         cost_usd,             # the provider's OWN reported charge
-        calls_without_cost,   # calls the provider served without a charge
+        calls_without_cost,   # calls whose PRICE IS UNKNOWN — no provider charge AND
+                              # no rate row to price their tokens with (#5058: a
+                              # provider-silent call on a known route is now table-priced
+                              # and does NOT bump this)
         calls_without_usage,  # calls that carried no usage block at all
         deadline_aborts,      # billed upstream, unpriceable here
         unattributed,         # #3824: calls made, no roll-up survived
@@ -373,7 +376,7 @@ def _overflow_disclosure_lines(count: int, indent: str = "  ") -> list[str]:
     the two totals can still agree), so the line states only what is true of
     every row that carries the counter.
 
-    Its closing pointer is to the ``calls served without a charge`` line,
+    Its closing pointer is to the ``calls whose price is unknown`` line,
     which BOTH callers print — keep that line in any new branch that renders
     this disclosure, or the pointer dangles.
     """
@@ -481,7 +484,7 @@ def render(rows: list[dict], *, top: int, since_label: str) -> str:
         # the referent the disclosure line points at must EXIST on this branch
         # too — a pointer to a line this path never prints is worse than no
         # pointer, and this is the path where the reader has least else to go on
-        add(f"  calls served without a charge     : {dist['calls_without_cost']}")
+        add(f"  calls whose price is unknown    : {dist['calls_without_cost']}")
         lines.extend(_overflow_disclosure_lines(dist["route_cost_overflows"]))
         add("")
         lines.extend(_token_section(dist["tokens"]))
@@ -524,7 +527,7 @@ def render(rows: list[dict], *, top: int, since_label: str) -> str:
     add(f"  calls with no surviving roll-up   : {dist['unattributed_calls']} "
         f"(across {dist['unattributed_captures']} capture(s)) — counted in "
         "the attempts line below, not additional to it")
-    add(f"  calls served without a charge  : {dist['calls_without_cost']}")
+    add(f"  calls whose price is unknown   : {dist['calls_without_cost']}")
     lines.extend(_overflow_disclosure_lines(dist["route_cost_overflows"],
                                             indent="    "))
     add(f"  attempts with no meterable reply: {dist['unmetered_attempts']}")

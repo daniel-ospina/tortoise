@@ -27,6 +27,12 @@ from typing import Any, Callable, Optional  # noqa: UP035
 
 from mcp.types import ToolAnnotations
 
+# #14033: the caller-facing predictability block is owned by the recogniser module
+# (`tortoise/state_intent.py`, stdlib-only — so this import cannot cycle). The
+# SERVED text and the routing test read the same string; see `ROUTING_NOTE`'s own
+# note on why it is not served from a docstring.
+from tortoise.state_intent import ROUTING_NOTE
+
 
 @dataclass(frozen=True)
 class RestSpec:
@@ -1412,7 +1418,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         description="Get any entity by ID, eventId, or url. `type` selects the node kind "
                     "(point | entity | operator | event | session | events | governance), "
                     "dispatching exactly as the retired per-type getters did; omit it to "
-                    "look the entity up by id. The canonical fetch-by-id tool.",
+                    "look the entity up by id. The canonical fetch-by-id tool. "
+                    "type='governance' returns every entity joined to the Subject by an "
+                    "`ownedBy` edge, each row carrying `direction` relative to that "
+                    "Subject (#14852): \"in\" means the edge runs (entity)->(subject) — "
+                    "the DECLARED orientation, so the Subject owns the row; \"out\" "
+                    "means it runs the other way, i.e. the row owns the Subject and the "
+                    "edge is stored against the declaration. Both are returned because "
+                    "an empty list is a positive claim; filter on direction==\"in\" for "
+                    "owned entities only.",
         risk="read",
         http_policy=True,
         sdk_method="get_entity",
@@ -1580,7 +1594,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_get_governance",
         id="surface.get_governance",
-        description="Get all entities owned by a Subject.",
+        description="Get all entities joined to a Subject by an `ownedBy` edge, each row "
+                    "carrying `direction` relative to that Subject (#14852): \"in\" = "
+                    "the edge runs (entity)->(subject), the DECLARED orientation, so the "
+                    "Subject owns it; \"out\" = the reverse, so the row owns the Subject.",
         risk="read",
         http_policy=True,
         sdk_method="_get_owned_entities",
@@ -1666,7 +1683,17 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "entry_points = natural-language query → matching entities; "
                     "issue_insight = 'there is more in the graph' for a would-be issue "
                     "(title/body/repo), call BEFORE filing. For a single known id use "
-                    "tortoise_get_entity.",
+                    "tortoise_get_entity.\n\n"
+                    # ⛔ #14033: the state-question routing table is part of the SERVED
+                    # description, on the LIVE door. `mode="hybrid"` forwards to
+                    # `_tortoise_fts_query`, which is where the state router lives, so
+                    # this is the description a caller reads to predict whether their
+                    # ending question will be answered from the ended population. It is
+                    # owned in `state_intent` (a stdlib-only module, so no cycle) and
+                    # served from here rather than from a handler docstring: FastMCP
+                    # uses an explicit `description=` INSTEAD of the docstring, so
+                    # prose in `mcp_server.tortoise_search.__doc__` reaches no caller.
+                    + ROUTING_NOTE,
         # ⛔ maintenance, NOT read: its `full_text` arm delegates to `list_knowledge`,
         # whose `source_reliability` arm reaches the caching `get_source_reliability` —
         # and #4122 refuses a read-only hint over a declared read-through write (the
@@ -1759,7 +1786,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "categorised by layer; node_id + include_content = the full "
                     "payload for one Point, every neighbour's text included; query = "
                     "resolve a natural-language query to the node it names, then walk "
-                    "from it. hops bounds the walk (default 2).",
+                    "from it. hops bounds the walk (default 2). Every neighbour from "
+                    "the BFS arm carries the traversed edge: _relationship (its "
+                    "type), _idx, and _from/_to (#14852) — the edge's two endpoint "
+                    "ids in the edge's own order, so which way it runs is readable "
+                    "from the reply and not only from the order the nodes are listed "
+                    "in. _from/_to are orientation-exact at any depth; a direction "
+                    "token would not be, because a depth-2 neighbour's edge is "
+                    "relative to the depth-1 node rather than to the one you asked "
+                    "about.",
         risk="read",
         http_policy=True,
         # Custom handler, REAL binding — see `tortoise_search_knowledge` above.

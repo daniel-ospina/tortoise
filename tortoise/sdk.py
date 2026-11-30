@@ -1482,6 +1482,18 @@ def _session_llm_usage_sink(stats: dict):
     """
     from tortoise.extractor_v2 import _accumulate_call_cost
 
+    # #5058 review P1: the accumulator prices a provider-SILENT call from the
+    # rate book over its reported tokens, and the book bills a cache-HIT prompt
+    # token at the cache rate (0.0028/1M) and a miss at the prompt rate
+    # (0.14/1M on the same route). This sink is the M2 capture lane, and it did
+    # not forward the split — so every cached input token was billed as a miss
+    # and a cache-dense capture came out ~2.1x high while still stamped
+    # ``cost_source: "table"`` / ``cost_complete: true``. A confidently wrong
+    # money figure is worse than the zero this PR removes, so the hit count is
+    # read through the SAME helper the adapters use (one spelling, not a
+    # second) rather than re-deriving the field name here.
+    from tortoise.model_adapters import _cache_hit_tokens
+
     def _sink(*, provider, model_id, usage, usage_present):
         u = usage if isinstance(usage, dict) else {}
         # Count AFTER accumulating (see the ORDER note above): a raise here
@@ -1491,6 +1503,7 @@ def _session_llm_usage_sink(stats: dict):
             stats,
             prompt_tokens=u.get("prompt_tokens"),
             completion_tokens=u.get("completion_tokens"),
+            cache_hit_tokens=_cache_hit_tokens(u),
             cost_usd=u.get("cost"),
             provider=provider, model=model_id)
         stats["attempts"] = int(stats.get("attempts", 0)) + 1
@@ -13613,9 +13626,9 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                 if k_succ[1] < k_old[1]:
                     # Wording is pinned by two tests: the literal substring
                     # "inverted window", and scrub-stability under
-                    # mcp_server._scrub_error, whose `(host=|at |to )[\w.-]+`
-                    # rule rewrites any word ending in at/to followed by a
-                    # space — a scrubbed hint reaches the caller as `***`.
+                    # mcp_server._scrub_error, which redacts whatever follows
+                    # `at `/`to ` unless it is on that module's prose stoplist
+                    # — `at arm` reaches the caller as `at ***`.
                     raise InvertedSupersedeWindow(
                         f"supersede_point: refusing supersede {old_id!r} - "
                         f"{new_id!r} - the successor's window start "
@@ -18909,10 +18922,10 @@ class TortoiseSDK:
         # state R2 exists to prevent (review cycle 7, FINDING 1).
         _record_committed = self._emit_event(
             "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
-            point=_intended)
+            point=_intended, write_sink=(_ws := []))
         if _record_committed is False:
-            from .exceptions import WriteNotLandedError
-            raise WriteNotLandedError(pid, getattr(proj, "graph_name", None))
+            from .live_write import raise_write_not_landed
+            raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
         # #7951 §17.1: the cache write runs inside the live-write scope — the
         # door declares itself to the guard, and every statement below runs
         # strictly AFTER the append above. Since #9124 the declaration is
@@ -24141,15 +24154,15 @@ class TortoiseSDK:
             # `_journal_write_failures` counter, which a CONCURRENT writer on
             # the same instance can move (#5612).
             _record_committed = self._emit_event(
-                "PointRevised", id=id,
+                "PointRevised", id=id, write_sink=(_ws := []),
                 new_content=props.get("content"), **emit_props)
             if _record_committed is False:
                 # No record ⇒ NO cache write: the revision is not applied, and
                 # the caller is told so rather than handed a silent success.
-                from .exceptions import WriteNotLandedError
-                raise WriteNotLandedError(
-                    id, getattr(proj, "graph_name", None),
-                    operation="update_point")
+                # The ARM is NAMED, not OR-ed (#14846 R12) — same signal.
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       _ws, operation="update_point")
 
         # ⛔ #13829 (review P2, PR #13835) — THE CACHE DECLINES HERE TOO.
         # The verdict published for this write had two holes on the DEFAULT MCP
@@ -24936,9 +24949,9 @@ class TortoiseSDK:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(
                 id, getattr(proj, "graph_name", None),
-                "the destroy landed in the cache, and the journal append for "
-                "its record then did not confirm; if that record did not land "
-                "the TRUTH still holds this Point",
+                "the destroy landed in the cache and its record did not confirm —"
+                " on a cut-over graph the RECORD did not take it (declined, outaged or unarmed), otherwise the journal"
+                " append raised; if the record did not land the TRUTH still holds this Point",
                 operation="delete_point",
                 record="EntityMutated op=delete",
                 destroy_verified=True)
@@ -46204,6 +46217,18 @@ class TortoiseSDK:
         # read-status term. Default None = not computed, so every existing
         # caller is byte-identical (and pays nothing).
         _truncation_out: dict | None = None,
+        # #14033: PRIVATE — the STATE-QUESTION sink, the same caller-owned pattern
+        # ``_truncation_out`` uses. The state router either SERVES a state population
+        # (`ended` / `commitments`) or declines and lets the relevance read answer, and
+        # a declined state question is otherwise indistinguishable from an honest
+        # empty: the caller reads rows and cannot tell "the route did not engage" from
+        # "nothing has ended". ⛔ WRITTEN WHEN THE ROUTE PUBLISHED ONE on a PLAIN CALL — a cue
+        # is sufficient, NOT necessary (a ``commitments`` shape fires with ``state_cue()`` None);
+        # one that supplied NO retrieval knob (``_retrieval_knobs()``'s closed list, which the
+        # ended arm refuses by, read here as a guard), no ``ended_scope=``/``include_terminal=True``:
+        # those keep the read, no route, no report. NOT flag-gated (#8447: a default-off marker preserves
+        # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
+        _state_question_out: dict | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -46597,8 +46622,8 @@ class TortoiseSDK:
             """The retrieval keywords THIS call supplied — the ONE closed list.
 
             Two readers, one list (#13557/#13558): the ended-scope arm REFUSES
-            these beside a state enumeration, and the state-question router
-            serves a population only for a call that supplied NONE of them. A
+            these beside an enumeration, and the router serves a population only
+            for a call supplying `query`, EXEMPT as its SELECTOR, and NO OTHERS. A
             second, hand-written list at the router would be the #2901 defect
             (a call-site subset silently omitting a knob) one level up — a knob
             added here is therefore classified for both readers at once.
@@ -46678,12 +46703,28 @@ class TortoiseSDK:
         # on the module's own PRECISION contract (`state_intent.py`: where a
         # shape could go either way it does not fire), whose falsifier is the
         # pinned `NOT_SELECTED` table rather than this comment.
+        # ⛔ THE SINK IS CLEARED AT ENTRY, the hygiene `_truncation_out`'s seed
+        # performs a few hundred lines below and for the same reason: it is
+        # CALLER-OWNED and may be REUSED, so a report written by an EARLIER call
+        # would otherwise ride THIS call's verdict — and `routed` is the one key
+        # the served note tells a caller to branch on, so a stale `routed: True`
+        # reads as a false success. Popped BEFORE either publishing arm writes
+        # (this one and the second, later in the function).
+        if _state_question_out is not None:
+            _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
         if (query is not None and not ended_scope and not include_terminal
                 and not [k for k in _retrieval_knobs() if k != "query"]):
-            from .state_intent import COMMITMENTS, ENDED, detect_state_question
-
+            from .state_intent import (
+                COMMITMENTS,
+                ENDED,
+                MISSED_ROUTE_KIND_HINT,
+                detect_state_question,
+                missed_route_payload,
+                routed_payload,
+                state_cue,
+            )
             _state_q = detect_state_question(query)
             if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
@@ -46695,6 +46736,19 @@ class TortoiseSDK:
                 if entity_type in _ENDED_FAMILIES:
                     ended_scope = True
                     _scope_from_question = query
+                    # #14033: a ROUTED read says so. The population is served, and a
+                    # caller who mistook the rows for relevance hits has no other way
+                    # to know the words selected a population rather than ranked them.
+                    if _state_question_out is not None:
+                        _state_question_out["state_question"] = routed_payload(_state_q)
+                elif _state_question_out is not None:
+                    # #14033: a shape DID fire and the family refusal below is what
+                    # declined it. That is a different remedy from "no shape applied"
+                    # (the caller already asked a recognised question, so telling them
+                    # to ask one would be a runaround), which is why the reason is its
+                    # own closed token rather than the generic hint.
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _state_q.cue or "", "family")
             elif _state_q.population == COMMITMENTS:
                 # The commitment kinds are OBJECT kinds (ONTOLOGY §5), and the
                 # arm below intersects them with the caller's own `kind` — so a
@@ -46705,6 +46759,39 @@ class TortoiseSDK:
                 if entity_type == "object":
                     _commitment_scope = True
                     _scope_from_question = query
+                    # ⛔ THE REPORT IS WRITTEN AT THE SERVING SITE, NOT HERE
+                    # (#14780 review, cycle 3 finding 1). `kind` is not a
+                    # retrieval knob, so a `kind=` narrowing that excludes every
+                    # commitment kind leaves this arm and falls through to the
+                    # relevance read. A payload written at the routing decision
+                    # would then publish `routed: True` for a population this
+                    # read abandoned — on the one key the served note tells
+                    # callers to branch on. The ENDED arm cannot have this hole
+                    # (`ended_scope` is a serve, not a scope flag), so the report
+                    # belongs beside the serve for both.
+                elif _state_question_out is not None:
+                    # #14033: the shape DID fire and this read's ``entity_type`` is
+                    # what declined the population \u2014 the commitment kinds are
+                    # Object kinds (ONTOLOGY \u00a75), so a point/event/subject read
+                    # has no arm for them. Reported for the same reason the family
+                    # refusal above is: silence here reads as "nothing is
+                    # committed", and this arm is reachable on the ONLY publishing
+                    # channel (`GET /v1/search` never passes ``entity_type``, so its
+                    # default `point` is what a customer's commitment question gets).
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _state_q.cue or "", "family", COMMITMENTS)
+            elif _state_question_out is not None:
+                # #14033: NO shape applied. The relevance read below answers, and
+                # that answer is silent about the fact that the caller's state cue
+                # was seen and declined — so an empty or unrelated page reads as
+                # "nothing has ended". `state_cue` is deliberately WIDER than the
+                # shapes (it is a signal, not a router), so re-opening the hijack
+                # class is impossible here: it only adds a sentence to a reply whose
+                # rows the relevance read already decided.
+                _cue = state_cue(query)
+                if _cue:
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _cue, "shape")
 
         if ended_scope:
             _refused_ended = _retrieval_knobs()
@@ -47243,6 +47330,10 @@ class TortoiseSDK:
             # relevance read it asked for instead of being told nothing is
             # committed. `query` is still intact — only the ended arm consumes it.
             if _commit_kinds:
+                if _state_question_out is not None:
+                    # Routed for real: the enumeration below IS the answer, so the
+                    # report is written here, immediately before it serves.
+                    _state_question_out["state_question"] = routed_payload(_state_q)
                 try:
                     _fatter = _commitments.enumerate_live_commitments(
                         graph, kinds=_commit_kinds, limit=limit + 1,
@@ -47270,6 +47361,17 @@ class TortoiseSDK:
                 _trunc["candidates"] = len(_fatter)
                 _trunc["exact"] = len(_fatter) <= limit
                 return _with_read_status(_fatter[:limit])
+            elif _state_question_out is not None:
+                # The caller's `kind` filter excludes every commitment kind, so
+                # this arm cannot serve the population. Report the refusal rather
+                # than a route that was abandoned. ⛔ It refuses on a DIFFERENT
+                # AXIS than `entity_type` above, so it serves that axis's own
+                # sentence: the entity_type hint would assert a cause that is
+                # false here (this read IS `object`) and prescribe a re-read that
+                # returns a byte-identical payload.
+                _state_question_out["state_question"] = missed_route_payload(
+                    _state_q.cue or "", "family", COMMITMENTS,
+                    remedy=MISSED_ROUTE_KIND_HINT)
 
         # C6 (#2520): resolve the freshness intent ONCE and derive the
         # DENSE-leg query. The anchor touches the embedding only — the
@@ -62778,26 +62880,102 @@ class TortoiseSDK:
     # ── Query Helpers ─────────────────────────────────────────────
 
     def _get_owned_entities(self, subject_id: str) -> list:
-        """Return all entities owned by a Subject (governance query)."""
+        """Return every entity joined to a Subject by an `ownedBy` edge (governance).
+
+        #14852 — ⛔ THIS DOOR READ ONE ORIENTATION AND ANSWERED THE OTHER AS
+        ``[]``. `ownedBy` has a DECLARED direction (`docs/ONTOLOGY.md` §3.6,
+        `pack_registry.SEMANTICS_DIRECTIONS`: `x --ownedBy--> y` is *y owns x*),
+        and the write path that folded a stated sentence into an edge used to
+        store it in the sentence's word order (#14304/#14790) — so a graph
+        written before that fix holds `(owner)-[:ownedBy]->(owned)` and this
+        read, which matched only `(s)<-[:ownedBy]-(e)`, answered `[]` for a
+        subject that has owned entities. `#14691` measured exactly that on a
+        fresh corpus: **6 `ownedBy` rows, `[]` for all four owners asked**. An
+        empty list is a POSITIVE claim ("nothing is governed by this subject"),
+        so answering it from a one-sided match is the "absence read as an
+        answer" class `docs/ax/ax-principles.md` forbids.
+
+        Both orientations are therefore read, and every row says which one it
+        came from:
+
+        * ``direction: "in"`` — ``(e)-[:ownedBy]->(s)``: the DECLARED
+          orientation. `e` is an entity the subject OWNS; this is what the door
+          has always meant.
+        * ``direction: "out"`` — ``(s)-[:ownedBy]->(e)``: the edge runs
+          AGAINST the declaration, so it asserts that **`e` owns the subject**,
+          not that the subject owns `e` — and the row above it is not an owned
+          entity. It is reported rather than dropped because the inversion is a
+          fact about the graph a caller must be able to SEE (that is the whole
+          of #14852); a consumer that needs only the declared relation filters
+          on ``direction == "in"``, and one that ignores the key gets the same
+          answer this door gives on a correctly-written graph plus rows it can
+          now identify as inverted instead of silence.
+
+        ⛔ EACH ORIENTATION HAS ITS OWN ``LIMIT 100``, and that is not decoration.
+        A single window over the UNION let the FIRST branch spend it: measured on
+        this engine, 100 declared rows beside 1 inverted row returned the 100 and
+        dropped the inverted one — the exact signal this change exists to surface,
+        lost silently at the cap, i.e. the "absence read as an answer" defect one
+        level down. With a bound inside each branch, a busy declared side cannot
+        starve the reverse (measured: 105 declared + 3 inverted → 100 `in` and 3
+        `out`). The bound is per orientation and the reply carries no truncation
+        marker — a pre-existing property of this door (it was 100 before, with the
+        same silence), unchanged in kind and now symmetric across the two
+        directions instead of one-sided.
+
+        ``direction`` is relative to the SUBJECT the caller asked about — the
+        same rule (and the same two tokens) `entity_reads.entity_relations`
+        publishes for `GET /v1/entities/{id}/relations`, relative to the entity
+        that request names, so the two doors can be compared row for row. (Row for
+        row WHERE both doors resolve the same identity: this read resolves a
+        neighbour's identity in this module's order — ``id`` then ``url`` then
+        ``eventId`` — while `entity_relations` resolves ``id``, ``eventId``,
+        ``url``. A node carrying both ``url`` and ``eventId`` and no ``id`` would
+        therefore be named differently by the two doors; no writer in this tree
+        sets that shape, and the two orders are stated here rather than assumed
+        equal.)
+        ⛔ It is deliberately the ONLY new key: the remaining fields are the
+        entity's own stored properties, unrenamed, so a caller that reads them
+        positionally is unaffected. A node carrying a stored property literally
+        named `direction` has it replaced by the edge's orientation, which is
+        what the field means on this response.
+        """
         proj = self._get_proj()
         # Issue #327: start from the labeled, indexed Subject and traverse
-        # ownedBy inward. Narrowing: ownedBy/memberOf targets are canonically
+        # ownedBy. Narrowing: ownedBy/memberOf targets are canonically
         # Subject (#216); non-Subject targets are out of contract.
         # #3633 route-then-refuse: the `s.id = $sid OR s.name = $sid` start
         # unioned BOTH same-name carriers' owned entities. Resolve to exactly
         # one live id (>=2 -> AmbiguousEntityName), then traverse from that id.
         resolved_sid = resolve_entity_id_same_entity(
             proj.g, "Subject", subject_id)
+        # ⛔ `CALL { … } RETURN … LIMIT`, never `… UNION ALL … LIMIT` flat: the
+        # flat form SILENTLY DROPS the window on the deployed engine — the same
+        # FalkorDB shape `entity_reads.entity_relations` records at its own
+        # query (measured there: `SKIP 0/1/2/3 LIMIT 2` each returned the SAME
+        # first rows). The bound is the read's, not the caller's; it was 100
+        # before this change and it still is.
+        #
+        # Each branch binds `(s:Subject {id:$sid})` by PROPERTY MAP rather than
+        # `WHERE s.id = $sid`, which is the index-backed form `entity_relations`
+        # uses and needs no #6976 `WITH s` barrier: there is no id PREDICATE for
+        # a later MATCH to re-bind and drop. The self-loop is excluded on ONE
+        # branch only (a self-edge matches both orientations) so it is reported
+        # once, as outgoing — the rule, and the reason, are `entity_relations`'.
         r = proj.g.query(
-            # #6976: load-bearing `WITH s` — without it FalkorDB 6.0.0 drops the
-            # id predicate at the re-binding MATCH below (foreign rows).
-            # (#3633 removed the name arm that made this an id/name predicate.)
-            "MATCH (s:Subject) WHERE s.id = $sid "
-            "WITH s "
-            "MATCH (s)<-[:ownedBy]-(e) RETURN properties(e) LIMIT 100",
+            "CALL { "
+            "  MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
+            "  WHERE id(e) <> id(s) "
+            "  RETURN e, 'in' AS direction LIMIT 100 "
+            "  UNION ALL "
+            "  MATCH (s:Subject {id:$sid})-[:ownedBy]->(e) "
+            "  RETURN e, 'out' AS direction LIMIT 100 "
+            "} "
+            "RETURN properties(e) AS props, direction",
             params={"sid": resolved_sid},
         )
-        return [dict(row[0]) for row in r.result_set]
+        return [{**dict(row[0]), "direction": row[1]}
+                for row in r.result_set]
     def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 

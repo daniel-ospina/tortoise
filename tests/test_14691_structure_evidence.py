@@ -648,10 +648,11 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
     # still passed) while REPORT §8's "the file in this tree hashes 19f8ed1a…"
     # became false — the next instance of the very drift §8 exists to disclose.
     # Two arms close it: the documented delta must REPRODUCE `produced_by` when
-    # reverted (so any edit other than that one rename reds), and §8's stated
+    # reverted (so any edit other than the SEVEN below reds), and §8's stated
     # CURRENT hash must be the file's real hash.
-    # ⛔ FOUR EDITS, STATED AS FOUR (#14691 review, round 6, P1; the fourth is
-    # #14723's rebase repair). The producer
+    # ⛔ SEVEN EDITS, STATED AS SEVEN (#14691 review, round 6, P1; the fourth is
+    # #14723's rebase repair, and edits five through seven are #14852's re-pointed
+    # citations, below). The producer
     # gained two error-vs-empty guards after the producing commit — `_call()` now
     # keeps the MCP `isError` flag, and the D4 emitter refuses a FAILED witness —
     # so the delta is no longer the rename alone. Each removal below must SUCCEED,
@@ -670,8 +671,7 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
         cited_by_symbol = (
             "            # `MATCH (s:Subject)<-[:ownedBy]-(e)` — cited by SYMBOL in "
             "`sdk.py`,\n"
-            "            # not by line range (this one moved 23 lines on a rebase) — "
-            "is the\n")
+            "            # not by line range (this one moved 23 lines on a rebase) — the\n")
         assert cited_by_symbol in text, (
             "the documented D6 SYMBOL citation is gone from run_readback.py, so the "
             "delta below no longer describes the file it binds")
@@ -679,6 +679,52 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
             cited_by_symbol,
             "            # `MATCH (s:Subject)<-[:ownedBy]-(e)` "
             "(sdk.py:62739-62758) — the\n", 1)
+        # ⛔ THE FIFTH, SIXTH AND SEVENTH EDITS — THREE CITATIONS RE-POINTED, from
+        # #14852 (the consumer half of #14304). That lane added `_hop_query`'s
+        # endpoint columns, which moved the D1 UNION's line range, and it read the
+        # ownership door in both orientations. The citations below now name the head
+        # this bundle measured explicitly, so the record keeps saying what T6 SAW
+        # without asserting it of a tree that has since changed — and the ranges are
+        # still live citations the arms above can check. Each substitution is
+        # asserted present and is reversed here (three of them), so the reverted
+        # bytes are the producing commit's.
+        for new_text, old_text in (
+            (
+                '''      (every edge type; `_relationship` = the traversed edge type; NO direction at
+      the head this bundle measured — there the UNION kept `type(r)` only; the
+      range `tortoise/navigation.py:204-222` is THIS tree's, where #14852 has
+      added the traversed edge's endpoints to it).''',
+                '''      (every edge type; `_relationship` = the traversed edge type; NO direction —
+      `tortoise/navigation.py:172-179` UNIONs `-[r]->` with `<-r-`).''',
+            ),
+            (
+                '''            # DECLARED orientation. At the head this bundle measured, a writer
+            # pointing the other way made this door answer `[]` on a graph that
+            # holds ownership rows, which is the one read that could witness the
+            # inversion directly. ⛔ Since #14852 the method reads BOTH
+            # orientations and reports such a row as `direction:"out"` instead
+            # of `[]`, so the recorded answers below are the measured head's.''',
+                '''            # DECLARED orientation. If the writer points the other way, this door
+            # answers `[]` on a graph that holds ownership rows, which is the one
+            # read that can witness the inversion directly.''',
+            ),
+            (
+                '''                "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
+                                       "only (tortoise/navigation.py:204-222 in "
+                                       "this tree; the UNION this bundle "
+                                       "measured kept `type(r)` only, and #14852 "
+                                       "has since added the traversed edge's "
+                                       "endpoints to it — so the range here "
+                                       "is the change's, not the measured head's)",''',
+                '''                "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
+                                       "only (tortoise/navigation.py:172-179)",''',
+            ),
+        ):
+            assert new_text in text, (
+                "the #14852 citation re-point is gone from run_readback.py, so the "
+                "delta below no longer describes the file it binds: "
+                f"{new_text[:70]!r}")
+            text = text.replace(new_text, old_text, 1)
         blocks = [
             re.compile(r'(?s) *# ⛔ THE MCP ERROR FLAG LIVES ON THE RESULT.*?'
                        r'\n *"error": f"MCP isError: \{out!r\}"\[:400\]\}\n'),
@@ -698,7 +744,8 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
     reverted = _reverted_to_producing_commit(script.read_text())
     assert hashlib.sha256(reverted.encode()).hexdigest() == produced_by, (
         "run_readback.py no longer differs from the producing commit by ONLY the "
-        "`element_kind` -> `_element_kind` rename plus the two documented guards, "
+        "seven documented edits — the `element_kind` -> `_element_kind` rename, the "
+        "two guards, the symbol-citation reversal and the three re-pointed citations — "
         "so REPORT.md §8's stated delta and the artifact's provenance binding no "
         "longer describe it")
     assert actual in _report(), (
@@ -4613,6 +4660,49 @@ def test_the_D4_neighbour_figures_are_the_witnesses():
 _SUP_NORM = None
 
 
+def _hop_query_range() -> tuple[int, int]:
+    """The line range of `_hop_query`'s Cypher literal at THIS head, derived from the code.
+
+    ⛔ #14854 review: the D1 citation's range is a CLAIM about `tortoise/navigation.py`, so it is
+    DERIVED here from that file rather than trusted. Two measured facts make this load-bearing
+    rather than decorative, and they are stated exactly because the first cut of this note got
+    them wrong:
+
+      * the `path:start-end` shape is REMOVED before tokenising (`_PROSE_ALLOWED`'s
+        source-line-reference pattern), so the D1 cell's own citation never reached the scan;
+        what does reach it is the bundle's provenance sentence in `## 8. Artifacts`, which
+        states the range in PROSE (`:204-222`, no path prefix) — measured: that sentence is
+        the carrier, and it is the only place that can be one, because the review log's
+        `### 8.x` sections are stripped wholesale before the scan.
+      * the numbers are FREE unless something derives them: stubbing this derivation out of
+        `_supported_numbers()` REDs `test_no_FIGURE_in_the_two_documents_is_free` with
+        `['204', '222']`, and growing the comment block above `return (` so the literal becomes
+        206-224 REDs it again — so a citation gone stale against a moved literal cannot ride an
+        artifact integer any more.
+
+    Stated costs, not hidden: a fabricated count of exactly 204 or 222 would now pass (inherent
+    to one global allow-list), and a start-only drift inside `_CITATION_WIDEN_BOUND` stays green —
+    the same documented tolerance the artifact citations already carry.
+
+    The convention is the citation's own: from `return (` to the LAST line that emits an
+    `edge_to` — i.e. the whole literal, including the reverse UNION branch's `RETURN`.
+    """
+    lines = (REPO / "tortoise" / "navigation.py").read_text().splitlines()
+    fn_start = next(i for i, ln in enumerate(lines, 1) if "def _hop_query" in ln)
+    start = next(i for i in range(fn_start, len(lines))
+                 if lines[i - 1].strip() == "return (")
+    end = start
+    for i in range(start, len(lines)):
+        if lines[i - 1].strip() == ")":
+            break
+        if "AS edge_to" in lines[i - 1]:
+            end = i
+    assert end > start, (
+        "_hop_query's Cypher literal was not found — the derivation behind the D1 citation "
+        "has stopped working, so this arm is decoration")
+    return start, end
+
+
 def _supported_numbers() -> set[str]:
     """Every number the bundle's artifacts actually carry, normalised.
 
@@ -4646,6 +4736,9 @@ def _supported_numbers() -> set[str]:
         out |= {norm(size), norm(round(size / 1024))}
     acks = [d["ack_seconds"] for d in _receipt()["documents"]]
     out |= {norm(round(a, 1)) for a in acks}
+    # The D1 citation's range is a claim about `tortoise/navigation.py`, so it is DERIVED from
+    # that file rather than picked up from an artifact's integers (#14854 review, P2).
+    out |= {norm(bound) for bound in _hop_query_range()}
     out |= {norm(round(sum(acks) / len(acks), 1)), norm(round(sum(acks) / 60, 1)),
             norm(round(sum(acks), 1))}
     return out

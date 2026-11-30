@@ -1236,12 +1236,13 @@ class TestSdkWriteDoorsRefuseUnapprovedPacks5475:
         # the approved-set clause, not a 3-character substring match
         assert "HAS approved (dev)" in message, message
         assert "Next steps:" in message, message
-        # ⛔ and the message must SURVIVE the MCP layer's error scrubber, whose
-        # rule (``(host=|at |to )[\w.-]+``, no word boundary) silently rewrites
-        # any ``at ``/``to `` SUBSTRING — "Wh**at **next", "th**at **pack" — on
-        # the transport this issue names. Asserted on the RAW exception text:
-        # re-scrubbing an already-scrubbed string is a no-op and would prove
-        # nothing.
+        # ⛔ and the message must SURVIVE the MCP layer's error scrubber, which
+        # redacts whatever follows ANY ``at ``/``to `` — SUBSTRING included, so
+        # the ``at`` inside "that" counts — unless that token is on its prose
+        # stoplist, on the transport this issue names. "What next" is safe now
+        # ("next" is listed); "that pack" is NOT ("pack" is redacted). Asserted
+        # on the RAW exception text: re-scrubbing an already-scrubbed string is a
+        # no-op and would prove nothing.
         assert "PUT /v1/graphs/{graph_id}/packs" in message, message
         assert "always writes" in message, message
 
@@ -1464,9 +1465,11 @@ class TestMCPEntityDoors5475:
         assert isinstance(out, dict) and out.get("error"), (
             f"{tool} accepted an unapproved kind: {out!r}")
         # The refusal must arrive at an MCP client INTACT. `_safe` runs every
-        # exception message through `_scrub_error`, whose rule rewrites any
-        # ``at ``/``to `` SUBSTRING — which silently ate the remedy heading and
-        # the pack clause when the message was worded naively (review finding).
+        # exception message through `_scrub_error`, which redacts whatever
+        # follows any ``at ``/``to `` — SUBSTRING included, so the `at` inside
+        # "that" counts — unless that token is on its prose stoplist. It silently
+        # ate the remedy heading and the pack clause when the message was worded
+        # naively (review finding).
         # The assertion is EQUALITY with the refusal the SDK raises for the same
         # write, so a scrubbed word cannot pass: re-scrubbing ``out["error"]``
         # would prove nothing (it is already scrubbed).

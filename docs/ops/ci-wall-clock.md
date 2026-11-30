@@ -245,17 +245,17 @@ write the same 3.6 GB archive on a cold key — it is whether the shipped cap al
 SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the refresh's
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
-parenthetical). At **`fast_shards: 11`** — the shipped shape — the row reads: 10 m
-last-failed pre-phase + the emitted **28 m** per-shard
+parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 10 m
+last-failed pre-phase + the emitted **27 m** per-shard
 watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
-plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **59.6 m against
-90, x 1.5 = 89.5** — 0.5 m of headroom, where the refreshed map at 9 shards stood at
+plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **58.6 m against
+90, x 1.5 = 88.0** — 2.0 m of headroom, where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **28 m** at
-the 2026-11-23 head (`--emit-push-matrix` reads 28 m on all eleven shards); the last re-cut recorded
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **27 m** at
+the 2026-11-30 head (`--emit-push-matrix` reads 27 m on all twelve shards); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is
 the watchdog: it read **26 m** until #10999 registered its own fast suite
@@ -369,7 +369,16 @@ the terms' own total, 59.64 m — ⛔ the × 1.5 is taken on the 2-dp total the 
 block states, 59.64 → 89.46 →
 **89.5 m**, headroom 90 − 89.46 = 0.54 → **0.5 m**: multiplying the 1-dp 59.6 instead reads
 89.4 m / 0.6 m and overstates the headroom by 0.06 m, which is how this one sentence came
-to disagree with the row above it. At the 56.64 m total that clause read `84.9 / 5.1`
+to disagree with the row above it. ⛔ **THE **2026-11-30** SWEEP THEN RE-PACKED THE POOL AGAIN, AND
+THAT MAP'S OWN WEIGHTS BROKE S=11**: on it S=11 emits **29 m** on all eleven shards, so the hand-added
+trio is **60.6 m / 90.96 m** — the arm-2 SUM no longer clears the 90 m cap — and `#14899` raised
+S 11 → 12 for that reason (the third raise of this kind, after `#11602` and `#11576`). At S=12 the
+same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 2)` = 27), and the
+trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
+**2.0 m**). The two copies named in the sentence above (`config/ci-surfaces.yml`'s header block and
+the `test_demo_session_read_exclusion_8290.py` row) were re-cut with THIS trio, so the row above and
+this paragraph agree again. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
 branch corrected it independently, to the same pair — ⛔ NOT the sum of the four ROUNDED
@@ -386,15 +395,16 @@ not fit — but on the measured rates, not on an assumption: this run's degraded
 sustained (3,019,898,880 B in 3,412 s, cancelled at 77.8% of the payload), while the same runner
 class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11036, job 127280762096,
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
-~57 m+ degraded against the **~8.36 m** of room the SUM leaves. Splitting the payload is what brings it
+~57 m+ degraded against the **~9.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (10 + 28 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 51.64` = **8.36 m**. It read `13.36 m` until the
-2026-11-23 sweep, which is `60 − 46.64` — the **23 m** worst-shard era this file records above in
-this section, i.e. the figure survived the 23 → 25 → 28 m moves while the rest of the paragraph
-was re-cut. Re-derive it with the emission rather than restating it, exactly like the trio above.
-(⛔ `8.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 51.64` — and it agrees with
-the committed `config/ci-surfaces.yml` S=11 header block's `0.5 m` of headroom; summing the
-UNROUNDED terms instead gives `60 − 51.6467` = 8.35, which moves no verdict and would put this
+`60 − (10 + 27 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
+2026-11-30 sweep, which is `60 − 51.64` — the **28 m** worst-shard era — itself `60 − 46.64` =
+`13.36 m` in the **23 m** era this file records above in this section, i.e. the figure has followed
+the 23 → 25 → 28 → 27 m moves while the rest of the paragraph was re-cut. Re-derive it with the
+emission rather than restating it, exactly like the trio above.
+(⛔ `9.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 50.64` — and it agrees with
+the committed `config/ci-surfaces.yml` S=12 header block's `2.0 m` of headroom; summing the
+UNROUNDED terms instead gives `60 − 50.6467` = 9.35, which moves no verdict and would put this
 sentence 0.01 m away from the instrument it cites.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
 that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from
@@ -753,7 +763,7 @@ the queue the PR no longer waits behind — gives per-PR peak / matrix-band delt
 waves exceeds the `max_waves = 4` ceiling of invariant 1, so a re-derivation from a fresh measurement
 that picks the row with the most pool headroom (`8 / 9`) is rejected by invariant 1 — and by the arm
 that holds it, `::test_every_matrix_bearing_job_declares_a_fan_out_cap`: measured, `max-parallel: 2`
-reds it with `test: cap 2 over 11 shards needs 6 waves, past the measured 4-wave ceiling`. The two
+reds it with `test: cap 2 over 12 shards needs 6 waves, past the measured 4-wave ceiling`. The two
 rows that fail the other side are the
 mirror case: `4 / 4 / 3` and `5 / 3 / 3` each hold 11 matrix slots, past `12 - 3 = 9`, so they fail
 invariant 2.
@@ -778,7 +788,7 @@ per-leg guideline: a guard that stopped at the per-leg share stayed GREEN while 
 double it, which is the false PASS a per-leg-share guard would let through — so the cap is a
 committed number that `tests/test_ci_selection.py::test_slow_shards_are_duration_packed_and_meet_the_wall_target`
 compares the projection against, not a number any test gets to opine. The fast
-matrix's band is pinned at `ceil(11/3)` = **4** waves after #11576 raised `fast_shards` to 11
+matrix's band is pinned at `ceil(12/3)` = **4** waves at `fast_shards: 12` (#11576 raised it to 11)
 (it was `ceil(10/3)` = 4 at the 10-shard shape and `ceil(9/3)` = 3 at the 9-shard measurement) — exactly the 2–4 wave band invariant 1
 protects, so the pin stays GREEN while the accounted regression grows by a wave. That matters for
 the arithmetic below: the `+17.9 m p50 / +23.2 m max` band delta was simulated on the 3-wave shape,
@@ -801,8 +811,8 @@ matrices**: `manifest-integrity`, `surface-guard` and `workflow-lint` carry no `
 and `test-concurrency-falkor`, `packs-compile`, `test-track-b`, `test-d14-hosted-api` and
 `test-record-postgres` need only `changes` — the same trigger the three matrices wait on.
 (`changes` is itself a fourth `needs:`-less job and is excluded from the 8 deliberately: the
-matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 30
-jobs** (19 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
+matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 31
+jobs** (20 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
 most **17 can be in flight at once** (9 capped matrix slots + the 8 eligible non-matrix). **The
 pool does not bound that** — it bounds only the subset that lands on it. `test` and
 `test-carve-out` ask for `ubuntu-latest`, and `test-slow` pins `ubuntu-24.04` — but on this repo
@@ -885,12 +895,12 @@ add one, correct it in the same change — nothing reads THESE comments, so noth
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
 shard wall: recompute `waves × wall` for each capped matrix (at cap 3: fast `4 × 10.5 m ≈ 42.0 m`
-(`ceil(11/3)` = 4 waves at `fast_shards: 11` — read it off the band pin below, not the 3-wave
+(`ceil(12/3)` = 4 waves at `fast_shards: 12` — read it off the band pin below, not the 3-wave
 reading `ceil(9/3)` an earlier 9-shard shape gave), slow `2 × 8.5933 m ≈ 17.19 m` (the `8.59`
 above is that per-leg figure — `6.5933 m` plus the `2.0 m` setup allowance, printed as `8.59`,
 so take the product on the HIGHER-PRECISION leg, not the 2-dp one: `2 × 8.59` reads 17.18 and is
 the same ROUNDED-SUM trap the
-`59.64 m` trio clause above forbids; the pin
+trio clause above forbids; the pin
 recomputes both halves from the map, and both moved on
 the 2026-11-23 sweep, which re-packed the slow pool — they read `8.18 m`/`16.36 m` at the
 2026-11-16 head), carve-out `1 × 9.54 m ≈ 9.54 m`) and compare each against that same
@@ -901,7 +911,7 @@ named in the bullet above holds all three: the caps' presence, `ceil(shards/cap)
 `sum(caps) <= pool - 3` with the pool read from the §7 row above — so a cap that is GONE, one
 shrunk until it invents waves, and one grown past the pool each red it. What it deliberately does
 NOT pin is WHICH permitted split you choose: it holds the invariants, not the number, so a
-re-tune (4/4/4 against a 16-runner pool, say — measured to pass: `sum 12 <= 16 - 3`, `ceil(11/4) =
+re-tune (4/4/4 against a 16-runner pool, say — measured to pass: `sum 12 <= 16 - 3`, `ceil(12/4) =
 3 <= 4`) passes and needs no test edit. What a re-tune DOES need is the §7 row edited to the fresh
 reading, because that row is now the arm's input: leave it stale and the bound grades the old pool.
 Re-derive the three numbers from the fresh pool in the same change and state the arithmetic here.

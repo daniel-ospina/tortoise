@@ -15099,6 +15099,12 @@ ROWED_BY_THIS_FOLD = (
     # entry-rule pin sees it and a later edit cannot drop its `durations:` row
     # silently (the defect `#13110` and `#13826` each shipped).
     "test_relation_orientation_14304.py",
+    # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
+    # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
+    # two-orientation read. A file this lane ADDED, so it cannot have a row from
+    # anywhere else; named here so a later edit cannot drop its `durations:` row
+    # silently.
+    "test_14852_edge_direction.py",
     # #13110 (PR #13116) — the fold that registered `goalState` on both public doors.
     # `test_13110_goalstate_doors.py` is a file this fold ADDED; the second is `main`'s own
     # file, which the round-5 review reported rowless and this fold registered — `main` has
@@ -15468,6 +15474,14 @@ ROWED_BY_THIS_FOLD = (
     # and a shard weight that cannot move is not a pin. ⛔ The row is the flat
     # `DEFAULT_FAST_WEIGHT`, not a local reading (`#3400/#4348`).
     "test_14691_noise_evidence.py",
+    # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
+    # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
+    # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
+    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
+    # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
+    # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
+    "test_5058_provider_silent_cost.py",
 )
 
 

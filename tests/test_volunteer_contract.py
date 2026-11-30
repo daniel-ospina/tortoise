@@ -12,6 +12,7 @@ import pytest
 
 from tortoise.volunteer import (
     BLOCK_MAX_BYTES,
+    DEFAULT_MIN_CONFIDENCE,
     DEGRADED_ASSEMBLY,
     DEGRADED_BREAKER,
     DEGRADED_REASONS,
@@ -20,6 +21,7 @@ from tortoise.volunteer import (
     MAX_WINDOW_BYTES,
     MAX_WINDOW_TURNS,
     VolunteerValidationError,
+    _eligible,
     build_block,
     decide,
     degraded_response,
@@ -182,8 +184,196 @@ def test_block_builder_renders_pointer_flags_flag_first():
         line for line in short.splitlines() if "point/pt_b" in line)
 
 
-# ── Pointer grammar (prior-context suppression set) ────────────────────────
+# ── Stage-4 gate: the belief floor vs the dispute admission (#14857) ──────
 
+def _gate_block(mean, *, variance=0.0469, contested=True, with_nand=True,
+                conflicts_absent=False):
+    """The why-block shape `_eligible` actually receives.
+
+    `ep` is the block `why.assemble_why_blocks` folds in (mean, variance,
+    contested); `conflicts` is `_materialize_conflicts`' fold of the active
+    NANDs, and it is ABSENT — not empty — on a point with neither a conflict
+    nor a contested state.
+    """
+    block = {"ep": {"confidence_mean": mean, "variance": variance,
+                     "contested": contested, "ep_state": "measured"}}
+    if conflicts_absent:
+        return block
+    block["conflicts"] = {
+        "contested": contested,
+        "nands": ([{"point_id": "pt_counter",
+                    "content_snippet": "the window is 90 days, not 30"}]
+                  if with_nand else []),
+    }
+    return block
+
+
+def test_a_birth_contested_dispute_clears_the_default_floor():
+    """#14857 — the reason this gate has a second branch at all.
+
+    A contradiction the write path has just detected leaves both points
+    contested from birth, and contention's own down-weighting is what puts
+    their posterior at ~0.33-0.39 (measured: 0.3948 / 0.3294). The old boost
+    was bounded at ``max(0.5, floor − 0.1)`` — 0.6 at the shipped 0.7 default
+    — so it could not reach the one case it exists for, and the documented
+    intent ("a live, window-touched dispute is surfaced flag-first rather than
+    silenced by a pure belief floor") described an unreachable state.
+
+    The boost now carries NO mean term: whether a disputed claim is worth
+    volunteering is a question about the DISPUTE's relevance to the window,
+    not about where its posterior happens to sit. Both measured means are
+    pinned here, at the default floor and at a stricter one.
+    """
+    for mean in (0.3948, 0.3294):
+        for floor in (DEFAULT_MIN_CONFIDENCE, 0.9, 1.0):
+            assert _eligible(_gate_block(mean), min_confidence=floor,
+                             conflict_relevant=True) is True, (mean, floor)
+
+
+def test_the_dispute_admission_still_needs_the_window_to_touch_it():
+    """Notability is the PAIR (a live dispute AND the window's interest).
+
+    Without relevance the reflex is looking at an unrelated dispute, which is
+    the noise class the gate exists to keep out — no mean makes that fire.
+    """
+    assert _eligible(_gate_block(0.3948),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=False) is False
+
+
+def test_the_dispute_admission_needs_a_counterargument_to_read():
+    """The pointer's flag promises "read the counterargument".
+
+    ``ep.contested`` is a VARIANCE test (persisted width > threshold) — it is
+    true of a wobbly posterior with nothing attacking it. Before #14857 that
+    state reached the flag two ways and only ONE of them was rare: at or above
+    the floor the PLAIN branch already admitted it, so a variance-only claim at
+    ``.8`` printed the mark with zero NANDs (#14893, the pre-existing
+    mark-vs-words defect — unchanged by this PR); BELOW the floor only the
+    boost reached it, at ``max(0.5, floor - 0.1)``. A mean-free admission would
+    make the below-floor set common too, which is what this condition bounds.
+    So the admission requires an ACTIVE NAND: there must be a counterargument.
+    """
+    # conflicts.nands EMPTY (a contested state with no NAND at all) — this is
+    # the shape `why` actually emits for the state, since
+    # `_materialize_conflicts` folds a contested point's block unconditionally
+    # (`why.py:698-703`: `if nands or ep.get("contested")`).
+    assert _eligible(_gate_block(0.3948, with_nand=False),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    # conflicts block ABSENT while `contested` is TRUE — a DEFENSIVE arm, not a
+    # shape the producer emits: `_materialize_conflicts` writes the block
+    # whenever `nands or ep.contested`, so this combination is unreachable
+    # today. It is kept because the gate must not DEPEND on that fold existing:
+    # `_admitted_dispute` reads `conflicts` with `.get`, so a producer change
+    # that stopped folding the block would silently fail CLOSED — every
+    # window-touched dispute would go quiet, and no pointer (hence no
+    # counterargument mark) would be emitted at all. This arm pins that
+    # refusal, which is what makes the fix's blast radius visible if the
+    # producer ever moves.
+    assert _eligible(_gate_block(0.3948, conflicts_absent=True),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+
+
+def test_a_counterargument_sharing_the_targets_display_id_is_not_dropped():
+    """#14894 — the self-peer guard is on INTERNAL ids, never display ids.
+
+    The block's only "counterargument" must not be the claim itself, but the
+    guard cannot be a display-identity comparison: the coalesced identity a
+    conflict row RETURNS is not unique (``live.EPISTEMIC_ID_KEYS`` — two distinct
+    Events can coalesce to one value, #8879's ``:Event {id:'X'}`` beside
+    ``:Event {eventId:'X'}``), so comparing on it would silently DROP a genuine
+    counter-claim. That is a measured class of bug in this file's own history
+    (#11928 F1 chose the internal node id as the dedupe key for the same reason).
+
+    `_CONFLICTS_CYPHER` therefore refuses a self-peer with
+    ``AND (id(src) IS NULL OR id(src) <> id(n))`` — internal ids — and
+    `_assemble_conflicts` filters nothing by identity. This arm pins the assembly
+    half: a row whose peer identity EQUALS the target's is kept, because that
+    value is display-only.
+    """
+    from tortoise.why import _assemble_conflicts
+
+    by_id = {"pt_target": {"ep": {"confidence_mean": 0.375}}}
+    # Cypher RETURN order: n.id, peer identity, text, 10 belief columns, then the
+    # INTERNAL node id (the dedupe key) last.
+    row = ["pt_target", "pt_target", "the window is 90 days, not 30 days"] + \
+          [None] * 10 + ["internal-peer-node"]
+    _assemble_conflicts([row], by_id)
+    nands = by_id["pt_target"].get("nands")
+    assert nands and nands[0]["point_id"] == "pt_target", (
+        "a colliding-but-DISTINCT peer was dropped by a display-id comparison; "
+        f"nands={nands!r}")
+
+
+def test_the_dispute_door_compares_no_identities():
+    """A display-id COLLISION must not close the mean-free door (#14894).
+
+    An earlier cut of this branch had `_admitted_dispute` compare the NAND's
+    ``point_id`` against the block's own, and an earlier one filtered
+    self-peers in `_assemble_conflicts` with ``if nid == pid: continue``. Both
+    are gone, and BOTH must stay gone: ``id``/``eventId`` are not unique
+    (``live.EPISTEMIC_ID_KEYS`` — two distinct Events can coalesce to one
+    value), so either comparison silently refuses a GENUINE counterargument
+    whose identity merely collides.
+
+    `test_a_counterargument_sharing_the_targets_display_id_is_not_dropped`
+    pins the ASSEMBLY half (a colliding row is kept). This arm pins the DOOR
+    half, which that one never reaches — it calls `_assemble_conflicts`
+    directly and never submits a colliding `point_id` through `_eligible`.
+    Restoring the comparison reds this arm.
+    """
+    block = _gate_block(0.3948)
+    # The block's own id collides with the counterargument's `point_id`
+    # (`_gate_block` mints `pt_counter`). Distinct claims, one coalesced value.
+    block["point_id"] = "pt_counter"
+    assert _eligible(block, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is True, (
+        "a display-id collision closed the dispute door; the admission must "
+        "count the counterargument, not compare its identity")
+
+
+def test_the_plain_belief_floor_still_governs_settled_claims():
+    """The dispute branch must not become a hole under the floor.
+
+    A settled claim (contested False, or a live NAND on a settled posterior)
+    is decided by `min_confidence` alone — that knob still means what it says
+    for every claim that is not disputed.
+    """
+    settled = _gate_block(0.62, variance=0.001, contested=False)
+    assert _eligible(settled, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    assert _eligible(settled, min_confidence=0.6,
+                     conflict_relevant=True) is True
+    # …and an ABSENT mean never clears any floor, boost or not (#11702).
+    assert _eligible(_gate_block(None), min_confidence=0.0,
+                     conflict_relevant=True) is False
+    assert _eligible(_gate_block(None), min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+
+
+def test_the_counterargument_requirement_also_closes_the_old_boost_window():
+    """#14857 is NOT monotone: it removes an admission as well as adding one.
+
+    Before #14857 the boost floor was ``max(0.5, floor − 0.1)`` = 0.6 at the
+    0.7 default, so a variance-contested claim in ``[0.6, 0.7)`` was admitted
+    with NO counterargument to read — the same lying mark the widened branch's
+    NAND requirement exists to stop. That window is now closed. Pinned here so
+    it cannot be "restored" as an oversight: the arm DISCRIMINATES, it is a
+    PASS before #14857 and a refusal after.
+    """
+    no_nand = _gate_block(0.625, variance=0.0558, with_nand=False)
+    assert _eligible(no_nand, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is False
+    # …and the same mean WITH a counterargument is admitted by the dispute
+    # branch, so the refusal above is the NAND condition and not the floor.
+    assert _eligible(_gate_block(0.625, variance=0.0558),
+                     min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is True
+
+
+# ── Pointer grammar (prior-context suppression set) ────────────────────────
 def test_pointer_ids_in_text_parses_canonical_grammar():
     text = ("- **Acme review** → point/pt_abc12345 — due May 1 "
             "(read supports before relying on details)\n"
