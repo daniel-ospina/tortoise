@@ -629,10 +629,12 @@ def prefer_latest_ids(
     The read path selects ids before it builds hit dicts, so the reorder has
     to happen there or the stale claim has already consumed a page slot.
     ``states`` is the batch epistemic-state map
-    (``search_engine.fetch_point_epistemic_state``) — its keys are exactly
-    the ones :func:`is_stale_entry` reads (``status`` / ``superseded_by`` /
-    ``valid_to`` / ``expired_at``), so an entry is ``{"id": pid, **state}``
-    and no second vocabulary is minted here.
+    (``search_engine.fetch_point_epistemic_state``) — its keys are the ones
+    :func:`is_stale_entry` reads: ``status`` / ``superseded_by`` / ``valid_to``
+    / ``expired_at``, the POSITION pair ``isClosed`` / ``pipelineSlot`` that
+    #14796 added (without them a claim ended on the position axis kept its page
+    slot as current), and the window fields ``end_state`` / precision — so an
+    entry is ``{"id": pid, **state}`` and no second vocabulary is minted here.
 
     Returns ``(ids, stats)``. ``stats`` is :func:`prefer_latest_order`'s dict
     plus ``intent`` (the detected kind), ``ended`` / ``not_yet_effective``

@@ -359,6 +359,26 @@ response_fields:
   unchanged_when_off: n/a — not flag-gated; the key is absent on every non-outdated hit, so those responses stay
     byte-identical
 - response: tortoise_search
+  field: isClosed
+  emitted_when: '#14796 (review round 8, F1) — the POSITION axis of the currency rule (tortoise/live.py), emitted
+    from the SAME state map `status` and `outdated` come from: the point''s durable isClosed marker, normalised
+    with bool(), so a stored integer 1 reads true exactly as live.py and the Cypher twin (coalesce(n.isClosed,false)
+    <> false) both read it. Present whenever the producing query''s state decoration reached the row — always on
+    an ordinary Point hit, where isClosed defaults to false — and ABSENT on a hit whose state map could not be
+    read (the decoration failed, or the entity type is not a Point: the FTS leg also serves :Object/:Subject,
+    which carry neither this key nor pipelineSlot), so those responses stay byte-identical. It exists on the wire
+    because the ask lane''s D8 degradation gate reads the axis off the hit dict (`tortoise/ask_lane.py`); without
+    it that gate answered from the lifecycle word alone on every production hit'
+  unchanged_when_off: n/a — not flag-gated; the key is absent on an undecorated hit and on every :Object/:Subject
+    hit
+- response: tortoise_search
+  field: pipelineSlot
+  emitted_when: '#14796 (review round 8, F1) — the POSITION axis''s second marker, from the same state map: the
+    resolved pipeline slot the point sits in, carried as stored (compared EXACTLY, never stripped, to live.py''s
+    TERMINAL_STAGE_SLOT). Absent when the row stores no slot, and absent together with isClosed on an undecorated
+    or :Object/:Subject hit'
+  unchanged_when_off: n/a — not flag-gated; the key is absent whenever no slot is stored
+- response: tortoise_search
   field: truncated
   emitted_when: 'ALWAYS on the hosted GET /v1/search body, and (since #8447 C2 / PR #10622) ALWAYS on the hosted
     `GET /v1/points` body too — where `total_available` is NEVER emitted: the cut there is proved by an internal
