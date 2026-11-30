@@ -4663,15 +4663,24 @@ _SUP_NORM = None
 def _hop_query_range() -> tuple[int, int]:
     """The line range of `_hop_query`'s Cypher literal at THIS head, derived from the code.
 
-    ⛔ #14854 review, P2: `REPORT.md`'s D1 row and §8.18 name this range in prose, and the
-    artifact's own `explore_connections` string carries it — so those two numbers are CLAIMS
-    about `tortoise/navigation.py`, not figures the bundle may invent. They used to be
-    "supported" by accident: `198` and `216` also happen to be integers somewhere in the
-    artifacts, so `test_no_FIGURE_in_the_two_documents_is_free` stayed green while the
-    citation silently drifted six lines off the literal (a sibling lane grew the comment
-    block above `return (`) — the exact free-figure class this section exists to close.
-    Derived here, from the file, so a drifted citation now REDS instead of riding on
-    whatever integer happens to sit in the artifact.
+    ⛔ #14854 review: the D1 citation's range is a CLAIM about `tortoise/navigation.py`, so it is
+    DERIVED here from that file rather than trusted. Two measured facts make this load-bearing
+    rather than decorative, and they are stated exactly because the first cut of this note got
+    them wrong:
+
+      * the `path:start-end` shape is REMOVED before tokenising (`_PROSE_ALLOWED`'s
+        source-line-reference pattern), so the D1 cell's own citation never reached the scan;
+        what does reach it is §8.9's provenance sentence, which states the range in prose
+        (`:204-222`, no path prefix) — measured: that sentence is the carrier.
+      * the numbers are FREE unless something derives them: stubbing this derivation out of
+        `_supported_numbers()` REDs `test_no_FIGURE_in_the_two_documents_is_free` with
+        `['204', '222']`, and growing the comment block above `return (` so the literal becomes
+        206-224 REDs it again — so a citation gone stale against a moved literal cannot ride an
+        artifact integer any more.
+
+    Stated costs, not hidden: a fabricated count of exactly 204 or 222 would now pass (inherent
+    to one global allow-list), and a start-only drift inside `_CITATION_WIDEN_BOUND` stays green —
+    the same documented tolerance the artifact citations already carry.
 
     The convention is the citation's own: from `return (` to the LAST line that emits an
     `edge_to` — i.e. the whole literal, including the reverse UNION branch's `RETURN`.

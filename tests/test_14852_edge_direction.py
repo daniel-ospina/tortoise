@@ -212,9 +212,11 @@ class TestTheProfileDoorStatesTheDirection:
         # ⛔ AND ONE *INBOUND* HOP AT DEPTH 2 (#14854 review, P3): `backlink -ownedBy-> owner`
         # reaches the walk through `_hop_query`'s `<-[r]-` branch, so the row's own pair
         # (`from=backlink, to=owner`) differs from the FRONTIER-derived one
-        # (`from=owner, to=backlink`). Without it every hop this file walks is forward, on
-        # which those two spellings are identical — a depth-conditional implementation that
-        # stamped the frontier's parent would stay green everywhere.
+        # (`from=owner, to=backlink`). Every hop THIS ARM walked before it was forward, and on a
+        # forward hop those two spellings are identical — so a depth-conditional implementation
+        # that stamped the frontier's parent stayed green here. (The file's other arms do walk
+        # inbound hops, but only at depth 1, where such an implementation is indistinguishable
+        # from a correct one.)
         backlink = _object(sdk, "Helio Health archive", "product-strategy:customer")
         sdk.link_entities("ownedBy", backlink, owner)
 
@@ -234,8 +236,8 @@ class TestTheProfileDoorStatesTheDirection:
         assert nodes[deep]["_relationship"] == "hasPart"
         assert _direction_of(nodes[deep], owner) == "out"
         # Depth 2, INBOUND: (backlink)-[:ownedBy]->(owner). The pair is in the EDGE's order, so
-        # the anchor-relative direction is "in" — and a frontier-stamped pair would say the
-        # opposite (owner→backlink), which is the mutation this node exists to catch.
+        # the direction RELATIVE TO ITS PARENT (owner) is "in" — and a frontier-stamped pair
+        # would say the opposite (owner→backlink), which is the mutation this node exists to catch.
         assert nodes[backlink]["_from"] == backlink
         assert nodes[backlink]["_to"] == owner
         assert nodes[backlink]["_relationship"] == "ownedBy"
