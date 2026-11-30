@@ -99,6 +99,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util as _ilu
 import inspect
+import re as _re
 from pathlib import Path
 
 import pytest
@@ -684,16 +685,26 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     assert "rebuilds only an EMPTY graph" in msg, (
         "`recover_from_log` leaves a partial divergence alone, so it must not "
         f"be offered as the repair here: {msg!r}")
-    # ⛔ AND THE WHOLE CONTRACT IS PINNED BY DIGEST (#14846 R25). The layers above
-    # bind the claims reviewers have already seen inverted; a digest is what stops
-    # the NEXT in-place reword of an operator-facing safety message from landing
-    # unread. Recompute it (the failure prints the actual value) when you
-    # deliberately change this text — a change here is a change to what an
-    # operator is told to do, and it should not be able to happen silently.
-    assert hashlib.sha256(contract.encode()).hexdigest() == "8065cec1d5b7f8ce3a7bfd1b33d28b21e7643fc8efac4deeb75df76a124f3864", (
-        "the delete-door contract changed — if that was deliberate, update this "
-        "digest; if not, it is exactly the silent reword this pin exists for: "
-        f"{hashlib.sha256(contract.encode()).hexdigest()}")
+    # ⛔ AND THE WHOLE MESSAGE IS PINNED BY DIGEST (#14846 R25; widened in R26).
+    # R25 digested the post-marker slice and called it "the whole contract" — it
+    # was 72.6% of it. The contract's OPENING (415 chars: "…landing is UNCONFIRMED
+    # rather than absent…") and the whole `_cause` sat outside the slice, and an
+    # in-place edit there shipped green (measured: "`reconcile` only counts the
+    # divergence" → "`reconcile` repairs the divergence"; "claims a decline" →
+    # "IS a decline"). The digest is now over the WHOLE message, with only the
+    # quoted identifiers normalised (they vary per call), so the cause, the
+    # contract's opening, its body, the class tag and the SDK detail bracket are
+    # all covered. Recompute it (the failure prints the value) when you
+    # deliberately change this text — a change here changes what an operator is
+    # told to do, and it must not be able to happen silently.
+    assert "nothing here claims a decline" in msg, (
+        "the cut-over arm must not assert the RECORD declined — this door "
+        f"measures no decline: {msg!r}")
+    _normalised = _re.sub(r"'[^']*'", "'<ref>'", msg)
+    assert hashlib.sha256(_normalised.encode()).hexdigest() == "499ae38a92bd236131852c063b55bbe5112e585514864c2e055e9219d5057924", (
+        "the landed-destroy refusal changed — if that was deliberate, update "
+        "this digest; if not, it is exactly the silent reword this pin exists "
+        f"for: {hashlib.sha256(_normalised.encode()).hexdigest()}")
     assert "the destroy LANDED in the cache" in msg, (
         "this arm IS the landed one — 'may have landed' moves the reader to the "
         f"unverified arm: {msg!r}")
@@ -857,15 +868,19 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     assert "nothing repairs in place" in absent_branch, (
         "`record-reconcile` COUNTS the divergence; nothing repairs it in "
         f"place: {absent_branch!r}")
-    # ⛔ AND THE WHOLE BRANCH IS PINNED BY DIGEST (#14846 R25): the layers above
-    # bind the claims already seen inverted. A digest is what stops the NEXT
-    # in-place reword of this operator-facing text from landing unread. Recompute
-    # it (the failure prints the actual value) when you deliberately change the
-    # text.
-    assert hashlib.sha256(absent_branch.encode()).hexdigest() == "eceb95025ece185ada825080416a1a0dcb6fe99df883c4e4c3f1f21317647a28", (
-        "the delete door's ABSENT branch changed — if that was deliberate, "
-        "update this digest; if not, it is the silent reword this pin exists "
-        f"for: {hashlib.sha256(absent_branch.encode()).hexdigest()}")
+    # ⛔ AND THE WHOLE MESSAGE IS PINNED BY DIGEST (#14846 R25; widened in R26).
+    # The branch slice missed this arm's OPENING (256 chars: "Neither store is
+    # known to be consistent. Do NOT read this call as a completed delete…") — the
+    # arm's ONLY instruction — and an in-place edit there shipped green (measured:
+    # → "Both stores are known to be consistent. You may read this call…"): an
+    # UNVERIFIED destroy reported as done, the exact #9207 claim this arm exists to
+    # forbid. The digest now covers the whole message, quoted identifiers
+    # normalised, so the opening, the cause and the contract are all pinned.
+    _normalised = _re.sub(r"'[^']*'", "'<ref>'", msg)
+    assert hashlib.sha256(_normalised.encode()).hexdigest() == "7186c3da4ff6ad131130c4f38add03957469f7e55f86c9719a19d38255471b1b", (
+        "the delete door's unverified-destroy refusal changed — if that was "
+        "deliberate, update this digest; if not, it is the silent reword this "
+        f"pin exists for: {hashlib.sha256(_normalised.encode()).hexdigest()}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (
