@@ -21977,6 +21977,7 @@ class TortoiseSDK:
                         f"{type(e).__name__}: noop source read failed — "
                         "source attach skipped for this capture")
             skipped_noops = 0
+            same_source_noops = 0
             from tortoise.batch_normalise import (
                 ATTACH_SOURCE,
                 NOOP,
@@ -22024,9 +22025,10 @@ class TortoiseSDK:
                             f"{nid}: {e}")
                 elif _stage2["outcome"] == NOOP and \
                         _stage2.get("source_state") == "present":
-                    warnings.append(
-                        f"noop {nid}: same fact and same source — nothing "
-                        "written (no new point, no new source link)")
+                    # BOUNDED, never one line per folded claim (#5654's rule):
+                    # a re-ingest folds every claim it re-reads, so a per-claim
+                    # warning would make the receipt a function of the corpus.
+                    same_source_noops += 1
                 extracted.append({
                     "id": nid, "kind": "statement",
                     "text": content_txt[:200],
@@ -22041,6 +22043,11 @@ class TortoiseSDK:
                     f"{skipped_noops} consolidation fold(s) not surfaced "
                     "(non-capture canonical / paraphrase fold / missing "
                     "node — deferred surface)")
+            if same_source_noops:
+                warnings.append(
+                    f"{same_source_noops} folded claim(s) already carried this "
+                    "capture's source — nothing written for them (no new point, "
+                    "no new source link)")
             if sources_attached:
                 warnings.append(
                     f"{sources_attached} folded claim(s) gained a NEW source "
