@@ -95,6 +95,12 @@ tortoise onboard --harness pi   # claude | codex | cursor | pi
 By hand, the entry is below — `type` is `"stdio"`, there is **no** `headers` block, and the only
 `env` value is the endpoint.
 
+⛔ **If `pi` also reads the file you are about to paste into** (on `claude` the entry goes
+into the same project `.mcp.json` `pi`'s extension reads), this hand-written entry carries **no**
+tier field — so over a machine base that declares `"lazy": true` it inherits it and reproduces
+#14897 for `pi`. Add `"lazy": false` (and `"timeoutMs": 60000`) to the block below in that case,
+or let `tortoise onboard --harness pi` write the entry instead.
+
 **Claude Code** — add to `.mcp.json` in your project:
 
 ```json

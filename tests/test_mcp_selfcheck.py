@@ -3837,6 +3837,89 @@ def test_a_DROPPED_entry_is_not_given_a_tier_from_the_layer_that_was_dropped(
     assert not real.refusals, real.refusals
 
 
+def test_a_CARRIED_lazy_true_makes_the_dry_run_predict_LAZY(project, sandbox_home):
+    """⛔ THE REHEARSAL MUST MODEL THE ENTRY IT IS ABOUT TO WRITE, IN BOTH DIRECTIONS.
+
+    `_carry_tier_fields` copies the existing shared entry's tier onto the entry being
+    written. The dry-run precedence test only knew the OTHER direction ("pre-write
+    merge is lazy, entry declares false → flip to eager"), so a pre-write merge that
+    read EAGER — because its surviving entry is one the loader IGNORES — became a
+    post-write LAZY (the carried `true` now sits in a loadable entry) and nothing
+    flipped it back. Measured: the rehearsal printed "connected at SESSION START
+    (planned)" for an install that landed lazy — 2 of 264 cells inverted, 8 more
+    dropped the lazy sentence the real run prints.
+
+    REDS ON REVERT: delete the `pending is True` arm of the dry-run precedence test.
+    """
+    _base_layer(sandbox_home, {
+        "lazy": False, "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"}})
+    # An AMBIGUOUS existing entry: declares both transports AND `lazy: true`.
+    _write_config(project, {
+        "type": "http", "url": "https://api.premiselabs.co/mcp/", "lazy": True})
+
+    dry = harness_onboard.write_config("claude", project, dry_run=True)
+    tier_said = " ".join(a for a in dry.actions if a.startswith("eager:"))
+    assert tier_said, dry.actions
+    assert "NOT present at session start" in tier_said, (
+        "the carried `lazy: true` IS the landing, so the rehearsal must predict "
+        f"lazy rather than a session-start connection: {tier_said!r}")
+    assert not any("connected at SESSION START" in a.replace("NOT present", "")
+                   for a in dry.actions), dry.actions
+
+    real = harness_onboard.write_config("claude", project)
+    assert ([a.replace(" (planned)", "") for a in dry.actions if a.startswith("eager:")]
+            == [a for a in real.actions if a.startswith("eager:")]), (
+        f"dry={dry.actions!r} real={real.actions!r}")
+    assert mcp_selfcheck.effective_tier("pi", project_dir=project)[0] == (
+        mcp_selfcheck.TIER_LAZY)
+
+
+def test_a_MACHINE_layer_is_called_inherited_and_the_entry_is_not(project, sandbox_home):
+    """⛔ WHO DECLARED IT IS DECIDED BY LAYER KIND, NOT BY PATH EQUALITY.
+
+    "declared vs inherited" used to be decided by comparing the supplying layer with
+    the file the TRANSPORT came from (the verifier) or the write target (the
+    installer) — neither of which is "the file that carries the entry". Whenever they
+    differ, a field the entry itself declares was announced as inherited. Measured: a
+    project `.mcp.json` declaring `lazy: true` under a base that supplies the
+    transport → "(inherited from <proj>/.mcp.json)".
+
+    REDS ON REVERT: make `tier_origin` return the "declared on the entry" phrase for
+    a `~`-relative machine layer (or compare `tier_source` to the transport's file).
+    """
+    base = _base_layer(sandbox_home, {
+        "lazy": True, "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"}})
+    # (a) the MACHINE layer supplies the field → inherited
+    inherited = mcp_selfcheck.classify("pi", project_dir=project)
+    assert inherited.tier == mcp_selfcheck.TIER_LAZY, inherited.line()
+    assert "inherited from" in inherited.line(), inherited.line()
+    assert str(base) in inherited.line(), inherited.line()
+
+    # (b) the ENTRY declares it while the BASE supplies the transport → declared
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True})
+    declared = mcp_selfcheck.classify("pi", project_dir=project)
+    assert declared.tier == mcp_selfcheck.TIER_LAZY, declared.line()
+    assert "inherited" not in declared.line(), (
+        "the entry's own file is the only declarer, so nothing was inherited: "
+        + declared.line())
+    assert "declared on the entry" in declared.line(), declared.line()
+
+    reported = harness_onboard.write_config("claude", project)
+    said = " ".join(a for a in reported.actions if a.startswith("eager:"))
+    assert said, reported.actions
+    assert "inherited" not in said, (
+        "the installer and the verifier must not disagree about the same file: "
+        + said)
+
+
 def test_the_carry_reports_the_tier_the_kept_VALUE_actually_produces(project,
                                                                     sandbox_home):
     """⛔ THE LOADER'S QUESTION IS `cfg.lazy === true`, NOT `is False`.
@@ -3860,11 +3943,20 @@ def test_the_carry_reports_the_tier_the_kept_VALUE_actually_produces(project,
         assert "stay behind `mcp_load`" not in kept, (
             f"the loader reads `lazy: {value!r}` as EAGER (`cfg.lazy === true`), so "
             f"the carry must not call it lazy: {kept!r}")
-        assert "re-lazify" in kept or "pins it" in kept, kept
-
-        # …and the report of the same file must agree with it.
-        assert (mcp_selfcheck.effective_tier("pi", project_dir=project)[0]
-                == mcp_selfcheck.TIER_EAGER), value
+        # ⛔ ASSERT THE STATE, NOT THE PHRASE. The old assertion looked for
+        # "re-lazify"/"pins it", i.e. it pinned WORDING — so it passed over a false
+        # claim (the entry now SETS the field, so no base can override it) and would
+        # have blocked the correction. What must hold is that the sentence agrees
+        # with what the install actually produced.
+        tier, source = mcp_selfcheck.effective_tier("pi", project_dir=project)
+        assert tier == mcp_selfcheck.TIER_EAGER, (value, tier, source)
+        assert Path(source).resolve() == (project / ".mcp.json").resolve(), (
+            f"the carried value is SET on the entry, so it is the layer that "
+            f"decided: {value!r} → {source!r}")
+        assert "cannot override it" in kept or "no machine-level base" in kept, (
+            "the sentence must state the immunity the carry actually provides: "
+            + kept)
+        assert "not immune" not in kept, kept
 
 
 def test_a_tier_declared_on_the_entry_is_not_called_INHERITED(project,
@@ -3921,6 +4013,12 @@ def test_a_no_git_ancestor_layer_is_ranked_the_way_it_was_READ(tmp_path,
         "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
         "lazy": True}}}), encoding="utf-8")
     _base_layer(sandbox_home, {"lazy": True})
+    # ⛔ ASSERT THE PRECONDITION. This pin is about life OUTSIDE a git work tree, and
+    # `tmp_path` landing inside one (`--basetemp=./.tmp`) would silently change what
+    # it measures: `_repo_root` would find the checkout, `write_layer` would return
+    # the ancestor file instead of the not-yet-existing project one.
+    assert mcp_selfcheck._repo_root(work) is None, (
+        "this pin must run outside a git work tree: " + str(work))
 
     dry = harness_onboard.write_config("pi", work, dry_run=True)
     assert not dry.refusals, (
@@ -4122,6 +4220,8 @@ def test_an_unresolvable_layer_rank_is_not_a_prediction_of_eager(tmp_path,
         "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
         "lazy": True}}}), encoding="utf-8")
     _base_layer(sandbox_home, {"lazy": True})
+    assert mcp_selfcheck._repo_root(work) is None, (
+        "this pin is about life outside a git work tree: " + str(work))
 
     dry = harness_onboard.write_config("pi", work, dry_run=True, scope="user")
     real = harness_onboard.write_config("pi", work, scope="user")

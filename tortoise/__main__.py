@@ -13683,8 +13683,12 @@ def _cmd_onboard_harness(args) -> int:
     capture/recall seam → write the two MCP-first sentences (diff shown,
     idempotent, reversible) → ONE health verdict.
 
-    Exit codes: 0 installed AND verified · 1 something did not verify (the
-    verdict line says which class) · 3 the probe could not run.
+    Exit codes: 0 clean · non-zero otherwise, because a refusal must not be
+    reportable only in prose: **1** when the verdict is DOWN or the install refused
+    anything (a refusal is not only a verification failure — the tier refusal is
+    one), and **3** when the probe could not run, refused or not (the abstention
+    keeps its own code, so a script gating on it does not read "I could not check"
+    as "it is fine").
     """
     from pathlib import Path as _Path
 

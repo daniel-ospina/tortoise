@@ -246,11 +246,18 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
                        "dropping the field would leave the tools eager only until "
                        "such a base appears")
             else:
+                # ⛔ THE CARRY ITSELF IS THE IMMUNITY. This value is now SET on the
+                # entry, and the merge gives the repo every field it SETS — so a base
+                # declaring `lazy: true` cannot override it. The old wording said the
+                # opposite ("not immune to a base that sets `lazy: true`"), which is
+                # false for every value this branch covers. `false` is still the value
+                # to prefer, because it STATES the intent instead of relying on the
+                # loader's strict `=== true`.
                 why = ("the loader compares `cfg.lazy === true`, so this value reads "
-                       "EAGER — but it is not a declaration of `false`, so it is "
-                       f"not immune to a base that sets "
-                       f"`\"{mcp_selfcheck.TIER_FIELD}\": true`; declaring "
-                       "`false` is what pins it")
+                       "EAGER and, because the entry now SETS it, no machine-level "
+                       "base can override it; `false` is still the value to prefer "
+                       "because it states the intent instead of leaving the tier to a "
+                       "non-boolean")
             out.actions.append(
                 f"tier: kept {kept} on the "
                 f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
@@ -824,6 +831,10 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     return out
 
 
+#: Distinguishes "the pending entry declares no tier" from "it declares `null`".
+_TIER_ABSENT = object()
+
+
 def _layer_index_of(tiered: str, source: Path, project_dir: Path) -> int | None:
     """The `HARNESS_CONFIG_PATHS` index whose layer IS `source`, by the READ walk.
 
@@ -937,34 +948,45 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
         # PROJECT-scope write, which is the highest-precedence layer — measured:
         # base `lazy: true`, repo entry omitting `lazy`, `scope="project"`; the
         # dry run refused while the real run immediately after landed eager.
-        pending_eager = entry.get(mcp_selfcheck.TIER_FIELD) is False
-        if pending_eager and tier == mcp_selfcheck.TIER_LAZY:
+        # ⛔ THE PENDING ENTRY DECIDES, IN BOTH DIRECTIONS. The old test only knew
+        # one: "the pre-write merge is LAZY and the entry declares `false`" → flip
+        # to EAGER. `_carry_tier_fields` can manufacture the OPPOSITE — it copies the
+        # existing SENTRY's tier onto the entry being written, so a pre-write merge
+        # that reads EAGER (its surviving entry is one the loader IGNORES) becomes a
+        # post-write LAZY (the carried `true` now sits in a loadable entry) — and
+        # nothing flipped it back. Measured: 2 of 264 cells INVERTED (dry "connected
+        # at SESSION START (planned)", real "NOT present at session start") and 8
+        # dropped the lazy sentence the real run prints.
+        pending = entry.get(mcp_selfcheck.TIER_FIELD, _TIER_ABSENT)
+        if pending is not _TIER_ABSENT:
             our_rank = (_layer_rank(tiered, path, project_dir)
                         if path is not None else None)
             their_rank = (_layer_index_of(tiered, Path(source), project_dir)
                           if source and path is not None else None)
-            # ⛔ PROVE THE WRITE WINS; AN UNRESOLVED RANK PROVES NOTHING. `theirs
-            # is None` used to fall through to EAGER. Outside a git work tree the
-            # supplying layer can sit ABOVE `project_dir` — `_layer_rank` is bounded
-            # to the repo root while `read_entry` walks to the filesystem root — so
-            # the dry run claimed a landing the real run refuses. Measured: no git
-            # anywhere, an ancestor `.mcp.json` declaring `lazy: true`, `--scope
-            # user` from `<anc>/work` → `DRY refusals: []` ("eager (planned)"),
-            # `REAL refusals: ['… inherited from <anc>/.mcp.json']`.
-            if (our_rank is not None and their_rank is not None
-                    and our_rank <= their_rank):
+            # ⛔ PROVE THE WRITE WINS; AN UNRESOLVED RANK PROVES NOTHING. Outside a
+            # git work tree the supplying layer can sit ABOVE `project_dir` —
+            # `_layer_rank` is bounded to the repo root while `read_entry` walks to
+            # the filesystem root — so the dry run claimed a landing the real run
+            # refuses. Measured: no git anywhere, an ancestor `.mcp.json` declaring
+            # `lazy: true`, `--scope user` from `<anc>/work` → `DRY refusals: []`
+            # ("eager (planned)"), `REAL refusals: ['… inherited from
+            # <anc>/.mcp.json']`.
+            if pending is True:
+                # Whatever wins, a `true` on the entry this layer writes is the lazy
+                # landing — the merge hands it to this layer when it wins.
+                tier = mcp_selfcheck.TIER_LAZY
+                source = str(path) if path is not None else ""
+            elif our_rank is not None and (
+                    not source or (their_rank is not None and our_rank <= their_rank)):
+                # This layer wins (or nothing declared the field pre-write), and the
+                # value it sets is not `true` — the loader calls that EAGER.
                 tier, source = mcp_selfcheck.TIER_EAGER, ""
     if tier == mcp_selfcheck.TIER_LAZY:
         # ⛔ "INHERITED" IS A CLAIM ABOUT TWO FILES. `source` is the layer that
         # SUPPLIED the field — for a field the entry's own file declares, that same
         # file, and nothing was inherited (measured: a repo entry declaring
         # `lazy: true` with no base at all → "inherited from <proj>/.mcp.json").
-        if not source:
-            origin = "declared on the entry"
-        elif path is not None and Path(source).resolve() == Path(path).resolve():
-            origin = f"declared on the entry in {source}"
-        else:
-            origin = f"inherited from {source}"
+        origin = mcp_selfcheck.tier_origin(tiered, source)
         # ⛔ NAME THE READER THE VERDICT IS ABOUT. On a non-tiered harness this arm
         # reports ANOTHER harness's reader (that is the whole point of the shared
         # file), so a bare "the tools are not present at session start" asserts a

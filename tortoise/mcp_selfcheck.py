@@ -184,6 +184,11 @@ class Verdict:
     #: reader knows whether the entry declares it or inherited it from a
     #: machine-local base. Empty when nothing declares it.
     tier_source: str = ""
+    #: How to DESCRIBE `tier_source` in a sentence — `"declared on the entry"`,
+    #: `"declared on the entry in <path>"` or `"inherited from <path>"`. Computed
+    #: where the harness is known (`_with_tier`), because deciding it needs the
+    #: harness's layer KINDS — see `tier_origin`.
+    tier_origin: str = ""
 
     @property
     def ok(self) -> bool:
@@ -240,12 +245,9 @@ class Verdict:
         # that same file — nothing was inherited. Measured: a project entry
         # declaring `lazy: true` with no base at all → "inherited from
         # <proj>/.mcp.json", about the file the reader is looking at.
-        if not self.tier_source:
-            origin = "declared on the entry"
-        elif self.source and self.tier_source == self.source:
-            origin = f"declared on the entry in {self.tier_source}"
-        else:
-            origin = f"inherited from {self.tier_source}"
+        origin = self.tier_origin or (
+            f"inherited from {self.tier_source}" if self.tier_source
+            else "declared on the entry")
         return (
             f"this entry is `{TIER_FIELD}` ({origin}), so the {SERVER_NAME}_* tools "
             f"are NOT present at session start — they appear only after "
@@ -913,8 +915,7 @@ def _declares_credential(entry: dict) -> bool:
 
 
 def effective_tier(harness: str, *,
-                   project_dir: Path | None = None,
-                   entry: dict | None = None) -> tuple[str, str]:
+                   project_dir: Path | None = None) -> tuple[str, str]:
     """`(tier, tier_source)` for the entry the harness will ACTUALLY run.
 
     ⛔ THIS ANSWERS A QUESTION `status` CANNOT. `status` grades whether the entry
@@ -945,9 +946,8 @@ def effective_tier(harness: str, *,
     """
     if harness not in TIERED_HARNESSES:
         return TIER_NONE, ""
-    if entry is None:
-        _src, entry, _read, _status = read_entry(
-            harness, project_dir=project_dir)
+    _src, entry, _read, _status = read_entry(
+        harness, project_dir=project_dir)
     if entry is None:
         return TIER_NONE, ""
     # ⛔ NOT GATED ON THE MERGE'S `status`. A merged entry with no transport cannot
@@ -964,6 +964,38 @@ def effective_tier(harness: str, *,
     if declared is True:
         return TIER_LAZY, origin
     return TIER_EAGER, origin
+
+
+def tier_origin(harness: str, tier_source: str) -> str:
+    """How to DESCRIBE the layer that supplied `lazy`, from its KIND not its path.
+
+    ⛔ "INHERITED" IS A CLAIM ABOUT WHICH LAYER DECLARED THE FIELD, and the old test
+    for it compared `tier_source` with the file the TRANSPORT came from (here) or
+    with the write target (the installer) — neither of which is "the file that
+    carries the entry". Whenever they differ, a field the entry itself declares was
+    announced as inherited. Measured: a project `.mcp.json` declaring
+    `type/command/args/env/lazy: true` under a base that supplies the transport →
+    "(inherited from <proj>/.mcp.json)", about the only file that declares it.
+
+    The distinction that IS stable is the layer's KIND: a `~`-relative entry in
+    `HARNESS_CONFIG_PATHS` is the machine layer (something inherited FROM); anything
+    else is the project/entry layer (something the entry DECLARES).
+    """
+    if not tier_source:
+        return "declared on the entry"
+    try:
+        target = Path(tier_source).resolve()
+    except OSError:
+        return f"declared on the entry in {tier_source}"
+    for rel in HARNESS_CONFIG_PATHS.get(harness, ()):
+        if not rel.startswith("~"):
+            continue
+        try:
+            if Path(rel.replace("~", str(Path.home()))).resolve() == target:
+                return f"inherited from {tier_source}"
+        except OSError:                # a path we cannot resolve ranks nothing
+            continue
+    return f"declared on the entry in {tier_source}"
 
 
 def _with_tier(verdict: Verdict, harness: str,
@@ -998,6 +1030,7 @@ def _with_tier(verdict: Verdict, harness: str,
     tier, source = effective_tier(harness, project_dir=project_dir)
     verdict.tier = tier
     verdict.tier_source = source
+    verdict.tier_origin = tier_origin(harness, source)
     return verdict
 
 

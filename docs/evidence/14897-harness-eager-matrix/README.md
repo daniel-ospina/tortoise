@@ -58,11 +58,14 @@ verdicts (each lane ran the block above):
 | lane A, on `$HOME=/home/cmux`, seven times 10:52–12:18 | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 | 0 | one file, first-found-wins, base as fallback ⇒ no per-field merge |
 | lane B, same printed path | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-17 | 16 (`:806`) | per-field merge ⇒ an omitted `lazy` IS inherited |
 
-Neither lane's reading can be dismissed — both files exist on this box (the
-2,192-line build under `$AGENT_INFRA_PATH` and several agent-infra worktrees; the
-1,376-line one under `$HOME` and `orchestrator/state/wt-stallfix`) — and **which one
-a given process executes is a fact about that process's `$HOME` and its load path,
-not about this document.** That is why §1 no longer asserts a `mergeMcpLayers` line
+Neither lane's reading can be dismissed, and **which one a given process executes
+is a fact about that process's `$HOME` and its load path, not about this document.**
+⛔ WHICH COPIES EXIST IS A DATED FACT, SO IT IS WRITTEN IN THE PAST TENSE: at those
+readings the 1,376-line build sat under `$HOME` and `orchestrator/state/wt-stallfix`,
+and the 2,192-line one under `$AGENT_INFRA_PATH` and several agent-infra worktrees.
+Re-checked before this line was corrected: the `wt-stallfix` path no longer holds a
+1,376-line file (2,745 lines), so "both exist on this box" would now be false — the
+readings stand, the present-tense inventory does not. That is why §1 no longer asserts a `mergeMcpLayers` line
 number as *the* one.
 
 **The consequence that DOES hold, and is the only one the fix needs:**
@@ -165,12 +168,16 @@ All in the same PR as this doc:
 6. **A dry run predicts only what its own layer decides.** With the repo layer
    declaring `lazy: true`, a user-scope write lands underneath it and the install
    stays lazy — the dry run used to promise "eager (planned)" there while the real
-   run refused. The two arms now refuse the same thing the same way, including the
-   remedy: the ONE place they still differ is a FIRST install, where there is no
-   entry to classify yet — the rehearsal says nothing about the tier and the run
-   that writes the entry reports it. That is a gap in what the dry run can know,
-   not two answers to the same question, and it is deliberate: predicting eager
-   from a pending entry is exactly the mistake the paragraph above describes.
+   run refused. The two arms now REFUSE identically, remedy included, in every cell
+   measured — and the pending entry decides the predicted tier in BOTH directions,
+   not only the "pre-write lazy, entry declares false" one: `_carry_tier_fields` can
+   copy a `lazy: true` onto the entry being written, which turns a pre-write EAGER
+   into a post-write LAZY, and the rehearsal said "connected at SESSION START
+   (planned)" for an install that landed lazy (2 of 264 cells; 8 more dropped the
+   lazy sentence). The remaining difference is a FIRST install, where there is no
+   entry to classify yet: the rehearsal says nothing about the tier and the run that
+   writes the entry reports it. That is a gap in what the dry run can know, not two
+   answers to the same question.
 
 Measured after the change, in the same worktree:
 
@@ -190,10 +197,18 @@ tier AFTER  install: ('eager', '<repo>/.mcp.json')
    endpoint, not that pi loaded the file). A customer without that extension gets
    nothing from `tortoise onboard --harness pi` and no error. Filed separately — it
    is a different root (which file), not this one (which field).
-2. **The print-only config shapes** (`__main__._harness_mcp_config`, mirrored in
-   `website/.../welcome.html`) emit a pi entry with no tier field either, so a
-   customer pasting that block inherits `lazy` the same way. Same root as this issue,
-   different surface; recorded on #14897 rather than silently half-fixed.
+2. **The print-only and BY-HAND config shapes** emit a pi entry with no tier field,
+   so a customer pasting one inherits `lazy` the same way. Same root as this issue,
+   different surface; recorded on #14897 rather than silently half-fixed. The
+   surfaces: `__main__._harness_mcp_config` (mirrored in `website/.../welcome.html`),
+   the **Claude Code** `.mcp.json` recipe in `docs/quickstart-cloud.md` — the same
+   project file `pi`'s extension reads, so pasting it over a lazy machine base
+   reproduces #14897 for `pi` (the recipe now carries a one-line warning; the block
+   itself is unchanged, because writing a `lazy` key into a harness's own entry is
+   the thing the decision's rejected-alternative 2 rules out) — and
+   `tortoise/onboarding/SKILL.md`'s block, whose trailing sentence ("what it writes
+   is this block plus those two fields — for EVERY harness") is false for `pi` now
+   that the regenerated entry also carries `type`/`_comment`/`lazy`/`timeoutMs`.
 3. **`_TOML_HARNESSES` verification**: `tortoise mcp-status` cannot parse Codex's
    TOML and reports `probe-unknown` (an abstention). Unchanged here; the matrix's
    codex row is sourced externally for that reason.
