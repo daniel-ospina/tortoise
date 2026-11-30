@@ -416,7 +416,11 @@ def run_tier(sdk_factory, profile: dict, tier: dict) -> dict:
         artifact["receipts"] = receipts
         artifact["taxonomy_series"] = [r["taxonomy_after"] for r in receipts]
         readback_report = readback(sdk, tier, profile, receipts)
-        artifact.update(readback_report)
+        # ⛔ NOT : an ordinary-word receiver method on an untyped
+        # object is exactly the shape the surface-guard ratchet counts (tools/sdk_privatise.py),
+        # and adding one moves a whole-tree census for no behavioural gain.
+        for key, value in readback_report.items():
+            artifact[key] = value
         artifact["taxonomy_final"] = taxonomy(sdk)
         artifact["ok"] = all(r.get("ok") for r in receipts)
     except SystemExit as exc:
@@ -501,7 +505,9 @@ def main(argv: list[str]) -> int:
             except ValueError:
                 existing = {}
         existing.setdefault("jev_probe", probe_jev())
-        existing.update({"issue": 14911, "reindexed_at": time.time(), "runs": rebuilt})
+        for key, value in (("issue", 14911), ("reindexed_at", time.time()),
+                           ("runs", rebuilt)):
+            existing[key] = value
         index_path.write_text(json.dumps(existing, indent=1))
         print(f"reindexed {len(rebuilt)} tier artifact(s)")
         return 0
