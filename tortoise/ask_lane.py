@@ -848,16 +848,34 @@ def _ask_d8_decoration_unavailable(hits: list[dict]) -> bool:
     evidence would render superseded content as current — surfaced as
     ``retrieval_degraded=True`` (never a silent success).
 
-    Terminality is decided by the SHARED ``live.is_terminal_status`` on
-    ``(status, outdated)`` — the one vocabulary every read surface uses
-    (#2901), never a hand-written status subset. The legacy ``outdated``
+    Terminality is decided by the SHARED ``live.is_terminal_status`` — the one
+    vocabulary every read surface uses (#2901), never a hand-written status
+    subset — asked of all four of its inputs (#14796: the word, the legacy flag,
+    ``isClosed``, and a stage in the resolved ``terminal`` slot). The legacy ``outdated``
     flag matters here because ``invalidate_point`` writes the flag and
     leaves ``status`` untouched: a status-only test read an invalidated
     claim as CURRENT and returned ``False`` (no degradation) on exactly the
     shape this gate exists to catch (#2294)."""
     from tortoise.live import is_terminal_status
     for h in hits:
-        if (is_terminal_status(h.get("status"), bool(h.get("outdated")))
+        # #14796: BOTH axes. A hit ended on the POSITION axis (`isClosed`, or a
+        # stage in the resolved `terminal` slot) with its status still `live` is
+        # terminal to every other reader, and its missing supersession markers
+        # are exactly the decoration failure this gate reports — reading the word
+        # alone let it through as a silent success. The markers ARRIVE on the hit
+        # dict: `fetch_point_epistemic_state` projects them into the state map,
+        # `_tortoise_fts_query` carries them onto `SearchResult`, and
+        # `SearchResult.to_dict()` emits `isClosed` / `pipelineSlot` only when the
+        # producing query projected them — so `.get()` is the honest read, and a
+        # hit that carries no position key is a hit whose query did not ask for
+        # the axis (the same answer as an unstored marker). ⛔ This read is INERT
+        # if that chain breaks at the wire boundary; `tests/
+        # test_13034_currency_rule_reads_position.py::
+        # test_the_hit_wire_carries_the_position_axis` pins the producer half, not
+        # just this consumer.
+        if (is_terminal_status(h.get("status"), bool(h.get("outdated")),
+                               is_closed=h.get("isClosed"),
+                               stage_slot=h.get("pipelineSlot"))
                 and not (h.get("superseded_by") or h.get("supersedes")
                          or h.get("valid_from") or h.get("valid_to")
                          or h.get("expired_at"))):
