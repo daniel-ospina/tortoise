@@ -13661,6 +13661,13 @@ def _cmd_mcp_status(args) -> int:
             "source": verdict.source,
             "transport": verdict.transport,
             "configs_read": verdict.configs_read,
+            # ⛔ SEPARATE FROM `ok`, AND THAT IS THE POINT (#14897): `ok` says the
+            # entry LOADS, which a lazy entry does. `tier` says whether the
+            # `tortoise_*` tools exist when the agent's first turn starts, and a
+            # caller that needs that answer must be able to read it without
+            # parsing prose out of `detail`.
+            "tier": verdict.tier,
+            "tier_source": verdict.tier_source,
             "exit_code": verdict.exit_code,
         }, indent=2, ensure_ascii=False))
     else:
@@ -13676,8 +13683,12 @@ def _cmd_onboard_harness(args) -> int:
     capture/recall seam → write the two MCP-first sentences (diff shown,
     idempotent, reversible) → ONE health verdict.
 
-    Exit codes: 0 installed AND verified · 1 something did not verify (the
-    verdict line says which class) · 3 the probe could not run.
+    Exit codes: 0 clean · non-zero otherwise, because a refusal must not be
+    reportable only in prose: **1** when the verdict is DOWN or the install refused
+    anything (a refusal is not only a verification failure — the tier refusal is
+    one), and **3** when the probe could not run, refused or not (the abstention
+    keeps its own code, so a script gating on it does not read "I could not check"
+    as "it is fine").
     """
     from pathlib import Path as _Path
 
@@ -13711,6 +13722,21 @@ def _cmd_onboard_harness(args) -> int:
         # `--verify` path without a verdict is a programming error, not a pass.
         print("  ⛔ no verdict was produced — reporting DOWN, never OK")
         return 1
+    if result.refusals:
+        # ⛔ A REFUSAL THAT EXITS 0 IS NOT A REFUSAL — an unattended caller (CI, a
+        # customer bootstrap) reads the exit status, not the prose. The tier
+        # refusal lives in `refusals`, and `verdict.exit_code` cannot see it
+        # (#14897): that integer grades the ENDPOINT, which is fine either way,
+        # which is why the tier is also a separate field. The `--uninstall` arm of
+        # this same function already folds refusals into a non-zero exit for this
+        # exact reason; the install arm now says the same thing.
+        #
+        # ⛔ BUT IT MUST NOT SWALLOW THE ABSTENTION. The instructions arm appends a
+        # refusal for ANY non-OK verdict, so a plain `return 1` here made the
+        # documented "could not probe" integer (3) UNREACHABLE on the real path —
+        # measured: a `resolves-unprobed` install returned 1 while its verdict was
+        # 3. `or 1` keeps 3 and still turns the tier refusal (verdict 0) into 1.
+        return result.verdict.exit_code or 1
     return result.verdict.exit_code
 
 

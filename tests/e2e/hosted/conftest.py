@@ -39,6 +39,7 @@ import hashlib
 import hmac as hmac_mod
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -245,7 +246,7 @@ def _build_server_env(db_path: str, jwks_url: str, *, bare: bool) -> dict:
                 "TURNSTILE_SECRET_KEY", "REGISTRY_STREAM_KEY",
                 "CLOUDFLARE_API_TOKEN"):
         env[var] = "" 
-    env.update({
+    env |= {
         "TORTOISE_DB_PATH": db_path,
         "TORTOISE_CONTROL_PLANE": "registry",
         "SUPABASE_URL": jwks_url,
@@ -257,9 +258,20 @@ def _build_server_env(db_path: str, jwks_url: str, *, bare: bool) -> dict:
         "TORTOISE_BACKUP_STORAGE": "memory",
         "BACKUP_WATCHER_DISABLED": "1",
         "TORTOISE_PRICING_PATH": str(PRICING_FIXTURE),
-    })
+        # #14858: the local target is a TEST target, so the retention grace a
+        # real deletion promises is 0 here. Two reasons, both about the suite
+        # reclaiming what it minted: (a) a tenant deleted at teardown is
+        # immediately PURGE-ELIGIBLE, so the org's graph (the default graph
+        # cannot be dropped through `DELETE /v1/graphs/{id}` — that door 403s
+        # on the default by design) is drop-able by the cascade instead of
+        # waiting out a 168 h restore window; (b) it keeps `test_06`'s
+        # delete-then-410 lifecycle honest on a target with no retention
+        # promise to keep. NOT set for a live target — a real customer's
+        # restore window is a product promise, not a test knob.
+        "TORTOISE_TEAM_DELETE_GRACE_HOURS": "0",
+    }
     if not bare:
-        env.update({
+        env |= {
             "STRIPE_WEBHOOK_SECRET": WEBHOOK_SECRET,
             # Dummy key so StripeClient() CONSTRUCTS for webhook signature
             # verification (it reads the key at __init__). Checkout is never
@@ -269,7 +281,7 @@ def _build_server_env(db_path: str, jwks_url: str, *, bare: bool) -> dict:
             "STRIPE_SECRET_KEY": "sk_test_e2e_dummy_303",
             "STRIPE_PRICE_IDS": json.dumps(PRICE_IDS),
             "GITHUB_CLIENT_ID": "e2e_client_id_303",
-        })
+        }
     return env
 
 
@@ -526,30 +538,404 @@ def tenant_factory(api, hosted_env):
 
     Local mode: fresh tenant per call (register limiter disabled). Remote
     mode: the server-side limit is 3/hr/IP — share a small pool instead.
+
+    ⛔ EVERY TENANT IS DELETED IN THIS FIXTURE'S FINALISATION (#14858). There
+    used to be no finalisation at all — `yield _register` — so a hosted-e2e
+    run signed up real orgs and left them behind, per run, forever. The
+    teardown runs on FAILED tests too (it is a fixture finaliser, not a
+    test-body call), and it FAILS the test when it cannot prove the delete
+    landed: a teardown that silently does nothing is the defect this closes.
+
+    ⛔ NOT THE REAPER'S JOB. `tools/reap_empty_test_graphs.py` (#14565) is
+    drift control for signups this suite never owned; it is not a test's
+    teardown, and a skipped CI run is a silent cost.
     """
     created: list[dict] = []
     pool: list[dict] = []
     pool_idx = {"i": 0}
 
+    # ⛔ DO NOT CREATE WHAT YOU CANNOT DESTROY (#14858). This fixture signs up a
+    # REAL org, and its only possible owner is the `reg-<sha256(email.lower())>`
+    # identity — a session that requires THIS deployment's JWKS signing key. On
+    # a REMOTE target (`E2E_BASE_URL`) that key is not ours, so the finalisation
+    # could not delete the org it just created: the run would report "red" on
+    # every tenant-using module AND leave the orgs behind — red *and* leaking,
+    # the worse of the two outcomes. Refusing to create is the only honest
+    # option, and it matches the suite's own idiom for local-only seams
+    # (`session_jwt`, the backup/selfhost legs, the `skipif(remote)` marks).
+    # Set E2E_REMOTE_LEAK_ACK=1 to run anyway with the leak declared out loud.
+    if not _can_tear_down(hosted_env):
+        pytest.skip(
+            f"remote target ({hosted_env['base_url']}): this suite cannot "
+            f"authenticate `DELETE /v1/organizations/{{id}}` there (a "
+            f"register-created org's owner is `reg-<sha256(email.lower())>`, whose "
+            f"session needs the target's JWKS signing key), so signing up a "
+            f"real org would leave it — and its graph — behind forever "
+            f"(#14858). Refusing to create what cannot be torn down. Run the "
+            f"suite against a harness-booted target, or add an owner-credential "
+            f"seam; set E2E_REMOTE_LEAK_ACK=1 to accept the leak deliberately.")
+
     def _register(label: str) -> dict:
         # Remote mode: server-side register limit is 3/hr/IP — rotate a pool
         # of 3 shared tenants (pairwise-isolation tests skip in remote mode).
+        # ⚠️ THE POOL AND THE TEARDOWN SHARE ONE SCOPE — that is what keeps a
+        # teardown from revoking a key another test still uses. This fixture is
+        # `scope="module"` (see the comment above), so `pool` spans the tests of
+        # one module and the finaliser deletes only at the END of that module,
+        # when no test can be handed a pooled tenant again. Splitting the two
+        # scopes — a per-test teardown over a module-scoped pool — would delete
+        # a tenant a later test re-uses, and its key would arrive revoked
+        # (#14858 review 8).
         if hosted_env["remote"] and len(pool) >= 3:
             t = pool[pool_idx["i"] % 3]
             pool_idx["i"] += 1
             return t
         email = f"e2e-{SUITE_ID}-{label}-{uuid.uuid4().hex[:6]}@e2e.premise-labs.dev"
+        # ⛔ RECORD THE INTENT BEFORE THE CALL. `/v1/register` sits inside
+        # `WaitBoundMiddleware`, whose contract is that the HANDLER KEEPS RUNNING
+        # and "the work may still complete on the server" — so a 504 (measured
+        # repeatedly on this lane under load) can leave a real org + graph
+        # behind while this fixture raises BEFORE recording it. The email is all
+        # the teardown needs to find that org again: it mints the
+        # `reg-<sha256(email.lower())>` session, lists the principal's orgs, and deletes
+        # the match. Absence is success, so a call that truly never landed
+        # reconciles to nothing (#14858 review 9).
+        tenant = {"email": email, "api_key": None, "org_id": None,
+                  "graph_name": None}
+        created.append(tenant)
         r = api.post("/v1/register", data={"email": email, "password": "E2ePass-303-x"})
         assert r.status == 200, f"register failed: {r.status} {r.text()}"
         body = r.json()
-        tenant = {"email": email, "api_key": body["api_key"],
-                  "org_id": body["org_id"], "graph_name": body["graph_name"]}
-        created.append(tenant)
+        tenant |= {"api_key": body["api_key"], "org_id": body["org_id"],
+                   "graph_name": body["graph_name"]}
         if hosted_env["remote"]:
             pool.append(tenant)
         return tenant
 
     yield _register
+    _teardown_tenants(api, hosted_env, created)
+
+
+def _can_tear_down(hosted_env: dict) -> bool:
+    """Can this run authenticate the org-delete door at all? (#14858)
+
+    The door (`DELETE /v1/organizations/{id}`) is owner-session-only, and a
+    register-created org's owner is the deterministic per-email anchor
+    ``reg-<sha256(email.lower())[:12]>``. That session is mintable only by
+    whoever holds the target's JWKS signing key — the harness, in
+    ``hosted_env``. A REMOTE target's key is not ours, so its orgs cannot be
+    deleted from here; ``E2E_REMOTE_LEAK_ACK=1`` is the explicit opt-in that
+    accepts the leak instead of skipping the whole run.
+    """
+    if hosted_env.get("jwks") is not None:
+        return True
+    return os.environ.get("E2E_REMOTE_LEAK_ACK") == "1"
+
+
+@pytest.fixture
+def leased_org(api, hosted_env):
+    """Register an org OUTSIDE `tenant_factory` and still tear it down (#14858).
+
+    Modules that register directly (onboarding journey, selfhost migration's
+    duplicate-email leg) bypass `tenant_factory`'s ledger, so their orgs were
+    never deleted — on a target whose store outlives the session that is six
+    orgs and six graphs per run, from the very files whose subject is org
+    creation (#14896). This gives them the same contract: one `created` list,
+    torn down in the fixture's finalisation, and a refused delete FAILS the
+    test rather than leaking.
+
+    Returns ``register(label) -> (org_id, headers)`` so a body keeps its shape.
+    """
+    # ⛔ THE CREATE-SIDE REFUSAL APPLIES HERE TOO. `tenant_factory` skips a
+    # target it cannot clean up; this fixture hands the SAME ledger to modules
+    # that register inside a test body, so without the same guard it would sign
+    # up orgs on a remote target that provably cannot delete them — five of them
+    # from test_14 alone, with every test GREEN and every org surviving
+    # (#14858 review 8). One rule, both doors.
+    if not _can_tear_down(hosted_env):
+        pytest.skip(
+            f"remote target ({hosted_env['base_url']}): this suite cannot "
+            f"authenticate `DELETE /v1/organizations/{{id}}` there, so "
+            f"registering a real org would leave it — and its graph — behind "
+            f"(#14858, leased_org). Refusing to create what cannot be torn "
+            f"down; set E2E_REMOTE_LEAK_ACK=1 to accept the leak deliberately.")
+
+    created: list[dict] = []
+
+    def register(label: str, *, key_header: bool = True):
+        """`register(label) -> (org_id, headers)`; `register.last` = last body."""
+        email = (f"e2e-{SUITE_ID}-{label}-{uuid.uuid4().hex[:6]}"
+                 f"@e2e.premise-labs.dev")
+        # ⛔ INTENT FIRST (see `tenant_factory._register`): a withheld response
+        # must not be able to hide an org from the ledger.
+        tenant = {"email": email, "api_key": None, "org_id": None,
+                  "graph_name": None}
+        created.append(tenant)
+        r = api.post("/v1/register", data={"email": email,
+                                          "password": "E2ePass-303-x"})
+        assert r.status == 200, f"register failed: {r.status} {r.text()}"
+        body = r.json()
+        tenant |= {"api_key": body["api_key"], "org_id": body["org_id"],
+                   "graph_name": body["graph_name"]}
+        headers = {"Authorization": f"Bearer {body['api_key']}"}
+        # Expose the last registration (email included) for legs that must
+        # re-submit the same address — the duplicate-email 409 case.
+        register.last = {"email": email, **body}
+        return (body["org_id"], headers) if key_header else body
+
+    def provision(user_id: str, *, label: str = "prov"):
+        """Lease an org minted through `/internal/provision` (#14858 r8).
+
+        That door also creates an org (Team + APIKey + owner Membership owned by
+        `user_id`), so it needs the same ledger — and its delete must
+        authenticate as THAT principal, not as the register anchor.
+        """
+        org_id = f"e2e12p-{uuid.uuid4().hex[:10]}"
+        # ⛔ INTENT FIRST — and here the org id is generated LOCALLY, so there is
+        # no excuse for learning it only from a response that may never arrive.
+        created.append({"email": None, "api_key": None, "org_id": org_id,
+                        "graph_name": None, "owner_user_id": user_id})
+        r = api.post("/internal/provision",
+                     headers={"Authorization": f"Bearer {INTERNAL_KEY}"},
+                     data={"org_id": org_id, "org_name": f"E2E12P {org_id[-6:]}",
+                           "api_key_hash": "e2e:unused-placeholder-hash",
+                           "created_by": user_id})
+        assert r.status == 200, f"internal provision: {r.status} {r.text()}"
+        return r.json()
+
+    register.provision = provision
+    yield register
+    _teardown_tenants(api, hosted_env, created)
+
+
+def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, bool]:
+    """Find the id of an org whose register call never returned one (#14858 r9).
+
+    `/v1/register` runs inside `WaitBoundMiddleware`: on a 504 the handler KEEPS
+    RUNNING and may well commit, so the org can exist while the fixture never
+    saw its id. The email is generated before the call and recorded, so the
+    recovery is deterministic: mint the `reg-<sha256(email.lower())>` session — the
+    principal the product anchors the membership on — list that principal's
+    orgs, and take the one whose NAME matches.
+
+    ⛔ THE ROW KEY IS `org_name`, NOT `name`/`email`. `list_my_orgs` returns
+    `{org_id, org_name, tier, role, subscription_status, graph_count,
+    default_graph_id, suspended_at}` (hosted_api.py:31510-31522, the `out.append` row) — a matcher
+    written against `name`/`email` is False for every row and the function can
+    only ever return None, which re-opens the silent-no-op this helper exists to
+    close (measured in review 9). The name is the email's local part, sanitised
+    by `register_user` (`re.sub(r'[^a-zA-Z0-9_-]','-',…)[:48]`) — the harness
+    emails contain only those characters, so the two agree.
+
+    Returns ``(org_id | None, asked)``. ``asked`` distinguishes "I looked and
+    there is nothing" (a call that never landed — nothing to do) from "I could
+    not look" (no signer, or the listing failed — the org may exist and must be
+    DECLARED rather than silently dropped).
+    """
+    from tests._org_teardown import register_identity
+
+    email = t.get("email")
+    if not email:
+        return None, False
+    if hosted_env.get("jwks") is None:
+        return None, False  # cannot ask at all (remote, no owner credential)
+    try:
+        tok = hosted_env["jwks"].mint(
+            hosted_env["supabase_url"], register_identity(email), email=email)
+        r = api.get("/v1/organizations", headers={"Authorization": f"Bearer {tok}"})
+        if r.status != 200:
+            _live(f"teardown: could not list orgs to reconcile an unanswered "
+                  f"register for {email} ({r.status}) (#14858)")
+            return None, False
+        # ⛔ MIRROR THE PRODUCT'S NAME DERIVATION EXACTLY. `register_user`
+        # stores `re.sub(r'[^a-zA-Z0-9_-]','-', local_part)[:48]`
+        # (hosted_api.py:19811), so comparing against the FULL local part
+        # mis-classifies a committed org as "never landed" once the local part
+        # exceeds 48 characters — the org and its graph then survive while the
+        # run is green (#14858 review 10).
+        wanted = re.sub(r"[^a-zA-Z0-9_-]", "-", email.split("@", 1)[0])[:48]
+        for row in r.json() or []:
+            # `list_my_orgs` does not filter soft-deleted orgs and its rows carry
+            # no `deleted_at` key, so the skip below can never fire — kept only
+            # so a future row that DOES carry it is honoured.
+            if row.get("deleted_at"):
+                continue
+            if (row.get("org_name") == wanted or row.get("name") == wanted
+                    or row.get("email") == email):
+                return row.get("org_id") or row.get("id"), True
+        return None, True  # asked, and the register never landed
+    except Exception as exc:
+        _live(f"teardown: could not reconcile an unanswered register for "
+              f"{email} ({exc!r}) — its org (if it committed) is NOT being "
+              f"deleted (#14858)")
+        return None, False
+
+
+def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
+    """Delete every org `tenant_factory` created, and PROVE each delete (#14858).
+
+    The delete goes through the product's own door —
+    ``DELETE /v1/organizations/{org_id}`` — which is owner-session-only. ⛔ It is
+    a SOFT delete: it revokes keys, removes memberships and stamps
+    ``deleted_at``; the org's graphs are dropped by ``_purge_deleted_orgs``
+    (boot + hourly) once the grace has elapsed. So the door makes the graphs
+    SOMETHING ELSE'S problem on a schedule — it does not make them gone now, and
+    this docstring must not be read as "the graph is deleted". What the teardown
+    can honestly assert is that the org is scheduled-and-not-live; the two
+    paragraphs below state the boundary and why it suffices on the lanes that
+    actually run this suite.
+
+    Auth: a register call creates no Supabase user, so the org's only possible
+    owner is the deterministic per-email anchor the product itself seeds the
+    membership with (``reg-<sha256(email.lower())[:12]>`` — the same value
+    ``hosted_api.register_user`` passes to ``provision_org`` as `p_identity`).
+    The local harness owns the JWKS key, so it can mint that session; a REMOTE
+    target's JWKS is not ours to sign with, which is why remote mode cannot
+    authenticate this door — see the failure text below rather than a silent
+    skip.
+
+    ⛔ WHAT THE DOOR DOES — AND WHAT IT DOES NOT. `DELETE /v1/organizations/{id}`
+    is a **soft** delete: it revokes keys, removes memberships and stamps
+    ``deleted_at`` (+ the promised grace). The org's ROWS AND GRAPHS are
+    hard-deleted by the retention sweep (``_purge_deleted_orgs``, boot + hourly),
+    which is the product's retention promise — not something this fixture can
+    collapse. So the teardown asserts the thing the door can actually promise:
+    the org is **scheduled for deletion and no longer live** (202 + export →
+    410). It does NOT assert "the graph is gone this second", because that
+    would be a claim about the sweep, and the sweep is exactly the drift-control
+    machinery the issue forbids using as a teardown.
+
+    What makes this sufficient on the lane that actually runs: the harness boots
+    its own server on a ``tempfile.mkdtemp`` DB (see ``hosted_env``), which is
+    removed at session end — so on the CI/local lane the graphs cannot outlive
+    the run at all. ``TORTOISE_TEAM_DELETE_GRACE_HOURS=0`` makes the same
+    teardown correct for a harness-booted target whose store outlives the
+    session, so nothing waits out a 168 h restore window there either.
+
+    Raises ``pytest.fail`` when any delete is refused or the org is still
+    resolvable afterwards. WHERE pytest REPORTS it depends on the caller:
+    ``tenant_factory`` is module scoped, so a leak there is attributed to the
+    last test in the module that requested the fixture; ``leased_org`` is
+    function scoped, so its leaks land on the test that registered.
+    """
+    if not created:
+        return
+    from tests._org_teardown import register_identity
+
+    failures: list[str] = []
+    for t in created:
+        org_id = t["org_id"]
+        if org_id is None:
+            # The register response never arrived. Find the org the handler may
+            # still have committed, or establish that there is none.
+            org_id, asked = _reconcile_unanswered(api, hosted_env, t)
+            t["org_id"] = org_id
+            if org_id is None:
+                if not asked:
+                    # There MAY be an org we cannot name or delete. Declaring it
+                    # is the only honest option — continuing silently would hide
+                    # it, and this branch is reachable on an acknowledged-leak
+                    # run (no signer) where the declaration IS the evidence
+                    # (#14858 review 9).
+                    _live(f"teardown: LEAKING an UNRESOLVED org for "
+                          f"{t.get('email')!r} — its register response never "
+                          f"arrived and this target offers no owner credential, "
+                          f"so it can be neither listed nor deleted (#14858)")
+                else:
+                    # ⛔ "ASKED AND NOT FOUND" IS NOT PROOF OF ABSENCE on this
+                    # lane. The listing is built from ACTIVE memberships, and
+                    # `register_user` writes Team → Membership → APIKey → graph
+                    # — so a register that the middleware kept running but whose
+                    # worker died BEFORE the membership write is invisible here
+                    # while its Team row (and possibly its graph) exist
+                    # (#14858 review 11). Say so instead of reporting clean.
+                    _live(f"teardown: could not CONFIRM ABSENCE of an org for "
+                          f"{t.get('email')!r} — its register response never "
+                          f"arrived and the listing (active memberships only) "
+                          f"does not name it. If the handler committed before "
+                          f"writing the membership, that org survives "
+                          f"(#14858)")
+                continue
+
+        # ⛔ THE DELETE NEEDS THE SIGNER, AND ONLY THE SIGNER. This is
+        # deliberately NOT `_can_tear_down`, which also honours
+        # `E2E_REMOTE_LEAK_ACK=1`: that flag grants the right to CREATE WITHOUT
+        # being able to delete (an operator's explicit acknowledgement), so
+        # testing it here would send an ACK=1 run into the mint below with
+        # `jwks is None` → AttributeError → `pytest.fail` on every module, which
+        # is the `red + leaking` outcome the flag exists to avoid, and would
+        # make this LEAK branch unreachable in every real run (#14858 review 7).
+        # Two predicates, one question each: may I create? may I destroy?
+        if hosted_env.get("jwks") is None:
+            # Reachable only under E2E_REMOTE_LEAK_ACK=1 (the fixture refuses to
+            # create otherwise) — so this is a DECLARED leak, logged loudly and
+            # counted, not a silent one. It is not a failure: the run's opt-in
+            # said to accept it, and reddening every module would add noise to a
+            # leak the operator already acknowledged.
+            _live(f"teardown: LEAKING org {org_id} — no owner credential for "
+                  f"this target, so the delete door cannot be authenticated. "
+                  f"This run was permitted only by E2E_REMOTE_LEAK_ACK=1; the "
+                  f"harness cannot sign the session whose JWT the door "
+                  f"requires (#14858)")
+            continue
+        try:
+            # `_JWKSKeys.mint(url, user_id, email=…)` returns the TOKEN string —
+            # the `(uid, token)` pair belongs to the `session_jwt` fixture, not
+            # to this method.
+            # A/ registered org is owned by the deterministic anchor; an
+            # org minted through `/internal/provision` is owned by the `sub`
+            # that created it — the delete must authenticate as THAT principal.
+            uid = t.get("owner_user_id") or register_identity(t["email"])
+            tok = hosted_env["jwks"].mint(
+                hosted_env["supabase_url"], uid, email=t.get("email"))
+            h = {"Authorization": f"Bearer {tok}"}
+            # ⛔ `fetch(method="DELETE")`, not `.delete(…)`: `delete` is one of the
+            # names `tools/sdk_privatise.py` sweeps, so every `receiver.delete(…)`
+            # whose receiver the counter cannot prove is an SDK handle is charged
+            # to the whole-tree residue RATCHET — and this receiver is a Playwright
+            # `APIRequestContext`, where `fetch(method=…)` is the SAME call the
+            # `.delete` helper wraps. Same request, one less false positive.
+            r = api.fetch(f"/v1/organizations/{org_id}", method="DELETE", headers=h)
+            if r.status not in (200, 202):
+                failures.append(
+                    f"{org_id}: DELETE /v1/organizations/{org_id} -> "
+                    f"{r.status} {r.text()[:300]}")
+                continue
+            # POST-CONDITION — the delete must have LANDED, not merely been
+            # accepted. A deleted org's export answers 410 (test_06 precedent);
+            # 403 also means "not resolvable" on the owner path.
+            r2 = api.get(f"/v1/organizations/{org_id}/export", headers=h)
+            # ⛔ NOT 404. `410` is the product's answer for a deleted org and
+            # `403` is what the owner path returns once the cascade removed our
+            # membership (we proved ownership on the DELETE a moment ago, so a
+            # 403 afterwards can only be the cascade's doing). A `404` is
+            # ambiguous in the one direction that matters: a renamed/unmounted
+            # export route ALSO returns it, and accepting it would make the
+            # post-condition verify nothing — a false PASS on the only evidence
+            # this teardown produces. Fail closed instead: the message names the
+            # ambiguity so a route rename is diagnosed, not absorbed.
+            if r2.status not in (410, 403):
+                failures.append(
+                    f"{org_id}: delete accepted ({r.status}) but the export "
+                    f"answers {r2.status} — either the org is still live, or "
+                    f"the export route moved (a 404 here is ambiguous and is "
+                    f"NOT accepted as proof); the delete cannot be verified")
+                continue
+            # POSITIVE EVIDENCE, so a run's log can be read for "the teardown
+            # actually ran" rather than only for the absence of a failure. The
+            # wording is the honest one: the org is DELETED (scheduled, not
+            # live); its graphs are deprovisioned by the product's cascade.
+            _live(f"teardown: org {org_id} delete scheduled ({r.status}); "
+                  f"export -> {r2.status} — org not live; its graphs are the "
+                  f"cascade's (grace=0 in this harness)")
+        except Exception as exc:
+            failures.append(f"{org_id}: teardown raised {exc!r}")
+
+    if failures:
+        pytest.fail(
+            "hosted-e2e org teardown failed (#14858) — the suite created orgs "
+            "it did not delete; a failed teardown must not pass silently:\n  "
+            + "\n  ".join(failures))
 
 
 @pytest.fixture(autouse=True)

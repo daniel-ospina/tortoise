@@ -1022,21 +1022,22 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     miscount is invisible by construction: 26 declarations still count as 25 pins.
     """
     src = _source_text()
-    # ⛔ THE DUPLICATED LINE IS DERIVED, not spelled (#14910). It used to be the
-    # literal `<!-- cypher-inventory:sites = 1332 -->`, so the arm was pinned to
-    # the VALUE: when the pin moved 1332→1334 the `replace()` became a no-op, the
-    # document carried no duplicate, and this arm answered 1 (drift) while its
-    # own assertion demanded 2 (`could not run`) — a fixture artefact, measured
-    # on `#14910`, not a defect in the guard it grades. Deriving the line keeps
-    # the arm about DUPLICATE DETECTION at any pin value.
-    pin_line = re.search(r"<!-- cypher-inventory:sites = \d+ -->", src)
-    assert pin_line, (
-        "the premise: the real source declares the `sites` pin this arm duplicates")
+    # ⛔ DERIVE the declared value; never spell it. A legitimate re-pin moves this
+    # number, and a literal here silently DISABLED the arm: measured at #14858's
+    # cut (`sites` 1332 -> 1334) the `replace` matched nothing, the "duplicated"
+    # source was byte-identical to the original, `--check` answered 0 and THIS
+    # test failed — a pin-breaking test rather than a finding about `--check`.
+    sites_decl = [v for k, v in census.PINNED.findall(src) if k == "sites"]
+    assert len(sites_decl) == 1, (
+        f"the premise: the real source declares the `sites` pin exactly once "
+        f"(found {sites_decl})")
+    sites = sites_decl[0]
     dup = tmp_path / "dup.md"
     dup.write_text(
         src.replace(
-            pin_line.group(0),
-            "<!-- cypher-inventory:sites = 1339 -->\n" + pin_line.group(0),
+            f"<!-- cypher-inventory:sites = {sites} -->",
+            f"<!-- cypher-inventory:sites = {int(sites) + 7} -->\n"
+            f"<!-- cypher-inventory:sites = {sites} -->",
             1,
         ),
         encoding="utf-8",
