@@ -3660,3 +3660,39 @@ def test_a_refusal_does_not_swallow_the_abstention_exit(tmp_path, monkeypatch):
         assert rc == expected, (
             f"a refusal must be non-zero (never 0) but must NOT collapse the "
             f"verdict's own {status!r} integer: expected {expected}, got {rc}")
+
+
+def test_a_CLAUDE_FIRST_install_cannot_green_a_lazy_pi_landing(project, sandbox_home):
+    """⛔ THE OTHER HALF OF THE SHARED-FILE HAZARD — no prior install to carry from.
+
+    `pi` and `claude`/`claude-code` declare the same project `.mcp.json`. The carry
+    covers the case where a *pi* install already wrote the tier fields; on a FIRST
+    `claude` install there is nothing to carry, so an entry with no tier field
+    lands in the file `pi` reads, inherits `lazy: true` from the machine base, and
+    the install reported success. Measured before this pin:
+    `write_config("claude", <repo>/tortoise)` → `refusals: []`, `actions: []`,
+    pi tier `('lazy', '~/.pi/agent/.mcp.json')` — the #14897 defect through a
+    supported command.
+
+    REDS ON REVERT: restore the early `if canonical_harness(harness) not in
+    TIERED_HARNESSES: return` in `_report_tier` (the verdict then says nothing for
+    a file `pi` reads, and the refusal list is empty).
+    """
+    _base_layer(sandbox_home, {"lazy": True, "idleTimeoutMs": 900000})
+    result = harness_onboard.write_config("claude", project)
+
+    refusals = [r for r in result.refusals if r.startswith("eager")]
+    assert refusals, (
+        "a FIRST `claude` install has nothing to carry, so the entry it writes "
+        "into the file `pi` reads inherits `lazy: true` from the base — that must "
+        "be SAID, not greened: " + repr(result.refusals))
+    assert "mcp_load" in refusals[0], refusals[0]
+    assert str(sandbox_home / ".pi/agent/.mcp.json") in refusals[0], (
+        "the refusal must name the LAYER that supplied `lazy`, or the reader "
+        "edits the file that is already correct: " + refusals[0])
+    # ⛔ …and the fix REPORTS, it does not invent: `claude` has no lifecycle tier,
+    # so the field must not appear in claude's own config as a side effect.
+    entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["tortoise"]
+    assert "lazy" not in entry, (
+        "reporting the pi tier must not write a `lazy` field into a non-tiered "
+        f"harness's entry: {entry!r}")

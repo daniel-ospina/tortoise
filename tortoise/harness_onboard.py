@@ -784,10 +784,24 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
     (the merged one), never from the file this function just wrote: a repo entry
     declaring `lazy: false` is the fix precisely because the MERGE is where the
     old one lost that field.
+    ⛔ A NON-TIERED HARNESS CAN STILL GREEN A LAZY LANDING FOR A TIERED ONE, and
+    returning early here was that hole. The tier fields belong to the FILE (#14897),
+    so a `claude` install on the shared project `.mcp.json` writes the entry `pi`
+    reads — and on a box whose machine base declares `lazy: true`, that entry
+    inherits it. `_carry_tier_fields` cannot close this: on a FIRST claude install
+    there is no field to carry. Measured before this arm existed:
+    `write_config("claude", <repo>/tortoise)` → `refusals: []`, `actions: []`,
+    pi tier `('lazy', '~/.pi/agent/.mcp.json')` — the #14897 defect, through a
+    supported command, reported as success.
     """
-    if canonical_harness(harness) not in TIERED_HARNESSES:
-        return
-    tier, source = mcp_selfcheck.effective_tier(harness, project_dir=project_dir)
+    tiered = canonical_harness(harness)
+    if tiered not in TIERED_HARNESSES:
+        readers = (_tiered_readers_of(path, project_dir)
+                   if path is not None else [])
+        if not readers:
+            return
+        tiered = readers[0]
+    tier, source = mcp_selfcheck.effective_tier(tiered, project_dir=project_dir)
     if dry_run:
         # Nothing was written yet, so the merged entry still describes the state
         # BEFORE this install — and a pending entry is not yet the entry the
@@ -799,8 +813,8 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
         # dry run refused while the real run immediately after landed eager.
         pending_eager = entry.get(mcp_selfcheck.TIER_FIELD) is False
         if pending_eager:
-            ours = _layer_rank(harness, path, project_dir) if path is not None else None
-            theirs = (_layer_rank(harness, Path(source), project_dir)
+            ours = _layer_rank(tiered, path, project_dir) if path is not None else None
+            theirs = (_layer_rank(tiered, Path(source), project_dir)
                       if source and path is not None else None)
             if tier != mcp_selfcheck.TIER_LAZY or ours is None or theirs is None \
                     or ours <= theirs:
