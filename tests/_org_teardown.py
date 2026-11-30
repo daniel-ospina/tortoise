@@ -248,7 +248,7 @@ def _registry_graph_rows(sdk, org_id: str) -> list:
     moments later, so a transient read failure would silently orphan every
     custom graph while destroying the only row that could still name it — the
     #13205 leak, made permanent by the teardown. The product's own enumerator
-    raises for the same reason (``hosted_api.py:39305``, "a failure to ask is
+    raises for the same reason (``hosted_api.py:39295``, "a failure to ask is
     not an answer").
     """
     try:

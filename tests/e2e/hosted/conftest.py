@@ -720,7 +720,7 @@ def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, b
 
     ⛔ THE ROW KEY IS `org_name`, NOT `name`/`email`. `list_my_orgs` returns
     `{org_id, org_name, tier, role, subscription_status, graph_count,
-    default_graph_id, suspended_at}` (hosted_api.py:31396-31409) — a matcher
+    default_graph_id, suspended_at}` (hosted_api.py:31427-31439, the `out.append` row) — a matcher
     written against `name`/`email` is False for every row and the function can
     only ever return None, which re-opens the silent-no-op this helper exists to
     close (measured in review 9). The name is the email's local part, sanitised
@@ -749,7 +749,7 @@ def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, b
             return None, False
         # ⛔ MIRROR THE PRODUCT'S NAME DERIVATION EXACTLY. `register_user`
         # stores `re.sub(r'[^a-zA-Z0-9_-]','-', local_part)[:48]`
-        # (hosted_api.py:19711), so comparing against the FULL local part
+        # (hosted_api.py:19741), so comparing against the FULL local part
         # mis-classifies a committed org as "never landed" once the local part
         # exceeds 48 characters — the org and its graph then survive while the
         # run is green (#14858 review 10).

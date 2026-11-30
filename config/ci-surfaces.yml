@@ -3397,8 +3397,12 @@ surfaces:
   # match REPLACES the `core` fallback (#2938), so a `core`-only registration — what
   # `--register` writes by default — left these three pins asleep on the exact diff
   # they exist to guard (measured: `--changed-files tortoise/hosted_api.py` selected
-  # none of them). The fixtures they cover are `tests/conftest.py` and
-  # `tests/e2e/hosted/conftest.py`, which fall through to `core`.
+  # none of them). ⛔ The `core` rows are for `tests/e2e/hosted/conftest.py`, which
+  # falls through to `core` (measured: `--changed-files tests/e2e/hosted/conftest.py`
+  # selects `core` and, without these rows, none of the three pins). NOT for
+  # `tests/conftest.py`: that one is in `SHARED_MODULES`, so it selects the FULL
+  # matrix and the `core` rows add nothing to it — stated because the obvious
+  # reading of "the fixtures" is the wrong half.
   - test_14858_hosted_teardown.py
   - test_14858_org_teardown.py
   - test_14858_register_owner_delete.py

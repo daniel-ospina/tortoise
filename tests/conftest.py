@@ -1268,7 +1268,7 @@ def provision_test_user():
         # first two statements are `_get_proj()` / `_get_registry()`, each of
         # which creates a graph on the server (`test_e2e_<ns>_tortoise` and its
         # `_control_plane` twin), and its own rollback deletes only the `Team`
-        # node (sdk.py:51539-51546). Measured (#14858 review 4): a raise inside
+        # node (sdk.py:51659-51664). Measured (#14858 review 4): a raise inside
         # `_org_create` leaves BOTH graphs present with nothing naming them, and
         # a setup ERROR is exactly the state nobody inspects for leaks. The
         # provisional record carries the namespace, which is enough to find and
