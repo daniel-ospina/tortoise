@@ -3403,17 +3403,21 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # here, and the resolution of THIS merge is stated rather than left to either side's block:
     # NEITHER `+23` (this branch's reading at `92758323d5dc`) NOR `+41` (main's, at an earlier head
     # of this branch) is this merge result, because both were measurements of other trees. Measured
-    # on the tree that carries this table: `git diff --numstat HEAD -- tortoise/sdk.py` reads
-    # `19  1` — main's two hunks at `:50770` and `:50799`, net +18, all of it below
-    # `update_knowledge` and above the three later rows — and `git diff --numstat origin/main --
-    # tortoise/sdk.py` reads `168  12`, of which only **+10** (the hunks at `:52838`, `:52844`,
-    # `:52847` and `:52891`) sits above those three rows. So each row is re-found here by its own
-    # FIRST-line text (and, for the arm, its own LAST-line text `continue`) at the MERGE RESULT:
+    # on the tree that carries this table (`5a83f07b10fbe`): `git diff --numstat origin/main --
+    # tortoise/sdk.py` reads **`182  12`**, of which **+24** (the hunks at `:52838`, `:52841`,
+    # `:52844` and `:52905`) sits above those three rows, and **+146** (the single hunk at `:63675`)
+    # below them. ⚠️ The `168  12` / `+10` reading this paragraph used to carry is SUPERSEDED, not
+    # wrong when written: it predates `59ba43b` (`fix(8694): the registry revoke door answers 500
+    # too…`), THIS branch's own commit, whose `16  2` at `:52850`/`:52854` is the net **+14** that
+    # moved this group — so that reading described an older tree of the same branch and the rows
+    # are re-found at the tree that carries them, by their own first-line text (and, for the arm,
+    # its own LAST-line text `continue`) at the MERGE RESULT:
     # `56567`/`56719`/`23117`/`57234`, the `continue` at `56728`, and every SPAN unchanged (3, 10,
     # 176 and 1 lines) — so the addresses moved WITH the statements rather than being re-pointed
     # at neighbouring code. `update_knowledge` is the row that did NOT move: both trees leave it at
-    # `23117`/`23292`. The `+10` / `+18` pair is the CONSISTENCY CHECK on that measurement, never its
-    # input — a single offset applied to the block would have re-pinned `update_knowledge` to the
+    # `23117`/`23292`. The `+24` above those rows against `update_knowledge`'s `0` is the
+    # CONSISTENCY CHECK on that measurement, never its input — a single offset applied to the block
+    # would have re-pinned `update_knowledge` to the
     # wrong function, which is why each row is measured and none is carried. The prose citations in
     # this file and in `tortoise/indexer/github_indexer.py` are re-cut to the same values.
     ("sdk.py", 56567, 56569): (
