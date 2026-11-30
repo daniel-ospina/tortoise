@@ -13144,9 +13144,10 @@ tier1:
 # 18.95m to 7.58m.
 # `test_slow_leg_bounds_clear_the_committed_work` re-derives the 40m watchdog's
 # headroom from the DERIVED legs against the 2.0x `WATCHDOG_HEADROOM` floor (5.3x
-# at the 7.58m heavier leg of the pre-#10194 pool; 6.99x at today's 5.72m — the
-# ratio is DERIVED, so it moves with the pool and is not restated as a fixed
-# number), and the workflow's drift guard pins the union of the EXPANDED legs to
+# at the 7.58m heavier leg of the pre-#10194 pool — the ratio is DERIVED, so it
+# moves with the pool and is not restated as a fixed number, and a figure called
+# "today's" here rots the moment the pool is repacked), and the workflow's drift
+# guard pins the union of the EXPANDED legs to
 # `slow_gating_files()`. Read the live shape with `python3
 # tools/ci_selection.py --non-gating-report` rather than from a figure here.
 # (The arm was among those the #14439 merge cut on 2026-11-23; #14481 restored it,
@@ -13416,9 +13417,9 @@ slow_files:
 # `slow_gating_files()` (`slow_files` minus carve-out minus the non-gating lane,
 # #10194) on this same `durations` map. The 40m in-step
 # watchdog under the 60m outer cap are LITERALS #9539 deliberately left alone
-# (5.3x / 7.9x the 7.58m heavier derived leg when they were chosen; 6.99x /
-# 10.5x at today's 5.72m leg — the multipliers are DERIVED, so re-derive them
-# rather than quoting these); deriving them from the leg
+# (5.3x / 7.9x the 7.58m heavier derived leg when they were chosen — the
+# multipliers are DERIVED, so re-derive them rather than quoting these, and no
+# figure called "today's" belongs here); deriving them from the leg
 # weight is the per-leg `matrix.watchdog_minutes` follow-up. The floor that
 # kept the literals honest was
 # tests/test_ci_selection.py::test_slow_leg_bounds_clear_the_committed_work (cut by
