@@ -395,15 +395,16 @@ not fit — but on the measured rates, not on an assumption: this run's degraded
 sustained (3,019,898,880 B in 3,412 s, cancelled at 77.8% of the payload), while the same runner
 class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11036, job 127280762096,
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
-~57 m+ degraded against the **~8.36 m** of room the SUM leaves. Splitting the payload is what brings it
+~57 m+ degraded against the **~9.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (10 + 28 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 51.64` = **8.36 m**. It read `13.36 m` until the
-2026-11-23 sweep, which is `60 − 46.64` — the **23 m** worst-shard era this file records above in
-this section, i.e. the figure survived the 23 → 25 → 28 m moves while the rest of the paragraph
-was re-cut. Re-derive it with the emission rather than restating it, exactly like the trio above.
-(⛔ `8.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 51.64` — and it agrees with
-the committed `config/ci-surfaces.yml` S=11 header block's `0.5 m` of headroom; summing the
-UNROUNDED terms instead gives `60 − 51.6467` = 8.35, which moves no verdict and would put this
+`60 − (10 + 27 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
+2026-11-30 sweep, which is `60 − 51.64` — the **28 m** worst-shard era — itself `60 − 46.64` =
+`13.36 m` in the **23 m** era this file records above in this section, i.e. the figure has followed
+the 23 → 25 → 28 → 27 m moves while the rest of the paragraph was re-cut. Re-derive it with the
+emission rather than restating it, exactly like the trio above.
+(⛔ `9.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 50.64` — and it agrees with
+the committed `config/ci-surfaces.yml` S=12 header block's `2.0 m` of headroom; summing the
+UNROUNDED terms instead gives `60 − 50.6467` = 9.35, which moves no verdict and would put this
 sentence 0.01 m away from the instrument it cites.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
 that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from

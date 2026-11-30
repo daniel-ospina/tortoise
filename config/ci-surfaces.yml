@@ -482,15 +482,15 @@ version: 1
 # row from a default: #14409's `tests/test_14371_offline_embed_json.py` carries an explicit `2.0`
 # `durations` row, while #14471's `tests/test_13526_quota_refusal_figures.py` carries NO row and
 # takes `DEFAULT_FAST_WEIGHT` by default.
-# ⛔ THE OTHER SIX HAVE SINCE BEEN MEASURED, which is why no weight is quoted for them here.
-# A `--refresh-durations` sweep replaces a flat `DEFAULT_FAST_WEIGHT` row with the reading the
-# sampled run produced the first time it measures that file, so each of #14434's
+# ⛔ THE REST OF THAT SENTENCE HAS SINCE BEEN MEASURED, which is why no weight is quoted for the
+# files it named. A `--refresh-durations` sweep replaces a flat `DEFAULT_FAST_WEIGHT` row with the
+# reading the sampled run produced the first time it measures that file, so #14434's
 # `tests/test_7879_record_chain.py`, #14429's `tests/test_spool_drain_rehearsal.py`, #14504's
 # `tests/test_13722_stamp_chain_off_loop.py`, #14220's
 # `tests/test_14186_embedder_seam_batching.py`, #14423's
 # `tests/test_14350_drain_convergence.py`, #14038's `tests/test_13998_capacity_notice.py` and
-# #14407's `tests/test_14407_alert_delivery.py` was named at `2.0` in this sentence and now holds
-# a measured reading. ⛔ Stating that reading would be the carry this block forbids one paragraph
+# #14407's `tests/test_14407_alert_delivery.py` each now hold a measured reading rather than the
+# status this sentence used to state for them. ⛔ Stating that reading would be the carry this block forbids one paragraph
 # up: a figure beside a row the sweep rewrites re-stales with no human decision, which is exactly
 # how the `carry an explicit 2.0 durations row` spelling this sentence used to use became false —
 # true on the sweep's parent, false on the sweep. So the sentence keeps only the two statuses a
@@ -500,9 +500,9 @@ version: 1
 # ⛔ This block does not call an absent row "a flat 2.0 s row": the row must EXIST to be called one
 # (`--integrity` is a 0.90 ratio check and stays green over an absent row), which is the
 # #3400/#4348 trap stated as if it had been avoided. EVERY one of them re-partitions every bin,
-# which is why the split is quoted and not only the worst figure — and why the minute, which has NOT
-# moved (28 m at every reading from 825.1 s to 838.6 s), could never be the operand that catches a
-# carried one.
+# which is why the split is quoted and not only the worst figure — and why the minute ALONE could
+# never be the operand that catches a carried one: `ceil(est/60 x 2)` gives a shard only 30 s of
+# `est_seconds` per minute, so two genuinely different partitions round onto the same figure.
 # The direction of the readings, as history (the 23 m / 24 m / 25 m chain is the S=11 rationale
 # above, not restated here): the 2026-11-23 sweep took the worst-shard watchdog to the 28 m stated
 # above, and the landings since then that touched this manifest each re-split the pool — #14423's own

@@ -1052,8 +1052,8 @@ jobs:
       # 127280762096: `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` at
       # 14:42:50Z — the action's own rate, 4.9 MB/s across the whole 12 m 21 s post
       # step), so the honest cost of 3.88 GB is ~13 m healthy and ~57 m+ degraded
-      # against the ~8.36 m of room: over the bound either way — by ~1.55x healthy
-      # (13 / 8.36) and ~6.82x degraded (57 / 8.36). Splitting the payload is what
+      # against the ~9.36 m of room: over the bound either way — by ~1.39x healthy
+      # (13 / 9.36) and ~6.09x degraded (57 / 9.36). Splitting the payload is what
       # brings it inside — not an assumption that this pool cannot write it.
       #
       # FAIL-OPEN IN EVERY BRANCH: a prune or save that aborts on its bound is a
@@ -2053,7 +2053,7 @@ jobs:
       # bigger archive for a still-bounded save, and an aborted save leaves a
       # MISS. Neither can red this leg, and neither withholds a required check —
       # which is the whole defect (#11063/#5219). 1 + 7 = 8 m is what arm 2 has
-      # room for (SUM 51.64 -> 59.64, x 1.5 = 89.46 against the 90 m cap; re-derive, #11290). The cache-LOCK wait is bounded to 10 s INLINE (`UV_LOCK_TIMEOUT`), because `uv`'s default is 300 s — longer than this step may live, so the 1 m bound would be inert.
+      # room for (SUM 50.64 -> 58.64, x 1.5 = 87.96 against the 90 m cap; re-derive, #11290). The cache-LOCK wait is bounded to 10 s INLINE (`UV_LOCK_TIMEOUT`), because `uv`'s default is 300 s — longer than this step may live, so the 1 m bound would be inert.
       - name: Prune the uv cache before saving it (#11063)
         if: always()
         continue-on-error: true
