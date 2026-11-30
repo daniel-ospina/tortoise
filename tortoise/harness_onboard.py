@@ -215,7 +215,30 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
     if carried:
         kept = ", ".join(f"`{c}`" for c in carried)
         reader_list = ", ".join(readers)
-        value = entry.get(mcp_selfcheck.TIER_FIELD)
+        # ⛔ ONLY WHEN THE TIER FIELD WAS ACTUALLY CARRIED. Reading
+        # `entry.get(TIER_FIELD)` unconditionally made the `timeoutMs`-only carry —
+        # `mcp-client`'s own documented recovery shape ("raise `timeoutMs` … set only
+        # that field") — report `lazy: null` as a kept value and assert "because the
+        # entry now SETS it, no machine-level base can override it": the entry sets no
+        # `lazy` at all, so a base declaring `lazy: true` DOES decide the tier, and
+        # the very next line of the same command said so ("NO layer declares `lazy` …
+        # WILL re-lazify it"). Measured on `{timeoutMs: 60000}` with no `lazy`, with
+        # and without a `lazy: true` base, dry and real.
+        value = (entry.get(mcp_selfcheck.TIER_FIELD)
+                 if mcp_selfcheck.TIER_FIELD in carried else _TIER_ABSENT)
+        if value is _TIER_ABSENT:
+            # `timeoutMs` without a tier field: the budget travelled, the TIER DID
+            # NOT — say exactly that, including who still decides it.
+            out.actions.append(
+                f"tier: kept {kept} on the "
+                f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
+                f"{reader_list}, and NO tier field was carried: a machine-level base "
+                f"that sets `\"{mcp_selfcheck.TIER_FIELD}\": true` still decides the "
+                f"tier for that reader, so re-run "
+                f"`tortoise onboard --harness {canonical_harness(harness)}` to pin it "
+                f"(#14897)"
+                + (" (planned)" if dry_run else ""))
+            return
         # ⛔ ASK THE LOADER'S QUESTION, NOT A LITERAL. The gate used to be
         # `value is False`, so every other carried value — `1`, `"true"`, `0`,
         # `"false"`, `null` — was announced as "NOT eager", while the loader's own

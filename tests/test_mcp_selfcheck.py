@@ -3903,7 +3903,18 @@ def test_the_carry_keeps_timeoutMs_even_when_the_entry_declares_no_lazy(project,
     assert entry.get("timeoutMs") == harness_onboard.EAGER_TIMEOUT_MS, (
         "the carried connect budget must survive an entry that declares no `lazy`: "
         + repr(entry))
-    assert any("timeoutMs" in a for a in result.actions), result.actions
+    said = " ".join(a for a in result.actions if a.startswith("tier: kept"))
+    assert said, result.actions
+    # ⛔ AND IT MUST NOT CLAIM A TIER IT DID NOT CARRY. The `timeoutMs`-only shape is
+    # `mcp-client`'s own documented recovery ("raise `timeoutMs` … set only that
+    # field"), and reading `entry.get("lazy")` unconditionally made the message
+    # report `lazy: null` as a kept value and promise "no machine-level base can
+    # override it" — while the entry set no `lazy` at all and the next line of the
+    # same command said a base declaring `lazy: true` WOULD re-lazify it.
+    assert "lazy" not in entry, "fixture check: no tier field is carried here"
+    assert "override" not in said and "which IS lazy" not in said, (
+        "a timeoutMs-only carry must not announce a tier: " + said)
+    assert "NO tier field was carried" in said, said
 
 
 def test_a_dry_run_CARRY_is_marked_planned(project, sandbox_home):
@@ -3985,7 +3996,12 @@ def test_the_carry_reports_the_tier_the_kept_VALUE_actually_produces(project,
     `effective_tier` reported the same file EAGER in the next line. Measured:
     existing entry `lazy: 1`, `write_config("claude", …)` printed both sentences.
 
-    REDS ON REVERT: gate the carry message on `value is False` again.
+    REDS ON REVERT: the sibling
+    `test_the_carry_says_a_kept_lazy_true_is_STILL_lazy` reds when the message is
+    gated on `value is False` again; THIS pin's discriminator is the immunity claim,
+    so it reds if that sentence is reverted to "not immune to a base" (measured: the
+    `value is False` mutant leaves it green, because every value it iterates already
+    lands in the same branch).
     """
     for value in (1, "true", 0, "false", None):
         _write_config(project, {
