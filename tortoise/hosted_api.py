@@ -12547,6 +12547,19 @@ async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
         if _cost_props is None:
             return
         from tortoise.metering import record_capture_usage
+        # #5058 residual, stated rather than implied: the ledger column is a
+        # float, so an UNKNOWN total (``cost_complete`` false / ``cost_usd``
+        # ``None``) lands here as 0.0 — the ceiling cannot yet tell "nothing
+        # spent" from "price unknown". The counter and the source ride the
+        # analytics row beside it (``capture_cost``), and this line makes the
+        # residual observable instead of silent; closing it needs a column,
+        # which is a metering schema change and not this issue's shape.
+        if not _cost_props.get("cost_complete", True):
+            logging.getLogger("tortoise.api").warning(
+                "capture ledger records a cost FLOOR (session=%s "
+                "cost_source=%s calls_without_cost=%s)",
+                session_id, _cost_props.get("cost_source"),
+                _cost_props.get("calls_without_cost"))
         # #5045: the SAME measured token counts ride the ledger as the
         # analytics row — carried from ``_cost_props``, never re-derived from
         # cost. WORKLOAD only; the spend ceiling never reads them.
@@ -45924,6 +45937,14 @@ _ALLOWED_ANALYTICS_PROPS = {
     "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
     "cost_usd", "calls_without_cost", "calls_without_usage",
     "calls_without_tokens", "deadline_aborts", "by_stage",
+    # #5058: the pricing PROVENANCE of ``cost_usd`` — which price book priced
+    # the call(s) (``provider`` / ``table`` / ``mixed`` / ``unknown`` / ``none``),
+    # whether the total is complete, and the table + version that produced it.
+    # Without these the row cannot say whether a ``0.0`` is a free call, an
+    # unpriced one, or a table price — the ambiguity #5058 was filed on, and
+    # the exact silent-strip mode #3359 and #5868 each lost a field to.
+    "cost_source", "cost_complete", "calls_priced_from_table", "calls_metered",
+    "rate_table", "rate_table_version",
     # #3843: the capture_cost row's harness dimension reuses the `harness` key
     # already registered above (the onboarding emits carry it), so no new name
     # is introduced and the flat allowlist is not widened for every event.
@@ -47541,8 +47562,48 @@ def _capture_cost_props(session_id: str, meta: dict,
             _normalise_token_count(llm.get("prompt_cache_hit_tokens")) or 0),
         "prompt_cache_miss_tokens": (
             _normalise_token_count(llm.get("prompt_cache_miss_tokens")) or 0),
-        "cost_usd": round(float(llm.get("cost_usd", 0.0) or 0.0), 6),
+        # #5058: ``None`` when the total is UNKNOWN (every metered call was
+        # unpriced — ``cost_source == "unknown"``). A ``0.0`` there would be
+        # indistinguishable from a genuinely free call, and the row already
+        # carries ``cost_complete: False`` + ``cost_source: "unknown"`` to say
+        # so at the same seam.
+        # (``.get`` default 0.0 on purpose: a row with NO roll-up at all is the
+        # #3824 F2 zeroed shape, not an unknown price — only an explicit
+        # ``None`` from the roll-up declares "unknown".)
+        "cost_usd": (None if llm.get("cost_usd", 0.0) is None
+                     else round(float(llm.get("cost_usd") or 0.0), 6)),
         "calls_without_cost": int(llm.get("calls_without_cost", 0) or 0),
+        # #5058: the pricing PROVENANCE, carried onto the emitted row so the
+        # analytics reader, the capture ledger and the spend ceiling can tell
+        # a provider invoice from a table price from an UNKNOWN total. A row
+        # with ``calls_without_cost > 0`` used to ride here as
+        # ``cost_usd: 0.0`` with its only disclosure in a counter nobody read
+        # — which is how a $0.00 spend ceiling stayed silently disarmed. The
+        # ``cost_source`` value is one of provider / table / mixed / unknown /
+        # none (see ``extractor_v2._rollup_llm``); ``rate_table(_version)``
+        # names the price book in force for the row (``calls_priced_from_table``
+        # says whether it actually priced anything).
+        #
+        # #5058 review P1: the #3824 F2 row — calls WERE made and no roll-up
+        # survived them (``unattributed > 0``, so ``llm`` is ``{}`` here) — is
+        # the definition of an unknown price, and the plain defaults stamped it
+        # ``cost_complete: True`` / ``cost_source: "none"`` next to its own
+        # ``unattributed: 2``: "nothing spent, and we know it" over a capture we
+        # could not measure. It declares UNKNOWN instead. ``cost_usd`` stays
+        # 0.0 on that row (the F2 contract is "every measured field zeroed"),
+        # which the declaration beside it makes readable: the zero is an
+        # absence, not a bill of zero.
+        "cost_complete": bool(llm.get("cost_complete", True)) and not unattributed,
+        "cost_source": (llm.get("cost_source")
+                        or ("unknown" if unattributed else "none")),
+        "calls_priced_from_table": (
+            int(llm.get("calls_priced_from_table", 0) or 0)),
+        # the denominator of ``cost_complete``: calls that reached the
+        # accumulator at all (a capture with none of them has nothing to price
+        # and nothing unknown — the #3824 F2 zeroed shape).
+        "calls_metered": int(llm.get("calls_metered", 0) or 0),
+        "rate_table": llm.get("rate_table"),
+        "rate_table_version": llm.get("rate_table_version"),
         # #3359: a call that returned NO usage block at all (no tokens, no
         # charge) is a distinct disclosure from one that returned tokens but
         # no charge — both ride the row, so neither is silently a clean $0.
@@ -55357,7 +55418,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 207 tracked files (485 distinct
+# ABSOLUTE line number from 208 tracked files (487 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

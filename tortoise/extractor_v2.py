@@ -200,6 +200,19 @@ from .env_truthy import env_flag, is_truthy  # #4097: the declared truthy contra
 from .near_dup_merge import MERGE as _MERGE_DECISION
 from .near_dup_merge import near_dup_merge as _near_dup_merge
 
+# #5058: the committed rate book. Imported at module level (stdlib-only
+# module, no service pulled in) because the cost accumulator on the success
+# path of every extraction call prices through it.
+from .token_rates import (
+    RATE_TABLE as _RATE_TABLE,
+)
+from .token_rates import (
+    RATE_TABLE_VERSION as _RATE_TABLE_VERSION,
+)
+from .token_rates import (
+    price_tokens,
+)
+
 #: The ONE VET section whose candidates are Points, and therefore the only
 #: section a point fusion may be authorised for (#5006 review F2). `MERGE` is a
 #: legal outcome for every section in `vet_gate.OUTCOMES`, so the section is
@@ -15194,6 +15207,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                       "prompt_cache_hit_tokens": 0,
                       "prompt_cache_miss_tokens": 0,
                       "cost_usd": 0.0, "calls_without_cost": 0,
+                      # #5058: the pricing provenance of this session's cost.
+                      # Without them a table price and a provider invoice are
+                      # the same shape on the emitted row.
+                      "calls_priced_from_table": 0, "calls_metered": 0,
+                      "cost_source": "none", "cost_complete": True,
                       "calls_without_usage": 0,
                       "by_stage": {}}
     recovery_stats: dict[str, int] = {}
@@ -16822,6 +16840,12 @@ def _empty_cost_bucket() -> dict:
             # the cache discount the reader implements was inert.
             "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 0,
             "cost_usd": 0.0, "calls_without_cost": 0,
+            # #5058: calls whose charge came from the COMMITTED RATE TABLE
+            # rather than from the provider. It is the provenance of the money
+            # on this bucket: without it a table price and a provider invoice
+            # are the same shape, and the report cannot say which price book
+            # produced the number it is quoting.
+            "calls_priced_from_table": 0,
             "calls_without_usage": 0, "calls_without_tokens": 0,
             "usage_present": True}
 
@@ -16878,6 +16902,12 @@ def _merge_cost_bucket(tgt: dict, src: dict) -> bool:
     tgt["cost_usd"], _cost_landed = _bounded_cost_sum(
         tgt["cost_usd"], src.get("cost_usd"))
     tgt["calls_without_cost"] += int(src.get("calls_without_cost", 0) or 0)
+    # #5058: the provenance counter merges like every other counter it sits
+    # beside — a bucket that loses it would price a table number into a total
+    # the report then credits to the provider.
+    tgt["calls_priced_from_table"] = (
+        int(tgt.get("calls_priced_from_table", 0) or 0)
+        + int(src.get("calls_priced_from_table", 0) or 0))
     if not _cost_landed:
         # the merged total is unrepresentable — keep the last FINITE value and
         # disclose the aggregate that could not be represented
@@ -16919,6 +16949,11 @@ def _merge_cost_accumulator(tgt_stats: dict, src_stats: dict) -> None:
     acc["calls_without_cost"] = (
         int(acc.get("calls_without_cost", 0))
         + int(src.get("calls_without_cost", 0) or 0))
+    # #5058: the table-pricing provenance rides the accumulator merge too (the
+    # kind_classifier's batches are priced like every other call).
+    acc["calls_priced_from_table"] = (
+        int(acc.get("calls_priced_from_table", 0))
+        + int(src.get("calls_priced_from_table", 0) or 0))
     if not _cost_landed:
         # a non-finite merged total must never be written; disclose the drop
         acc["calls_without_cost"] = (
@@ -17018,8 +17053,15 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
 
     ``calls_without_cost`` discloses calls the provider served without a
     charge (the deepseek-direct lane today); ``calls_without_usage``
-    discloses calls with no usage block at all. Neither is ever silently
-    priced at $0.
+    discloses calls with no usage block at all.
+
+    #5058: a provider-silent call is PRICED, not zeroed — from the committed
+    rate book (``tortoise/token_rates.py``) over the reported tokens — and
+    the bucket records that provenance in ``calls_priced_from_table``. The
+    disclosure counters now answer a sharper question: ``calls_without_cost``
+    is no longer "the route does not invoice" (that case is priced), it is
+    "this call's price is UNKNOWN" (no rate row, or no usable token count to
+    price), which is exactly the fact that must not render as ``$0``.
 
     #5854: a TOKEN field the provider sent but that is not a valid count
     (a boolean, a fractional float, a negative, an absurd magnitude) is
@@ -17119,6 +17161,57 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
         int(acc.get("prompt_cache_hit_tokens", 0)) + _hit)
     acc["prompt_cache_miss_tokens"] = (
         int(acc.get("prompt_cache_miss_tokens", 0)) + max(0, ptoks - _hit))
+    # ── #5058: RESOLVE a provider-silent charge from the committed rate table ──
+    # The entry point of the zero floor: the bundled DeepSeek-direct route does
+    # not publish ``usage.cost`` (``model_adapters.DeepSeekDirectModel.complete``
+    # sets ``last_cost_usd = None``), so ``cost_usd`` arrived here as ``None`` on
+    # EVERY billable call of a real run — 47 of 47 in the T1–T5 noise validation,
+    # 358,380 tokens — and the row, the durable capture ledger and the cohort
+    # spend ceiling all read $0.00. The tokens were kept "so the row stays
+    # repricable at report time", and nothing repriced them at the seam where
+    # spend is RECORDED.
+    #
+    # So: when the provider reports no charge AND the call reported usable token
+    # counts, price it here from the ONE committed rate book
+    # (``tortoise/token_rates.py``) and stamp the row with the book's name and
+    # version. The formula is the report-time repricer's own and the table is
+    # the same one, so a stored number and a recomputation cannot disagree about
+    # a RATE — and a later rate-set correction is a recomputation against a
+    # versioned price book, not a re-derivation.
+    #
+    # ⚠️ Known and bounded: each call's charge is rounded to 6dp as it is added
+    # (the accumulator's existing behaviour, unchanged for provider charges),
+    # so a multi-call row can differ from one rounding of the aggregated tokens
+    # by up to N × 5e-7 — 2.4e-5 on a 47-call run that costs ~$0.03, i.e. under
+    # 0.1 %. The tokens are stored beside the charge, so the exact figure is a
+    # recomputation away whenever that matters.
+    #
+    # ⛔ A provider charge, when the provider gives one, is AUTHORITATIVE and is
+    # never replaced by a table estimate (the map is a list price; the invoice
+    # is the invoice).
+    # ⛔ An UNPRICED call is NOT $0. If the route/model has no row, the charge
+    # stays unresolved, ``calls_without_cost`` discloses it, and the tokens stay
+    # on the row — a zero that means "we do not know" must never look like the
+    # zero a genuinely free call has (no billable tokens).
+    #
+    # ⛔ #5058 review P2: a call whose token count was REJECTED (``#5854`` — a
+    # bool, a fraction, a negative) is not priced from the surviving field.
+    # Half a measurement priced from the table would be a complete-looking total
+    # over tokens we know we could not read, which is the same ambiguity on a
+    # NON-zero number: it is declared unpriced instead (``calls_without_cost``),
+    # and the tokens that were readable stay on the row for a later repricing.
+    priced_from_table = False
+    if cost_val is None and (ptoks or ctoks) and not tokens_rejected:
+        _table_usd, _table_entry = price_tokens(
+            provider, model or "", prompt_tokens=ptoks,
+            completion_tokens=ctoks, cache_hit_tokens=_hit)
+        # ``_table_entry`` is unused here on purpose: the per-lane ``estimated``
+        # flag surfaces an approximated rate at report time
+        # (``costing._price_lane``), and a counter with no reader is not a
+        # disclosure — the row's ``rate_table`` names the book either way.
+        if _table_usd is not None:
+            cost_val = _table_usd
+            priced_from_table = True
     if cost_val is None:
         acc["calls_without_cost"] = int(acc.get("calls_without_cost", 0)) + 1
     else:
@@ -17147,6 +17240,11 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
     # always implemented stops reading 0 on every real row.
     lane["prompt_cache_hit_tokens"] += _hit
     lane["prompt_cache_miss_tokens"] += max(0, ptoks - _hit)
+    if priced_from_table:
+        acc["calls_priced_from_table"] = (
+            int(acc.get("calls_priced_from_table", 0)) + 1)
+        lane["calls_priced_from_table"] = (
+            int(lane.get("calls_priced_from_table", 0)) + 1)
     if cost_val is None:
         lane["calls_without_cost"] += 1
     else:
@@ -17265,6 +17363,89 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
     llm_stats["calls_without_tokens"] = (
         llm_stats.get("calls_without_tokens", 0)
         + int(cost.get("calls_without_tokens", 0) or 0))
+
+    # ── #5058: the row DECLARES what its money is, and whether it knows it ──
+    # Three facts ride with ``cost_usd`` from here on, because a bare number
+    # cannot say them and a reader that cannot tell them apart reads a missing
+    # measurement as a cheap one (which is the whole of #5058):
+    #
+    #   ``cost_source``      which price book produced the money on this row:
+    #                        ``provider`` (every charge invoiced by the route),
+    #                        ``table`` (every charge from the committed rate
+    #                        book), ``mixed`` (both), ``unknown`` (there were
+    #                        calls and not one charge could be resolved),
+    #                        ``none`` (no calls at all).
+    #   ``cost_complete``    every metered call carries a charge. When false,
+    #                        ``cost_usd`` is a FLOOR, never a total.
+    #   ``rate_table`` /     the price book and its version, so a reader can
+    #   ``rate_table_version``  audit or reprice the number against the exact
+    #                        rates in force when it was written — and can see
+    #                        that a rate-set decision (#14275 / #14348) moves
+    #                        the table rather than silently changing totals.
+    llm_stats["calls_priced_from_table"] = (
+        llm_stats.get("calls_priced_from_table", 0)
+        + int(cost.get("calls_priced_from_table", 0) or 0))
+    # CUMULATIVE, because this roll-up runs ONCE PER STAGE: a counter taken
+    # from this stage's accumulator alone would let the LAST stage decide what
+    # the SESSION's money is (a stage that made no call would report
+    # ``cost_source: "none"`` over a session that spent $0.09).
+    llm_stats["calls_metered"] = (
+        int(llm_stats.get("calls_metered", 0))
+        + int(cost.get("calls", 0) or 0))
+    llm_stats["rate_table"] = _RATE_TABLE
+    llm_stats["rate_table_version"] = _RATE_TABLE_VERSION
+    _metered = int(llm_stats.get("calls_metered", 0) or 0)
+    _unpriced = int(llm_stats.get("calls_without_cost", 0) or 0)
+    _priced = max(0, _metered - _unpriced)
+    _from_table = int(llm_stats.get("calls_priced_from_table", 0) or 0)
+    # ATTEMPTS, not just metered calls. A generation can be BILLED and produce
+    # no meterable response — a deadline kill is the documented case
+    # (``deadline_aborts``), and ``run_s1`` bumps ``attempts`` before it can
+    # raise, so a stage can hold attempts with no accumulator entry at all. A
+    # completeness test that only looked at metered calls would then stamp
+    # ``cost_source: "none"`` / ``cost_complete: True`` / ``$0.00`` over exactly
+    # the calls whose price is unknown — the #5058 ambiguity, reintroduced on a
+    # new field (#5058 review P1).
+    _attempts = int(llm_stats.get("calls", 0) or 0)
+    if _metered <= 0 and _attempts <= 0:
+        _source = "none"
+    elif _priced <= 0:
+        _source = "unknown"
+    elif _from_table >= _priced:
+        _source = "table"
+    elif _from_table > 0:
+        _source = "mixed"
+    else:
+        _source = "provider"
+    llm_stats["cost_source"] = _source
+    # ``>=`` not ``==``: a kind_classifier merge can leave MORE metered calls
+    # than the stage's attempt count, and that is not an incompleteness.
+    #
+    # ⛔ #5058 review P2: the denominator is BILLABLE attempts, so RETRIES are
+    # subtracted — ``calls`` accumulates every stage's ``attempts``, and an
+    # adapter-level retry (429, transport) is an attempt whose successor produced
+    # the billable call, so counting it left a fully-priced capture reading
+    # ``cost_complete: false`` and firing ``_emit_capture_ledger``'s cost-FLOOR
+    # warning. A deadline abort is NOT subtracted: it was BILLED upstream with no
+    # meterable response, so it grades the row incomplete on its own — which is
+    # also why the retry subtraction cannot absorb it. ⛔ MEASURED (cycle-3
+    # review, P2): the classify lane folds PARSE re-prompts into ``retries`` and a
+    # parse re-prompt is itself a billable call, so a row with
+    # ``attempts=2, retries=1, metered=1, deadline_aborts=1`` was reading COMPLETE
+    # under the subtraction alone — the deadline term is what stops that, and it
+    # is asserted by ``test_a_deadline_abort_is_never_absorbed_by_a_retry``.
+    _retries = int(llm_stats.get("retries", 0) or 0)
+    _deadline_aborts = int(llm_stats.get("deadline_aborts", 0) or 0)
+    llm_stats["cost_complete"] = (
+        _unpriced == 0
+        and _deadline_aborts == 0
+        and _metered >= (_attempts - _retries))
+    if _source == "unknown":
+        # ⛔ NOT ``0.0``. Nothing on this row could be priced, so the total is
+        # UNKNOWN: a zero is what a genuinely free call costs (no billable
+        # tokens), and the two must never render the same. The tokens stay on
+        # the row, so the moment the route has a rate row it reprices.
+        llm_stats["cost_usd"] = None
 
     by_stage = llm_stats.setdefault("by_stage", {})
     for provider, models in (cost.get("by_route") or {}).items():
