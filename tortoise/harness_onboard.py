@@ -122,28 +122,55 @@ EAGER_TIMEOUT_MS = 60000
 TIER_FIELDS: tuple[str, ...] = ("lazy", "timeoutMs")
 
 
+def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
+    """Where `rel` resolves for READ/WRITE purposes, the way `_config_path` does.
+
+    ⛔ NOT `project_dir / rel`. Inside a git work tree the project layer is the
+    REPO ROOT file (`mcp_selfcheck.write_layer` → `_project_layer`), so an install
+    run from `<repo>/tortoise` writes `<repo>/.mcp.json`. Resolving against
+    `project_dir` instead made `_tiered_readers_of` answer `[]` for exactly that
+    invocation, so the carry silently did not fire and the tier was dropped —
+    measured: `write_config("claude", <repo>/tortoise)` wrote `<repo>/.mcp.json`
+    with `lazy: None` and the pi tier returned to `('lazy', '~/.pi/agent/.mcp.json')`.
+    """
+    candidate = Path(rel.replace("~", str(Path.home())))
+    if candidate.is_absolute():
+        return candidate.resolve()
+    layer = mcp_selfcheck.write_layer(project_dir, rel)
+    return (layer or (Path(project_dir).resolve() / candidate)).resolve()
+
+
 def _tiered_readers_of(path: Path, project_dir: Path) -> list[str]:
     """The tiered harnesses that read `path` (`[]` when none does) (#14897).
 
     ⛔ THE TIER FIELDS ARE A PROPERTY OF THE **FILE**, NOT OF THE HARNESS THAT IS
     WRITING IT. `pi` and `claude`/`claude-code` all declare the project
     `.mcp.json` (`HARNESS_CONFIG_PATHS`), so `tortoise onboard --harness claude`
-    replaces the `tortoise` entry in the VERY file `pi` reads. Measured: after a
-    `pi` install the entry carried `lazy: false`; a following `claude` install on
-    the same tree wrote its own entry over it and the effective pi tier went back
-    to `('lazy', '<home>/.pi/agent/.mcp.json')` — the #14897 defect restored, with
-    the install reporting success.
+    replaces the `tortoise` entry in the VERY file `pi` reads.
     """
     target = path.resolve()
     readers: list[str] = []
     for harness in sorted(TIERED_HARNESSES):
         for rel in mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ()):
-            candidate = Path(rel.replace("~", str(Path.home())))
-            if (candidate if candidate.is_absolute()
-                    else project_dir / candidate).resolve() == target:
+            if _layer_path(harness, rel, project_dir) == target:
                 readers.append(harness)
                 break
     return readers
+
+
+def _layer_rank(harness: str, path: Path, project_dir: Path) -> int | None:
+    """`path`'s position in the harness's read order — 0 is HIGHEST precedence.
+
+    `HARNESS_CONFIG_PATHS` lists the layers most-specific first, and
+    `read_entry` merges them in that order, so the index IS the precedence.
+    """
+    for index, rel in enumerate(mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ())):
+        try:
+            if _layer_path(harness, rel, project_dir) == path.resolve():
+                return index
+        except OSError:            # a path we cannot resolve ranks nothing
+            continue
+    return None
 
 
 def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
@@ -632,9 +659,10 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         out.refusals.append(f"{path}: `mcpServers` is not an object")
         return out
     existing = servers.get(mcp_selfcheck.SERVER_NAME)
-    # ⛔ BEFORE the idempotency comparison, so a `claude` re-install on a file a
-    # `pi` install made eager is a byte-identical no-op instead of a rewrite that
-    # silently drops the tier.
+    # ⛔ BEFORE the idempotency comparison, so the tier survives the write and
+    # every re-install after it converges. (The FIRST cross-harness write really
+    # does write — the claude entry's `_comment` differs from the pi one — so the
+    # guarantee is "the field is kept", not "nothing changes".)
     _carry_tier_fields(out, harness, path, project_dir, entry, existing)
     if existing == entry:
         out.planned.append(str(path))
@@ -763,18 +791,20 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
     if dry_run:
         # Nothing was written yet, so the merged entry still describes the state
         # BEFORE this install — and a pending entry is not yet the entry the
-        # loader will run. ⛔ A PLAN THAT IGNORES THE LAYER ABOVE IT LIES: with the
-        # repo layer declaring `lazy: true`, a USER-scope write lands UNDERNEATH
-        # it, so the install still ends lazy while the dry run promised eager
-        # (measured). The prediction is therefore conditional on our own layer
-        # being the one that decides: if the LAZY field comes from a file we are
-        # not about to overwrite, the write cannot flip it and the refusal stands.
+        # loader will run. ⛔ PRECEDENCE DECIDES, NOT DIFFERENCE: the write only
+        # loses to a layer that OUTRANKS it. `fetching the written file and
+        # comparing it to the layer that supplied `lazy` got this backwards for a
+        # PROJECT-scope write, which is the highest-precedence layer — measured:
+        # base `lazy: true`, repo entry omitting `lazy`, `scope="project"`; the
+        # dry run refused while the real run immediately after landed eager.
         pending_eager = entry.get(mcp_selfcheck.TIER_FIELD) is False
-        if pending_eager and not (
-                tier == mcp_selfcheck.TIER_LAZY and source
-                and path is not None
-                and Path(source).resolve() != path.resolve()):
-            tier, source = mcp_selfcheck.TIER_EAGER, ""
+        if pending_eager:
+            ours = _layer_rank(harness, path, project_dir) if path is not None else None
+            theirs = (_layer_rank(harness, Path(source), project_dir)
+                      if source and path is not None else None)
+            if tier != mcp_selfcheck.TIER_LAZY or ours is None or theirs is None \
+                    or ours <= theirs:
+                tier, source = mcp_selfcheck.TIER_EAGER, ""
     if tier == mcp_selfcheck.TIER_LAZY:
         origin = f"inherited from {source}" if source else "declared on the entry"
         out.refusals.append(

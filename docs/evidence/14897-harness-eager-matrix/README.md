@@ -23,13 +23,26 @@ cloud cell.
 ## 1 · The defect, measured rather than described
 
 The issue's claim was that our own box had `lazy: true` on the Tortoise entry, so
-26 working tools sat behind a manual `mcp_load`. **Re-measured, and it reproduced
-— with one correction to the causal story.** The installer did NOT write `lazy`.
-It wrote an entry that *omitted* the field, and pi's loader filled the omission
-from a layer above it.
+26 working tools sat behind a manual `mcp_load`. **Re-measured, and the merge
+reproduces — with one correction to the causal story.** The installer did NOT
+write `lazy`. It wrote an entry that *omitted* the field, and the layer below
+supplied it.
+
+⛔ **WHICH LOADER PERFORMS THAT MERGE IS A SEPARATE QUESTION, AND THIS BOX DOES
+NOT ANSWER IT IN THE OBVIOUS WAY.** The reproduction below is
+`mcp_selfcheck.read_entry`, i.e. **our verifier's model** of the merge — and the
+model is right for the copy that implements `mergeMcpLayers`
+(`$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`). The copy this box actually
+executes (`~/.pi/agent/extensions/…`, §1) resolves ONE file first-found-wins and
+never consults the base, so under *that* loader an entry omitting `lazy` is eager
+and nothing is inherited. **The fix is correct under both** (§4), and that is why
+it writes the field instead of relying on inheritance. What is NOT claimed here is
+that the pre-fix observable state was produced by that inheritance on this box —
+the state was measured through the verifier, and which loader produced the
+original `[lazy, sleeping]` is not established by this pass.
 
 ```text
-$ python -c '… mcp_selfcheck.read_entry("pi", project_dir=Path("."))'   # merged entry
+$ python -c '… mcp_selfcheck.read_entry("pi", project_dir=Path("."))'   # the MERGED model
 source: /home/cmux/tortoise/.worktrees/tm-14897/.mcp.json
 files read: ['<repo>/.mcp.json', '/home/cmux/.pi/agent/.mcp.json']
 merged keys: ['_comment','_origin','args','command','cost','env',
@@ -37,9 +50,10 @@ merged keys: ['_comment','_origin','args','command','cost','env',
 lazy = True   idleTimeoutMs = 900000
 ```
 
-Every tier field in that entry — `lazy`, `idleTimeoutMs`, `timeoutMs`, `purpose`,
-`whenToLoad`, `cost` — came from `~/.pi/agent/.mcp.json`, **not** from the entry
-`tortoise onboard` wrote. And the same module's live probe returned:
+Every tier field in that merged view — `lazy`, `idleTimeoutMs`, `timeoutMs`,
+`purpose`, `whenToLoad`, `cost` — comes from `~/.pi/agent/.mcp.json`, **not** from
+the entry `tortoise onboard` wrote. And the same module's live probe (which
+proves the ENDPOINT, not the loader) returned:
 
 ```text
 $ tortoise mcp-status --live
@@ -107,13 +121,14 @@ particular box's build.
 ## 2 · The matrix
 
 The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
-`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18741`).
+`claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18761` — the
+`choices=[…]` of the `onboard` group's `--harness`).
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |
 |---|---|---|---|---|---|---|
-| **pi** | `.mcp.json` (project) · `~/.pi/agent/.mcp.json` (user) — `mcp_selfcheck.HARNESS_CONFIG_PATHS:117` | JSON, `mcpServers.<name>` | **TIER EXISTS**: `mcp-client` extension reads `cfg.lazy === true` (`index.ts:1364`); absent/false ⇒ connected at startup. ⛔ pi's **built-in** loader is a *different* file set (`.pi/mcp.json`, `~/.pi/agent/mcp.json`, keys `enabled`/`exposure`/`toolExposure`) — external doc: `@earendil-works/pi-coding-agent/docs/mcp.md` §"Configure servers" | `AGENTS.md` (`INSTRUCTION_FILES`) | `tortoise/pi-hooks/tortoise-capture.ts` | file:line **and** the harness's own shipped docs |
-| **claude** / **claude-code** | `.mcp.json` (project) · `~/.claude.json` · `~/.claude/settings.json` — `HARNESS_CONFIG_PATHS:120-121` | JSON, `type: "http"` required for a url entry | **no documented tier** — servers are registered/connected by the client; UNKNOWN whether any deferred-load exists. External: `code.claude.com/docs/en/mcp-servers`, `/mcp-quickstart`, `/settings-reference` | `CLAUDE.md` — **still current**: `code.claude.com/docs/en/debug-your-config`, `/best-practices` ("loaded into every session") | `tortoise/claude-hooks/session-end.sh` (+ per-turn hook) | external docs only (no local install to read) |
-| **cursor** | `.cursor/mcp.json` (project) · `~/.cursor/mcp.json` (user) — `HARNESS_CONFIG_PATHS:125` | JSON; stdio entries need `type: "stdio"`, remote entries must not carry it (`__main__._harness_mcp_config`) | **no documented tier** — UNKNOWN | `AGENTS.md` (ours) — Cursor *also* reads `.cursor/rules/*.mdc`, which take precedence over `AGENTS.md` (external, secondary sources; not corroborated by Cursor's own docs in this pass) | `tortoise/cursor-hooks/session-end.sh` | config path: our code; instruction precedence: **secondary sources only** |
+| **pi** | `.mcp.json` (project) · `~/.pi/agent/.mcp.json` (user) — `mcp_selfcheck.HARNESS_CONFIG_PATHS:136` | JSON, `mcpServers.<name>` | **TIER EXISTS**: `mcp-client` reads `cfg.lazy === true` — `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts:1364` in the SOURCE copy this repo pins, `:681`/`:873`/`:1125` in the deployed `~/.pi/agent/extensions` copy (§1: the two differ). Absent/false ⇒ connected at startup. ⛔ pi's **built-in** loader is a *different* file set (`.pi/mcp.json`, `~/.pi/agent/mcp.json`, keys `enabled`/`exposure`/`toolExposure`) — external doc: `@earendil-works/pi-coding-agent/docs/mcp.md` §"Configure servers" | `AGENTS.md` (`INSTRUCTION_FILES`) | `tortoise/pi-hooks/tortoise-capture.ts` | file:line **and** the harness's own shipped docs |
+| **claude** / **claude-code** | `.mcp.json` (project) · `~/.claude.json` · `~/.claude/settings.json` — `HARNESS_CONFIG_PATHS:139-140` | JSON, `type: "http"` required for a url entry | **no documented tier** — servers are registered/connected by the client; UNKNOWN whether any deferred-load exists. External: `code.claude.com/docs/en/mcp-servers`, `/mcp-quickstart`, `/settings-reference` | `CLAUDE.md` — **still current**: `code.claude.com/docs/en/debug-your-config`, `/best-practices` ("loaded into every session") | `tortoise/claude-hooks/session-end.sh` (+ per-turn hook) | external docs only (no local install to read) |
+| **cursor** | `.cursor/mcp.json` (project) · `~/.cursor/mcp.json` (user) — `HARNESS_CONFIG_PATHS:144` | JSON; stdio entries need `type: "stdio"`, remote entries must not carry it (`__main__._harness_mcp_config`) | **no documented tier** — UNKNOWN | `AGENTS.md` (ours) — Cursor *also* reads `.cursor/rules/*.mdc`, which take precedence over `AGENTS.md` (external, secondary sources; not corroborated by Cursor's own docs in this pass) | `tortoise/cursor-hooks/session-end.sh` | config path: our code; instruction precedence: **secondary sources only** |
 | **codex** | TOML only: `~/.codex/config.toml` — the installer **refuses** and prints a `[mcp_servers.tortoise]` table to paste (`write_config`, `_TOML_HARNESSES`) | TOML, `[mcp_servers.<name>]` | **no documented tier** — UNKNOWN. External: `learn.chatgpt.com/docs/config-file/config-advanced` (nested `mcp_servers.<n>.enabled`), `shipyard.build` cheat-sheet | `AGENTS.md` (external: `symposium.dev`, `shipyard.build`, `learn.chatgpt.com` all describe `AGENTS.md` discovery) | `tortoise/codex-hooks/session-end.sh` | external docs only |
 
 **A cell that could not be sourced is UNKNOWN.** No harness besides `pi` documents a

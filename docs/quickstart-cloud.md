@@ -87,7 +87,10 @@ tortoise onboard --harness pi   # claude | codex | cursor | pi
 > `~/.pi/agent/.mcp.json` and the tools appear only after `mcp_load tortoise`. The
 > 60 s connect budget covers the hosted endpoint's measured cold start (~15–35 s),
 > against the client's 15 s default. `tortoise mcp-status --harness pi` reports
-> `tier: eager|lazy` (also in `--json`) so you can check it without restarting.
+> the tier in `--json` as `tier` / `tier_source`, and says it in prose on the
+> one line when the entry is **lazy** ("this entry is `lazy` … the tools are NOT
+> present at session start"). An EAGER entry prints no tier clause on that line —
+> read `--json` when you need the answer without restarting.
 
 By hand, the entry is below — `type` is `"stdio"`, there is **no** `headers` block, and the only
 `env` value is the endpoint.

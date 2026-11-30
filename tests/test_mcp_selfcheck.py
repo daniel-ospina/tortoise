@@ -3568,3 +3568,60 @@ def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_
     assert rc != 0, (
         "a dry run that predicts a refusal must not exit 0 — the caller decides "
         f"whether to run the real install on that integer; got rc={rc}")
+
+
+def test_a_subdirectory_install_still_carries_the_tier_on_the_shared_file(tmp_path,
+                                                                        sandbox_home):
+    """⛔ THE PROJECT LAYER IS THE REPO ROOT, NOT THE CWD.
+
+    `_config_path` resolves the project layer through `mcp_selfcheck.write_layer`,
+    so `cd <repo>/tortoise && tortoise onboard --harness claude` writes
+    `<repo>/.mcp.json`. Resolving pi's layer against `project_dir` instead made the
+    carry match nothing for exactly that invocation: measured, the claude install
+    wrote `lazy: None` and the pi tier went back to
+    `('lazy', '~/.pi/agent/.mcp.json')` — #14897 restored from a subdirectory.
+    """
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)          # a work tree ROOT
+    sub = repo / "tortoise"
+    sub.mkdir()
+    _base_layer(sandbox_home, {"lazy": True, "idleTimeoutMs": 900000})
+
+    harness_onboard.write_config("pi", repo)
+    assert mcp_selfcheck.effective_tier("pi", project_dir=repo)[0] == (
+        mcp_selfcheck.TIER_EAGER), "fixture check: the pi install lands eager"
+
+    result = harness_onboard.write_config("claude", sub)   # FROM a subdirectory
+    entry = json.loads((repo / ".mcp.json").read_text())["mcpServers"]["tortoise"]
+    assert entry.get("lazy") is False, (
+        "a claude install from a subdirectory must resolve the SAME repo-root "
+        "file pi reads and carry the tier: " + repr(entry))
+    assert mcp_selfcheck.effective_tier("pi", project_dir=repo)[0] == (
+        mcp_selfcheck.TIER_EAGER), "the pi tools must still be present at start"
+    assert any("kept" in a for a in result.actions), result.actions
+
+
+def test_a_project_scope_dry_run_predicts_eager_over_a_lazy_base(project, sandbox_home):
+    """⛔ PRECEDENCE, NOT DIFFERENCE.
+
+    The project layer is the HIGHEST-precedence one, so writing `lazy: false` there
+    beats a base `lazy: true`. A first version of the dry-run guard compared the
+    supplying layer with the written one for mere DIFFERENCE and refused here,
+    while the real run immediately after landed eager — a dry run that contradicts
+    the install it rehearses, on the exact state this PR exists to fix.
+    """
+    _base_layer(sandbox_home, {"lazy": True})
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
+        "type": "stdio", "command": "python3", "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"}}}}),
+        encoding="utf-8")                        # the pre-fix shape: no `lazy`
+
+    dry = harness_onboard.write_config("pi", project, dry_run=True, scope="project")
+    real = harness_onboard.write_config("pi", project, scope="project")
+    assert not dry.refusals, (
+        "a project-scope write OVERTAKES the base, so the dry run must not refuse: "
+        + repr(dry.refusals))
+    assert [a for a in dry.actions if "connected at SESSION START" in a], dry.actions
+    assert not real.refusals, real.refusals
+    assert mcp_selfcheck.effective_tier("pi", project_dir=project)[0] == (
+        mcp_selfcheck.TIER_EAGER)
