@@ -329,11 +329,13 @@ Why derived rather than stored:
 
 ⛔ **One recorded line this row departs from, named rather than left to a reader to notice.**
 `#14404`'s own `CONTRADICTION TEST` row (a) reads: *"⛔ **no MCP/SDK surface change** without Daniel's
-approval — a new event kind on the existing stream is not a surface change; a new *tool* would be."* That
-sentence is about the **MCP/SDK surface in the narrow sense** — tools and methods — and this design indeed
-changes neither, so it does not contradict (a) *as written*. It also does not authorise the frozenset edit:
-(a) was written before the change-feed analysis above existed, and it does not address the tenant mirror at
-all. This document therefore treats (a) as **not reaching** the frozenset, and says so here so that a lane
+approval — a new event kind on the existing stream is not a surface change; a new *tool* would be."* ⚠️ **Two
+different "(a)"s live in this document: §3.3's table row (a) is *decisions are Events*; the one below is
+`#14404`'s contradiction-test row (a), written `#14404 CT(a)` from here on.** `#14404 CT(a)` is about the
+**MCP/SDK surface in the narrow sense** — tools and methods — and this design indeed
+changes neither, so it does not contradict `#14404 CT(a)` *as written*. It also does not authorise the frozenset edit:
+`#14404 CT(a)` was written before the change-feed analysis above existed, and it does not address the tenant mirror at
+all. This document therefore treats `#14404 CT(a)` as **not reaching** the frozenset, and says so here so that a lane
 reading the issue cannot take the edit as pre-authorised.
 
 > **OVERRIDES:** `#14404` row (a)'s *"a new event kind on the existing stream is not a surface change"* —
@@ -360,7 +362,7 @@ Three routes, **all deliberately deferred**:
 | route | what it costs | verdict |
 |---|---|---|
 | **R1 — one structural predicate** `(:Event:decision)-[:selected]->(:Option)` | A new predicate in `docs/ONTOLOGY.md` §3.2's table. **Not** a kind, **not** an `IMPL`/`NAND` change, **not** an epistemic edge. | Defer. Cheapest *correct* home; not needed for the delta or the log. |
-| **R2 — the Event's `object_name` / `object_type`** (*"What was acted on / produced"*, `docs/ONTOLOGY.md` §4.5) | Zero addition — the fields exist. | **Populated, but for a different job** — and *measured*, not assumed: `object_name` is a caller-supplied parameter of `api.add_event`, and `ingest.py` passes **`object_name=source_id` on every `sessionCaptured` event it writes** (`tortoise/ingest.py:1361-1366`), so the field already means *"which Document this capture came from"* on the one Event family this repo writes itself. It never means *"which option the decision selected"*. On a `decision` Event it is **unmeasured** — §3.1 absence 3 is that the run could not read the Events at all — so R2 is not "free", it is "already spoken for". |
+| **R2 — the Event's `object_name` / `object_type`** (*"What was acted on / produced"*, `docs/ONTOLOGY.md` §4.5) | Zero addition — the fields exist. | **Populated, but for a different job** — and *measured*, not assumed: `object_name` is a caller-supplied parameter of `api.add_event`, and `ingest.py` passes **`object_name=source_id` with `object_type="Document"`** on the `sessionCaptured` event it writes (`tortoise/ingest.py:1361-1366`), so **on that path** the field means *"which Document this capture came from"*. ⚠️ **Not a family-wide fact**: `sdk.capture_session` mints the same `sessionCaptured` kind with **no** `object_name` (`tortoise/sdk.py`), so the field is populated by *one writer*, not by the kind. What is true of every writer so far is the negative: it never means *"which option the decision selected"*. On a `decision` Event it is **unmeasured** — §3.1 absence 3 is that the run could not read the Events at all — so R2 is not "free", it is "already spoken for, and inconsistently". |
 | **R3 — parse the decision text** | Zero schema cost. | **Rejected outright.** This is the `#8175` class: a gate that read prose and had to be *deleted*. The fleet's standing wording for why (from the agent instructions, **not** from `#8175` itself): *"a probability that only the caller can interpret is not a mechanical answer."* |
 
 **🔴 §8.2 says "no new predicate", and R1 is a new predicate — so the honest statement is: R1 is a *future*
@@ -420,12 +422,15 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   `null` and the line says `reason: "insufficient_measured_options"` — never a fabricated leader.
 * **`leader_credible: true|false`** — `P(leader_now > leader_prev) ≥ 0.90` (**provisional — the research
   rung-3 rule shape, not measured here**; §9 names what would falsify it), evaluated as
-  `∫₀¹ f_B(x; a_B, b_B) · F_A(x; a_A, b_A) dx` on the repo's existing Gauss–Jacobi grid
-  (`quadrature.tilted_moments(…, n_quad=8)`, which is the caller of `quadrature.gauss_jacobi_01(n, alpha,
-  beta)`; `n_quad` is `tilted_moments`' parameter, **not** `gauss_jacobi_01`'s) with
-  `scipy.special.betainc`, which is reachable through
-  `tortoise/heavy_imports.py::import_scipy_special()` — the same helper that supplies `roots_jacobi`, so
-  **no new dependency**. ⇒ **No new dependency and no new model call.**
+  `∫₀¹ f_B(x; a_B, b_B) · F_A(x; a_A, b_A) dx` on a Gauss–Jacobi grid from
+  `quadrature.gauss_jacobi_01(n, alpha, beta)` — **its** parameter is `n`; `n_quad` is
+  `tilted_moments`' parameter and is where EP's own edge projection calls it, so `n_quad=8` names the
+  *convention*, not an evaluator. ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
+  φ-**coupled** moments of both nodes, which is §7 step 6's *other* form; the independence integral is
+  **new code** (a few lines: grid nodes, `betainc`, a weighted sum). `scipy.special.betainc` is reachable
+  through `tortoise/heavy_imports.py::import_scipy_special()` — the same helper that supplies
+  `roots_jacobi` — and `grep -rn betainc tortoise/` returns **nothing** today, so the integrator does not
+  exist yet. ⇒ **No new dependency and no new model call; the integration is new code, not existing code.**
 * **`delta_material: true|false`** — `|Δmean| ≥ 0.05` for the leading pair. **0.05 is provisional**, and
   provisional in a specific way: it must exceed the sweep-to-sweep noise floor. ⚠️ **`#14404` P2 does not
   produce that number** — P2 is cadence and cost (dirty-set size, per-point recompute time, per-sweep wall
@@ -614,8 +619,16 @@ Notes that are load-bearing rather than decorative:
 * **`moved_by` is computed, not asserted — and the journal does not hand it a causal word.** Two sources,
   in order of preference: (1) **`EdgeMessageChanged`** records between the two sweeps, **when a journal is
   wired** (`TORTOISE_EVENT_LOG_BASE_DIR`; both it and `ConfidenceChanged` are in
-  `_JOURNALED_BELIEF_TYPES`) — these carry `{id: "src->tgt:rel", src, tgt, rel}` and so identify **which
-  operator edge moved**, i.e. they supply `operator_id` and nothing more. ⛔ **Neither record carries a
+  `_JOURNALED_BELIEF_TYPES`). ⛔ **This type has TWO arms and only one of them names an edge**:
+  `op="set"` carries `{op, id: "src->tgt:rel", src, tgt, rel, …slot values}` and so identifies **which
+  operator edge moved** (it supplies `operator_id` and nothing more); `op="clear"` carries
+  `{op, id: "edge-messages-clear", scope, point_ids?}` with **no** `src`/`tgt`/`rel`, and it is emitted
+  from three ordinary call sites (`scope` = `"all"`, `"touching"`, `"operator-neighbourhood"`) reachable
+  from an ordinary write. ⇒ **a `clear` record must be skipped or surfaced as
+  `reason: "edge_messages_invalidated"` — never read as one operator edge**, or a bulk invalidation
+  attributes an unrelated edge from the same window as this line's cause. ⛔ **And even `op="set"` is
+  graph-wide over the sweep window**, not scoped to the decision: it must be intersected with the
+  decision's operator neighbourhood exactly as arm (2) below requires. ⛔ **Neither record carries a
   direction or a `refutes`/`supports` word** (`ConfidenceChanged` is `{id, confidence, posterior_alpha,
   posterior_beta}` from `ep.py`, or `{id, confidence, lastDreamedAt}` from `dream.py`), so `role` cannot be
   read out of the journal: it comes from the operator's **direction policy** — the reading §2.2 already
@@ -784,19 +797,27 @@ crossed the owner's recorded scope ruling. (ii) is the instructive one: the ruli
 document answers**, and reading the issue body alone was not enough to see it. The correction is in the open
 (§0, §4, §8.1) rather than tidied away.
 
-**No `OVERRIDES:` line is *needed for an internal departure* — but one IS warranted for the external one, and
-it belongs on `#14404`, not in this file.** The declinations above are against the model's own rulings, so
-there is nothing to mark. But rung 1 records a real departure from **convergent practice**: ADR/RFC systems
-keep an explicit lifecycle on the decision record (*accepted / superseded / withdrawn / reversed*), and we
-deliberately do not (`#13100`: an `:Event` is a dated fact). A lane holding an ADR template will read our
-absence of `reversed` as an omission to tidy. So the marker is posted **on the issue a lane actually reads** — [comment on
-`#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174), beside the
-approval request §3.3(f) raises:
+**`OVERRIDES` here — two markers, two homes, and the rule that decides which.** The **authoritative** copy of
+both is on `#14404`, because that is the artifact a lane reads; this file **mirrors** them beside the sections
+they govern so an adopter meets them in context. A mirror is a pointer plus the same one line — never a second
+ruling — so deleting one here loses nothing and deleting the issue comment loses the record.
+
+1. **The external departure** (rung 1's convergent practice) — ADR/RFC systems keep an explicit lifecycle on
+   the decision record (*accepted / superseded / withdrawn / reversed*), and we deliberately do not (`#13100`:
+   an `:Event` is a dated fact). A lane holding an ADR template reads our absence of `reversed` as an omission
+   to tidy, so the line is posted on the issue — [comment on
+   `#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174) — and mirrored here:
 
 > **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
 > `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
 > a later fact corrects an earlier one by *existing*, never by flipping a status on it; a reversal is therefore a
 > computed change in the option ranking, never a state transition on the decision.
+
+2. **The departure from this issue's OWN contradiction-test row (a)** — `#14404` says *"a new event kind on the
+   existing stream is not a surface change"*, and the frozenset edit **is** a tenant-visible widening. That line
+   is posted on the issue in the **same comment** and mirrored at **§3.3(f)**: a lane must not read row (a) as
+   pre-authorising the edit. This one needs a marker because it departs from a **recorded ruling on this very
+   issue**; the declinations in §3.3's table are against the model's own rulings and need none.
 
 `OVERRIDES` makes the ruling **findable at the point of adoption**; it does not decide anything, and the hard
 stop is the ruling itself.
