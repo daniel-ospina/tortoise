@@ -22029,6 +22029,14 @@ class TortoiseSDK:
                     # a re-ingest folds every claim it re-reads, so a per-claim
                     # warning would make the receipt a function of the corpus.
                     same_source_noops += 1
+                # #2949 (review F3): a consolidation fold is a dedup HIT — the
+                # same lane class as the points-loop resolution above — so it
+                # reports the canonical's STORED passthrough props too, not a
+                # hardcoded {}. Emitting {} here for the SAME canonical that
+                # the points loop describes with its whitelisted passthrough
+                # fields was the
+                # exact asymmetry that PR set out to remove (a consumer saw
+                # the fields on one lane and an empty dict on the other).
                 extracted.append({
                     "id": nid, "kind": "statement",
                     "text": content_txt[:200],
