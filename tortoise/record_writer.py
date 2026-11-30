@@ -2668,11 +2668,11 @@ def _bounded_text(text: str, limit: int) -> str:
 def _count_write_failure(reason: str, *, lost: bool | None = None) -> None:
     """Count one lost record write. **Never raises** (#5148's rule, one frame on).
 
-    The caller's journal append is already committed, so nothing here may hand
-    the caller an exception for a write that persisted — not the import of
-    ``monitoring`` (a failing import hook) and not the metrics call itself. The
-    bare-``except`` swallow is deliberate and narrow: the RETURN VALUE of a
-    counter is nothing a caller can use.
+    An append may or may not exist — that is exactly what ``lost`` states — so
+    nothing here may hand the caller an exception for a write it already
+    decided: not the import of ``monitoring`` (a failing import hook) and not the
+    metrics call itself. The bare-``except`` swallow is deliberate and narrow:
+    the RETURN VALUE of a counter is nothing a caller can use.
 
     ``lost`` is the DURABILITY fact, and it is answered HERE because this is the
     one place that can see the whole write (#14860): ``True`` — this record's
