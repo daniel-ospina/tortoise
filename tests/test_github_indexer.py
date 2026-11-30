@@ -3436,9 +3436,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # row is measured and none is carried. The prose citations in this file and in
     # `tortoise/indexer/github_indexer.py` are re-cut to the same values.
     # ⛔ RE-DERIVED ON THE `origin/main` MERGE `18047f9b` (#14855 lands +13 above EVERY row): the
-    # merge result carries `56669`-`56671` (the non-scalar refusal), `56821`-`56830` (the arm, its
-    # `continue` at `56830`), `23130`-`23305` (`update_knowledge`, span still 176) and `57336` (the
-    # per-label `SET n += $props`), with the arm's second start-text occurrence at `56860`. So every
+    # merge result carries `56580`-`56582` (the non-scalar refusal), `56732`-`56741` (the arm, its
+    # `continue` at `56741`), `23130`-`23305` (`update_knowledge`, span still 176) and `57247` (the
+    # per-label `SET n += $props`), with the arm's second start-text occurrence at `56771`. So every
     # figure in the paragraphs ABOVE is that earlier head's measurement, and every absolute address
     # in them — and in the prose of this file and `github_indexer.py` — is `+13` here, because
     # #14855's `_session_llm_usage_sink` insert sits above all four rows. The offset is NOT carried:
