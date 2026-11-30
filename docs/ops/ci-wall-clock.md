@@ -763,7 +763,7 @@ the queue the PR no longer waits behind — gives per-PR peak / matrix-band delt
 waves exceeds the `max_waves = 4` ceiling of invariant 1, so a re-derivation from a fresh measurement
 that picks the row with the most pool headroom (`8 / 9`) is rejected by invariant 1 — and by the arm
 that holds it, `::test_every_matrix_bearing_job_declares_a_fan_out_cap`: measured, `max-parallel: 2`
-reds it with `test: cap 2 over 11 shards needs 6 waves, past the measured 4-wave ceiling`. The two
+reds it with `test: cap 2 over 12 shards needs 6 waves, past the measured 4-wave ceiling`. The two
 rows that fail the other side are the
 mirror case: `4 / 4 / 3` and `5 / 3 / 3` each hold 11 matrix slots, past `12 - 3 = 9`, so they fail
 invariant 2.
@@ -911,7 +911,7 @@ named in the bullet above holds all three: the caps' presence, `ceil(shards/cap)
 `sum(caps) <= pool - 3` with the pool read from the §7 row above — so a cap that is GONE, one
 shrunk until it invents waves, and one grown past the pool each red it. What it deliberately does
 NOT pin is WHICH permitted split you choose: it holds the invariants, not the number, so a
-re-tune (4/4/4 against a 16-runner pool, say — measured to pass: `sum 12 <= 16 - 3`, `ceil(11/4) =
+re-tune (4/4/4 against a 16-runner pool, say — measured to pass: `sum 12 <= 16 - 3`, `ceil(12/4) =
 3 <= 4`) passes and needs no test edit. What a re-tune DOES need is the §7 row edited to the fresh
 reading, because that row is now the arm's input: leave it stale and the bound grades the old pool.
 Re-derive the three numbers from the fresh pool in the same change and state the arithmetic here.
