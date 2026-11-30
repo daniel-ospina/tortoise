@@ -1462,7 +1462,11 @@ def test_the_coercion_is_the_published_one_not_a_paraphrase():
     ``bool()`` in the fact does is normalise the PUBLISHED key, so a reader of
     the row cannot get the stored INTEGER's truthiness by accident. The two
     ``*_terminal`` assertions above therefore cover the PREDICATE's ``bool()``,
-    not this coercion — the coercion is covered by the fact keys asserted here.
+    not this coercion — and this test's ``isinstance`` checks red an ABSENT
+    coercion (a passthrough), never a STRICT one: under ``is True`` both facts
+    are still ``bool`` instances, so the row that reds it is
+    ``test_a_stored_integer_marker_is_an_ending_in_the_audit_row``'s
+    ``is True``/``is False`` fact assertions, not these.
     """
     state = _audit_4b_state()
     row = state(_row(carrier_closed=1, next_closed=0))
