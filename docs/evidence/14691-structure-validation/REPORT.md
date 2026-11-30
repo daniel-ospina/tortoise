@@ -377,12 +377,16 @@ which cites the artifact's D2 for name resolution) landed on two different findi
 Renumbered to the emitter, and the new test now pins each id to its ARTIFACT QUESTION
 rather than to the bare token, which is what let the permutation pass unnoticed.
 
-**Three of these compound into the finding that matters most.** D1 (no direction on read) + D4
+**Four of these compounded, at the head this bundle measured, into the finding that matters most.**
+D1 (no direction on read) + D4
 (the expand door silent about structural edges) + D5 (the overview door not resolving the entity) + D6
-(the ownership door answering nothing) mean **an
-agent cannot discover the `ownedBy` inversion through the product**. Every read it is offered says
+(the ownership door answering nothing) meant **an
+agent could not discover the `ownedBy` inversion through the product then**. Every read it was offered said
 either "no edges" or "not found". That is precisely how #14606's inversion survived its own
-read-back: the graph was wrong and the reads said "nothing to see".
+read-back: the graph was wrong and the reads said "nothing to see". ⛔ The past tense is the
+measured head's, not this tree's: #14852 is the change that made D1's and D6's halves answer —
+`explore_connections` publishes each hop's edge endpoints, and the governance arm reports the
+inverted row as `direction:"out"` (D4's expand door is unchanged).
 
 ---
 
