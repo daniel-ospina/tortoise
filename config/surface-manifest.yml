@@ -240,7 +240,12 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 1d950e84ec4dff568b3ea9d5f01fc6bc4b14427c
+# ⛔ THE FOLD LEFT TWO ROWS HERE AND ONE IS KEPT (#14854): this branch re-stamped the key to
+# `1d950e84ec4dff568b3ea9d5f01fc6bc4b14427c` (an ancestor of `main`, newer) while `origin/main`'s
+# `#14846` carries `ee0c7d7cd382ecccf6169769f6de97e30e4c6b58`. Both satisfy the ancestry rule above;
+# the value kept is the BASE's, because the rendered artifact below states it
+# (`docs/product/mcp-sdk-surface.md`: "Cut against `ee0c7d7cd`") and a provenance record must be one
+# value that the artifact agrees with. The branch's re-stamp is recorded here rather than dropped.
 cut_at_commit: ee0c7d7cd382ecccf6169769f6de97e30e4c6b58
 allowed_transforms:
 - _HTTPToolFilter
