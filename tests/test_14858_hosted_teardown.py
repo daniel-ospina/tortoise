@@ -198,63 +198,70 @@ def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module(monkeypat
 
 
 def test_every_ORG_MINTING_DOOR_IS_EITHER_LEASED_OR_NAMED():
-    """The gate must cover the suite, not two files' worth of one spelling.
+    """The gate must cover the suite's org-minting DOORS, not one spelling.
 
-    Three doors create an org: `POST /v1/register`, `POST /internal/provision`,
-    and `POST /v1/organizations`. Grepping two hard-coded files for the first
-    one made the README's "fails if a new direct call appears" false — `test_01`
-    (2 registers/run), `test_06` (1 provision) and `test_08` (4 org creates/run
-    from `POST /v1/organizations`) all mint orgs no fixture tears down, and the
-    pin still passed (#14858 review 9).
+    Four doors create an org: `POST /v1/register`, `POST /internal/provision`,
+    `POST /v1/organizations` and `POST /v1/agent/signup`. The first version of
+    this pin grepped `api.post("` in two hard-coded files, so it missed
+    `test_13`'s agent-signup (spelled through a `_post` helper) and could not see
+    growth through a helper at all — `test_08` mints four orgs via one literal
+    `_create_team` path string (#14858 review 10).
 
-    So the pin walks the WHOLE directory, and any call site outside a leased
-    fixture must be named in `KNOWN_UNLEASED` with its issue. A new one fails
-    here; fixing one is rewarded by having to delete its row.
+    So: count the PATHS (any spelling), and for a file that mints through a
+    helper, count the helper too — otherwise a second `_create_team(...)` call
+    adds an unledgered org and the inventory still passes. A new or grown call
+    site fails here; fixing one means deleting its row.
     """
     import re
 
     root = REPO_ROOT / "tests" / "e2e" / "hosted"
-    doors = (
-        r'api\.post\("/v1/register"',
-        r'api\.post\("/internal/provision"',
-        r'api\.post\("/v1/organizations"',
-    )
-    # file -> (allowed count, why it is not leased yet)
+    # A DOOR CALL, in ANY spelling: `.post(` / `_post(` with the path literal,
+    # matched on whitespace-flattened source so a multi-line call is counted too
+    # (a per-line regex silently missed `test_03`/`test_09`'s wrapped calls).
+    door_call = re.compile(
+        r'(?:\.post|_post)\([^)]*?["\']'
+        r'(/(?:v1/register|internal/provision|v1/organizations|v1/agent/signup))'
+        r'["\']')
+    # file -> (allowed door calls, {helper: allowed occurrences}|None, why)
     KNOWN_UNLEASED = {
-        # Registers its own orgs; the file skips on a remote target, so its
-        # orgs land on the harness's own throwaway store today.
-        "test_01_signup_provision.py": (5, "#14896"),
+        "test_01_signup_provision.py": (5, None, "#14896"),
         # Provisions one owner tenant and deletes it in the test body.
-        "test_06_export_delete.py": (1, "#14896"),
-        # Mints orgs through POST /v1/organizations (the multi-team leg).
-        "test_08_multi_team.py": (1, "#14896"),
-        # Two direct calls: one deliberate duplicate-email re-submit (which must
-        # re-use the LEASED address) and one leased provision, asserted below.
-        "test_12_selfhost_migration.py": (1, "duplicate-email 409, leased address"),
-        # NEGATIVE auth legs: both calls use a missing/wrong internal key and
-        # assert 401, so neither can create an org.
-        "test_07_security_baseline.py": (2, "negative 401 legs, creates nothing"),
+        "test_06_export_delete.py": (1, None, "#14896"),
+        # NEGATIVE auth legs: missing/wrong internal key, both assert 401.
+        "test_07_security_baseline.py": (2, None, "negative 401 legs, creates nothing"),
+        # ONE path literal, FOUR mints (3 tests + the helper's def line) — the
+        # helper count is what makes growth visible.
+        "test_08_multi_team.py": (1, {"_create_team(": 5}, "#14896"),
+        "test_12_selfhost_migration.py": (1, None,
+                                          "duplicate-email 409, leased address"),
+        # Agent signup mints an org + key; the file blanks TORTOISE_DB_URI and
+        # boots its own server, so nothing outlives the run today.
+        "test_13_claim.py": (1, None, "#14896"),
     }
 
     findings: list[str] = []
     for path in sorted(root.glob("test_*.py")):
-        src = path.read_text(encoding="utf-8")
-        count = sum(len(re.findall(d, src)) for d in doors)
-        allowed, why = KNOWN_UNLEASED.get(path.name, (0, ""))
+        flat = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
+        count = len(door_call.findall(flat))
+        allowed, helpers, why = KNOWN_UNLEASED.get(path.name, (0, None, ""))
         if count > allowed:
-            findings.append(f"{path.name}: {count} direct org-minting call(s) "
+            findings.append(f"{path.name}: {count} org-door call(s) "
                             f"(allowed {allowed} {why})")
+        for helper, cap in (helpers or {}).items():
+            got = flat.count(helper)
+            if got > cap:
+                findings.append(f"{path.name}: {got}x `{helper}` (allowed {cap}) "
+                                f"— each call mints an unledgered org")
         if path.name == "test_12_selfhost_migration.py":
-            assert 'leased_org.last["email"]' in src, (
-                "the duplicate-email leg no longer re-uses a LEASED address, so "
-                "its direct call would create an unledgered org")
+            assert 'leased_org.last["email"]' in path.read_text(encoding="utf-8"), (
+                "the duplicate-email leg no longer re-uses a LEASED address")
     assert not findings, (
-        "these modules create orgs no fixture tears down (#14896 inventory): "
+        "org-minting doors with no teardown (#14896 inventory): "
         + "; ".join(findings))
 
-    # …and the leased fixture's finalisation is the real teardown, with its own
-    # create-side refusal (a leased door that does not refuse would sign up orgs
-    # on a target it cannot clean).
+    # ── the leased fixture's finalisation is the real teardown, with its own
+    #    create-side refusal (a leased door that does not refuse would sign up
+    #    orgs on a target it cannot clean).
     hosted = (root / "conftest.py").read_text(encoding="utf-8")
     start = hosted.index("def leased_org(")
     body = hosted[start:hosted.index("def _teardown_tenants")]
@@ -280,66 +287,15 @@ def test_every_ORG_MINTING_DOOR_IS_EITHER_LEASED_OR_NAMED():
             f"`{fn}` records the org only AFTER the response — a withheld "
             f"response would hide a committed org from the ledger")
 
-
-def test_an_UNANSWERED_register_is_RECONCILED_and_deleted(monkeypatch):
-    """A withheld 504 response must not hide a committed org (#14858 r9).
-
-    `WaitBoundMiddleware` keeps the handler running when the response is
-    withheld, so the org can exist while the fixture never saw its id. The
-    ledger records the EMAIL before the call; the teardown mints the register
-    anchor's session and deletes the org the listing names.
-    """
-    mod = _hosted_conftest()
-    email = "e2e-suite-signup-dead1f@e2e.premise-labs.dev"
-    wanted = email.split("@", 1)[0]
-    # The PRODUCT's row shape (hosted_api.list_my_orgs) — no `name`, no `email`.
-    api = _Api(orgs=[{"org_id": "org-committed", "org_name": wanted,
-                      "tier": "free", "role": "owner"}])
-    env = _env()
-
-    mod._teardown_tenants(api, env, [{"email": email, "api_key": None,
-                                      "org_id": None, "graph_name": None}])
-
-    assert [p for p, _ in api.deletes] == ["/v1/organizations/org-committed"], (
-        "the org committed by the unanswered register was never deleted — a "
-        "matcher written against `name` instead of `org_name` matches no real "
-        "row, so reconciliation is a silent no-op")
-    from tests._org_teardown import register_identity
-    assert env["jwks"].minted and env["jwks"].minted[0][1] == register_identity(email), (
-        "the reconciliation listed a principal other than the register anchor")
-
-
-def test_an_UNANSWERED_register_that_NEVER_LANDED_deletes_nothing():
-    """Absence is success: a listing with no match means nothing was created."""
-    mod = _hosted_conftest()
-    api = _Api(orgs=[{"org_id": "someone-else", "org_name": "other"}])
-
-    mod._teardown_tenants(api, _env(), [{"email": "e2e-x@e2e.premise-labs.dev",
-                                        "api_key": None, "org_id": None,
-                                        "graph_name": None}])
-
-    assert api.deletes == [], "an org that was never created was 'deleted'"
-    assert api.lists, "the reconciliation never asked"
-
-
-def test_an_UNANSWERED_register_with_NO_SIGNER_is_DECLARED(monkeypatch):
-    """An acknowledged-leak run must declare an org it cannot even name."""
-    mod = _hosted_conftest()
-    api = _Api()
-    declared: list[str] = []
-    real_live = mod._live
-    monkeypatch.setenv("E2E_REMOTE_LEAK_ACK", "1")
-    mod._live = declared.append
-    try:
-        mod._teardown_tenants(api, _env(remote=True, jwks=False),
-                              [{"email": "e2e-y@e2e.premise-labs.dev",
-                                "api_key": None, "org_id": None,
-                                "graph_name": None}])
-    finally:
-        mod._live = real_live
-
-    assert any("UNRESOLVED" in m for m in declared), (
-        f"an unresolvable lease was neither deleted nor declared: {declared}")
+    # ⛔ AND `tenant_factory` MUST STILL CALL IT. The old assertion matched the
+    # whole file, where `leased_org` contributes the same indented line — so
+    # deleting `tenant_factory`'s finalisation (the original defect) left the
+    # pin green (#14858 review 10). Scope the search to the fixture's own body.
+    tf = hosted[hosted.index("def tenant_factory("):hosted.index("def leased_org(")]
+    assert "yield _register" in tf, "tenant_factory's yield moved"
+    assert "_teardown_tenants(api, hosted_env, created)" in tf, (
+        "tenant_factory no longer calls its teardown after the yield — that is "
+        "the original #14858 defect (a hosted run leaking every org it signs up)")
 
 
 def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):

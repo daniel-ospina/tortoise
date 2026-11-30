@@ -1238,12 +1238,25 @@ def provision_test_user():
         # sdk.py L1115-1123) — "e2e-tests" would mint the non-test
         # team_e2e-tests graph on the server, shared by the whole suite.
         # URI unset → today's namespace unchanged (P1 zero-change).
+        # ⛔ MIRROR THE REDIRECT'S OWN PREDICATE, not a lookalike. The SDK's
+        # redirect asks `projection._is_supported_uri_scheme` (scheme compared
+        # LOWERCASED); `config.is_db_uri` compares the scheme verbatim, so an
+        # upper-case `DOCKER://…` made `is_db_uri` False while the SDK still
+        # redirected to the server — and this gate would then skip the teardown
+        # entirely, leaking 2-3 graphs per `test_user` call with every test
+        # green (#14858 review 10). Ask the same function the redirect asks; the
+        # `is_db_uri` form stays as a harmless fallback for older trees.
         from tortoise.config import is_db_uri as _is_db_uri
+        from tortoise.projection import (
+            _is_supported_uri_scheme as _supported_uri,
+        )
         # Recorded as a FACT, not re-derived at teardown: the decision that "a
         # temp dir reclaims nothing here" belongs to the setup that minted the
         # graphs, and re-reading the environment later is a second, independent
         # state read that can disagree with it.
-        _uri_backed = _is_db_uri(os.environ.get("TORTOISE_DB_URI"))
+        _db_uri = os.environ.get("TORTOISE_DB_URI")
+        _uri_backed = bool(_db_uri) and (
+            _supported_uri(_db_uri) or _is_db_uri(_db_uri))
         _ns = "e2e-tests"
         if _uri_backed:
             _ns = f"test_e2e_{os.urandom(4).hex()}"
