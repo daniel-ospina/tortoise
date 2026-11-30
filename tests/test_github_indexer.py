@@ -3377,13 +3377,15 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56695`, the admission arm
-    # this row pins, and `56734`, a hint-message expression, which is NOT an arm), so its row is
-    # located by its own `continue` terminator (`56704`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56708`, the admission arm
+    # this row pins, and `56747`, a hint-message expression, which is NOT an arm), so its row is
+    # located by its own `continue` terminator (`56717`) — never by the start text alone, which
     # would admit either occurrence. Re-measured with `grep -n` on this tree; the
-    # `56529`/`56568`/`56538` triple this sentence used to carry was the `bbe54363ad65`-era address
-    # of the same two occurrences and the same terminator, and it names unrelated lines both here
-    # and on `origin/main` (`56598`/`56637` there), so it is superseded rather than deleted.
+    # `56529`/`56568`/`56538` triple an earlier revision of this sentence carried was the
+    # `bbe54363ad65`-era address of the same two occurrences and the same terminator, and it names
+    # unrelated lines both here and on `origin/main` (`56598`/`56637` there), so it is superseded
+    # rather than deleted. Its `56695`/`56734`/`56704` revision is the same story one mover later:
+    # that triple was CORRECT before #14855's +13 and reads `56708`/`56747`/`56717` here.
     # ⛔ `origin/main`'s own three figures for this sentence (`56598`/`56637`/`56607`, on its
     # side of the merge) describe ITS tree, which does not carry this branch's +25 below
     # `update_knowledge`; they are not a competing measurement of this one.
@@ -3400,11 +3402,17 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # and **+25** below it, landing the four rows at `56502`/`56654`/`23117`/`57169` with the
     # arm's `continue` at `56663`. That reading is HISTORY now: `origin/main`'s `#14671` fold
     # absorbed those three inserts into `main`'s own `sdk.py`, so they no longer move anything
-    # here, and this head's `sdk.py` carries TWO remaining hunks over `origin/main` (net **+18**),
+    # here, and THAT head's `sdk.py` carried TWO remaining hunks over `origin/main` (net **+18**),
     # both BELOW
-    # `update_knowledge` (`:23117`/`:23292`, UNMOVED) and ABOVE the three other rows: this PR's own
+    # `update_knowledge` (`:23117`/`:23292` there — `:23130`/`:23305` at this head, +13 in the note
+    # below) and ABOVE the three other rows: this PR's own
     # 1 line at `:50771` (`page_limit=limit` on the
-    # rerank call) and a further 17 at `:50799` (the served-page re-application). Those 18 sit on
+    # rerank call) and a further 17 at `:50799` (the served-page re-application) — measured `:50784`
+    # and `:50812` once that same +13 lands (the 17-line block runs `:50812`-`:50828`, starting on its
+    # `# #14721` line, not on the `SERVED page` line an eyeball grep lands on). ⛔ `+18` is a reading of THAT head, not this one: on the
+    # `origin/main` side those two hunks are absorbed by now, so at this head `git diff --numstat
+    # origin/main...HEAD -- tortoise/sdk.py` reads `13 0` with both hunks ABOVE every row (see the
+    # #14855 note below). Those 18 sat on
     # top of the 23 lines `main` had ALREADY taken from `ff10fb3288` (`ff10fb3288`..`origin/main`
     # is `23  0`, and that note now opens at `:51599`) — which is why the base for the **+41** is
     # `ff10fb3288` and not `origin/main`: together they
@@ -3423,12 +3431,16 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # reusing `+41`: a fourth hunk above these rows moves them again, and two lanes have already
     # pushed one apiece. The prose citations in this file and in
     # `tortoise/indexer/github_indexer.py` are re-cut to the same values.
-    # ⛔ RE-DERIVED AGAIN on #14855 (+13, ALL FOUR ROWS): that PR's single sdk.py hunk is
-    # 13 INSERTED lines at `:1482` (`_session_llm_usage_sink` forwards `cache_hit_tokens`),
-    # which is ABOVE every one of these rows, so all four move by the same +13 and no span
+    # ⛔ RE-DERIVED AGAIN on #14855 (+13, ALL FOUR ROWS): that PR's sdk.py change is 13 INSERTED
+    # lines in TWO hunks, `@@ -1482,6 +1482,18 @@` (+12) and `@@ -1491,6 +1503,7 @@` (+1), both
+    # inside `_session_llm_usage_sink` (`cache_hit_tokens` forwarding) — `git diff --numstat
+    # origin/main...HEAD -- tortoise/sdk.py` reads `13 0`. Both are ABOVE every one of these rows,
+    # so all four move by the same +13 and no span
     # changes (176, 3, 10, 1 lines). Derived by CONTENT on this tree, not by the delta:
     #   grep -n 'def update_knowledge('                                  → 23130
-    #   grep -n 'return self._update_entity_any(id, \*\*props)'          → 23305
+    #   grep -n 'return self._update_entity_any(id, \*\*props)'          → 23305 (`22767` carries
+    #        the SAME text in another method and sorts first — the row's end is the one INSIDE
+    #        the `update_knowledge` body this row starts at, so never take the first hit)
     #   grep -n 'A row that ALREADY holds a non-scalar'                  → 56556
     #   grep -n 'be REFUSED, not raised at.'                             → 56558
     #   grep -n 'if (_np_dead == \[_SUPERSEDED_STATUS\]'                  → 56708
