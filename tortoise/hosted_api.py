@@ -55510,7 +55510,9 @@ _report_gates()
 # purpose, like the `list_sessions` note above: this file is cited by ABSOLUTE
 # line number (see the census note there), and a comment placed above
 # ``VolunteerContextRequest`` shifts every one of the 60 ``hosted_api.py:<n>``
-# cites above it by its own length — measured, and invisible to both
+# cites whose TARGET LINE NUMBER EXCEEDS that insertion point — every one of
+# them then names the line 8 rows early. (The cites that name an EARLIER line
+# cannot move, and did not.) Measured, and invisible to both
 # ``hosted_api_cite_census.py --check`` (which grades figures, not addresses)
 # and ``tests/test_docs_citation_refs.py`` (a shift onto a different non-blank
 # line stays green). The field carries a one-line pointer instead.

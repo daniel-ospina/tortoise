@@ -24,11 +24,23 @@ from tortoise.volunteer import (
 )
 
 
+def _cypher(sdk, cypher: str, params: dict | None = None) -> list:
+    """Run ONE raw statement against `sdk`'s graph and return its result rows.
+
+    ⛔ EVERY raw call in this module goes through here. `tools/sdk_privatise.py
+    --check` is a RATCHET over untyped `.query(`/`.update(`/`.delete(`
+    receivers: an object it cannot type is counted, and a NEW one reds the gate.
+    One door, not one per test — the pattern
+    `tests/test_rebuild_graph_only_derived_parity.py` records (#14567).
+    """
+    return sdk._get_proj().g.query(cypher, params=params or {}).result_set
+
+
 def _fresh_sdk():
     db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_vc_"), "test.db")
     sdk = TortoiseSDK(db_path)
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _cypher(sdk, "MATCH (n) DETACH DELETE n")
     except Exception:
         pass
     return sdk
@@ -36,10 +48,11 @@ def _fresh_sdk():
 
 def _set_posterior(sdk, pid: str, alpha: float, beta: float):
     mean = round(alpha / (alpha + beta), 4) if (alpha + beta) > 0 else 0.5
-    sdk._get_proj().g.query(
+    _cypher(
+        sdk,
         "MATCH (n:Point {id:$id}) SET n.confidence = $c, "
         "n.posterior_alpha = $a, n.posterior_beta = $b",
-        params={"id": pid, "a": alpha, "b": beta, "c": mean},
+        {"id": pid, "a": alpha, "b": beta, "c": mean},
     )
 
 
@@ -80,8 +93,7 @@ def _plant_superseded(sdk, old_content: str, new_content: str) -> dict:
 
 
 def _point_count(sdk) -> int:
-    rows = sdk._get_proj().g.query(
-        "MATCH (n) RETURN count(n)").result_set
+    rows = _cypher(sdk, "MATCH (n) RETURN count(n)")
     return int(rows[0][0]) if rows else 0
 
 
@@ -686,7 +698,10 @@ def test_a_counterargument_whose_display_identity_collides_with_the_target_is_ke
 
     # The rival: an :Event carrying ONLY `eventId`, set to the target's own id.
     # Distinct node (distinct internal id), colliding DISPLAY identity.
-    proj.g.query(
+    # ⛔ Raw Cypher on purpose: the write door generates an `id`, and a node with
+    # a real `id` cannot carry the COLLISION this arm exists to prove.
+    _cypher(
+        sdk,
         "MATCH (n:Point {id:$tid}) "
         "CREATE (e:Event {eventId:$tid, name:'the window is 30 days'}) "
         "CREATE (op:Point {id:$opid, is_operator:true, label:'NAND-op'}) "
