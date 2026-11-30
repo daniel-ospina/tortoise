@@ -266,8 +266,11 @@ def test_the_dispute_admission_needs_a_counterargument_to_read():
     # whenever `nands or ep.contested`, so this combination is unreachable
     # today. It is kept because the gate must not DEPEND on that fold existing:
     # `_admitted_dispute` reads `conflicts` with `.get`, so a producer change
-    # that stopped folding the block would silently turn the mean-free door
-    # into a false-flag emitter.
+    # that stopped folding the block would silently fail CLOSED — every
+    # window-touched dispute would go quiet, and no pointer (hence no
+    # counterargument mark) would be emitted at all. This arm pins that
+    # refusal, which is what makes the fix's blast radius visible if the
+    # producer ever moves.
     assert _eligible(_gate_block(0.3948, conflicts_absent=True),
                      min_confidence=DEFAULT_MIN_CONFIDENCE,
                      conflict_relevant=True) is False
@@ -302,6 +305,33 @@ def test_a_counterargument_sharing_the_targets_display_id_is_not_dropped():
     assert nands and nands[0]["point_id"] == "pt_target", (
         "a colliding-but-DISTINCT peer was dropped by a display-id comparison; "
         f"nands={nands!r}")
+
+
+def test_the_dispute_door_compares_no_identities():
+    """A display-id COLLISION must not close the mean-free door (#14894).
+
+    An earlier cut of this branch had `_admitted_dispute` compare the NAND's
+    ``point_id`` against the block's own, and an earlier one filtered
+    self-peers in `_assemble_conflicts` with ``if nid == pid: continue``. Both
+    are gone, and BOTH must stay gone: ``id``/``eventId`` are not unique
+    (``live.EPISTEMIC_ID_KEYS`` — two distinct Events can coalesce to one
+    value), so either comparison silently refuses a GENUINE counterargument
+    whose identity merely collides.
+
+    `test_a_counterargument_sharing_the_targets_display_id_is_not_dropped`
+    pins the ASSEMBLY half (a colliding row is kept). This arm pins the DOOR
+    half, which that one never reaches — it calls `_assemble_conflicts`
+    directly and never submits a colliding `point_id` through `_eligible`.
+    Restoring the comparison reds this arm.
+    """
+    block = _gate_block(0.3948)
+    # The block's own id collides with the counterargument's `point_id`
+    # (`_gate_block` mints `pt_counter`). Distinct claims, one coalesced value.
+    block["point_id"] = "pt_counter"
+    assert _eligible(block, min_confidence=DEFAULT_MIN_CONFIDENCE,
+                     conflict_relevant=True) is True, (
+        "a display-id collision closed the dispute door; the admission must "
+        "count the counterargument, not compare its identity")
 
 
 def test_the_plain_belief_floor_still_governs_settled_claims():
