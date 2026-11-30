@@ -47,19 +47,39 @@ async def _gates_pass_impl(body, request, org, slot=None, state=None,
 
 
 @pytest.fixture()
-def intake(monkeypatch: pytest.MonkeyPatch):
+def intake_clock():
+    """A settable clock for the fixture's queues.
+
+    The re-arm backoff is 30 minutes; a test that waited it out would not run.
+    The clock is the queue's own injection seam (`CaptureIntake.now`), so this is
+    the production rule under a controllable time — not a bypass of it.
+    """
+    box = {"t": 1_800_000_000.0}
+    return box
+
+
+@pytest.fixture()
+def intake(monkeypatch: pytest.MonkeyPatch, tmp_path, intake_clock):
     """Point the door and the drain at ONE in-memory store for this test.
 
-    The production store is one row per tenant in the tenant's record; the seam
+    The production store is one row per tenant in the tenant's graph; the seam
     under test is identical (`IntakeStore`), which is why the memory store is a
     legitimate substrate here and NOT a substitute for the graph store's own
     query tests.
+
+    ⛔ THE STAGING ROOT IS REAL (#14707 review P1-a): the accepted body is a file
+    on disk, so the fixture gives the queue a temp directory rather than stubbing
+    the placement out. A stub here would let the door suite pass over a queue
+    that writes turn text into the graph — the exact defect this rework removes.
     """
     store = ci.MemoryIntakeStore()
     counters = ci.IntakeCounters()
+    staging = tmp_path / "staging"
 
     def _queue_for(_proj_or_org=None):
-        return ci.CaptureIntake(store=store, counters=counters)
+        return ci.CaptureIntake(store=store, counters=counters,
+                                now=(lambda: intake_clock["t"]),
+                                stage_root=(lambda: str(staging)))
 
     monkeypatch.setattr(ha, "_capture_intake_for_proj", _queue_for)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
@@ -73,6 +93,10 @@ def intake(monkeypatch: pytest.MonkeyPatch):
                         lambda org: _queue_for().next_item())
     monkeypatch.setattr(ha, "_capture_intake_reclaim_sync",
                         lambda org: _queue_for().reclaim())
+    monkeypatch.setattr(ha, "_capture_intake_rearm_sync",
+                        lambda org: _queue_for().rearm())
+    monkeypatch.setattr(ha, "_capture_intake_status_sync",
+                        lambda org, sid: _status_payload(store, sid))
     monkeypatch.setattr(ha, "_capture_intake_finish_sync",
                         lambda org, item: _queue_for().finish(item))
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_DRAINERS", set())
@@ -82,6 +106,19 @@ def intake(monkeypatch: pytest.MonkeyPatch):
     # the entry-gate PREFLIGHT the door runs before accepting (see the stub).
     monkeypatch.setattr(ha, "_capture_session_impl", _gates_pass_impl)
     return store
+
+
+def _status_payload(store, session_id: str) -> dict | None:
+    """The `status_url` answer, over the same in-memory queue."""
+    item = store.session_item(session_id)
+    if item is None:
+        return None
+    return {"item_id": item.item_id, "state": item.state,
+            "accepted_at": item.enqueued_at, "attempts": item.attempts,
+            "rearms": item.rearms, "failed_at": item.failed_at,
+            "last_error": item.last_error,
+            "body": {"home": "staged",
+                     "content_sha256": item.content_sha256}}
 
 
 def _body(i: int) -> ha.SessionRequest:
@@ -147,7 +184,11 @@ def test_a_minted_session_id_is_stored_so_the_status_address_resolves(
     sid = payload["session_id"]
     assert sid and payload["status_url"] == f"/v1/sessions/{sid}"
     assert intake.rows()[0].session_id == sid
-    assert intake.rows()[0].payload["session_id"] == sid
+    # ⛔ the body is on DISK, read back through the row's pointer (#14707 review
+    # P1-a) — and it carries the minted id the status address uses.
+    assert intake.rows()[0].body()["session_id"] == sid
+    assert "turn" not in repr(intake.rows()[0].as_row()), (
+        "the row must not carry the turn's text")
 
 
 def test_a_non_capacity_refusal_keeps_its_meaning(
@@ -388,7 +429,7 @@ def test_the_drain_separates_transient_conditions_from_permanent_verdicts():
     The legacy string is kept as its OWN arm below, because
     `_is_capture_in_flight_refusal` deliberately accepts both shapes.
     """
-    transient = [
+    condition = [
         ha.HTTPException(status_code=429, detail={"code": ha._CAPTURE_CAPACITY_CODE}),
         ha.HTTPException(status_code=429, detail={"code": "ingest_rate_limited"}),
         ha.HTTPException(status_code=503,
@@ -399,22 +440,31 @@ def test_the_drain_separates_transient_conditions_from_permanent_verdicts():
         # …and the legacy bare string, which the predicate still accepts.
         ha.HTTPException(status_code=409,
                          detail=ha._CAPTURE_SESSION_IN_FLIGHT_DETAIL),
-        # unclassifiable (no HTTP verdict) is retried, never parked on a guess
+        # our own store being unreachable: a CONDITION about the box, not the item
         ci.IntakeStoreUnavailable("graph down"),
     ]
-    for exc in transient:
-        assert ha._capture_intake_fault_is_transient(exc) is True, exc
+    for exc in condition:
+        assert ha._capture_intake_fault_is_a_condition(exc) is True, exc
 
-    permanent = [
+    fault = [
         ha.HTTPException(status_code=402, detail={"code": "quota_exceeded"}),
         # The route's OTHER 409 — an org policy no retry clears — carries no
-        # `code`, and that absence is the terminal branch.
+        # `code`, and that absence is the parking branch.
         ha.HTTPException(status_code=409, detail="Session recording is disabled"),
         ha.HTTPException(status_code=400, detail="turn cap"),
         ha.HTTPException(status_code=422, detail="blank transcript"),
+        # ⛔ #14707 review P2: a 5xx is NOT a condition any more. It used to be,
+        # which made `CAPTURE_INTAKE_MAX_ATTEMPTS` UNREACHABLE — a persistent 5xx
+        # refunded its attempt forever, never parked, stayed invisible, and
+        # re-burned extraction tokens on every pass.
+        ha.HTTPException(status_code=500, detail="upstream boom"),
+        ha.HTTPException(status_code=502, detail="bad gateway"),
+        ha.HTTPException(status_code=504, detail="gateway timeout"),
+        # a body whose fingerprint does not match is about the ITEM
+        ci.StagedBodyUnavailable("body gone"),
     ]
-    for exc in permanent:
-        assert ha._capture_intake_fault_is_transient(exc) is False, exc
+    for exc in fault:
+        assert ha._capture_intake_fault_is_a_condition(exc) is False, exc
 
 
 def test_a_permanently_unreadable_store_does_not_leave_an_immortal_drainer(
@@ -440,6 +490,9 @@ def test_a_permanently_unreadable_store_does_not_leave_an_immortal_drainer(
 
     monkeypatch.setattr(ha, "_capture_intake_claim_sync", _boom)
     monkeypatch.setattr(ha, "_capture_intake_reclaim_sync", lambda _org: 0)
+    # the drain also re-arms parked rows at its start; that is not this test's
+    # subject and it would open a real graph handle.
+    monkeypatch.setattr(ha, "_capture_intake_rearm_sync", lambda _org: 0)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_DRAINERS", set())
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TASKS", set())
     # the real backoff is 30 s; the BOUND is what this test grades, not the wait
@@ -464,3 +517,159 @@ def test_a_permanently_unreadable_store_does_not_leave_an_immortal_drainer(
         f"bound ({ha._CAPTURE_INTAKE_CLAIM_FAULT_TRIES}) — an unbounded retry is "
         "the spin this test exists to remove, and a smaller number would give up "
         "before a restart or a blip is over")
+
+# ── 4. PARKING IS RE-DRIVABLE, AND IT HAS A READER (#14707 review P1-b) ────
+
+def test_a_parked_capture_is_re_armed_and_then_processed(
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+) -> None:
+    """⛔ THE LOSS THIS CLOSES, THROUGH THE DOOR AND THE DRAIN.
+
+    A 402/409/400 at DRAIN time is a condition of the ORG (quota frees up,
+    recording is toggled back on) — and the client already pruned its spool copy
+    on our 202, so a terminal park is a permanently lost turn. The row parks (so
+    it is visible), and the next drain after its backoff puts it back and the
+    turn lands.
+
+    MUTATION THAT REDS THIS: drop `rearm()` from the drain, and the second drain
+    processes nothing — the turn is gone with the queue looking empty.
+    """
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    assert len(intake.rows(state="queued")) == 1
+
+    async def _quota(_body, _request, _org, slot=None, state=None,
+                     deferred_resume=False, gate_only=False,
+                     ingest_charged=False):
+        raise ha.HTTPException(status_code=402,
+                               detail={"code": "quota_exceeded"})
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _quota)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+    asyncio.run(ha._capture_intake_drain(_org(), None, "org_1:None"))
+
+    parked = intake.rows(state="failed")
+    assert len(parked) == 1, "the refusal must PARK (visible), not vanish"
+    assert "402" in (parked[0].last_error or "")
+    assert parked[0].failed_at is not None
+
+    # ⛔ AND THE `/health` READER the review asked for: the count, the reason and
+    # the fact that it came back.
+    health = ha._capture_health()["intake"]
+    assert health["failed"] == 1
+    assert health["last_failure_reason"] and "402" in health["last_failure_reason"]
+
+    # The org's condition clears. Before the backoff, nothing happens…
+    processed: list[str] = []
+
+    async def _fine(_body, _request, _org, slot=None, state=None,
+                    deferred_resume=False, gate_only=False,
+                    ingest_charged=False):
+        processed.append(_body.session_id)
+        return {}
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _fine)
+    asyncio.run(ha._capture_intake_drain(_org(), None, "org_1:None"))
+    assert processed == [], (
+        "a parked row must not be retried before its backoff — that is a model "
+        "call per turn against a condition that has not changed")
+
+    # …and after it, the SAME turn lands.
+    intake_clock["t"] += ci.CAPTURE_INTAKE_REARM_AFTER_S + 1
+    asyncio.run(ha._capture_intake_drain(_org(), None, "org_1:None"))
+    assert processed == ["s1"], (
+        "the parked turn must be RE-ARMED and processed — a terminal park is a "
+        "lost conversation (#10479)")
+    assert intake.rows() == []
+    assert ha._capture_health()["intake"]["rearmed"] == 1
+
+
+def test_the_status_address_reports_a_parked_row_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """The 202 advertises `/v1/sessions/{id}`; a parked turn must be legible
+    there, not 404. Before this, the only address we handed the caller said
+    "unknown session" for a turn we had accepted and then parked."""
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    q = ci.CaptureIntake(store=intake, now=(lambda: 1_800_000_000.0),
+                         stage_root=(lambda: None))
+    q.park(q.next_item(), "402 quota")
+
+    status = asyncio.run(ha._capture_intake_status(_org(), "s1"))
+    assert status is not None, (
+        "the status address answers NOTHING for a parked row — the caller's only "
+        "handle on an accepted turn is a 404")
+    assert status["state"] == "failed"
+    assert status["last_error"] == "402 quota"
+    assert status["rearms"] == 0
+    # …and the body's home is named on the wire, so a reader can see the turn is
+    # a staged file and not graph state.
+    assert status["body"]["home"] == "staged"
+    assert status["body"]["content_sha256"]
+
+
+def test_only_an_ANSWERED_capacity_refusal_is_counted(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """⛔ #14707 review P2 — the operator's incident signal must not be lit by
+    the service working as designed.
+
+    `_reserve_capture_slot` used to increment `capacity_refused_total` inside its
+    raise arm, and the intake CONVERTS that raise into a `202 accepted` — so on
+    the default (intake-on) path `/health.capture.refusing` read `true` whenever
+    the box was saturated, which is exactly when it is behaving correctly. The
+    count now belongs to the door, at the point the 429 is ANSWERED.
+    """
+    monkeypatch.setattr(ha, "_CAPTURE_CAPACITY_REFUSED_TOTAL", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_LAST_REFUSED_AT", None)
+    _saturated(monkeypatch)
+
+    # converted → accepted, so NOT a refusal
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    assert ha._CAPTURE_CAPACITY_REFUSED_TOTAL == 0, (
+        "a CONVERTED capacity refusal was counted — `/health.capture.refusing` "
+        "would then report a saturated consumer on a box that accepted the turn")
+    assert ha._capture_health()["refusing"] is False
+
+    # answered → a real 429
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE", "0")
+    with pytest.raises(ha.HTTPException):
+        asyncio.run(ha.capture_session(_body(2), None, _org()))
+    assert ha._CAPTURE_CAPACITY_REFUSED_TOTAL == 1, (
+        "an ANSWERED capacity refusal must still be counted — that is the datum "
+        "#12992 exists for")
+    assert ha._capture_health()["refusing"] is True
+
+
+def test_the_drain_evicts_a_tenant_whose_queue_is_empty(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """⛔ #14707 review P2 — the sweep registry must not grow with cumulative
+    tenants.
+
+    `_CAPTURE_INTAKE_TENANTS` kept every tenant the process had EVER served, and
+    the sweep re-drained each one every 60 s with a fresh SDK open — so the cost
+    of the sweep grew with tenants served, not with queued work. A drain that
+    finds nothing evicts its tenant; the tenant's next request re-admits it.
+    """
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_LAST_DRAIN", {})
+    key = ha._capture_intake_note_tenant(_org(), None)
+    assert key in ha._CAPTURE_INTAKE_TENANTS
+
+    asyncio.run(ha._capture_intake_drain(_org(), None, key))
+    assert key not in ha._CAPTURE_INTAKE_TENANTS, (
+        "an empty drain left its tenant registered — the sweep will keep opening "
+        "an SDK for a tenant with no work, forever")
+
+    # ⛔ AND A REQUEST THAT ARRIVED DURING THE DRAIN PINS IT: the generation
+    # guard is what stops a row an accept just wrote from being stranded.
+    key2 = ha._capture_intake_note_tenant(_org(), None)
+    generation = ha._CAPTURE_INTAKE_GENERATION[key2]
+    ha._capture_intake_note_tenant(_org(), None)  # a capture arrived
+    ha._capture_intake_forget_tenant(key2, generation)
+    assert key2 in ha._CAPTURE_INTAKE_TENANTS, (
+        "the eviction ignored a request that arrived during the drain — its row "
+        "would strand until the tenant captured again")
