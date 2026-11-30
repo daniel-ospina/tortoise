@@ -113,9 +113,10 @@ version: 1
 # partition is stated here and not only the minute. (That pre-rebase pool was one registration
 # short of the merged one, and the missing entry is `main`'s #14852 row. ⛔ The pre-rebase head is
 # deliberately NOT named by a sha — the rebase force-pushed over it and no ref on `origin` reaches
-# it, so a reader cannot resolve the name; the OPERANDS are named instead, and both are readable
-# from trees every clone has: `set(fast_pool(HEAD)) - {'test_14852_edge_direction.py'}` equals the
-# pre-fold pool exactly, and `git show origin/main:config/ci-surfaces.yml` carries that row.)
+# it, so a reader cannot resolve the name. The OPERANDS are named instead, from trees every
+# clone has: `git show origin/main:config/ci-surfaces.yml` carries `#14852`'s row, and dropping
+# that ONE name from `HEAD`'s pool leaves the pre-fold pool — which is exactly why the two cuts
+# above agree on the minute and the headroom while their BINS differ.)
 # ⛔ THE UNIVERSAL DOES NOT HOLD BEYOND THOSE TWO CUTS, and an earlier cut of this sentence claimed
 # it did: the one-and-ten spelling in this file's history reads 28 m with headroom 2.03, and it is
 # `main`'s at 828.5-828.7 (`81e8be108dd0`, `f8c750259cf24`), not a state of this branch — a
