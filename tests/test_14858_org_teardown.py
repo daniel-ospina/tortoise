@@ -435,8 +435,12 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
         "the reproduction did not leave the org's default graph behind — the "
         f"test would prove nothing; present={present}")
 
-    left = teardown_mod.drop_namespace_graphs(
-        sdk, record["namespace"], also=(record["graph_name"],))
+    # ⛔ `teardown_record` — the FIXTURE'S OWN DOOR, not the helper by hand.
+    # Mutation-attribution (#14858 review 12) showed the hand-built helper call
+    # left the fixture's forwarding unpinned: deleting the provisional
+    # `org_<name>` argument from the fixture kept this test GREEN, because the
+    # test re-supplied the argument itself.
+    left = teardown_mod.teardown_record(record)
 
     assert left == [], f"the failed setup's graphs survived teardown: {left}"
     after = [g for g in sdk._get_proj().db.list_graphs()
@@ -652,12 +656,10 @@ def test_both_fixtures_still_call_their_teardown():
     root_conftest = (REPO_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
     start = root_conftest.index("def provision_test_user")
     body = root_conftest[start:root_conftest.index("@pytest.fixture\ndef test_user")]
-    assert "from tests._org_teardown import teardown_org" in body, (
+    assert "from tests._org_teardown import teardown_record" in body, (
         "provision_test_user's finalisation no longer imports the teardown — "
         "a TORTOISE_DB_URI session would leave its graphs on the server "
         "(#14858)")
-    assert "teardown_org(rec[\"sdk\"], rec[\"org_id\"]" in body, (
-        "provision_test_user no longer tears its org down (#14858)")
     # ⛔ AND ONE ORG'S FAILURE MUST NOT ABORT THE OTHERS. A bare call in the
     # loop would leak every remaining org's graphs and skip the close/reclaim
     # loops — the defect amplified. The collected-error shape is the fix, so it
@@ -694,15 +696,24 @@ def test_both_fixtures_still_call_their_teardown():
         "the fixture records the org AFTER `_org_create` returns, so a raise "
         "inside `_org_create` leaks the graphs its own lookups materialised "
         "with nothing recording them (#14858)")
-    assert 'if rec.get("org_id") is None:' in body, (
-        "the provisional record (no org id) is never handled — a setup failure "
-        "before `_org_create` returns would leave its graphs undropped (#14858)")
     # The provisional record must be able to name the org's DEFAULT graph too:
     # `_org_create` materialises `org_<org_name>`, which the fixture's
     # `test_e2e_<hex>` namespace does NOT cover (#14858 review 5).
     assert body.index("_org_name = f\"e2e-") < body.index("created.append(record)"), (
         "the org name is generated AFTER the provisional record, so "
         "`org_<org_name>` cannot be named on the setup-failure path")
-    assert 'also=tuple(n for n in (rec.get("graph_name"),) if n)' in body, (
-        "the setup-failure branch does not pass the provisional `org_<name>` "
-        "graph to drop_namespace_graphs — that graph would survive")
+    # ⛔ AND THE LOOP MUST NOT INTERPRET THE RECORD ITSELF. Round 12's mutation
+    # attribution found that the fixture built the `org_<name>` call inline, so
+    # deleting that argument left every behavioural test GREEN — the only pin
+    # was a substring match, which goes green when the argument is present but
+    # wrong. `teardown_record` is now the single door (pinned behaviourally by
+    # `test_a_raise_INSIDE_org_create_leaks_nothing`), and this asserts the loop
+    # actually goes through it.
+    assert "teardown_record(rec)" in body, (
+        "the fixture loop does not go through `teardown_record`, so the "
+        "per-record teardown can be edited without any behavioural test "
+        "noticing (#14858 review 12)")
+    assert "drop_namespace_graphs(" not in body, (
+        "the fixture interprets a record itself instead of calling "
+        "`teardown_record` — that is exactly the duplication whose forwarding "
+        "no behavioural test could see (#14858 review 12)")
