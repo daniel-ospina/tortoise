@@ -1756,15 +1756,17 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     #8694: revocation CASCADES — the row's delegated descendants are stamped in
     the same call, and the ids are returned so a caller can audit the blast
     radius. The cascade lives on this low-level primitive (not on one endpoint)
-    on purpose: the two Python functions that CASCADE are exactly this one and
-    :func:`claim_api_key_revocation`. That is a statement about those two, NOT a
-    claim that every writer cascades — so no reader should take this docstring
-    as proof of coverage.
+    on purpose: a caller that goes through this primitive (or through
+    :func:`claim_api_key_revocation`, its claiming twin) cannot forget the
+    cascade. The registry lane has its own twins — ``_apikey_revoke`` in
+    ``sdk.py`` and ``_claim_key_revocation`` in ``hosted_api.py`` — and the REST
+    DELETE door carries an arm per lane.
 
-    ⛔ KNOWN NON-CASCADING WRITERS of ``revoked_at`` (a delegated child of a row
-    revoked by one of these keeps ``revoked_at IS NULL``, so the listing reports
-    a key that resolution already refuses — an INVENTORY lie, not an authority
-    hole, since ``key_lineage_live`` is the load-bearing half):
+    ⛔ THIS IS NOT A COVERAGE GUARANTEE. Writers of ``revoked_at`` exist that do
+    not cascade; the measured list of PER-KEY ones is below, and a delegated
+    child of a row revoked by one of them keeps ``revoked_at IS NULL`` — so the
+    listing reports a key that resolution already refuses (an INVENTORY lie, not
+    an authority hole: ``key_lineage_live`` is the load-bearing half):
       Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
         recovery-cap claim, the ``session_key`` rotate branch, and the
         bootstrap-expiry sweep; ``sdk.py`` ``SET k.revoked_at``: key-cap
@@ -1774,8 +1776,11 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
         ``supabase/migrations/*_recover_team_key_expiry.sql``
         (``recover_team_key``'s cap eviction): pure SQL, so they cannot funnel
         through either Python primitive at all.
-    This list is the census as measured; adding a writer makes it incomplete by
-    construction. Routing these through the same primitive is the follow-up.
+    (Out of that class: ``_soft_delete_registry_org`` stamps EVERY key of the
+    org, delegated children included, so no child is left NULL.)
+    Treat the list as a census of what was measured, not as a proof of
+    exhaustiveness — adding a writer makes it incomplete by construction.
+    Routing these through the same primitive is the follow-up.
 
     The load-bearing half is still :func:`key_lineage_live` at resolution —
     a stamp only keeps the INVENTORY truthful.
