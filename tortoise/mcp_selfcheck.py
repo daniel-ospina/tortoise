@@ -886,9 +886,9 @@ def _declares_credential(entry: dict) -> bool:
     return bool(entry.get("oauth"))
 
 
-def effective_tier(harness: str, *, project_dir: Path | None = None,
-                   entry: dict | None = None,
-                   entry_status: str = OK) -> tuple[str, str]:
+def effective_tier(harness: str, *,
+                   project_dir: Path | None = None,
+                   entry: dict | None = None) -> tuple[str, str]:
     """`(tier, tier_source)` for the entry the harness will ACTUALLY run.
 
     ⛔ THIS ANSWERS A QUESTION `status` CANNOT. `status` grades whether the entry
@@ -918,16 +918,17 @@ def effective_tier(harness: str, *, project_dir: Path | None = None,
     if harness not in TIERED_HARNESSES:
         return TIER_NONE, ""
     if entry is None:
-        _src, entry, _read, entry_status = read_entry(
+        _src, entry, _read, _status = read_entry(
             harness, project_dir=project_dir)
     if entry is None:
         return TIER_NONE, ""
-    # ⛔ NOT GATED ON `entry_status == OK`. A merged entry with no transport cannot
+    # ⛔ NOT GATED ON THE MERGE'S `status`. A merged entry with no transport cannot
     # START, so `read_entry` calls it `entry-absent` — but it can still carry
     # `lazy`, and that field is exactly what the harness inherits onto a repo entry
     # that omits it. Refusing to read the tier out of a transport-less base would
-    # hide the very inheritance this function exists to report.
-    del entry_status
+    # hide the very inheritance this function exists to report. (`_with_tier` is
+    # stricter for the VERDICT: it skips `entry-absent`, where the class already
+    # says nothing can load and a tier clause would only confuse the reader.)
     declared = entry.get(TIER_FIELD)
     origin = ""
     if isinstance(entry.get("_origin"), dict):

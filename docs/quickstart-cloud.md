@@ -78,6 +78,16 @@ tortoise onboard --harness pi   # claude | codex | cursor | pi
 > green line names the extension: it proves the **endpoint** answered, not that
 > your agent reads the file. Verify the load the only way it can be verified —
 > restart the client and look for the `tortoise_*` tools.
+>
+> The entry the installer writes carries **`"lazy": false`** and
+> **`"timeoutMs": 60000`**. That is not decoration: the extension connects a
+> server at session start unless its entry says `lazy`, and it merges the files
+> with *the project's entry winning each field it SETS and inheriting each field it
+> OMITS* — so an entry that merely omits `lazy` inherits `true` from
+> `~/.pi/agent/.mcp.json` and the tools appear only after `mcp_load tortoise`. The
+> 60 s connect budget covers the hosted endpoint's measured cold start (~15–35 s),
+> against the client's 15 s default. `tortoise mcp-status --harness pi` reports
+> `tier: eager|lazy` (also in `--json`) so you can check it without restarting.
 
 By hand, the entry is below — `type` is `"stdio"`, there is **no** `headers` block, and the only
 `env` value is the endpoint.
