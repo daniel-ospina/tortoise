@@ -103,12 +103,15 @@ which of the two readings this particular box's pre-fix `[lazy, sleeping]` came 
 Nothing in the fix needs that resolved.
 
 ⛔ **METHOD, so this passage stops churning.** A figure quoted about "the deployed
-copy" must be printed **with its path, size, mtime and hash in the same block** —
-a peer report on this very PR labelled the agent-infra copy (2,192 lines,
-`e817c5a8…`) as the deployed one, and a `rg 'incl\. ~/\.pi/agent fallback'` on this
-box returns that string at `:1352` of the 1,376-line file, so the claim did not
-reproduce. Line numbers are claims about ONE build: run the command, do not cite
-another lane's.
+copy" must be printed **with its path, size, mtime and hash in the same block**.
+The lane behind the 2,192-line reading measured the deployed path directly and
+reproduced (§1: `e817c5a8…` on both paths) — **that report is correct, and this
+section agrees with it.** What does NOT reproduce is the `incl. ~/.pi/agent
+fallback` string being attributed to the deployed file: that string lives at
+`:1352` of the 1,376-line stale copy and occurs **zero** times in the deployed one,
+which is exactly how a by-basename `rg` picks the wrong file up. Line numbers are
+claims about ONE build: run the command on the resolved path, and do not read a
+figure from another lane's block as a verdict on yours.
 
 ---
 
