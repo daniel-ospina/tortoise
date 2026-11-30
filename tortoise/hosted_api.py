@@ -17201,8 +17201,8 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
     # rows, which may be empty or unrelated, and nothing in the reply distinguishes
     # that from "nothing has ended". Gating it behind a flag would preserve exactly
     # the silence (#14033 acceptance item 4). The payload is minted in
-    # `tortoise/state_intent.py` (its ONE home) and is written ONLY when the read saw
-    # a state cue, so a non-state query's response is byte-identical.
+    # `tortoise/state_intent.py` (its ONE home) and is written whenever the ROUTE published it
+    # (a `commitments` shape fires with `state_cue()` None); so a plain query stays byte-identical.
     state_out: dict = {}
 
     # The sink is the READ PATH's carrier for both fields; each field is
