@@ -108,6 +108,10 @@ version: 1
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`, the same flat 2.0 s
 # `DEFAULT_FAST_WEIGHT`) beside this block's earlier row `tests/test_14691_noise_evidence.py` (the
 # T1–T5 noise bundle, `core`, flat 2.0 s).
+# `tests/test_relation_orientation_14304.py` is `main`'s row (`core`, the same flat 2.0 s
+# `DEFAULT_FAST_WEIGHT`, #14790), and so is
+# `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s, #14721); ⛔ this PR registers
+# THREE rows of its own on top of them — the #14858 pins above, dual-registered `core` + `api`.
 # With `main`'s rows AND this PR's registrations on the tree — the three #14858 pins, dual-registered
 # `core` + `api` — the verb packs nine shards at 829.4 s (a, c, d, e, f, h, i, j, k) and two at
 # 829.5 s (b, g), so `ceil(829.5/60 x 2)` = 28 m
@@ -117,6 +121,17 @@ version: 1
 # (1620 / 788.8 = 2.0538) on every one of the twelve shards, so the two agree by construction
 # `watchdog_minutes: 28` with `watchdog_headroom: 2.03`
 # (1680 / 829.5 = 2.0253) on every one of the eleven shards, so the two agree by construction
+# `core` + `api` — the verb packs two shards at 789.2 s (a, i) and ten at 789.3 s
+# (b, c, d, e, f, g, h, j, k, l), so `ceil(789.3/60 x 2)` = 27 m governs (a shard's job-level wall
+# clock is the SLOWEST shard's) — and the same emission prints `watchdog_minutes: 27` with
+# `watchdog_headroom: 2.05` (1620 / 789.3 = 2.0525) on every one of the twelve shards, so the two
+# agree by construction rather than by a hand re-read. ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS
+# BLOCK, on purpose: the rebase onto `origin/main` `9ad9ef32c11a` spliced `main`'s re-derivation
+# (a twelve-shard partition at 788.7 / 788.8) beside this branch's eleven-shard one (829.4 / 829.5),
+# and BOTH were stale at the merged tree — `merge=union` applies both parents' hunks with no
+# conflict marker, which is the decay `test_the_fast_shards_header_block_states_no_span_twice`
+# exists to catch. The figures above are a fresh `--emit-push-matrix` on the merged tree, never a
+# pick-a-side.
 # rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
