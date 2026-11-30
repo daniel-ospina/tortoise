@@ -1142,6 +1142,7 @@ is still GREEN, and the artifact was REGENERATED from its producer (`score_t6.py
 hand-edited, so `out/t6-score.json` is still `build_score()`'s output. The graph figures this
 report scores (owners asked, rows returned, `ownedBy` row count) are the FIXTURE's and were not
 re-measured by this rebase — only the code citation was re-pointed.
+
 ⛔ **THE SITE MOVED AGAIN, AND THE SAME RE-DERIVATION WAS REPEATED — `62762-62782` →
 `62819-62839` on the `#14033` merge into `origin/main`.** `#14033` added 57 lines to
 `tortoise/sdk.py` above this method (two out-sink write arms in `_tortoise_fts_query`'s state
@@ -1217,9 +1218,11 @@ they were written at.
 IS ITS HEAD.** #14852 changes the METHOD (it adds the second orientation branch), so the citation
 this bundle's D6 finding carries names the whole method rather than the query window: at this head
 `grep -n 'def _get_owned_entities' tortoise/sdk.py` → `62882` and the method's last body line →
-`62978` (next `def` at `62979`), while the predicate site inside it is still `62882`..`62902`. The two
-ranges are the same claim at two widths, and the site figures above are kept because the refused-shape
-vectors (21 lines of start slack) are measured against THAT width, not against the method's.
+`62978` (next `def` at `62979`) — but the predicate branches it carries are NOT at the head of the
+method any more: #14852's docstring sits INSIDE it, so the two `MATCH` arms are at `62967` and
+`62971` and the `return` at `62977`-`62978`. The 21-line `62882`..`62902` figure stated above is
+kept as the WIDTH record the refused-shape vectors are measured against (21 lines of start slack),
+not as this head's query window — the two ranges are NOT the same claim at two widths here.
 
 ⚠️ The same class, NOT corrected here: `run_readback.py`'s docstring names two `sdk.py` addresses
 for the full-scan predicate and for `kind_field`, and at this head NEITHER address holds the line it
@@ -1233,7 +1236,6 @@ into the population the citation arm sweeps (measured — writing the two tokens
 `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`, because no artifact carries
 them). Fixing it means re-cutting the producing commit's hash record, which is a separate decision
 rather than a re-point.
-
 
 The one defect this pass found was in the rule's own description, not the rule. `_prose_tokens()`'s
 comment stated the excluded population as `### 8.1` to `### 8.19`; it was written when 8.19 was the
