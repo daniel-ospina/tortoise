@@ -3384,9 +3384,13 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # `56529`/`56568`/`56538` triple this sentence used to carry was the `bbe54363ad65`-era address
     # of the same two occurrences and the same terminator, and it names unrelated lines both here
     # and on `origin/main` (`56598`/`56637` there), so it is superseded rather than deleted.
-    # ⛔ `origin/main`'s own three figures for this sentence (`56598`/`56637`/`56607`, on its
-    # side of the merge) describe ITS tree, which does not carry this branch's +25 below
-    # `update_knowledge`; they are not a competing measurement of this one.
+    # ⛔ `origin/main`'s own three figures for this sentence describe ITS tree, which does not
+    # carry this branch's +25 below `update_knowledge`; they are not a competing measurement of
+    # this one. Measured on the CURRENT `origin/main` (`f8c750250`): the arm is `56695`, the hint
+    # occurrence `56734`, its `continue` `56704`. ⚠️ The `56598`/`56637`/`56607` triple this note
+    # used to call "main's three figures" is NOT main's on that tree — `56598` is a comment line and
+    # `56607`/`56637` are prose in the same block — so it describes an EARLIER `origin/main` (the
+    # same correction the sentence above already records for `56598`/`56637` there).
     # ⛔ THIS IS THE RE-DERIVATION `#13937` ASKS FOR (its own "suggested scope" item 1:
     # re-derive every address at the current tree), so the note that "no landing re-derived
     # these four rows" no longer holds. Its figures are above and were re-measured here, not
