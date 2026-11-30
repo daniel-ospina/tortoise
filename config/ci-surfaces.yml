@@ -92,17 +92,17 @@ version: 1
 # `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
 # #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
 # top of them: `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s).
-# With `main`'s rows AND this PR's registration on the tree, the verb packs ten shards at
-# 789.3 s (b, c, d, e, f, g, h, j, k, l) and two at 789.2 s (a, i), so `ceil(789.3/60 x 2)` = 27 m
+# With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
+# 789.4 s (a, d, f, i, k, l) and six at 789.5 s (b, c, e, g, h, j), so `ceil(789.5/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 789.3 = 2.05245) on every one of the twelve shards, so the two agree by construction
+# (1620 / 789.5 = 2.0519) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# #14860's two `durations` rows (flat 2.0 s each) moved the bins; the previous spellings of this
-# sentence were this branch's `six at 829.1 / five at 829.0` and `main`'s `six at 789.0 / six at
-# 788.9`, NEITHER of which describes the merged tree — a carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
-# `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
+# #14860's two `durations` rows (flat 2.0 s each) and #14852's row moved the bins; the previous
+# spellings of this sentence were this branch's `six at 829.1 / five at 829.0` and `main`'s
+# `six at 789.0 / six at 788.9`, NEITHER of which describes the merged tree — a carried figure is
+# the class `test_the_fast_shards_header_block_states_the_measured_emission` exists to red.
+# This tree's rows also include `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
 # rather than from this lane, beside this block's earlier row
@@ -115,19 +115,11 @@ version: 1
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
-# With every row those paragraphs name on the tree — INCLUDING this PR's own registrations of
-# `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and `main`'s
-# `tests/test_14852_edge_direction.py` (`core`) — the verb packs ten shards at 789.1 s
-# (a, d, e, f, g, h, i, j, k, l) and two at 789.2 s (b, c), so `ceil(789.2/60 x 2)` = 27 m
-# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
-# `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 789.2 = 2.0527) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
-# `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
-# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
-# name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
-# `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
-# which `test_the_fast_shards_header_block_states_no_span_twice` reds (#5373). #14723 measured seven-and-four,
+# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
+# sentence the guard reads — because a `merge=union` fold of two parents that each re-derived it
+# otherwise prints it twice, which `test_the_fast_shards_header_block_states_no_span_twice` reds
+# (#5373). `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those
+# paragraphs name, and it is registered on this tree; #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured one-and-ten — so the two sides do NOT share a figure, which is exactly
 # why neither spelling can be carried into a third tree. ⚠️ An earlier cut of this sentence said

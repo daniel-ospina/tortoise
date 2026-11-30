@@ -478,7 +478,9 @@ class TestRegistryLane:
         ``[]`` — the grandchild's INVENTORY row (``revoked_at IS NULL``) stays
         live behind a revoked grandparent, while the Supabase twin (which builds
         the tree from ALL ``org_api_keys`` rows and tests ``live`` only at the
-        stamp) stamps it. Same API call, two lanes, one answer. Authority is
+        stamp) stamps it. Same API call, two lanes, one answer ON A SAME-ORG CHAIN
+        (the twins' only remaining divergence is org scope, and no shipped mint
+        mints across orgs — stated in the twin's own docstring). Authority is
         resolution's, not the stamp's (the lineage gate kills C at both doors
         either way), which is why the inventory assertion below is the
         discriminating half.

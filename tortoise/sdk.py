@@ -64036,6 +64036,18 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
     way. ``tests/test_key_revocation_cascade_8694.py``
     (``test_a_live_grandchild_behind_a_pre_revoked_middle_node_dies``) holds
     that shape so the predicate cannot come back unnoticed.
+
+    ⚠️ THE ONE REMAINING DIVERGENCE FROM THE TWIN IS ORG SCOPE, and it is stated
+    here rather than silently shared: this walk is keyed on
+    ``created_by_key_id`` ALONE and carries no ``org_id`` predicate (the
+    signature has no org to carry), while the Supabase twin builds its tree
+    from ``org_api_keys(cp, row["org_id"])`` — so a descendant row minted into
+    a DIFFERENT org would be stamped here and not there. No shipped mint writes
+    a foreign ``org_id`` (both writers pass the caller's own), so the case is
+    UNREACHABLE today and the authority half is untouched either way —
+    ``_registry_key_lineage_live`` and ``key_lineage_live`` are both by-id and
+    org-agnostic. It is recorded because the INVENTORY count (``cascaded``)
+    would be the thing that lied if a future mint ever made it reachable.
     """
     from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
 
