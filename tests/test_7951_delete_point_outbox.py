@@ -598,12 +598,48 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     assert "cut-over remedy is therefore RECORD-SOURCED" in contract, (
         "the cut-over half's remedy must be the RECORD, not a journal replay: "
         f"{contract!r}")
-    assert contract.lower().count("refuses") >= contract.count("#2944"), (
-        "each #2944 caveat must say the guard REFUSES the wipe — 'PERMITS' is "
-        f"the same token with the opposite instruction: {contract!r}")
+    # ⛔ AND THE CUT-OVER HALF MAY NOT HAND BACK THE REPLAY ANYWHERE (#14846 R23,
+    # measured): the order pin above binds token POSITION, so a sentence ADDED
+    # inside the cut-over half — "a `rebuild_all` is nonetheless SAFE here" —
+    # left every other predicate true and 298 tests green, while telling a
+    # cut-over operator to run the verb that resurrects the Point the delete
+    # removed. Nothing after the CUT-OVER word may name it.
+    assert "rebuild_all" not in contract.split("CUT-OVER", 1)[1], (
+        "the cut-over half must prescribe the RECORD only — a `rebuild_all` "
+        f"there is the resurrecting replay this arm warns about: {contract!r}")
+    # ⛔ AND NOTHING BEFORE THE REPAIR SECTION MAY PRESCRIBE A REPLAY EITHER
+    # (#14846 R23, measured): the positive pins read only the post-marker slice,
+    # so a prescription appended to `_cause` (before the marker) is read by no
+    # pin — measured: "The repair for this arm is a DESTRUCTIVE `rebuild_all` …
+    # on either graph" shipped green (298 passed).
+    assert "rebuild_all" not in msg.split("THE REPAIR FOLLOWS THE GRAPH", 1)[0], (
+        "no part of the message BEFORE the repair section may prescribe a "
+        f"replay: {msg.split('THE REPAIR FOLLOWS THE GRAPH', 1)[0]!r}")
+    # ⛔ EACH #2944 CAVEAT REFUSES, PER CAVEAT — NOT AS A GLOBAL TALLY (#14846
+    # R23, measured): `count("refuses") >= count("#2944")` pairs the two TOTALS,
+    # so a "refuses" in one caveat covers a "PERMITS" in the other — measured:
+    # the second caveat changed to PERMITS with `and refuses it` added to the
+    # first shipped green (298 passed), i.e. a production wipe described as
+    # permitted. Bind the verb INSIDE each caveat's own window.
+    _caveats = contract.split("#2944")[1:]
+    assert len(_caveats) >= 2, (
+        f"both destructive remedies must carry a #2944 caveat: {contract!r}")
+    for _caveat in _caveats:
+        assert "refuses" in _caveat[:230].lower(), (
+            "every #2944 caveat must say the guard REFUSES the wipe — "
+            f"'PERMITS' is the same token with the opposite instruction: {_caveat[:230]!r}")
     assert "WIPES" in contract, (
         "the record-restore disclosure must say it WIPES the graph — that is "
         f"the fact that makes the recommendation safe to follow: {contract!r}")
+    # ⛔ AND THE JOURNAL HALF'S CONSEQUENCE IS PINNED TOO (#14846 R23, measured):
+    # the WIPES disclosure is pinned because replacing a consequence with its
+    # opposite is the dangerous reword — the journal half has the same shape and
+    # had no pin: "which permanently destroys the Point, and no replay restores
+    # it" shipped green (298 passed) while `_rebuild_all_replay` wipes and then
+    # replays the journal, so the Point IS restored.
+    assert "re-creates the Point from the journal" in contract, (
+        "the journal-backed rebuild's consequence is that it RE-CREATES the "
+        f"Point from the journal, not that it destroys it: {contract!r}")
     assert "no delete record for a replay" in contract, (
         "`RESURRECTS` depends on the journal holding NO delete record; with the "
         f"token kept and the premise inverted the sentence contradicts itself: "
