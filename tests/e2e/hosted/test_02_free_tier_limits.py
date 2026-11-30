@@ -109,7 +109,7 @@ def test_api_key_rotate_refuses_a_non_occupying_row(api, tenant_factory):
     caller_prefix = t["api_key"][:10]
     other = next(k for k in live if k.get("key_prefix") != caller_prefix)
     oid = other.get("id") or other.get("key_id")
-    assert api.delete(f"/v1/team/keys/{oid}", headers=h).status == 200
+    assert api.fetch(f"/v1/team/keys/{oid}", method="DELETE", headers=h).status == 200
     before = _live_keys(api, h)
     r = api.post(f"/v1/team/keys/{oid}/rotate", headers=h)
     assert r.status == 409, f"a revoked row frees no slot: {r.status} {r.text()}"

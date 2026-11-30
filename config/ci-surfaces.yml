@@ -27,9 +27,11 @@ version: 1
 #     label POLARITY (`shard_labels(2)` ⊂ `shard_labels(9)`), which is what the
 #     merge rail subtracts `main`'s published job names against.
 #
-# S=12 is also what the lane-parity contract permits: `.github/workflows/python-ci.yml`
-# names the job `test (${{ matrix.half }})`, so THIS map's `fast_shards` is exactly how
-# many published names exist — and a PR may only ADD to that set, never remove from it
+# S=12 is also what the lane-parity contract permits: `main` publishes
+# `test (a)`…`test (l)` at `fast_shards: 12`, this map publishes the same twelve, and
+# `.github/workflows/python-ci.yml`
+# names the job `test (${{ matrix.half }})`, so twelve halves are twelve published
+# names — and a PR may only ADD to that set, never remove from it
 # (`test_shard_labels_are_a_superset_when_s_changes` pins the polarity; the
 # merge rail refuses a removal). #11602 raised S 9 -> 10 because the 2026-11-09
 # sweep took the worst committed shard to 32 m, which put the `test` job's SUM
@@ -95,17 +97,22 @@ version: 1
 # and this PR registers ONE row of its OWN on
 # top of them: `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk` (three
 # registrations, ONE pool member — the pool is a SET).
-# With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
-# 789.4 s (a, d, f, i, k, l) and six at 789.5 s (b, c, e, g, h, j), so `ceil(789.5/60 x 2)` = 27 m
+# With `main`'s rows AND this PR's registration on the tree — `main`'s `#14858` triple
+# (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
+# `tests/test_14858_register_owner_delete.py`) and its `tests/test_relation_orientation_14304.py`
+# (`core`, `#14790`), beside this PR's `tests/test_key_revocation_cascade_8694.py` on
+# `api`/`core`/`sdk` — the verb packs six shards at 789.9 s (a, g, i, d, k, h) and six at
+# 790.0 s (j, e, l, f, c, b), so `ceil(790.0/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 789.5 = 2.0519) on every one of the twelve shards, so the two agree by construction
+# (1620 / 790.0 = 2.0506) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# #14860's two `durations` rows (flat 2.0 s each) and #14852's row moved the bins; the previous
-# spellings of this sentence were this branch's `six at 829.1 / five at 829.0` and `main`'s
-# `six at 789.0 / six at 788.9`, NEITHER of which describes the merged tree — a carried figure is
-# the class `test_the_fast_shards_header_block_states_the_measured_emission` exists to red.
-# This tree's rows also include `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
+# `#14858`'s and `#14860`'s rows moved the bins; the previous spellings of this sentence were this
+# branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's
+# pre-fold `six at 789.5 / six at 789.4` and the pre-`#14858` fold's `six at 789.8 / two at 789.7`,
+# NONE of which describes the merged tree — a carried figure is the class
+# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
 # rather than from this lane, beside this block's earlier row
@@ -126,6 +133,31 @@ version: 1
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
 # #14723 measured seven-and-four,
+# ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS BLOCK, on purpose. `merge=union` (#5373) applies both
+# parents' hunks with NO conflict marker, so a fold of two re-derivations SPLICES both clauses into
+# this block while every arithmetic reader still finds one it agrees with — the decay
+# `test_the_fast_shards_header_block_states_no_span_twice` exists to catch. That is what the
+# `30674016dfb7` rebase did to this block: it left `main`'s clause, this branch's, and two older
+# ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
+# splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
+# ⛔ THE POOL DELTA IS RE-COUNTED ON THIS TREE AND STATED AS THE OPERATION — `set(fast_pool(head)) -
+# set(fast_pool(origin/main))` is exactly this PR's three #14858 pins named above, and the reverse
+# difference is EMPTY. Measured by loading each tree's OWN manifest through `fast_pool()` (`git show
+# origin/main:config/ci-surfaces.yml` for the other side), never remembered: an earlier cut of this
+# paragraph said this lane "adds no test file" and that the delta was ZERO registrations in BOTH
+# directions, and both were true of the folds that measured them and are FALSE here.
+# ⛔ THE ATTRIBUTION CORRECTIONS THAT FOLD CARRIED ARE KEPT, because a corrected attribution is why
+# one is recorded at all: `tests/test_14691_structure_evidence.py` is `main`'s row (already in
+# `git show 344a1c086e06:config/ci-surfaces.yml`), so the `nine-and-two -> seven-and-four` move
+# belongs to `main`'s own commit and not to this lane (#14587 review cycle 10, P2, MEASURED); the
+# sentence that called `tests/test_5058_provider_silent_cost.py` "the registration THIS PR adds" was
+# TRUE on #14855's own branch and is FALSE on this tree, because #14855 landed and the row is on both
+# sides; and `tests/test_14721_superseded_never_outranks.py` is `main`'s row too (it arrived with
+# `f8c750259cf24`).
+# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
+# name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
+# `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
+# which `test_the_fast_shards_header_block_states_no_span_twice` reds (#5373). #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured one-and-ten — so the two sides do NOT share a figure, which is exactly
 # why neither spelling can be carried into a third tree. ⚠️ An earlier cut of this sentence said
@@ -167,9 +199,11 @@ version: 1
 # COUNTS, and that is not the same claim: each is written in the past tense OF THE FOLD THAT
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
-# and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is `main`'s at this head — and so is that one, which is why
-# reading ANY of them as this lane's delta would attribute a partition move to a row that did not
-# cause it.
+# and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
+# `main`'s at this head, and the only entries this PR adds are the three #14858 pins named above —
+# and those are surface REGISTRATIONS carrying NO `durations` row between them, which is why the pool
+# move is theirs and why reading any of `main`'s rows as this lane's delta would credit that move
+# to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
@@ -335,16 +369,19 @@ version: 1
 # is that one file (`set(fast_pool(head)) - set(fast_pool(main))`, measured above) and the reverse is
 # empty — ⛔ not "BOTH differences are empty", which is what this sentence carried from `main`.
 # `durations` differs from `main`'s by exactly ONE row — this PR's own
-# `tests/test_key_revocation_cascade_8694.py`, at the flat default it already packed at (so the
-# emission does not move) — ⛔ NO NUMBER IS QUOTED FOR THAT WEIGHT: `_row_claims` and
+# `tests/test_key_revocation_cascade_8694.py`, at the flat default it already packed at — ⛔ THE
+# EMISSION STILL MOVES on this fold, but NOT because of that row: `main`'s `#14858` and `#14860`
+# rows moved the bins, which is what the sentence above re-derives. ⛔ NO NUMBER IS QUOTED FOR THAT
+# WEIGHT: `_row_claims` and
 # `_carry_row_claims` are both blind to it (measured: the 8694 file is in NEITHER), so a figure
 # there would be GRADED-OR-ABSENT's failing half — stated, and read by nothing — and `surfaces`
-# differs by that one file's three registrations
-# (`api`/`core`/`sdk`). So the blanket word is the defect, and the per-key reading
-# is the durable form, because it is what settles which of the two a given head is — re-done per
-# head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2: that
-# cycle found the blanket word TRUE because the row registering it had landed; #14855's branch found
-# it false again, and this head finds it true for a THIRD reason, the pool). ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
+# differs by that one file's three registrations (`api`/`core`/`sdk`) — and `main`'s `#14858` triple
+# is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
+# reading is the durable form, because it is what settles which of the two a given head is — re-done
+# per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
+# that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
+# found it false again, and this head finds it true for a THIRD reason, the pool).
+# ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
 # READING OF THIS HEAD, never a promise about the next fold: `fast_pool()` takes
@@ -654,6 +691,11 @@ slow_shards: 5
 
 surfaces:
   api:
+  # #14858: DUAL-REGISTERED with `core` (see that row) — the pins' subject lives in
+  # `tortoise/hosted_api.py`, which selects `api`.
+  - test_14858_hosted_teardown.py
+  - test_14858_org_teardown.py
+  - test_14858_register_owner_delete.py
   # #10060 review N1: MULTI-REGISTERED with EVERY surface, on purpose. The
   # guard's subject is `tests/**` — no module or package under it may shadow a
   # stdlib top-level name — so the change that breaks it can be confined to any
@@ -3417,6 +3459,22 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
+  # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
+  # owner-membership seed, `/internal/provision`, `/v1/organizations`,
+  # `/v1/agent/signup`, `/v1/onboarding/team`), which SELECTS `api`; a named-surface
+  # match REPLACES the `core` fallback (#2938), so a `core`-only registration — what
+  # `--register` writes by default — left these three pins asleep on the exact diff
+  # they exist to guard (measured: `--changed-files tortoise/hosted_api.py` selected
+  # none of them). ⛔ The `core` rows are for `tests/e2e/hosted/conftest.py`, which
+  # falls through to `core` (measured: `--changed-files tests/e2e/hosted/conftest.py`
+  # selects `core` and, without these rows, none of the three pins). NOT for
+  # `tests/conftest.py`: that one is in `SHARED_MODULES`, so it selects the FULL
+  # matrix and the `core` rows add nothing to it — stated because the obvious
+  # reading of "the fixtures" is the wrong half.
+  - test_14858_hosted_teardown.py
+  - test_14858_org_teardown.py
+  - test_14858_register_owner_delete.py
   - test_14860_non_ulid_id_two_stores.py
   - test_14860_record_loss_vs_lag.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows

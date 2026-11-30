@@ -1022,8 +1022,16 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     miscount is invisible by construction: 26 declarations still count as 25 pins.
     """
     src = _source_text()
-    assert '<!-- cypher-inventory:sites = ' in src, (
-        "the premise: the real source declares the `sites` pin this arm duplicates")
+    # ⛔ DERIVE the declared value; never spell it. A legitimate re-pin moves this
+    # number, and a literal here silently DISABLED the arm: measured at #14858's
+    # cut (`sites` 1332 -> 1334) the `replace` matched nothing, the "duplicated"
+    # source was byte-identical to the original, `--check` answered 0 and THIS
+    # test failed — a pin-breaking test rather than a finding about `--check`.
+    sites_decl = [v for k, v in census.PINNED.findall(src) if k == "sites"]
+    assert len(sites_decl) == 1, (
+        f"the premise: the real source declares the `sites` pin exactly once "
+        f"(found {sites_decl})")
+    sites = sites_decl[0]
     dup = tmp_path / "dup.md"
     # ⛔ THE DUPLICATED LITERAL IS READ FROM THE SOURCE, never typed: this arm used to spell
     # `sites = 1332`, so the day the census legitimately re-cut that pin the `replace` below
@@ -1034,7 +1042,12 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     assert live, "the real source no longer declares a `sites` pin at all"
     pin = live.group(0)
     dup.write_text(
-        src.replace(pin, f"<!-- cypher-inventory:sites = {int(live.group(1)) + 7} -->\n{pin}", 1),
+        src.replace(
+            f"<!-- cypher-inventory:sites = {sites} -->",
+            f"<!-- cypher-inventory:sites = {int(sites) + 7} -->\n"
+            f"<!-- cypher-inventory:sites = {sites} -->",
+            1,
+        ),
         encoding="utf-8",
     )
     monkeypatch.setattr(census, "census", lambda *_a, **_k: _stub_census([]))

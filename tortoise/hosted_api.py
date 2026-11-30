@@ -19963,6 +19963,55 @@ async def register_user(request: Request, response: Response):
                 },
             )
 
+            # #14858: the register lane seeds the OWNER MEMBERSHIP, exactly as
+            # the Supabase lane does. `provision_org` is handed, ABOVE at `:19864`,
+            # `p_identity=f"reg-{sha256(email.lower())[:12]}"`, and the migration
+            # upserts an OWNER membership anchored on it — so on Supabase an
+            # API-registered org HAS an owner row. The registry lane never
+            # wrote one, which made the org unclosable through
+            # `_require_owner` (export / delete 403 to every principal), and is
+            # why the hosted e2e suite could not delete what it created.
+            # ⛔ This is PARITY with a lane that already does it, not a new
+            # policy: same anchor, same role.
+            #
+            # ⛔ WHAT THIS DOES **NOT** DO — do not read it as "the human who
+            # registered can now administer and close the org". On the registry
+            # lane (self-host) they cannot: `/v1/claim/email` 400s on
+            # `is_supabase_enabled()` (`:40924`); `/v1/claim` is instead refused
+            # by `_gotrue_email_confirmed` (`:40779`), which fails closed on an
+            # unreachable GoTrue — so no account is assigned `reg-<sha256(email.lower())>`. The
+            # principals that CAN hold that session are the ones that can sign
+            # with this deployment's JWKS key: an operator, or the test harness
+            # (which is what makes the #14858 teardown work on the CI lane).
+            # The remaining gap — a registry-lane registrant having no path to
+            # a human principal at all — is a product question tracked in
+            # #14895; it is NOT created or widened here (before this row
+            # existed, nobody could own such an org either).
+            #
+            # ⛔ BOTH SPELLINGS, because the two readers disagree:
+            # `_membership_create` writes `joinedAt` (sdk.py), while
+            # `_org_members_sync` SELECTS `joined_at` and `/internal/provision`
+            # writes `joined_at` (hosted_api.py:7727-7729), and `_org_members_sync` returns it
+            # from `:37428-37431`. Writing only `joinedAt`
+            # exported an owner entry with `joined_at: null` for exactly the
+            # principal this change introduces (#14858 review 9).
+            import hashlib as _hl_owner
+            _reg_identity = ("reg-" + _hl_owner.sha256(
+                email.lower().encode()).hexdigest()[:12])
+            sdk._get_registry().query(
+                """
+                CREATE (m:Membership {
+                    id: $mid, user_id: $uid, org_id: $tid,
+                    role: 'owner', status: 'active',
+                    joinedAt: $now, joined_at: $now, created_at: $now
+                })
+                """,
+                params={
+                    "mid": _short_id(), "uid": _reg_identity,
+                    "tid": org_id, "now": now,
+                },
+            )
+
             # Create APIKey node
             api_key_id = _short_id()
             sdk._get_registry().query(
@@ -20029,6 +20078,15 @@ async def register_user(request: Request, response: Response):
             )
             sdk._get_registry().query(
                 "MATCH (k:APIKey {org_id: $id}) DETACH DELETE k", params={"id": org_id}
+            )
+            # #14858: the owner membership this lane now seeds is part of the
+            # same provisioning, so the rollback must undo it too — otherwise a
+            # failure after the create leaves an OWNER row for a Team that no
+            # longer exists (the Supabase lane's `provision_org` is one
+            # transaction, so it cannot leave one).
+            sdk._get_registry().query(
+                "MATCH (m:Membership {org_id: $id}) DETACH DELETE m",
+                params={"id": org_id},
             )
             try:
                 org_graph = sdk._get_proj().db.select_graph(graph_name)
@@ -55705,7 +55763,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 208 tracked files (487 distinct
+# ABSOLUTE line number from 210 tracked files (491 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

@@ -354,15 +354,15 @@ FUNNEL_QUERY = (
 #
 # The prefix is INTERPOLATED from its one owner (``session_schema``), not bound
 # as a ``$`` parameter, and what that buys is LINE COST, stated at its real size:
-# the one PRODUCTION execution is ``hosted_api.py:30172`` (the two TEST sites are
+# the one PRODUCTION execution is ``hosted_api.py:30230`` (the two TEST sites are
 # ``tests/test_activation_scorecard.py`` — a stubbed ``_G``, through the hosted
 # route — and ``tests/test_demo_session_read_exclusion_8290.py``, which queries it
 # directly on a real embedded engine), and a ``params=…`` argument there does not
 # fit in 100 columns, so it wraps and pushes later lines down. Measured over every
-# ``hosted_api.py:<line>`` cite in the tracked tree: **8** distinct cite
-# targets have a line number LARGER than 30172 (37592 … 99999) and those are the
-# ones that shift; **478** have a number smaller than it (26 … 28657) and cannot
-# move. (487 distinct targets in all — the remainder is 30172 itself, which this
+# ``hosted_api.py:<line>`` cite in the tracked tree: **10** distinct cite
+# targets have a line number LARGER than 30230 (31510 … 99999) and those are the
+# ones that shift; **480** have a number smaller than it (26 … 28657) and cannot
+# move. (491 distinct targets in all — the remainder is 30230 itself, which this
 # very comment names. NEVER re-take these by hand — that is how they went wrong
 # twice. `uv run python tools/hosted_api_cite_census.py --refresh` re-states every
 # figure in this note AND the list-helper's in one command whenever
@@ -1741,7 +1741,7 @@ def assemble_cohort(*, orgs: Sequence[str], payloads: Sequence[dict | None],
     two are different kinds of statement, not a typo.
     """
     payload = roll_up_cohort(orgs, payloads, errors)
-    payload.update({
+    payload |= {
         "surface": COHORT_SURFACE,
         "schema_version": SCHEMA_VERSION,
         "window": {"since": since, "until": until},
@@ -1749,6 +1749,6 @@ def assemble_cohort(*, orgs: Sequence[str], payloads: Sequence[dict | None],
         "limits": dict(limits or {}),
         "limitations": list(COHORT_LIMITATIONS),
         "notes": shared_stage_notes(payloads),
-    })
+    }
     assert_no_activation_claim(payload)
     return payload
