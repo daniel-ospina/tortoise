@@ -543,18 +543,19 @@ def test_the_served_note_names_the_determiner_set_and_not_a_class(
             "must widen with it")
 
 
-def test_the_served_note_scopes_its_rows_to_the_one_arm_that_has_the_router():
-    """The note is served on a SIX-mode door; the router exists in one arm.
+def test_the_served_note_states_which_modes_actually_reach_the_router():
+    """The note is served on a SIX-mode door, and the router reaches all but two.
 
-    PR #14780 review, cycle 3, finding 5. `tortoise_search_knowledge` dispatches on
-    `mode` and only the `hybrid` arm calls `_tortoise_fts_query`, which is where the
-    state router lives; `full_text`, `tag`, `sessions`, `entry_points` and
-    `issue_insight` delegate to reads that never see a query shape at all. The note
-    said `ROUTES — rows from the ended population` with no qualifier, SERVED on a
-    description whose own first sentence tells the caller that `mode` selects the
-    question — so a caller reading it in `full_text` was promised rows that arm
-    cannot serve. The qualifier is now in the note and both halves are pinned: the
-    note carries it, and the facade reaches the router from ONE arm only.
+    PR #14780 review, cycle 3, findings 5 and then cycle 4's P1: the first cut of
+    this fix said the table holds `only in mode='hybrid'`, and that was FALSE. The
+    facade reaches `_tortoise_fts_query` from its own `hybrid` arm AND from three
+    delegates it dispatches to — `_search_sessions` (sessions), `_suggest_entry_points`
+    (entry_points) and `_issue_insight` (issue_insight) — while `full_text`
+    (`list_knowledge`) and `tag` (`_query_points_by_tag`) never reach it. So the
+    truthful qualifier is the EXCEPTION list, and this row measures it that way:
+    per-delegate reachability, not the facade's own body. ⛔ The version of this pin
+    that counted `_tortoise_fts_query` in `search_knowledge` alone stayed green while
+    the sentence it guards was false, which is the shape #14780 keeps re-finding.
     """
     import inspect
 
@@ -562,21 +563,32 @@ def test_the_served_note_scopes_its_rows_to_the_one_arm_that_has_the_router():
     from tortoise.state_intent import ROUTING_NOTE
 
     served = " ".join(ROUTING_NOTE.split())
-    assert "only in `mode='hybrid'`" in served, (
-        "the note's ROUTES table no longer names the arm that owns the router; it is "
-        "served on a door with six modes, so an unqualified table promises rows the "
-        "other five cannot serve")
+    assert "(`full_text`/`tag` excepted)" in served, (
+        "the note no longer states which modes do NOT reach the state router; it is "
+        "served on a door with six modes, so an unqualified ROUTES table promises "
+        "rows the `full_text` and `tag` arms cannot serve")
 
-    source = inspect.getsource(TortoiseSDK.search_knowledge)
-    assert source.count("_tortoise_fts_query") == 1, (
-        "`search_knowledge` reaches the state router from more than one place "
-        f"({source.count('_tortoise_fts_query')} occurrences) — then the note's "
-        "`mode='hybrid'` qualifier is wrong in the other direction")
-    hybrid_arm = source.split('if mode == "hybrid":', 1)[1].split(
+    # The two modes the note excepts must NOT reach the router...
+    for unreachable in ("list_knowledge", "_query_points_by_tag"):
+        source = inspect.getsource(getattr(TortoiseSDK, unreachable))
+        assert "_tortoise_fts_query" not in source, (
+            f"`{unreachable}` now reaches the state router, so the mode it serves "
+            "IS routed and the note's exception list is wrong in the other "
+            "direction — widen the note, do not narrow this pin")
+    # ...and every other mode's delegate MUST, or the exception is too narrow.
+    for reachable in ("search_knowledge", "_search_sessions",
+                      "_suggest_entry_points", "_issue_insight"):
+        source = inspect.getsource(getattr(TortoiseSDK, reachable))
+        assert "_tortoise_fts_query" in source, (
+            f"`{reachable}` no longer reaches the state router — then the mode it "
+            "serves does not route and the note must except it too")
+    # The default mode is the hybrid arm, and that arm is what a caller gets when
+    # they pass no mode at all.
+    facade = inspect.getsource(TortoiseSDK.search_knowledge)
+    hybrid_arm = facade.split('if mode == "hybrid":', 1)[1].split(
         'if mode == "full_text":', 1)[0]
     assert "_tortoise_fts_query(" in hybrid_arm, (
-        "the single router reach is no longer inside the `mode == 'hybrid'` arm, so "
-        "the qualifier the note states points at the wrong arm")
+        "the facade's `mode == 'hybrid'` arm no longer reaches the router")
 
 
 def test_the_adverb_tail_stays_out_until_the_docstring_moves_with_it():

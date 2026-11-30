@@ -1660,7 +1660,7 @@ rows:
     — un-routed and un-reported. ⛔ `include_retracted` is this door''s ONLY such switch (it forwards as
     `include_terminal`), while the read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only: naming one
     here is REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the SDK''s own read.
-    ROUTES — rows from the ended population (only in `mode=''hybrid''`), each carrying how it ended: `has
+    ROUTES — rows from the ended population (`full_text`/`tag` excepted), each carrying how it ended: `has
     anything we relied on been withdrawn` `what ended` `is the onboarding flow retired?` `list what we retired`
     DOES NOT ROUTE — you get relevance rows, and only the rows differ: `what has ended recently` (trailing
     adverb; ask `what ended`) `which of our withdrawn claims affected pricing` (the ending word MODIFIES
