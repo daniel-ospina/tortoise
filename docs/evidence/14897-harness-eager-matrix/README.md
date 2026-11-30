@@ -222,16 +222,20 @@ tier AFTER  install: ('eager', '<repo>/.mcp.json')
 
    - **FIXED here:** `tortoise/onboarding/SKILL.md`'s by-hand block. It now shows the
      `pi` variant with `"lazy": false` and `"timeoutMs": 60000` (measured to be
-     `bridge_entry("pi")` minus `_comment`), says why the budget is there, and its
+     `bridge_entry("pi")` minus `type` and `_comment` — a by-hand recipe omits
+     `type`, which `test_skill_cursor_and_pi_rows_omit_type` requires), says why the
+     budget is there, and its
      trailing sentence no longer claims the tierless block is what `--harness pi`
      installs.
    - **STILL OPEN:** `__main__._harness_mcp_config` (mirrored in
      `website/.../welcome.html`), and the **Claude Code** `.mcp.json` recipe in
      `docs/quickstart-cloud.md` — the same project file `pi`'s extension reads, so
      pasting it over a lazy machine base reproduces #14897 for `pi` (that recipe
-     carries a one-line warning; the block itself is unchanged, because writing a
-     `lazy` key into a harness's own entry is the thing the decision's
-     rejected-alternative 2 rules out).
+     carries a one-line warning; the block itself is unchanged, because what the
+     decision's rejected-alternative 2 rules out is a **BLANKET install-time
+     `lazy: false` for all five harnesses** — an unknown key written into configs we
+     do not own, `TIERED_HARNESSES = {"pi"}` — not a user pinning the shared project
+     file by hand, which is exactly what the warning tells them to do).
 3. **`_TOML_HARNESSES` verification**: `tortoise mcp-status` cannot parse Codex's
    TOML and reports `probe-unknown` (an abstention). Unchanged here; the matrix's
    codex row is sourced externally for that reason.
