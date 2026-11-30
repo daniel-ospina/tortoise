@@ -198,10 +198,13 @@ Three things this table establishes, and they are load-bearing:
    `Beta(1,1)`** and `evidence 0/0/0` — no evidence at all. **A rule keyed on the mean cannot tell those apart**,
    which is why §4 reads `ep_state` and `effective_n` beside every mean and never ranks on the mean alone.
 3. **The reversal is visible in the belief, not in a status.** The belief the choice rested on
-   (`pt_dffe3b5e729…`) carries contention **1.0** with **two** `NAND` partners; the refuting claim is
-   the only node whose mean is below the fence (0.3294, contention 1.0); the revert's own Point lands at
-   0.4622. **Nothing anywhere records "decision X reversed".** That is the gap, and it is a gap in
-   *statement*, not in *representation*.
+   (`pt_dffe3b5e729…`) carries contention **1.0** with **two** `NAND` partners; the refuting claim
+   (`pt_9af28546…`) sits at 0.3294 with contention 1.0 — the lowest mean **in this six-row set**; the
+   revert's own Point lands at 0.4622. ⚠️ **That superlative is scoped to the table on purpose**: the
+   corpus holds other nodes at the same 0.3294 (`pt_df53bd5a3b…`, and the second `NAND` partner
+   `pt_b44d17132b…` this document names in §7 step 6 at confidence 0.329383), so *"the only node below the
+   fence"* is **not** a true statement about the graph — only about these six. **Nothing anywhere records
+   "decision X reversed".** That is the gap, and it is a gap in *statement*, not in *representation*.
 
 ⚠️ **Two corpus readings are policy-derived, not measured**, and are labelled so they are not taken as
 evidence: the stored operator rows carry `mechanism: "NAND"` with `predicate: ""` and an
@@ -322,7 +325,7 @@ Why derived rather than stored:
 | **(c)** `IMPL`/`NAND` are the selection mechanism | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
 | **(d)** `dream.py` is EP recompute, not dedup | **No** | The detector is a **reader that runs after** the write-back. It writes no belief, no dedup, no consolidation. `#14691` T1/T2 untouched. |
 | **(e)** AX — declared, never silent | **No — and it binds the design twice** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed". |
-| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here.** The doc's own standard for a REST addition (§4.4) applies to this too. |
+| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174)). The doc's own standard for a REST addition (§4.4) applies to this too. |
 
 ⛔ **One recorded line this row departs from, named rather than left to a reader to notice.**
 `#14404`'s own `CONTRADICTION TEST` row (a) reads: *"⛔ **no MCP/SDK surface change** without Daniel's
@@ -518,10 +521,14 @@ graph islands — `docs/ONTOLOGY.md`'s `:GraphEvent` parity note, `#690`/`#1088`
 gate) **and** registered through `shared_state.events.register_event_type`. ⛔ **Registration is not the
 un-gated half**: it is what makes the two values *admissible* (`_validated_types` validates subscription
 types against `event_types()`, and `poll_events(types=…)` against the same registry), so registration and
-the frozenset edit **ride the same `#14404` approval**. Neither adds an MCP tool or an SDK method. **The
-events must also be emitted with
-`id=` or `payload=`**: `_emit_event` skips the JSONL leg entirely for an event carrying none of `point`/`id`/
-`turns` — *"nothing meaningful to log"* — so a store-only event is one wipe away from having no history.
+the frozenset edit **ride the same `#14404` approval**. Neither adds an MCP tool or an SDK method. ⛔ **And the
+snapshot has to ride the `**extra` kwargs, not the positional `payload`**: `_emit_event` builds the **graph** row
+from `payload` (`graph_payload = payload`) and the **JSONL** line from `event.update(extra)` — and the journal
+leg is skipped outright when `point`, `id` and `turns` are all absent (`"nothing meaningful to log"`). So
+`payload=` on its own writes a graph row and **no journal line at all**, and `id=` on its own writes a journal
+line holding an id and none of the decision fields: either shape is store-only, which is one wipe away from
+having no history. **Emit with `id=` *and* the snapshot as kwargs** (`_emit_event("PreferenceFlipped", id=d,
+options=…, policy=…)`), so the same fields land in both arms.
 
 **`DecisionStanceObserved`** — the **baseline**. Emitted on the *first* sighting of a decision's option set, on
 a **membership** change, and when a previously-recorded baseline cannot be read (§4.4). Carries the full option
@@ -577,8 +584,11 @@ classification fields say which case it is.
     ],
 
     "moved_by": [                 // the "because of <evidence>" half — see the note
+      // ⚠️ `role` here is POLICY-DERIVED, not measured: no journal record carries a
+      //    direction word, so a line emitting it must say so (see the note below).
       {"id": "pt_9af28546…", "label": "Point", "mean_prev": 0.2667, "mean_now": 0.3294,
-       "variance": 0.0739, "role": "refutes", "operator_id": "1a2103889d1-7e8ea741b732"}
+       "variance": 0.0739, "role": "refutes", "role_provenance": "policy",
+       "operator_id": "1a2103889d1-7e8ea741b732"}
     ],
 
     "resolution": null,           // §3.4 — omitted/null until R1 exists. Never guessed.
@@ -608,8 +618,9 @@ Notes that are load-bearing rather than decorative:
   direction or a `refutes`/`supports` word** (`ConfidenceChanged` is `{id, confidence, posterior_alpha,
   posterior_beta}` from `ep.py`, or `{id, confidence, lastDreamedAt}` from `dream.py`), so `role` cannot be
   read out of the journal: it comes from the operator's **direction policy** — the reading §2.2 already
-  flags as *policy-derived, not measured* — and a line carrying `role` must be labelled that way rather
-  than presented as an observation. (2) Failing a journal, `mean_prev` from the previous event's
+  flags as *policy-derived, not measured* — which is why the fixture carries `role_provenance: "policy"`
+  **beside** `role`. ⛔ A line emitting `role` without that marker is presenting a policy reading as an
+  observation, and is not the shape this document specifies. (2) Failing a journal, `mean_prev` from the previous event's
   `options[]` against the current value, restricted to the decision's operator neighbourhood. **On a hosted
   graph with no journal, only (2) is available** — so the event must not promise causality it cannot
   establish, and under (2) the row carries ids + deltas and **no causal word at all**.
@@ -775,7 +786,9 @@ it belongs on `#14404`, not in this file.** The declinations above are against t
 there is nothing to mark. But rung 1 records a real departure from **convergent practice**: ADR/RFC systems
 keep an explicit lifecycle on the decision record (*accepted / superseded / withdrawn / reversed*), and we
 deliberately do not (`#13100`: an `:Event` is a dated fact). A lane holding an ADR template will read our
-absence of `reversed` as an omission to tidy. So the marker is posted **on the issue a lane actually reads**:
+absence of `reversed` as an omission to tidy. So the marker is posted **on the issue a lane actually reads** — [comment on
+`#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174), beside the
+approval request §3.3(f) raises:
 
 > **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
 > `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
