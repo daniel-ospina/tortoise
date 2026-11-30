@@ -161,10 +161,12 @@ must register inside a test body. FOUR doors create an org —
 counts the path TEXT across the whole directory (a superset of every spelling,
 including a `urllib.request.Request(f"{base_url}/v1/register")`), failing when a
 file exceeds its `KNOWN_UNLEASED` allowance. That inventory is not zero —
-`test_01`, `test_03`, `test_06`, `test_08`, `test_09`, `test_13` and the
-duplicate-email leg of `test_12` still mint orgs with no fixture teardown,
-tracked in **#14896**; the pin fails if a *new* one appears or an inventoried one
-grows.
+`test_01`, `test_03`, `test_06`, `test_08`, `test_09` and `test_13` still mint
+orgs with no fixture teardown, tracked in **#14896**; the pin fails if a *new*
+one appears or an inventoried one grows. (`test_12` appears in the inventory for
+its six door *mentions* — a comment, its leased 409 re-submit, a docstring and
+the import/export paths — and mints nothing unleased: both of its orgs come from
+`leased_org`.)
 
 The ledger also records the **intent before the call**: `/v1/register` sits
 inside `WaitBoundMiddleware`, whose handler keeps running when the response is
