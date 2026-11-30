@@ -28,8 +28,10 @@ What is read:
       entity id, NOT from a name: `explore_connections(query=<name>)` resolves a
       name to a **Point**, and the Object's own edges are then two hops away and
       invisible. `explore_connections(node_id=<id>)` is the entity-centric BFS
-      (every edge type; `_relationship` = the traversed edge type; NO direction —
-      `tortoise/navigation.py:172-179` UNIONs `-[r]->` with `<-r-`).
+      (every edge type; `_relationship` = the traversed edge type; NO direction at
+      the head this bundle measured — there the UNION kept `type(r)` only; the
+      range `tortoise/navigation.py:204-222` is THIS tree's, where #14852 has
+      added the traversed edge's endpoints to it).
       `expand_relationships` DOES report direction, but only for the EPISTEMIC
       predicates (`tortoise/entity_reads.py:551-559`), so it is asked too and its
       silence about structural edges is measured, not assumed.
@@ -417,10 +419,13 @@ async def run() -> int:
             # The OWNERSHIP door: `type="governance"` dispatches to
             # `tortoise_get_governance` → `sdk._get_owned_entities`, which reads
             # `MATCH (s:Subject)<-[:ownedBy]-(e)` — cited by SYMBOL in `sdk.py`,
-            # not by line range (this one moved 23 lines on a rebase) — is the
-            # DECLARED orientation. If the writer points the other way, this door
-            # answers `[]` on a graph that holds ownership rows, which is the one
-            # read that can witness the inversion directly.
+            # not by line range (this one moved 23 lines on a rebase) — the
+            # DECLARED orientation. At the head this bundle measured, a writer
+            # pointing the other way made this door answer `[]` on a graph that
+            # holds ownership rows, which is the one read that could witness the
+            # inversion directly. ⛔ Since #14852 the method reads BOTH
+            # orientations and reports such a row as `direction:"out"` instead
+            # of `[]`, so the recorded answers below are the measured head's.
             governance_r = await _call(client, "tortoise_get_entity",
                                        {"id": eid, "type": "governance"})
             report["link_witness"][name] = {
@@ -458,7 +463,12 @@ async def run() -> int:
             "evidence": {
                 "structural_edges_seen": sorted(structural_edges & seen_edges),
                 "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
-                                       "only (tortoise/navigation.py:172-179)",
+                                       "only (tortoise/navigation.py:204-222 in "
+                                       "this tree; the UNION this bundle "
+                                       "measured kept `type(r)` only, and #14852 "
+                                       "has since added the traversed edge's "
+                                       "endpoints to it — so the range here "
+                                       "is the change's, not the measured head's)",
                 "expand_relationships": "reports direction, but only for "
                                         "IMPL|NAND|hasPart (tortoise/entity_reads.py:551-559)",
                 "the_read_that_can": "entity_reads.entity_relations behind "
