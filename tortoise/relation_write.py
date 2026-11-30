@@ -139,7 +139,11 @@ is the sentence's subject — and that order is NOT the predicate's meaning. For
 ``x --ownedBy--> y`` as *y owns x*, and every shipped declaration puts the
 ``:Subject`` (the owner) on the TARGET side (``packs/dev``: ``core:goal ->
 Subject``) — the same shape ``projection.edges.create_owned_by(entity_id,
-subject_id)`` writes and ``SDK._get_owned_entities`` traverses. This leg used to
+subject_id)`` writes and the side ``SDK._get_owned_entities`` reports as owned.
+(That door is one-sided no longer: since #14852 it traverses both orientations
+and reports a subject-as-source row as ``direction:"out"``. The redirect below
+does not depend on that read either way — the declared sense is §3.6's ruling.)
+This leg used to
 pass the stated order straight through, so a corpus sentence *"Marta owns the
 log"* became an assertion that the LOG owns MARTA — both endpoints legal, so
 ``#11656``'s pair leg cannot see it, and nothing else asked.
@@ -683,8 +687,11 @@ def _declared_orientation(predicate: str, src_kind: str | None,
     ``x --ownedBy--> y`` as *y owns x*, and every shipped declaration puts the
     ``:Subject`` (the owner) on the TARGET side (`packs/dev`: `core:goal ->
     Subject`), which is also what ``projection.edges.create_owned_by(entity_id,
-    subject_id)`` writes and what ``SDK._get_owned_entities(subject_id)``
-    traverses. So a corpus sentence *"Marta owns the log"* emitted as
+    subject_id)`` writes and the side ``SDK._get_owned_entities(subject_id)``
+    reports as owned. ⛔ That door is no longer one-sided: since #14852 it reads
+    BOTH orientations and reports a subject-as-source row as `direction:"out"`.
+    The redirect still stands, and it never rested on that row being invisible —
+    the sense it enforces is ONTOLOGY §3.6's ruling on the predicate. So a corpus sentence *"Marta owns the log"* emitted as
     ``src=Marta, dst=log`` landed as an assertion that the LOG owns MARTA — the
     meaning inverted, both endpoints legal, and no endpoint check can see it
     (``#11656`` passes on it by construction).

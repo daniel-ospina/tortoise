@@ -1425,7 +1425,7 @@ class TestTheDSNDeclaration:
     ⛔ THE FAILURE THIS CLASS PINS. `live_write.write` asks the record seam's own
     arming predicate, and that predicate reads ``TORTOISE_RECORD_DSN`` from the
     ENVIRONMENT with NO argument (``record_writer._live_write_verdict`` ->
-    ``record_dsn()``, tortoise/record_writer.py:2754-2759). A run that resolved its
+    ``record_dsn()``, `record_writer.record_dsn` on the ENVIRONMENT). A run that resolved its
     DSN from the ``--dsn`` FLAG therefore armed every read it made
     (``record_vector.coverage(record_dsn=dsn)``, ``record_population_vectors(...,
     dsn)``) and left the write seam UNARMED: the seed wrote nothing, ``_fold_needed``

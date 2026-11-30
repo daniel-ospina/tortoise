@@ -7363,12 +7363,21 @@ _SUPERSESSION_DEAD_SETS: dict[str, frozenset[str]] = {
 }
 
 
-def _is_terminal_point_status(status) -> bool:
+def _is_terminal_point_word(status) -> bool:
     """`live.is_terminal_status` without the legacy flag — the STATUS half only.
 
     The guard reads one column, so it asks the recorded predicate about that
     column rather than re-deriving a vocabulary (#10371's rule). The flag half is
     not consulted because the guard's question is worded from `status`.
+
+    ⛔ NOT THE READER RULE, and renamed so a census of one can tell (#14796). Its
+    input is a status WORD from a row the caller already holds, never the row, so
+    it has no position axis to pass and none could be given to it — and what it
+    feeds is a WORD for a refusal message (`dead_seen`), not a currency verdict.
+    It used to be called ``_is_terminal_point_status``, name-colliding with the
+    shared predicate exactly as ``cache_projection._is_terminal_status`` did.
+    When a caller needs CURRENCY it must call `live.is_terminal_status` with both
+    axes, and the census fails closed on that call.
     """
     from tortoise.live import is_terminal_status
     return is_terminal_status(status)
@@ -12341,6 +12350,16 @@ def _decorate_fallback_hits(results: list[dict], graph) -> list[dict]:
         # fallback owes the same terminality signal as the primary path.
         if st.get("outdated"):
             r["outdated"] = True
+        # #14796: the POSITION axis, forwarded exactly as the primary
+        # decoration does — ``isClosed`` always in the map (bool, default
+        # false), ``pipelineSlot`` only when a slot is stored. Without this a
+        # degraded read cannot tell a record ended by position from a live one,
+        # so ask_lane's D8 gate and time_aware's page-slot demotion answered
+        # from the lifecycle word alone on every hit this tier served.
+        if st.get("isClosed") is not None:
+            r["isClosed"] = bool(st["isClosed"])
+        if st.get("pipelineSlot") is not None:
+            r["pipelineSlot"] = st["pipelineSlot"]
         # E6 (#1538) D7: promoted window fields — additive, only when present.
         # #9741 review P3-2: PRESENT, not truthy. ``if st.get(key):`` dropped a
         # stored falsy bound outright (``validFrom=0``), so the fallback hit
@@ -16647,7 +16666,7 @@ class TortoiseSDK:
             # #5148's rule, applied to this seam too: the graph write and the
             # journal append already happened, so a failing import hook must
             # not hand the caller an ImportError for a write that SUCCEEDED.
-            self._record_write_failure("seam_unimportable", exc)
+            self._record_write_failure("seam_unimportable", exc, lost=journal_skipped)
             return None
         # DURABILITY IS READ, not assumed (#9231 review P1): no log at all is
         # NOT durable, and a log that declares itself a scratch buffer is not
@@ -16797,20 +16816,20 @@ class TortoiseSDK:
                                   graph_name=self._graph_name,
                                   uri_graph=_uri_graph_name(self._db_uri))
 
-    def _record_write_failure(self, reason: str, exc: BaseException) -> None:
+    def _record_write_failure(self, reason: str, exc: BaseException, *, lost: bool) -> None:
         """Count and report one armed record write that did not happen (#9188).
 
         Never raises: the caller's append has already committed, so a record
-        failure is a LOSS TO REPORT, not a capture failure. Counting is
-        best-effort in the same way (a metrics failure must not mask the
-        record failure).
+        failure is a LOSS TO REPORT, not a capture failure. ``lost`` is the
+        #14860 durability class and is REQUIRED because all three call sites can
+        answer it; counting is best-effort, so a metrics failure masks nothing.
         """
         with contextlib.suppress(Exception):
-            monitoring.record_record_write_failure(reason)
+            monitoring.record_record_write_failure(reason, lost=lost)
         _logger.warning(
-            "the record write did not happen (%s) — the journal has the record "
-            "and a replay heals the record: %s", reason, exc,
-        )
+            "the record write did not happen (%s) — %s: %s", reason,
+            "NO journal line exists, so nothing can replay it" if lost else
+            "the journal has the record and a replay heals the record", exc)
 
     def _record_write_without_journal(self, type_: str) -> None:
         """Count an ARMED record on a deployment with NO journal (#9188).
@@ -16837,7 +16856,7 @@ class TortoiseSDK:
         try:
             armed = record_writer.record_dsn() is not None
         except record_writer.RecordWriteError as exc:
-            self._record_write_failure("malformed_dsn", exc)
+            self._record_write_failure("malformed_dsn", exc, lost=True)
             return
         if armed:
             self._record_write_failure(
@@ -16846,7 +16865,7 @@ class TortoiseSDK:
                     f"{type_} was not recorded: the record is armed but this "
                     "process has no JSONL journal, so the record write has no "
                     "source (and no replay could heal it)"
-                ),
+                ), lost=True,
             )
 
     def _journal_entity_event(self, event: dict, *,
@@ -24245,12 +24264,18 @@ class TortoiseSDK:
             if result.result_set:
                 return True
             rows = proj.g.query(
-                "MATCH (n:Point {id:$id}) RETURN n.status, n.outdated",
+                # #14796: the POSITION columns ride the SAME read, so the
+                # re-issue conjunct below asks the two-axis rule the WHERE it
+                # mirrors asks (`_live_only` reads both).
+                "MATCH (n:Point {id:$id}) RETURN n.status, n.outdated, "
+                "coalesce(n.isClosed, false), n.pipelineSlot",
                 params={"id": id},
             ).result_set
             if not rows:
                 return False
-            status, outdated = rows[0]
+            status, outdated = rows[0][0], rows[0][1]
+            _pos_closed = rows[0][2] if len(rows[0]) > 2 else None
+            _pos_slot = rows[0][3] if len(rows[0]) > 3 else None
             if status == 'live':
                 # #1088: already-live is an idempotent success for a
                 # STATUS-ONLY promote (the arm's post-check completes the
@@ -24274,7 +24299,8 @@ class TortoiseSDK:
             # the refusal. The predicate is the shared mirror
             # (`live.is_terminal_status`), never a second `outdated` test.
             if (status is None or status == 'draft') and not is_terminal_status(
-                    status, bool(outdated)):
+                    status, bool(outdated),
+                    is_closed=_pos_closed, stage_slot=_pos_slot):
                 return False
             if _raise_update_point_status_error(
                     proj, id, status_only=len(_props_param) == 1,
@@ -49472,6 +49498,25 @@ class TortoiseSDK:
                 # decoration gate included) can apply the shared
                 # ``live.is_terminal_status``. Additive in ``to_dict``.
                 outdated=bool(point_state.get(pid, {}).get("outdated")),
+                # #14796: the POSITION axis, from the SAME state map as the keys
+                # above. `None` (not projected / absent) keeps `to_dict` additive;
+                # a projected marker rides through as the query read it, and
+                # `to_dict` normalises it the way every consumer reads it. This is
+                # the wiring the ask lane's D8 gate was missing: the gate asks the
+                # hit dict for these two keys, and until this line NOTHING wrote
+                # them onto a hit, so the gate answered from the word axis alone
+                # on every production hit (review round 8, #14796).
+                # ⛔ COVERAGE, stated rather than implied: no test exercises THESE
+                # TWO kwargs. `tests/test_13034…::
+                # test_the_hit_wire_carries_the_position_axis` builds its own
+                # `SearchResult`, so a wrong STATE-MAP KEY here would leave the
+                # gate inert with the suite green — the same class F1 closes, one
+                # level down. The keys are `isClosed`/`pipelineSlot` because that
+                # is what `fetch_point_epistemic_state` emits; closing this gap
+                # needs a stub-graph test of that query, which the round-8 review
+                # records as owed (its F4/F6).
+                is_closed=point_state.get(pid, {}).get("isClosed"),
+                pipeline_slot=point_state.get(pid, {}).get("pipelineSlot"),
                 # E6 (#1538) D7: promoted window fields (additive — empty
                 # string when undated ⇒ no marker, byte-identical output).
                 # #9741 review P3-2: PRESENT, not truthy — ``x or pt.get(k) or
@@ -50407,7 +50452,11 @@ class TortoiseSDK:
             rows = proj.g.query(
                 "MATCH (p:Point {id:$id}) RETURN p.content, p.validFrom, "
                 "p.validTo, p.createdAt, p.validFromPrecision, "
-                "p.validToPrecision, p.status, p.outdated",
+                "p.validToPrecision, p.status, p.outdated, "
+                # #14796: the POSITION columns ride the SAME read, so the
+                # `terminal` field on each chain entry answers the two-axis
+                # rule instead of the lifecycle word alone.
+                "coalesce(p.isClosed, false), p.pipelineSlot",
                 params={"id": cur},
             ).result_set
             if not rows:
@@ -50417,7 +50466,8 @@ class TortoiseSDK:
                             "point_id": point_id,
                             "at_date": at_date, "chain": []}
                 break
-            content, vf, vt, created, vfp, vtp, st, od = rows[0]  # noqa: RUF059
+            (content, vf, vt, _created, vfp, vtp, st, od,
+             _p_closed, _p_slot) = rows[0]
             entry = {"id": cur, "content": content,
                      "valid_from": vf, "valid_to": vt,
                      # #11826: the STORED state, on the chain entry so
@@ -50430,7 +50480,9 @@ class TortoiseSDK:
                      # (``live.is_terminal_status``, the one mirror), so a
                      # caller reading this field cannot disagree with the loader
                      # about whether the entry point is dead.
-                     "terminal": is_terminal_status(st, bool(od))}
+                     "terminal": is_terminal_status(
+                         st, bool(od), is_closed=_p_closed,
+                         stage_slot=_p_slot)}
             entry.update(window_read_fields(vf, vt, vfp, vtp))
             chain.append(entry)
             older = proj.g.query(
@@ -54921,7 +54973,7 @@ class TortoiseSDK:
                     nameless.append("Point")
             for _id, _nid, stored_status, _succ in rows:
                 if (dead_seen is None and stored_status != _SUPERSEDED_STATUS
-                        and _is_terminal_point_status(stored_status)):
+                        and _is_terminal_point_word(stored_status)):
                     dead_seen = str(stored_status)
         if not nameless:
             # Every bound row ALREADY names a successor: the pair is coherent
@@ -62880,26 +62932,102 @@ class TortoiseSDK:
     # ── Query Helpers ─────────────────────────────────────────────
 
     def _get_owned_entities(self, subject_id: str) -> list:
-        """Return all entities owned by a Subject (governance query)."""
+        """Return every entity joined to a Subject by an `ownedBy` edge (governance).
+
+        #14852 — ⛔ THIS DOOR READ ONE ORIENTATION AND ANSWERED THE OTHER AS
+        ``[]``. `ownedBy` has a DECLARED direction (`docs/ONTOLOGY.md` §3.6,
+        `pack_registry.SEMANTICS_DIRECTIONS`: `x --ownedBy--> y` is *y owns x*),
+        and the write path that folded a stated sentence into an edge used to
+        store it in the sentence's word order (#14304/#14790) — so a graph
+        written before that fix holds `(owner)-[:ownedBy]->(owned)` and this
+        read, which matched only `(s)<-[:ownedBy]-(e)`, answered `[]` for a
+        subject that has owned entities. `#14691` measured exactly that on a
+        fresh corpus: **6 `ownedBy` rows, `[]` for all four owners asked**. An
+        empty list is a POSITIVE claim ("nothing is governed by this subject"),
+        so answering it from a one-sided match is the "absence read as an
+        answer" class `docs/ax/ax-principles.md` forbids.
+
+        Both orientations are therefore read, and every row says which one it
+        came from:
+
+        * ``direction: "in"`` — ``(e)-[:ownedBy]->(s)``: the DECLARED
+          orientation. `e` is an entity the subject OWNS; this is what the door
+          has always meant.
+        * ``direction: "out"`` — ``(s)-[:ownedBy]->(e)``: the edge runs
+          AGAINST the declaration, so it asserts that **`e` owns the subject**,
+          not that the subject owns `e` — and the row above it is not an owned
+          entity. It is reported rather than dropped because the inversion is a
+          fact about the graph a caller must be able to SEE (that is the whole
+          of #14852); a consumer that needs only the declared relation filters
+          on ``direction == "in"``, and one that ignores the key gets the same
+          answer this door gives on a correctly-written graph plus rows it can
+          now identify as inverted instead of silence.
+
+        ⛔ EACH ORIENTATION HAS ITS OWN ``LIMIT 100``, and that is not decoration.
+        A single window over the UNION let the FIRST branch spend it: measured on
+        this engine, 100 declared rows beside 1 inverted row returned the 100 and
+        dropped the inverted one — the exact signal this change exists to surface,
+        lost silently at the cap, i.e. the "absence read as an answer" defect one
+        level down. With a bound inside each branch, a busy declared side cannot
+        starve the reverse (measured: 105 declared + 3 inverted → 100 `in` and 3
+        `out`). The bound is per orientation and the reply carries no truncation
+        marker — a pre-existing property of this door (it was 100 before, with the
+        same silence), unchanged in kind and now symmetric across the two
+        directions instead of one-sided.
+
+        ``direction`` is relative to the SUBJECT the caller asked about — the
+        same rule (and the same two tokens) `entity_reads.entity_relations`
+        publishes for `GET /v1/entities/{id}/relations`, relative to the entity
+        that request names, so the two doors can be compared row for row. (Row for
+        row WHERE both doors resolve the same identity: this read resolves a
+        neighbour's identity in this module's order — ``id`` then ``url`` then
+        ``eventId`` — while `entity_relations` resolves ``id``, ``eventId``,
+        ``url``. A node carrying both ``url`` and ``eventId`` and no ``id`` would
+        therefore be named differently by the two doors; no writer in this tree
+        sets that shape, and the two orders are stated here rather than assumed
+        equal.)
+        ⛔ It is deliberately the ONLY new key: the remaining fields are the
+        entity's own stored properties, unrenamed, so a caller that reads them
+        positionally is unaffected. A node carrying a stored property literally
+        named `direction` has it replaced by the edge's orientation, which is
+        what the field means on this response.
+        """
         proj = self._get_proj()
         # Issue #327: start from the labeled, indexed Subject and traverse
-        # ownedBy inward. Narrowing: ownedBy/memberOf targets are canonically
+        # ownedBy. Narrowing: ownedBy/memberOf targets are canonically
         # Subject (#216); non-Subject targets are out of contract.
         # #3633 route-then-refuse: the `s.id = $sid OR s.name = $sid` start
         # unioned BOTH same-name carriers' owned entities. Resolve to exactly
         # one live id (>=2 -> AmbiguousEntityName), then traverse from that id.
         resolved_sid = resolve_entity_id_same_entity(
             proj.g, "Subject", subject_id)
+        # ⛔ `CALL { … } RETURN … LIMIT`, never `… UNION ALL … LIMIT` flat: the
+        # flat form SILENTLY DROPS the window on the deployed engine — the same
+        # FalkorDB shape `entity_reads.entity_relations` records at its own
+        # query (measured there: `SKIP 0/1/2/3 LIMIT 2` each returned the SAME
+        # first rows). The bound is the read's, not the caller's; it was 100
+        # before this change and it still is.
+        #
+        # Each branch binds `(s:Subject {id:$sid})` by PROPERTY MAP rather than
+        # `WHERE s.id = $sid`, which is the index-backed form `entity_relations`
+        # uses and needs no #6976 `WITH s` barrier: there is no id PREDICATE for
+        # a later MATCH to re-bind and drop. The self-loop is excluded on ONE
+        # branch only (a self-edge matches both orientations) so it is reported
+        # once, as outgoing — the rule, and the reason, are `entity_relations`'.
         r = proj.g.query(
-            # #6976: load-bearing `WITH s` — without it FalkorDB 6.0.0 drops the
-            # id predicate at the re-binding MATCH below (foreign rows).
-            # (#3633 removed the name arm that made this an id/name predicate.)
-            "MATCH (s:Subject) WHERE s.id = $sid "
-            "WITH s "
-            "MATCH (s)<-[:ownedBy]-(e) RETURN properties(e) LIMIT 100",
+            "CALL { "
+            "  MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
+            "  WHERE id(e) <> id(s) "
+            "  RETURN e, 'in' AS direction LIMIT 100 "
+            "  UNION ALL "
+            "  MATCH (s:Subject {id:$sid})-[:ownedBy]->(e) "
+            "  RETURN e, 'out' AS direction LIMIT 100 "
+            "} "
+            "RETURN properties(e) AS props, direction",
             params={"sid": resolved_sid},
         )
-        return [dict(row[0]) for row in r.result_set]
+        return [{**dict(row[0]), "direction": row[1]}
+                for row in r.result_set]
     def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 

@@ -84,6 +84,19 @@ version: 1
 # the row is present in `origin/main`'s
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
+# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
+# #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
+# top of them: `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s).
+# With `main`'s rows AND this PR's registration on the tree, the verb packs ten shards at
+# 789.3 s (b, c, d, e, f, g, h, j, k, l) and two at 789.2 s (a, i), so `ceil(789.3/60 x 2)` = 27 m
+# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
+# `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
+# (1620 / 789.3 = 2.05245) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
+# #14860's two `durations` rows (flat 2.0 s each) moved the bins; the previous spellings of this
+# sentence were this branch's `six at 829.1 / five at 829.0` and `main`'s `six at 789.0 / six at
+# 788.9`, NEITHER of which describes the merged tree — a carried figure is the class
+# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
@@ -97,13 +110,10 @@ version: 1
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
-# With every row those paragraphs name on the tree, the verb packs two shards at
-# 788.7 s (a, i) and ten at 788.8 s (b, c, d, e, f, g, h, j, k, l), so `ceil(788.8/60 x 2)` = 27 m
-# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
-# `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 788.8 = 2.0538) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
-# `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
+# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
+# name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
+# `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
+# which `test_the_fast_shards_header_block_states_no_span_twice` reds (#5373). #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured one-and-ten — so the two sides do NOT share a figure, which is exactly
 # why neither spelling can be carried into a third tree. ⚠️ An earlier cut of this sentence said
@@ -3370,6 +3380,8 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  - test_14860_non_ulid_id_two_stores.py
+  - test_14860_record_loss_vs_lag.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
   # own `tools/ci_selection.py:1620` `#2938` note, restated at `tests/test_ci_selection.py:1545`),
@@ -8627,6 +8639,16 @@ surfaces:
   # run this file. Dual-registered with `api` (the middleware is in hosted_api.py).
   - test_compute_attribution.py
   - test_navigation.py
+  # #14852: the structural reads' DIRECTION — `navigation._hop_query`'s per-hop
+  # edge endpoints (`explore_connections`' `_from`/`_to`, `tortoise_traverse`'s
+  # `from`/`to`) and the ownership door's two-orientation read
+  # (`sdk._get_owned_entities`). ⚠️ The two subjects resolve DIFFERENTLY, measured
+  # with `--changed-files`: `navigation.py` matches no `SOURCE_PATTERNS` row and
+  # resolves through the `tortoise/` fallback to `core` (this row), while `sdk.py`
+  # is a `SHARED_MODULES` path — a diff to it selects the FULL matrix, so no row
+  # can contain that half. The arms drive the MCP handlers themselves, so they also
+  # cover `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
+  - test_14852_edge_direction.py
   # #5080: the D12/O4 never-across boundary. Both write-path fold sites — the
   # against-store classifier and the in-capture band — resolve it from one
   # implementation (extractor_v2.fold_allowed), so the file is registered
@@ -15441,6 +15463,7 @@ durations:
   test_model_adapters_taxonomy.py: 0.1  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.3
   test_models.py: 0.1
   test_navigation.py: 0.1
+  test_14852_edge_direction.py: 2.0  # new in #14852 — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. It opens one embedded SDK per case (an `sdk_factory` graph, a subject, an object and one or two edges, then the door), which is why the flat weight is right rather than a 0.1 reading: the wall clock is SDK SETUP, not assertions. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_no_tests_imports_in_production.py: 0.3  # ci-timing junit-census+top-15 2026-11-09 (run 42546828652); was 0.2 — ci-timing junit-census+top-15 2026-11-23 (run 45071394329): a single-test file cannot prove full coverage from a partial reading; the reading (0.2s) is a LOWER bound; kept 0.3
   test_onboard_prompt_ref.py: 0.1
   test_onboarding_auto_complete.py: 0.2  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.1
@@ -16565,6 +16588,20 @@ durations:
   # missing in turn) and the verdict step (every arm that must fail, plus the
   # rehearsal arms that must not). No docker, no DB, no graph, no model call.
   # ⛔ The CASE COUNT is deliberately not quoted — `--integrity` is the authority.
+  # #14860 (new files, this PR): the ENTRY RULE applies — the value is the header's flat
+  # `DEFAULT_FAST_WEIGHT`, not a local reading (a hand-picked number is this host's wall clock, and
+  # `fast_pool()` feeds the shard balancer). The rows must EXIST, not merely default ("a default is
+  # not a reading"); `tools/ci_timing.py --refresh-durations` replaces them from the first
+  # push-to-main junit sweep that includes the files. What each weight covers:
+  #   * `test_14860_record_loss_vs_lag.py` — the LOST/LAGGING split, the bounded retry, the closed
+  #     durability label set and the wiring-gate mutant arm. DB-free: `write_records` is substituted,
+  #     so there is no socket, no graph and no model call.
+  #   * `test_14860_non_ulid_id_two_stores.py` — SKIPS without `TEST_RECORD_DB_URI` (the
+  #     `test-record-postgres` job names it explicitly, the DUAL registration the
+  #     `test_14002_record_only_journal.py` row above describes), so on a normal shard its weight is
+  #     the skip, not the two Postgres legs it arms on that job.
+  test_14860_record_loss_vs_lag.py: 2.0
+  test_14860_non_ulid_id_two_stores.py: 2.0
   test_14592_read_parity.py: 38.6  # new in #14592 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` and `api` registrations above are what put the file in `fast_pool()`. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority). What the weight covers: the suite drives the real ASGI app (middleware, auth dependency, SDK, graph) and it takes its graph from ``tests/_http_fixtures.patched_tortoise_sdk(db_path)`` — against a private temp EMBEDDED DB when no ambient URI is set, and against the ambient docker lane when one is (epic #1647's redirect; that fixture's docstring owns the conditional). It does NOT skip when no live URI is configured — it carries no skip marker at all — which is why the file is a normal pool member rather than a `uri_requiring` one — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_14559_reaper_schedule.py: 1.7  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_14592_operating_model_evidence.py: 2.0  # new in #14592 phase D (this PR) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (committed JSON/text reads, four producer module imports, one `bash` invocation of `run.sh` against a throwaway interpreter symlink, one `stamp_provenance.py --check` subprocess — no DB, no graph, no network, no model call, no provider key): the identity selection rule over every input ORDER (the pre-fix ranking chose the wrong row in 18 of 24 permutations of the real 4-way tie), the REFUSAL of a near-miss instead of expanding it, the retired `startswith` preference reddening on a lookalike row, §5's 8 rows / 6 operators / duplicated mitigation, G5's 96-row claim door with its 62+34 bins, §3's 120 = 62 + 34 + 24, the stale sentences asserted ABSENT from the report, every artifact's truthful `produced_by_committed_producer: false` block, the refusal to stamp over a producer-written block, the read-only recipe running with NO credential while `run_ingest.py` demands one, and a non-zero exit for an empty relation read (with an AST pin on the wiring). ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).

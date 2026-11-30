@@ -240,11 +240,67 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
+# ⛔ THE FOLD LEFT TWO ROWS HERE AND ONE IS KEPT (#14854): this branch re-stamped the key to
+# `1d950e84ec4dff568b3ea9d5f01fc6bc4b14427c` (an ancestor of `main`, newer) while `origin/main`'s
+# `#14846` carries `ee0c7d7cd382ecccf6169769f6de97e30e4c6b58`. Both satisfy the ancestry rule above;
+# the value kept is the BASE's, because the rendered artifact below states it
+# (`docs/product/mcp-sdk-surface.md`: "Cut against `ee0c7d7cd`") and a provenance record must be one
+# value that the artifact agrees with. The branch's re-stamp is recorded here rather than dropped.
 cut_at_commit: ee0c7d7cd382ecccf6169769f6de97e30e4c6b58
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
 response_fields:
+- response: tortoise_explore_connections
+  field: connected.*[]._from / connected.*[]._to
+  emitted_when: 'ALWAYS on every neighbour the entityProfile arm returns — that is `node_id=` without include_content=True,
+    AND `query=` once it resolves an entry point (it falls through to the same call) — the traversed
+    edge''s two endpoint ids in the EDGE''s own order, so `A -> B` and `B -> A` are distinguishable FROM THE REPLY. Both
+    are identity strings (id | url | eventId, the same value the node''s own `id` carries); ⛔ NEITHER CAN BE NULL: `_hop_query`''s
+    `WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited` drops an endpoint that carries none of the three BEFORE it can be
+    emitted, so a null here is unreachable rather than possible. ⛔ THE PAIR, not a direction token:
+    the walk dedupes on `visited`, so a depth-2 neighbour''s edge runs from the depth-1 node, which the payload does not
+    identify — a token would be unreadable there. The REST door''s `direction` (GET /v1/entities/{id}/relations) is the
+    same fact stated relative to the entity that request names: `_from == <anchor>` is its "out", `_to == <anchor>`
+    its "in". #14852.'
+  unchanged_when_off: 'NO — two additive keys on each neighbour object of the BFS arm (the values are #14852''s contract);
+    every other field of the response is byte-identical. Not flag-gated.'
+- response: tortoise_get_entity
+  field: '<row>.direction (type="governance" arm)'
+  emitted_when: 'ALWAYS on every row of the type="governance" reply — "in" when the edge runs (entity)->(subject),
+    which is the DECLARED orientation of `ownedBy`, so the Subject owns the row; "out" when it runs the other way, so the
+    row owns the Subject and the edge is stored against the declaration. Both orientations are returned (#14852) because
+    an empty list is a positive claim, and the one-sided read answered exactly that for a graph written in the old stored
+    order — #14691 measured 6 ownedBy rows and [] for all four owners asked. A consumer that wants owned entities only
+    filters on direction == "in". The key is REPLACED if an entity stores a property literally named `direction`, which
+    is what the field means on this response.'
+  unchanged_when_off: 'NO — one additive key per governance row (the values are #14852''s contract); every stored property
+    of the row is unrenamed and every other `type` arm of the tool is byte-identical. Not flag-gated.'
+- response: tortoise_get
+  field: '<row>.direction (type="governance" arm)'
+  emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")` dispatches to that
+    door''s arm, so "in" (declared; the Subject owns the row) and "out" (the row owns the Subject) carry the same meaning
+    and the same filter rule.'
+  unchanged_when_off: 'NO — one additive key per governance row; every other `type` arm is byte-identical. Not flag-gated.'
+- response: tortoise_traverse
+  field: 'nodes[].from / nodes[].to'
+  emitted_when: 'ALWAYS on every node this retired door still serves (the #3883 shim answers with the original handler) —
+    the traversed edge''s two endpoint ids in the edge''s own order, the same pair `tortoise_explore_connections` publishes
+    as `_from`/`_to` (#14852). Recorded because the door is still callable through the shim even though it is off
+    `tools/list`.'
+  unchanged_when_off: 'NO — two additive keys per node entry; `relationship`, `idx`, `depth` and `node` are unchanged.
+    Not flag-gated.'
+- response: tortoise_entity_profile
+  field: connected.*[]._from / connected.*[]._to
+  emitted_when: 'ALWAYS on every neighbour the retired name still serves: the #3883 shim answers with `entityProfile`''s
+    reply VERBATIM (`mcp_server` returns `_safe(entityProfile, …)` with no projection and no field filtering), so a
+    shim caller receives the same `_from`/`_to` pair as `tortoise_explore_connections`, in the same edge order (#14852).
+    Recorded for the SAME reason as `tortoise_traverse` above: the door is still callable through the shim even though
+    it is off `tools/list` and its registry entry is retired, so an unmigrated caller still gets the keys and this
+    table has to say so — a field that ships to a served door and is not recorded here is the omission
+    `CONTRIBUTING.md` forbids.'
+  unchanged_when_off: 'NO — two additive keys on each neighbour object of the shim reply; every other field of the
+    reply is byte-identical. Not flag-gated.'
 - response: tortoise_search
   field: ep.informed_order
   emitted_when: 'a Point hit that carries an `ep` block also carries `informed_order` when the answer is knowable
@@ -358,6 +414,26 @@ response_fields:
     WITHOUT stamping status) — present only when true
   unchanged_when_off: n/a — not flag-gated; the key is absent on every non-outdated hit, so those responses stay
     byte-identical
+- response: tortoise_search
+  field: isClosed
+  emitted_when: '#14796 (review round 8, F1) — the POSITION axis of the currency rule (tortoise/live.py), emitted
+    from the SAME state map `status` and `outdated` come from: the point''s durable isClosed marker, normalised
+    with bool(), so a stored integer 1 reads true exactly as live.py and the Cypher twin (coalesce(n.isClosed,false)
+    <> false) both read it. Present whenever the producing query''s state decoration reached the row — always on
+    an ordinary Point hit, where isClosed defaults to false — and ABSENT on a hit whose state map could not be
+    read (the decoration failed, or the entity type is not a Point: the FTS leg also serves :Object/:Subject,
+    which carry neither this key nor pipelineSlot), so those responses stay byte-identical. It exists on the wire
+    because the ask lane''s D8 degradation gate reads the axis off the hit dict (`tortoise/ask_lane.py`); without
+    it that gate answered from the lifecycle word alone on every production hit'
+  unchanged_when_off: n/a — not flag-gated; the key is absent on an undecorated hit and on every :Object/:Subject
+    hit
+- response: tortoise_search
+  field: pipelineSlot
+  emitted_when: '#14796 (review round 8, F1) — the POSITION axis''s second marker, from the same state map: the
+    resolved pipeline slot the point sits in, carried as stored (compared EXACTLY, never stripped, to live.py''s
+    TERMINAL_STAGE_SLOT). Absent when the row stores no slot, and absent together with isClosed on an undecorated
+    or :Object/:Subject hit'
+  unchanged_when_off: n/a — not flag-gated; the key is absent whenever no slot is stored
 - response: tortoise_search
   field: truncated
   emitted_when: 'ALWAYS on the hosted GET /v1/search body, and (since #8447 C2 / PR #10622) ALWAYS on the hosted
@@ -1869,9 +1945,13 @@ rows:
   keyword_rank: 1
   cluster: fetch-by-id
   canonical: true
-  job: Get any entity by ID, eventId, or url. `type` selects the node kind (point | entity | operator | event |
+  job: 'Get any entity by ID, eventId, or url. `type` selects the node kind (point | entity | operator | event |
     session | events | governance), dispatching exactly as the retired per-type getters did; omit it to look the
-    entity up by id. The canonical fetch-by-id tool.
+    entity up by id. The canonical fetch-by-id tool. type=''governance'' returns every entity joined to the Subject
+    by an `ownedBy` edge, each row carrying `direction` relative to that Subject (#14852): "in" means the edge runs
+    (entity)->(subject) — the DECLARED orientation, so the Subject owns the row; "out" means it runs the other way,
+    i.e. the row owns the Subject and the edge is stored against the declaration. Both are returned because an empty
+    list is a positive claim; filter on direction=="in" for owned entities only.'
   dependency: declares TortoiseSDK.get_entity (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
@@ -2027,10 +2107,14 @@ rows:
   keyword_rank: 1
   cluster: null
   canonical: null
-  job: Walk outward from a node through its links (#4282 row 8). node_id = the entity-centric BFS from that node,
-    neighbours categorised by layer; node_id + include_content = the full payload for one Point, every neighbour's
+  job: 'Walk outward from a node through its links (#4282 row 8). node_id = the entity-centric BFS from that node,
+    neighbours categorised by layer; node_id + include_content = the full payload for one Point, every neighbour''s
     text included; query = resolve a natural-language query to the node it names, then walk from it. hops bounds
-    the walk (default 2).
+    the walk (default 2). Every neighbour from the BFS arm carries the traversed edge: _relationship (its type),
+    _idx, and _from/_to (#14852) — the edge''s two endpoint ids in the edge''s own order, so which way it runs is
+    readable from the reply and not only from the order the nodes are listed in. _from/_to are orientation-exact
+    at any depth; a direction token would not be, because a depth-2 neighbour''s edge is relative to the depth-1
+    node rather than to the one you asked about.'
   dependency: declares TortoiseSDK.explore_connections (resolves)
   lifecycle: active
   used_by: never called

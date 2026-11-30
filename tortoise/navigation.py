@@ -147,6 +147,38 @@ def _resolve_root(
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+#: The identity expression a hop binds for a node: ``id`` | ``url`` | ``eventId``,
+#: the order `_parse_node_with_identity` and `sdk._fetch_endpoint_info` resolve a
+#: neighbour by, and the order this module's own `_resolve_root` reaches a
+#: ``:Source`` branch's keys in (its UNION is label-scoped — ``id`` for
+#: Point/Subject/Object/Source/Session, ``eventId`` for Event, ``url`` for a
+#: url-only Source — so ``url`` is tried after ``id``, as this hop tries it).
+#: ⛔ It is THIS module's order, not a global one: `projection`'s
+#: `_RESOLVE_BRANCHES` (consumed by `TortoiseSDK.get_entity`) tries
+#: ``id`` | ``eventId`` | ``url`` — ``eventId`` BEFORE ``url`` — and
+#: `entity_reads.entity_relations` coalesces ``id``, ``eventId``, ``url``. A node
+#: carrying both ``url`` and ``eventId`` and no ``id`` would be named differently
+#: here than there; no writer in this tree sets that shape, and the three orders
+#: are stated rather than assumed equal.
+_HOP_ID = "coalesce({a}.id, {a}.url, {a}.eventId)"
+_HOP_ID_N = _HOP_ID.format(a="n")
+_HOP_ID_M = _HOP_ID.format(a="m")
+
+#: The traversed edge's endpoints, as the two columns every hop appends (#14852).
+#: ⛔ THE PAIR, NOT A DIRECTION TOKEN — and the reason is multi-hop, not taste.
+#: `entityProfile`/`tortoise_traverse` run a BFS and dedupe on `visited`, so a
+#: node is reported once, by the FIRST hop that reached it: at depth 2 a bare
+#: `direction` says which way the edge runs relative to the node at depth 1 — a
+#: node the payload does not identify — so the token would be unreadable exactly
+#: where the graph is deepest. Naming both endpoints is orientation-complete at
+#: ANY depth, with nothing left to a second query.
+#:
+#: The correspondence to the REST door (`entity_reads.entity_relations`'s
+#: `direction`, relative to the anchored entity) is what makes the two doors agree
+#: without a second vocabulary: `_from == <anchor>` is that door's "out",
+#: `_to == <anchor>` its "in" — for every edge whose endpoints both doors resolve
+#: to the same identity (see `_HOP_ID` on the one order where they would not).
+#:
 #: Per-hop frontier-node match: label AND identity key on the SOURCE side in
 #: BOTH directions. (Verified: `MATCH (n:Point)<-[r]-(m)` -> Index Scan; the
 #: neighbor-labeled form `MATCH (n)<-[r]-(m:Point)` degrades to All Node Scan —
@@ -172,10 +204,22 @@ def _hop_query(label: str, key: str = "id") -> str | None:
     return (
         f"MATCH (n:{label} {{{key}:$eid}})-[r]->(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "
-        f"RETURN m, type(r), r.idx UNION "
+        f"RETURN m, type(r), r.idx, "
+        # ⛔ The SAME aliases on both branches: a UNION matches columns by NAME,
+        # so two anonymous `coalesce(…)` projections fail the whole statement
+        # with "All sub queries in a UNION must have the same column names"
+        # (measured on FalkorDB — the first cut of this change did exactly that).
+        f"       {_HOP_ID_N} AS edge_from, {_HOP_ID_M} AS edge_to UNION "
         f"MATCH (n:{label} {{{key}:$eid}})<-[r]-(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "
-        f"RETURN m, type(r), r.idx"
+        # ⛔ #14852: the two branches used to return the SAME three columns, so
+        # which way the traversed edge RUNS was gone by the time the row was
+        # read — `-[r]->` and `<-[r]-` produced indistinguishable rows. Each
+        # branch now names the edge's own endpoints in the EDGE's order: the
+        # arrow above leaves `n`; this one leaves `m` (see `_HOP_ID_N`/`_M` for
+        # why the pair, not a direction token).
+        f"RETURN m, type(r), r.idx, "
+        f"       {_HOP_ID_M} AS edge_from, {_HOP_ID_N} AS edge_to"
     )
 
 
@@ -193,7 +237,17 @@ def entityProfile(
     Categorizes connected nodes by label, optionally filtering by pointKind and confidenceMin.
     Each connected node carries ``_relationship`` (edge type) and ``_idx`` (#6101 —
     the traversed edge's idx: on an operator's IMPL/NAND/hasPart edge 0 names the
-    operator's SOURCE and >= 1 a TARGET; ``None`` when the edge carries no idx).
+    operator's SOURCE and >= 1 a TARGET; ``None`` when the edge carries no idx),
+    plus ``_from``/``_to`` (#14852) — the traversed edge's two endpoint ids, in
+    the edge's own order, so a caller can state whether it runs `A → B` or
+    `B → A` **from this payload** rather than inferring it from the order two
+    nodes happen to be listed in. Both are identity strings (``id`` | ``url`` |
+    ``eventId``), the same values ``node.id`` carries. ⛔ NEITHER IS NULL on a
+    live row: `_hop_query`'s ``WHERE NOT coalesce(m.id, m.url, m.eventId) IN
+    $visited`` drops a neighbour carrying none of the three BEFORE it can be
+    emitted, and the frontier end is non-null by construction. A ``None`` here is
+    therefore a SHORT/MALFORMED row (the pre-#14852 mock shape), never a
+    null-identity endpoint — which is what the manifest row states.
     """
     g = db.select_graph(graph_name)
 
@@ -226,10 +280,17 @@ def entityProfile(
                 # #6101: same edge metadata as tortoise_traverse — idx 0 = the
                 # operator's SOURCE, >= 1 = a TARGET, None on non-operator edges.
                 edge_idx = row[2] if len(row) > 2 else None
+                # #14852: the hop's edge endpoints. Appended by `_hop_query` on
+                # BOTH branches, so a row from a pre-#14852 mock/length-3 row
+                # simply carries no direction rather than a guessed one.
+                edge_from = row[3] if len(row) > 3 else None
+                edge_to = row[4] if len(row) > 4 else None
                 nlabel = node.get("type")
                 if nid and nid not in visited:
                     node["_relationship"] = rel_type
                     node["_idx"] = edge_idx
+                    node["_from"] = edge_from
+                    node["_to"] = edge_to
                     connected.append(node)
                     visited.add(nid)
                     next_frontier.append((nid, nlabel, nkey))
@@ -305,8 +366,11 @@ def tortoise_traverse(
     """Multi-hop graph traversal from an entity following ALL relationship types.
 
     Returns {entity: {...}, nodes: [{"node": {...}, "relationship": "...",
-    "idx": N, "depth": N}, ...]}. Each connected node includes the relationship
-    type, BFS depth, and the traversed edge's ``idx`` (#6101) — the position of
+    "idx": N, "from": id, "to": id, "depth": N}, ...]}. Each connected node
+    includes the relationship type, BFS depth, the traversed edge's ``from``/
+    ``to`` (#14852 — its two endpoint ids in the edge's own order, so the edge's
+    direction is readable from the payload at any depth) and its ``idx`` (#6101)
+    — the position of
     the OPERATOR-INPUT end of the edge. On an operator's IMPL/NAND/hasPart edge
     that is 0 for the operator's SOURCE and >= 1 for a TARGET; without ``idx``
     an operator's two endpoints are an unordered pair, so a cycle reads as its
@@ -341,12 +405,19 @@ def tortoise_traverse(
                 # >= 1 = TARGET). Absent on non-operator edges and on legacy
                 # edges written before idx existed.
                 edge_idx = row[2] if len(row) > 2 else None
+                # #14852 — the same two columns `entityProfile` reads, on the
+                # plain-key shape this door already uses for `relationship`/
+                # `idx`/`depth`.
+                edge_from = row[3] if len(row) > 3 else None
+                edge_to = row[4] if len(row) > 4 else None
                 nlabel = node.get("type")
                 if nid and nid not in visited:
                     nodes.append({
                         "node": node,
                         "relationship": rel_type,
                         "idx": edge_idx,
+                        "from": edge_from,
+                        "to": edge_to,
                         "depth": depth + 1,
                     })
                     visited.add(nid)
