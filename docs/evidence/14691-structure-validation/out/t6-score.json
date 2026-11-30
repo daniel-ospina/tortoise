@@ -1067,7 +1067,7 @@
       }
     ],
     "ownership_door": {
-      "door": "tortoise_get_entity(id, type='governance') -> sdk._get_owned_entities -> MATCH (s)<-[:ownedBy]-(e)",
+      "door": "tortoise_get_entity(id, type='governance') -> sdk._get_owned_entities -> MATCH (s)<-[:ownedBy]-(e) (the measured head's read; since #14852 a UNION ALL of that branch and the reverse one, each with a `direction`)",
       "owners_asked": [
         "Amara Osei",
         "Dana Whitlock",
