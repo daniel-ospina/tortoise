@@ -582,6 +582,11 @@ slow_shards: 5
 
 surfaces:
   api:
+  # #14858: DUAL-REGISTERED with `core` (see that row) — the pins' subject lives in
+  # `tortoise/hosted_api.py`, which selects `api`.
+  - test_14858_hosted_teardown.py
+  - test_14858_org_teardown.py
+  - test_14858_register_owner_delete.py
   # #10060 review N1: MULTI-REGISTERED with EVERY surface, on purpose. The
   # guard's subject is `tests/**` — no module or package under it may shadow a
   # stdlib top-level name — so the change that breaks it can be confined to any
@@ -3333,6 +3338,15 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
+  # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
+  # owner-membership seed, `/internal/provision`, `/v1/organizations`,
+  # `/v1/agent/signup`, `/v1/onboarding/team`), which SELECTS `api`; a named-surface
+  # match REPLACES the `core` fallback (#2938), so a `core`-only registration — what
+  # `--register` writes by default — left these three pins asleep on the exact diff
+  # they exist to guard (measured: `--changed-files tortoise/hosted_api.py` selected
+  # none of them). The fixtures they cover are `tests/conftest.py` and
+  # `tests/e2e/hosted/conftest.py`, which fall through to `core`.
   - test_14858_hosted_teardown.py
   - test_14858_org_teardown.py
   - test_14858_register_owner_delete.py
