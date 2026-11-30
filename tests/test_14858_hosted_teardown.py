@@ -161,10 +161,21 @@ def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module():
     """
     mod = _hosted_conftest()
     api = _Api()
-
-    mod._teardown_tenants(api, _env(remote=True, jwks=False), _tenant())
+    declared: list[str] = []
+    real_live = mod._live
+    mod._live = declared.append
+    try:
+        mod._teardown_tenants(api, _env(remote=True, jwks=False), _tenant())
+    finally:
+        mod._live = real_live
 
     assert api.deletes == [], "a remote target tried to delete with a session it cannot mint"
+    # ⛔ THE DECLARATION IS THE ONLY EVIDENCE OF AN ABANDONED ORG. A run under
+    # `E2E_REMOTE_LEAK_ACK=1` is GREEN by design, so if the log line went away
+    # the leak would be silent — and `api.deletes == []` alone cannot tell the
+    # two apart (#14858 review 6).
+    assert any("LEAKING" in m and "org-1" in m for m in declared), (
+        f"the leak was not DECLARED in the log: {declared}")
 
 
 def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):

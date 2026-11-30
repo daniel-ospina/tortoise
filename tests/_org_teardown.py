@@ -29,6 +29,20 @@ because a teardown can be skipped, and a skipped teardown is a silent cost.
 The fixture owns what it minted and drops it before the test's outcome is
 reported.
 
+⚠️ A REGISTRY READ BINDS A GRAPH, AND A BIND MATERIALISES WHAT IS ABSENT
+-----------------------------------------------------------------------
+``sdk._get_registry()`` issues a query, and a query against an absent graph
+CREATES its key (#11113) — so `<ns>_<ns>_tortoise_control_plane` comes back to
+life the moment anything touches the registry. Two consequences, both measured:
+
+* the enumeration must be **re-taken after** the registry work and unioned
+  (:func:`teardown_org`), or a graph created mid-teardown is in no list at all
+  — not dropped, not verified, not reported;
+* a check run **after** the teardown must not go through the registry. Ask
+  ``db.list_graphs()`` on a handle that binds nothing: calling
+  ``org_nodes_present`` first re-creates the empty control-plane graph and a
+  graph check taken afterwards reports a leftover the teardown never left.
+
 WHY IT IS STRICT, AND WHY IT DOES NOT REUSE ``drop_test_graph``
 --------------------------------------------------------------
 ``tests/_live_utils.drop_test_graph`` is *hygiene*: it returns ``False`` and
@@ -143,6 +157,46 @@ def _drop_graph(db, name: str, *, wait_s: tuple[float, ...] = _DELETE_WAIT_S) ->
                    "is still present and will be reported as a survivor",
                    name, len(wait_s), wait_s)
     return False
+
+
+def _union(first, second) -> list[str]:
+    """Order-stable union of two name lists (no duplicates)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in list(first) + list(second):
+        if isinstance(name, str) and name not in seen:
+            seen.add(name)
+            out.append(name)
+    return out
+
+
+def _physical_graphs_for(db, org_id: str, *, namespace: str | None = None,
+                         team_graph_name: str | None = None) -> list[str]:
+    """Graphs on the instance that bear THIS org's or fixture's names.
+
+    Deliberately narrow — the same ownership families :func:`org_graph_names`
+    accepts — so a peer lane's graph can never be picked up: the fixture
+    namespace is a per-call random ``test_e2e_<hex>``, and the org families are
+    keyed by this org's own id.
+
+    Used both BEFORE the drops (union: the registry read may have materialised a
+    control-plane graph the first listing could not see) and AFTER them (a
+    survivor the per-name presence read has no name for).
+    """
+    try:
+        present = [g for g in db.list_graphs() if isinstance(g, str)]
+    except Exception as exc:
+        logger.warning("[#14858] could not list graphs (%r); relying on the "
+                       "registry-derived names only", exc)
+        return []
+    owned_prefixes = (f"org_{org_id}", f"team_{org_id}")
+    return [
+        g for g in present
+        if (namespace and g.startswith(namespace))
+        or g in owned_prefixes
+        or g.startswith(tuple(p + "_" for p in owned_prefixes))
+        or (team_graph_name and g == team_graph_name)
+    ]
 
 
 def _registry_graph_rows(sdk, org_id: str) -> list:
@@ -349,6 +403,19 @@ def teardown_org(sdk, org_id: str, *, namespace: str | None = None,
     _purge_registry_org_nodes(sdk, org_id)
     nodes = org_nodes_present(sdk, org_id)
 
+    # ⛔ RE-LIST THE PHYSICAL GRAPHS **AFTER** THE REGISTRY WORK, AND UNION.
+    # `sdk._get_registry()` binds a graph, and a query against an ABSENT graph
+    # CREATES its key (#11113 — the same materialisation the drop ORDER below
+    # documents). A listing taken BEFORE those reads therefore cannot contain
+    # the very graph they just created, so that name is absent from the drop
+    # loop, from `survivors`, from the raise, and from the returned list: a
+    # CLEAN report over a graph the teardown itself minted (measured in review
+    # round 6 — a retry after a partial failure reported success and left
+    # `<ns>_<ns>_tortoise_control_plane` resident, and the empty graph it had
+    # just created even satisfied the registry-node check).
+    names = _union(names, _physical_graphs_for(
+        db, org_id, namespace=namespace, team_graph_name=team_graph_name))
+
     # ⛔ ORDER IS A CORRECTNESS REQUIREMENT, not tidiness — the same lesson the
     # product's cascade documents (#13218 / #11113). Every registry read above
     # BINDS the control-plane graph (`sdk._get_registry()` → the projection's
@@ -375,7 +442,12 @@ def teardown_org(sdk, org_id: str, *, namespace: str | None = None,
 
     # Presence is read with a raw GRAPH.LIST (`graph_exists`), never through a
     # projection, so the check cannot re-materialise what it is checking.
+    # A final physical re-list, because the presence read is per-name: a graph
+    # created after the enumeration (by the registry work) has no name to read.
     survivors = [n for n in ordered if _graph_exists(db, n)]
+    survivors = _union(_physical_graphs_for(
+        db, org_id, namespace=namespace, team_graph_name=team_graph_name),
+        survivors)
     leftover_nodes = {k: v for k, v in nodes.items() if v != 0}
     if survivors or leftover_nodes:
         raise OrgTeardownError(
