@@ -1022,14 +1022,21 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     miscount is invisible by construction: 26 declarations still count as 25 pins.
     """
     src = _source_text()
-    assert '<!-- cypher-inventory:sites = ' in src, (
+    # ⛔ THE DUPLICATED LINE IS DERIVED, not spelled (#14910). It used to be the
+    # literal `<!-- cypher-inventory:sites = 1332 -->`, so the arm was pinned to
+    # the VALUE: when the pin moved 1332→1334 the `replace()` became a no-op, the
+    # document carried no duplicate, and this arm answered 1 (drift) while its
+    # own assertion demanded 2 (`could not run`) — a fixture artefact, measured
+    # on `#14910`, not a defect in the guard it grades. Deriving the line keeps
+    # the arm about DUPLICATE DETECTION at any pin value.
+    pin_line = re.search(r"<!-- cypher-inventory:sites = \d+ -->", src)
+    assert pin_line, (
         "the premise: the real source declares the `sites` pin this arm duplicates")
     dup = tmp_path / "dup.md"
     dup.write_text(
         src.replace(
-            "<!-- cypher-inventory:sites = 1332 -->",
-            "<!-- cypher-inventory:sites = 1339 -->\n"
-            "<!-- cypher-inventory:sites = 1332 -->",
+            pin_line.group(0),
+            "<!-- cypher-inventory:sites = 1339 -->\n" + pin_line.group(0),
             1,
         ),
         encoding="utf-8",
