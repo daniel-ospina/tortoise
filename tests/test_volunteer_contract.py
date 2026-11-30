@@ -246,15 +246,28 @@ def test_the_dispute_admission_needs_a_counterargument_to_read():
 
     ``ep.contested`` is a VARIANCE test (persisted width > threshold) — it is
     true of a wobbly posterior with nothing attacking it. Before #14857 that
-    state could only reach the flag through the boost's high arm, so the
-    false flag was rare; a mean-free admission would make it common. So the
-    admission requires an ACTIVE NAND: there must be a counterargument.
+    state reached the flag two ways and only ONE of them was rare: at or above
+    the floor the PLAIN branch already admitted it, so a variance-only claim at
+    ``.8`` printed the mark with zero NANDs (#14893, the pre-existing
+    mark-vs-words defect — unchanged by this PR); BELOW the floor only the
+    boost reached it, at ``max(0.5, floor - 0.1)``. A mean-free admission would
+    make the below-floor set common too, which is what this condition bounds.
+    So the admission requires an ACTIVE NAND: there must be a counterargument.
     """
-    # conflicts.nands EMPTY (a contested state with no NAND at all)
+    # conflicts.nands EMPTY (a contested state with no NAND at all) — this is
+    # the shape `why` actually emits for the state, since
+    # `_materialize_conflicts` folds a contested point's block unconditionally
+    # (`why.py:698-703`: `if nands or ep.get("contested")`).
     assert _eligible(_gate_block(0.3948, with_nand=False),
                      min_confidence=DEFAULT_MIN_CONFIDENCE,
                      conflict_relevant=True) is False
-    # conflicts block ABSENT entirely (the other shape `why` emits)
+    # conflicts block ABSENT while `contested` is TRUE — a DEFENSIVE arm, not a
+    # shape the producer emits: `_materialize_conflicts` writes the block
+    # whenever `nands or ep.contested`, so this combination is unreachable
+    # today. It is kept because the gate must not DEPEND on that fold existing:
+    # `_admitted_dispute` reads `conflicts` with `.get`, so a producer change
+    # that stopped folding the block would silently turn the mean-free door
+    # into a false-flag emitter.
     assert _eligible(_gate_block(0.3948, conflicts_absent=True),
                      min_confidence=DEFAULT_MIN_CONFIDENCE,
                      conflict_relevant=True) is False
