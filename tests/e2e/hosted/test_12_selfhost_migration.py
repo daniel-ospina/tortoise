@@ -277,19 +277,24 @@ def test_selfhost_rejects_wrong_and_foreign_keys(api, selfhost_server, tenant_fa
     assert r.status == 401, f"hosted tt_ key must not work on selfhost, got {r.status}"
 
 
-def test_migration_destination_dup_email_409(api):
-    email = f"e2e-mig-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
-    r = api.post("/v1/register", data={"email": email, "password": "E2ePass-303-x"})
-    assert r.status == 200, r.text()
-    r = api.post("/v1/register", data={"email": email, "password": "E2ePass-303-x"})
+def test_migration_destination_dup_email_409(api, leased_org):
+    # #14858 / #14896: the org this leg registers must be leased, so its
+    # fixture tears it down — a direct `/v1/register` here was in no ledger.
+    org_id, _headers = leased_org("mig-dup")
+    assert org_id
+    r = api.post("/v1/register", data={"email": leased_org.last["email"],
+                                      "password": "E2ePass-303-x"})
     assert r.status == 409
 
 
 def _provision_owner_tenant(api, user_id: str) -> dict:
     """Team + APIKey + owner Membership via /internal/provision (the E2E-6-D
-    pattern): register-created teams have no Membership node, but the import
-    endpoint is owner-scoped session auth — the parity journey needs a real
-    owner tenant to POST /v1/organizations/{org_id}/import and read the export."""
+    pattern). A register-created team's owner is anchored on the deterministic
+    `reg-<sha256(email)>` identity (#14858), which no JWT `sub` this leg can
+    present here owns — and the import endpoint is owner-scoped session auth —
+    so the parity journey still needs an owner tenant provisioned with
+    `created_by = the JWT sub`. (The registry-lane registrant having no human
+    principal at all is #14895.)"""
     org_id = f"e2e12p-{uuid.uuid4().hex[:10]}"
     r = api.post("/internal/provision",
                  headers={"Authorization": f"Bearer {INTERNAL_KEY}"},

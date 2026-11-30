@@ -186,9 +186,17 @@ def _physical_graphs_for(db, org_id: str, *, namespace: str | None = None,
     try:
         present = [g for g in db.list_graphs() if isinstance(g, str)]
     except Exception as exc:
-        logger.warning("[#14858] could not list graphs (%r); relying on the "
-                       "registry-derived names only", exc)
-        return []
+        # ⛔ FAIL CLOSED — a failure to ASK is not an answer, and this listing is
+        # the ONLY way a graph created during the teardown is ever named (the
+        # registry bind materialises one, #11113). Swallowing the error returns
+        # no names for it, so it is in neither the drop list nor the survivor
+        # check and the teardown reports clean over a graph the fixture minted —
+        # the round-6 defect, reopened on an error path (#14858 review 7).
+        raise OrgTeardownError(
+            f"could not list the graphs on the instance while tearing down org "
+            f"{org_id!r} ({exc!r}). A graph created during the teardown could "
+            f"then survive without ever being named or reported, so nothing "
+            f"more was dropped; re-run once the instance answers.") from exc
     owned_prefixes = (f"org_{org_id}", f"team_{org_id}")
     return [
         g for g in present

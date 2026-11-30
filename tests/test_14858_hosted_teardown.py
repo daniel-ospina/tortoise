@@ -151,7 +151,7 @@ def test_an_org_that_is_STILL_LIVE_FAILS_the_test():
         f"an org that is still resolvable after the delete passed: {exc.value!r}")
 
 
-def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module():
+def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module(monkeypatch):
     """A remote target cannot authenticate the door (finding 4, round 3).
 
     The fixture must therefore REFUSE TO CREATE (that is pinned separately, by
@@ -163,6 +163,10 @@ def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module():
     api = _Api()
     declared: list[str] = []
     real_live = mod._live
+    # The ambient env must not decide this: with `E2E_REMOTE_LEAK_ACK=1`
+    # exported, a test of the LEAK branch that reads the environment would be
+    # testing a different code path (measured — it failed that way).
+    monkeypatch.delenv("E2E_REMOTE_LEAK_ACK", raising=False)
     mod._live = declared.append
     try:
         mod._teardown_tenants(api, _env(remote=True, jwks=False), _tenant())
@@ -176,6 +180,44 @@ def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module():
     # two apart (#14858 review 6).
     assert any("LEAKING" in m and "org-1" in m for m in declared), (
         f"the leak was not DECLARED in the log: {declared}")
+
+
+def test_direct_registrations_are_LEASED_so_they_are_torn_down():
+    """Modules that register outside `tenant_factory` still get a teardown.
+
+    `test_14` (5 sites) and `test_12` (1) called `/v1/register` themselves, so
+    their orgs were in no ledger — six orgs and six graphs per run on a target
+    whose store outlives the session, from the very files whose subject is org
+    creation (#14896). They now go through the `leased_org` fixture, whose
+    finalisation is `_teardown_tenants` (a refused delete FAILS the test).
+    """
+    import re
+    root = REPO_ROOT / "tests" / "e2e" / "hosted"
+
+    for name in ("test_14_onboarding_journey.py",
+                 "test_12_selfhost_migration.py"):
+        src = (root / name).read_text(encoding="utf-8")
+        direct = re.findall(r'api\.post\("/v1/register"', src)
+        # test_12 keeps ONE direct call on purpose: it re-submits a LEASED
+        # address to prove the 409, so it must not create a second org.
+        allowed = 1 if name.startswith("test_12") else 0
+        assert len(direct) <= allowed, (
+            f"{name} posts /v1/register directly {len(direct)} time(s): each "
+            f"one creates an org that no fixture tears down (#14896)")
+        if allowed:
+            assert "leased_org.last[\"email\"]" in src, (
+                "the duplicate-email leg no longer re-uses a LEASED address, so "
+                "its direct call creates an unledgered org")
+        else:
+            assert "leased_org(" in src, f"{name} does not lease its orgs"
+
+    # …and the fixture's finalisation is the real teardown, not a no-op.
+    hosted = (root / "conftest.py").read_text(encoding="utf-8")
+    assert "def leased_org(" in hosted
+    start = hosted.index("def leased_org(")
+    body = hosted[start:hosted.index("def _teardown_tenants")]
+    assert "_teardown_tenants(api, hosted_env, created)" in body, (
+        "leased_org does not tear its orgs down")
 
 
 def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):
@@ -198,6 +240,31 @@ def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):
     monkeypatch.setenv("E2E_REMOTE_LEAK_ACK", "yes")
     assert mod._can_tear_down(_env(remote=True, jwks=False)) is False, (
         "any truthy value opts in — the acknowledgement must be exact")
+
+
+def test_ACK_without_a_signer_DECLARES_the_leak_and_does_not_raise(monkeypatch):
+    """The documented opt-in must reach the leak branch, not an AttributeError.
+
+    `_can_tear_down` is True for `E2E_REMOTE_LEAK_ACK=1` (it grants the right to
+    create WITHOUT being able to delete), so a teardown that reused it here
+    would fall through to `hosted_env["jwks"].mint(...)` with `jwks is None` and
+    fail every module — `red + leaking`, the outcome the flag exists to avoid —
+    while leaving the LEAK branch unreachable in every real run (#14858 r7).
+    """
+    mod = _hosted_conftest()
+    api = _Api()
+    declared: list[str] = []
+    real_live = mod._live
+    monkeypatch.setenv("E2E_REMOTE_LEAK_ACK", "1")
+    mod._live = declared.append
+    try:
+        mod._teardown_tenants(api, _env(remote=True, jwks=False), _tenant())
+    finally:
+        mod._live = real_live
+
+    assert api.deletes == [], "ACK=1 has no signer — a delete was attempted anyway"
+    assert any("LEAKING" in m and "org-1" in m for m in declared), (
+        f"the ACK=1 run neither deleted nor declared the leak: {declared}")
 
 
 def test_a_remote_target_WITH_a_signer_actually_deletes(monkeypatch):

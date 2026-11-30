@@ -149,3 +149,11 @@ and declares the leak in the log.
   means a harness-booted store that outlives the session waits out no restore
   window either. The drift reaper (`tools/reap_empty_test_graphs.py`, #14565)
   is NOT this suite's janitor and is never invoked here.
+
+⛔ **Every registration goes through a fixture.** `tenant_factory` for the
+shared tenants, and `leased_org` for legs that must register inside a test body
+(the onboarding journey, the selfhost duplicate-email 409). A direct
+`api.post("/v1/register")` bypasses the ledger and its org is never deleted —
+that was six orgs and six graphs per run before #14896, in the very files whose
+subject is org creation. `tests/test_14858_hosted_teardown.py` fails if a new
+direct call appears.
