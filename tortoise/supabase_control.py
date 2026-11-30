@@ -1762,21 +1762,21 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     ``sdk.py`` and ``_claim_key_revocation`` in ``hosted_api.py`` — and the REST
     DELETE door carries an arm per lane.
 
-    ⛔ THIS IS NOT A COVERAGE GUARANTEE. Writers of ``revoked_at`` exist that do
-    not cascade — every per-key one measured is below, plus the one RESTORE
-    whose correctness leans on that; a delegated child of a row revoked by a
-    non-cascading writer keeps ``revoked_at IS NULL`` (an INVENTORY lie, not
-    an authority hole: ``key_lineage_live`` is the load-bearing half):
+    ⛔ THIS IS NOT A COVERAGE GUARANTEE — a CENSUS, never a proof: the per-key
+    writers MEASURED are below, plus the one RESTORE that leans on the
+    no-cascade; a delegated child of a non-cascading revoke keeps
+    ``revoked_at IS NULL`` (an INVENTORY lie, not an authority hole —
+    ``key_lineage_live`` is the load-bearing half):
       Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
-        recovery-cap claim, the ``session_key`` rotate branch, and the REGISTRY
-        arm of the bootstrap-expiry sweep; ``sdk.py`` ``SET k.revoked_at``:
-        key-cap eviction on mint — with NO restore. The one compensating
-        ``SET k.revoked_at = NULL`` is ``hosted_api.py``'s ``session_key``
+        recovery-cap claim, the ``session_key`` rotate branch, the REGISTRY arm
+        of the bootstrap-expiry sweep, and ``_force_revoke_key_row``'s REGISTRY
+        arm via ``sdk._registry_stamp_revoked`` (its Supabase arm DOES cascade);
+        ``sdk.py``: the key-cap eviction on mint, which has NO restore — the one
+        compensating ``SET k.revoked_at = NULL`` is the ``session_key``
         recovery-cap RESTORE, correct only because that revoke cannot cascade.
       SQL RPC — ``supabase/migrations/*_api_key_mint_serialization.sql``
         (``session_key_mint``'s cap eviction) and
-        ``supabase/migrations/*_recover_team_key_expiry.sql``
-        (``recover_team_key``'s cap eviction): pure SQL, no Python funnel.
+        ``*_recover_team_key_expiry.sql`` (``recover_team_key``'s): pure SQL.
     (ORG-WIDE, hence child-safe: ``revoke_org_api_keys`` here and
     ``_soft_delete_registry_org`` in ``hosted_api.py`` stamp every live key of the org.)
     Treat the list as a census of what was measured, not as a proof of
