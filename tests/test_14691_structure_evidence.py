@@ -648,7 +648,7 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
     # still passed) while REPORT §8's "the file in this tree hashes 19f8ed1a…"
     # became false — the next instance of the very drift §8 exists to disclose.
     # Two arms close it: the documented delta must REPRODUCE `produced_by` when
-    # reverted (so any edit other than that one rename reds), and §8's stated
+    # reverted (so any edit other than the SEVEN below reds), and §8's stated
     # CURRENT hash must be the file's real hash.
     # ⛔ SEVEN EDITS, STATED AS SEVEN (#14691 review, round 6, P1; the fourth is
     # #14723's rebase repair, and edits five through seven are #14852's re-pointed

@@ -1229,7 +1229,9 @@ for the full-scan predicate and for `kind_field`, and at this head NEITHER addre
 is described by (the predicate is `is_full_scan = (query is None and kind is not None)`, far below
 both of them). They are LEFT as they stand because that file's bytes are pinned as a PROVENANCE
 record — `tests/test_14691_structure_evidence.py` re-derives the producing commit's hash from its
-text by reverting exactly four documented edits, so any fifth edit reds that binding — and an
+text by reverting exactly seven documented edits (the `element_kind` rename, the two guards, the
+symbol-citation reversal and #14852's three re-pointed citations), so any further edit reds that
+binding — and an
 address in that docstring is not a live citation this bundle grades. ⛔ They are also NOT spelled
 here: this bundle's own rule is that a sentence DESCRIBING a citation must not put its token back
 into the population the citation arm sweeps (measured — writing the two tokens here redded
