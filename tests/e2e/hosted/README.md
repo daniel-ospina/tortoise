@@ -155,9 +155,10 @@ and declares the leak in the log.
 
 ⛔ **Every org-minting call goes through a fixture.** `tenant_factory` for the
 shared tenants, and `leased_org` (plus its `.provision(user_id)`) for legs that
-must register inside a test body. FOUR doors create an org —
-`POST /v1/register`, `POST /internal/provision`, `POST /v1/organizations` and
-`POST /v1/agent/signup` — and the pin in `tests/test_14858_hosted_teardown.py`
+must register inside a test body. FIVE doors create an org —
+`POST /v1/register`, `POST /internal/provision`, `POST /v1/organizations`,
+`POST /v1/agent/signup` and `POST /v1/onboarding/team` (a sub-org: Team + owner
+Membership + its graph, keyless by #1716) — and the pin in `tests/test_14858_hosted_teardown.py`
 counts the path TEXT across the whole directory (a superset of every spelling,
 including a `urllib.request.Request(f"{base_url}/v1/register")`), failing when a
 file exceeds its `KNOWN_UNLEASED` allowance. That inventory is not zero —

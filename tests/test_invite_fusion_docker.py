@@ -79,20 +79,25 @@ class TestFusionDockerJourney:
         assert r.status_code == 200, r.text
         org_id = r.json()["org_id"]
 
-        # owner Membership is required for invite RBAC — the register lane
-        # keys the team by email (no membership row), so seed it directly on
-        # the shared control graph.
+        # owner Membership for the IMPERSONATED principal (`_U_OWNER`), which
+        # invite RBAC checks. Since #14858 a registry-lane `/v1/register` also
+        # seeds an owner row of its own — under `reg-<sha256(email)>`, NOT under
+        # `_U_OWNER` — so this org legitimately carries TWO owner rows and every
+        # `max_users` below is one higher to keep the same spare seat. `MERGE`
+        # keeps THIS principal's seed idempotent; it cannot match the register
+        # lane's row, and must not (different principals).
         reg = _make_sdk(namespace="registry")._get_registry()
         reg.query(
-            "CREATE (m:Membership {user_id:$uid, org_id:$tid, role:'owner', "
-            "status:'active', created_at:'2026-09-01T00:00:00+00:00'})",
+            "MERGE (m:Membership {user_id:$uid, org_id:$tid}) "
+            "SET m.role='owner', m.status='active', "
+            "m.created_at='2026-09-01T00:00:00+00:00'",
             params={"uid": _U_OWNER, "tid": org_id},
         )
         # register provisions the team at tier='free' — invites need the Team
         # tier (docker lane is registry mode; the conftest provision fixture
         # does the same tier bump for its teams).
         reg.query("MATCH (t:Team {id:$id}) SET t.tier = 'team', "
-                  "t.max_users = 3",
+                  "t.max_users = 4",
                   params={"id": org_id})
         app.dependency_overrides[get_current_user] = lambda: {
             "user_id": _U_OWNER, "email": owner_email,
@@ -154,15 +159,16 @@ class TestFusionDockerJourney:
         org_id = r.json()["org_id"]
         reg = _make_sdk(namespace="registry")._get_registry()
         reg.query(
-            "CREATE (m:Membership {user_id:$uid, org_id:$tid, role:'owner', "
-            "status:'active', created_at:'2026-09-01T00:00:00+00:00'})",
+            "MERGE (m:Membership {user_id:$uid, org_id:$tid}) "
+            "SET m.role='owner', m.status='active', "
+            "m.created_at='2026-09-01T00:00:00+00:00'",
             params={"uid": _U_OWNER, "tid": org_id},
         )
         # register provisions the team at tier='free' — invites need the Team
         # tier (docker lane is registry mode; the conftest provision fixture
         # does the same tier bump for its teams).
         reg.query("MATCH (t:Team {id:$id}) SET t.tier = 'team', "
-                  "t.max_users = 3",
+                  "t.max_users = 4",
                   params={"id": org_id})
         app.dependency_overrides[get_current_user] = lambda: {
             "user_id": _U_OWNER, "email": owner_email,
@@ -241,15 +247,16 @@ class TestFusionDockerJourney:
         org_id = r.json()["org_id"]
         reg = _make_sdk(namespace="registry")._get_registry()
         reg.query(
-            "CREATE (m:Membership {user_id:$uid, org_id:$tid, role:'owner', "
-            "status:'active', created_at:'2026-09-01T00:00:00+00:00'})",
+            "MERGE (m:Membership {user_id:$uid, org_id:$tid}) "
+            "SET m.role='owner', m.status='active', "
+            "m.created_at='2026-09-01T00:00:00+00:00'",
             params={"uid": _U_OWNER, "tid": org_id},
         )
         # register provisions the team at tier='free' — invites need the Team
         # tier (docker lane is registry mode; the conftest provision fixture
         # does the same tier bump for its teams).
         reg.query("MATCH (t:Team {id:$id}) SET t.tier = 'team', "
-                  "t.max_users = 3",
+                  "t.max_users = 4",
                   params={"id": org_id})
         app.dependency_overrides[get_current_user] = lambda: {
             "user_id": _U_OWNER, "email": owner_email,
@@ -287,12 +294,13 @@ class TestConcurrentClaimRace:
         assert r.status_code == 200, r.text
         org_id = r.json()["org_id"]
         reg.query(
-            "CREATE (m:Membership {user_id:$uid, org_id:$tid, role:'owner', "
-            "status:'active', created_at:'2026-09-01T00:00:00+00:00'})",
+            "MERGE (m:Membership {user_id:$uid, org_id:$tid}) "
+            "SET m.role='owner', m.status='active', "
+            "m.created_at='2026-09-01T00:00:00+00:00'",
             params={"uid": _U_OWNER, "tid": org_id},
         )
         reg.query("MATCH (t:Team {id:$id}) SET t.tier = 'team', "
-                  "t.max_users = 5",
+                  "t.max_users = 6",
                   params={"id": org_id})
         app.dependency_overrides[get_current_user] = lambda: {
             "user_id": _U_OWNER, "email": owner_email,
