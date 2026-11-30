@@ -857,12 +857,25 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
             f"{remedy}")
         return
     if entry.get(mcp_selfcheck.TIER_FIELD) is not False:
-        # ⛔ THE ENTRY MAY CARRY NO TIER AT ALL. The non-tiered arm reports a
-        # TIERED reader's tier, and on a FIRST such install the entry just written
-        # declares no `lazy` — so the old sentence ("`\"lazy\": false` on the entry")
-        # was a false statement about the file, promising exactly the immunity it
-        # does not have. Measured: `claude` install, no base → entry key `lazy`
-        # ABSENT while the action claimed it.
+        # ⛔ THE ENTRY MAY CARRY NO TIER AT ALL, AND THE TIER MAY STILL BE DECLARED BY
+        # A LAYER — two different facts, and the message must name the one that is
+        # true. The non-tiered arm reports a TIERED reader's tier, so the entry just
+        # written can declare nothing.
+        #
+        #   (a) a layer declares it (here: the base's explicit `lazy: false`) — say
+        #       WHICH layer, or the reader is told "nothing declares it" about a file
+        #       that does (measured: base `lazy: false` → "NO layer declares `lazy`").
+        #   (b) nothing declares it — then the entry is eager only by absence, and a
+        #       base that later sets `lazy: true` WOULD re-lazify it, which is the one
+        #       thing the reader needs to know.
+        if source:
+            out.actions.append(
+                f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is "
+                f"connected at SESSION START because {source} declares "
+                f"`{mcp_selfcheck.TIER_FIELD}: false` — this entry itself carries no "
+                f"tier, so a layer that outranks {source} could still change it"
+                + (" (planned)" if dry_run else ""))
+            return
         out.actions.append(
             f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is connected "
             f"at SESSION START because NO layer declares "

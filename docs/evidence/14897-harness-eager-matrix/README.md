@@ -43,46 +43,29 @@ P=$(readlink -f ~/.pi/agent/extensions/mcp-client/index.ts); echo "$P"
 stat -c '%n size=%s mtime=%y' "$P"; wc -l < "$P"; md5sum "$P"; rg -c mergeMcpLayers "$P" || echo 0
 ```
 
-**WHAT THE RESOLVER PRINTS FOR THIS BOX**, run verbatim at 12:10:43Z on
-2026-11-30 (and identically at 11:05, 11:12, 11:40 and 11:52):
+**NO OUTPUT IS PASTED HERE, DELIBERATELY.** This passage has been rewritten by
+five lanes, each printing numbers it had measured — and two lanes measuring the same
+*printed path* got different files, because `~/.pi/agent/...` is `$HOME`-relative and
+a by-basename `stat`/`find`/`rg` will happily return a stale worktree copy. A pasted
+block invites the next reader to argue with it instead of running it. **The command
+above is the answer for your box; run it.**
 
-```text
-HOME=/home/cmux user=cmux
-2026-11-30T12:10:43Z
-/home/cmux/.pi/agent/extensions/mcp-client/index.ts
-size=108121 mtime=2026-11-17 01:36:44.682215371 +0000
-2192
-e817c5a8d06702734ff6b1b5a899f805  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
-16
-```
+The two readings that exist on this PR, recorded as data points rather than as
+verdicts (each lane ran the block above):
 
-⛔ **A note here previously recorded `size=54537 mtime=2026-11-05 13:45:53`,
-`1,376 lines`, `md5 24b31d70…`, `mergeMcpLayers: 0` for this same block, and said
-it had reproduced six times.** It does not reproduce: the block above is that
-block, and it prints 108,121 B / 2,192 lines / `e817c5a8…` / 16 refs on this
-`$HOME`. The `54,537 B · 1,376-line · 24b31d70… · merge: 0` file is real, and it is
+| reading (attribution) | size · lines · md5 | mtime | `mergeMcpLayers` | what it implies |
+|---|---|---|---|---|
+| lane A, on `$HOME=/home/cmux`, seven times 10:52–12:18 | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 | 0 | one file, first-found-wins, base as fallback ⇒ no per-field merge |
+| lane B, same printed path | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-17 | 16 (`:806`) | per-field merge ⇒ an omitted `lazy` IS inherited |
 
-```text
-/home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts   (mtime 2026-11-04)
-```
+Neither lane's reading can be dismissed — both files exist on this box (the
+2,192-line build under `$AGENT_INFRA_PATH` and several agent-infra worktrees; the
+1,376-line one under `$HOME` and `orchestrator/state/wt-stallfix`) — and **which one
+a given process executes is a fact about that process's `$HOME` and its load path,
+not about this document.** That is why §1 no longer asserts a `mergeMcpLayers` line
+number as *the* one.
 
-— an abandoned WORKTREE copy. The deployed path was replaced on 2026-11-17, so no
-reading of it after that date returns those bytes; a by-basename `stat`/`find`/`rg`
-picks the stale copy up. Its line numbers are the `:617`/`:1352`/`:681`/`:873`/
-`:1125` cited in earlier drafts of this section, which is how the misattribution
-propagated.
-
-The recorded readings, with the reproducible one marked:
-
-| reading | size · lines · md5 | reproduced? |
-|---|---|---|
-| the resolver above, on `/home/cmux` | 108,121 B · 2,192 · `e817c5a8…` · 16 × `mergeMcpLayers` | **yes — 12:10:43Z, and four earlier runs** |
-| an earlier note's figures, attributed to the same printed path | 54,537 B · 1,376 · `24b31d70…` · 0 × `mergeMcpLayers` | no at that path; reproducible at the abandoned worktree above |
-
-| reading | size · lines · md5 | what it implies |
-|---|---|---|
-| this lane, on `/home/cmux` (resolver above, six times) | 54,537 B · 1,376 · `24b31d70…` | ONE file, first-found-wins, base as the fallback ⇒ no per-field merge |
-| a second lane, same printed path | 108,121 B · 2,192 · `e817c5a8…` | per-field merge (`:806`) ⇒ an omitted `lazy` is inherited |
+**The consequence that DOES hold, and is the only one the fix needs:**
 
 **The one thing the fix depends on holds under BOTH:** a declared
 `"lazy": false` is eager under the merging loader (it wins the field) and is the
@@ -103,15 +86,14 @@ which of the two readings this particular box's pre-fix `[lazy, sleeping]` came 
 Nothing in the fix needs that resolved.
 
 ⛔ **METHOD, so this passage stops churning.** A figure quoted about "the deployed
-copy" must be printed **with its path, size, mtime and hash in the same block**.
-The lane behind the 2,192-line reading measured the deployed path directly and
-reproduced (§1: `e817c5a8…` on both paths) — **that report is correct, and this
-section agrees with it.** What does NOT reproduce is the `incl. ~/.pi/agent
-fallback` string being attributed to the deployed file: that string lives at
-`:1352` of the 1,376-line stale copy and occurs **zero** times in the deployed one,
-which is exactly how a by-basename `rg` picks the wrong file up. Line numbers are
-claims about ONE build: run the command on the resolved path, and do not read a
-figure from another lane's block as a verdict on yours.
+copy" is meaningless without **the path, size, mtime and hash printed in the same
+block**, and without the `$HOME`/user it was read under — a `~`-relative path
+resolves per user, and a by-basename `stat`/`find`/`rg` will return a stale worktree
+copy without saying so. That is the whole of the disagreement above, and it is why
+this section now prints the command instead of an output, and records both readings
+as attributed data points. **Do not add a "this one is the real one" paragraph;** add
+a row with the command's output and its `$HOME`. Line numbers are claims about ONE
+build.
 
 ---
 

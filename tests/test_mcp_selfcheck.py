@@ -3702,7 +3702,8 @@ def test_a_CLAUDE_FIRST_install_cannot_green_a_lazy_pi_landing(project, sandbox_
         f"harness's entry: {entry!r}")
 
 
-def test_the_eager_ACTION_only_claims_the_field_the_entry_actually_carries(project):
+def test_the_eager_ACTION_only_claims_the_field_the_entry_actually_carries(project,
+                                                                    sandbox_home):
     """⛔ A GREEN THAT DESCRIBES A KEY THE FILE DOES NOT HAVE.
 
     A non-tiered install reports a TIERED reader's tier, and on a first such
@@ -3745,3 +3746,23 @@ def test_a_SUBDIRECTORY_dry_run_predicts_the_refusal_before_the_file_exists(tmp_
         r.split("—")[0] for r in real.refusals], (
         f"dry={dry.refusals!r} real={real.refusals!r}")
     assert dry.refusals, "the dry run must predict the refusal"
+
+
+def test_the_eager_action_names_the_LAYER_when_one_declares_the_field(project,
+                                                                     sandbox_home):
+    """⛔ "NO LAYER DECLARES `lazy`" IS FALSE WHEN THE BASE SETS IT.
+
+    The non-tiered arm reports a TIERED reader's tier, and its message is built from
+    the ENTRY's keys. With a base that explicitly declares `"lazy": false` the entry
+    still carries no tier, so the action said nothing declared it — about a file that
+    does, and it hid the layer that actually pins the tier. Measured: base
+    `lazy: false` → action "because NO layer declares `lazy`".
+    """
+    _base_layer(sandbox_home, {"lazy": False})
+    result = harness_onboard.write_config("claude", project)
+    said = " ".join(a for a in result.actions if "SESSION START" in a)
+    assert said, result.actions
+    assert "NO layer declares" not in said, said
+    assert str(sandbox_home / ".pi/agent/.mcp.json") in said, (
+        "the action must NAME the layer that declares the field: " + said)
+    assert "lazy: false" in said, said
