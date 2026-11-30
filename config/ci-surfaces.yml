@@ -3382,6 +3382,7 @@ surfaces:
   core:
   - test_14860_non_ulid_id_two_stores.py
   - test_14860_record_loss_vs_lag.py
+  - test_14911_layered_eval.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
   # own `tools/ci_selection.py:1620` `#2938` note, restated at `tests/test_ci_selection.py:1545`),
