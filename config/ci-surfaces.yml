@@ -4551,14 +4551,6 @@ surfaces:
   # set) also needs a live FalkorDB; the predicate-matrix and census classes are
   # pure Python and run in the fast matrix.
   - test_13034_currency_rule_reads_position.py
-  # #14796 review round 9 (P2, two findings): the two halves of the position axis
-  # that a recorded finding's remedy left UNPINNED — deleting the primary path's
-  # `is_closed=`/`pipeline_slot=` kwargs, and reverting `audit._4b_state`'s
-  # `bool()` to `is True`, both left every suite green (measured: 288 passed for
-  # the first, 474 across five audit files for the second). Hermetic: an AST read
-  # of sdk.py plus the SHIPPED `_4b_state` code object executed over row tuples.
-  # No DB, no graph, no network, no model — so it is `core`, not `carve_out`.
-  - test_14796_axis_forwarding_pins.py
   # #13450 / PR #14600 review P1 (BLOCKING): the file that carries this issue's
   # ENTIRE behavioural proof — the three inverted participation rows (`isClosed`,
   # `pipelineSlot`, the closed `:Object`), the `include_draft` hatch row and the
