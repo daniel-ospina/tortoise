@@ -480,7 +480,8 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   not — the inversion §2.2 exists to prevent. (The moved node's own variance, if wanted, rides inside its
   `moved_by` row.)
 
-**Read as a set, those six fields give the four cases the owner's requirement names, without anyone having
+**Read as a set, those six fields give the four cases this document derives from the owner's requirement,
+without anyone having
 decided who to wake up:** the leader changed credibly (`leader_flipped ∧ leader_credible`); the leader changed
 but on evidence too thin to stand behind (`leader_flipped ∧ ¬leader_credible`); an option moved without changing
 the leader (`¬leader_flipped`); and the leading option is contested (`contention > 0`). `variance`, `belief`, `delta_material`, `superiority` and `delta_mean` are carried for the reader and **never
@@ -700,7 +701,13 @@ Notes that are load-bearing rather than decorative:
   observation, and is not the shape this document specifies. (2) Failing a journal, `mean_prev` from the previous event's
   `options[]` against the current value, restricted to the decision's operator neighbourhood. **On a hosted
   graph with no journal, only (2) is available** — so the event must not promise causality it cannot
-  establish, and under (2) the row carries ids + deltas and **no causal word at all**.
+  establish, and under (2) the row carries ids + deltas and **no causal word at all**. ⛔ **And arm (2)
+  cannot carry an *evidence* row's prior either**: `options[]` holds the option set only, so a `moved_by`
+  row naming an `IMPL`/`NAND` partner (the fixture's `pt_9af28546…`) has no `mean_prev` on this path. It is
+  emitted with `mean_now` and `mean_prev: null` plus `moved_by_withheld: "no_journal"` — never a fabricated
+  prior, and never by widening the baseline into a second store (§4.1). **So on a journal-less graph the
+  "because of <evidence>" half degrades to "this partner moved, by this much", and the document says that
+  rather than implying the journal's answer is available there.**
 * **`baseline: false` is printed in the shape on purpose.** AX cuts both ways: an *observation* must be
   declared as an observation.
 
@@ -783,7 +790,8 @@ governs the emit path it would take). The honest outcome is that result plus a s
     settles which of the two recorded positions governs the frozenset.
 12. **No Object-level or Subject-level delta, and no Object-level log line.** The owner's scope ruling names the
     *"decision-level/**Object-level** delta computation"* as the foundation, and his comment says objects
-    *"matter more for notifications"* than Points (§0, quoted verbatim). ⛔ **This document designs the
+    *"matter more for notifications"* than Points (the owner's scope ruling, quoted verbatim at the head of
+    this document). ⛔ **This document designs the
     decision-level half only.** An `:Object` appears here in exactly one role — as an **option of a decision**
     (§2.1 layer 2) — so an Object that no decision ranges over has **no designed line at all**. That is a
     deliberate narrowing, stated rather than left to be inferred from the absence: the delta math (§4) is
