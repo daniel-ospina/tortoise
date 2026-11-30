@@ -1337,9 +1337,17 @@ def test_the_primary_hit_carries_the_position_axis_from_the_state_map():
     body = _fts_query_tree()
     calls = [n for n in ast.walk(body)
              if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "SearchResult"]
-    assert calls, ("no SearchResult(...) call inside _tortoise_fts_query — the "
-                   "producer this pin guards has moved")
-
+    # ⛔ EXACTLY ONE, and the pin is required on EVERY one of them. A pin that
+    # merely required SOME call to carry the pair would go GREEN the day a second
+    # (dead, feature-flagged, or unreachable) construction site appeared carrying
+    # the kwargs while the real producer lost them — measured: a dead
+    # `if False:` `SearchResult(..., is_closed=…)` beside a stripped producer
+    # left this whole file green over an inert axis. The count is asserted because
+    # the answer "which call is the producer" is not decidable from source order.
+    assert len(calls) == 1, (
+        "the SearchResult construction count in _tortoise_fts_query moved "
+        f"({len(calls)}, expected 1) — re-point this pin at the producer rather "
+        "than letting a second site satisfy it")
     found = {}
     for call in calls:
         for kw in call.keywords:
@@ -1377,12 +1385,15 @@ def _audit_4b_state():
 
     from tortoise import audit
 
-    code = next((c for c in audit.audit_graph.__code__.co_consts
-                 if isinstance(c, types.CodeType) and c.co_name == "_4b_state"),
-                None)
-    assert code is not None, (
-        "audit._4b_state is no longer nested in audit_graph — re-point this pin")
-    return types.FunctionType(code, audit.__dict__)
+    candidates = [c for c in audit.audit_graph.__code__.co_consts
+                  if isinstance(c, types.CodeType) and c.co_name == "_4b_state"]
+    # ⛔ EXACTLY ONE: `next()` would silently execute the FIRST of two same-named
+    # nested functions, i.e. possibly a dead one, and the pin would then certify a
+    # coercion nothing runs.
+    assert len(candidates) == 1, (
+        "expected exactly one nested `_4b_state` in audit_graph, found "
+        f"{len(candidates)} — re-point this pin rather than trusting source order")
+    return types.FunctionType(candidates[0], audit.__dict__)
 
 
 def _row(*, carrier_status="live", carrier_closed=1, carrier_slot=None,
@@ -1444,10 +1455,14 @@ def test_a_stored_integer_marker_is_an_ending_in_the_audit_row():
 def test_the_coercion_is_the_published_one_not_a_paraphrase():
     """The row's own facts stay as measured: ``carrier_closed`` is a BOOL.
 
-    ``is_terminal_status`` compares strictly on its second argument
-    (``outdated``), and the row hands ``is_closed`` the coerced local; the
-    published fact must be a real bool so a reader of the row cannot get the
-    INTEGER's truthiness by accident.
+    ⛔ The row hands ``is_closed`` the **raw** local, deliberately — the shared
+    predicate reads that argument with ``bool()`` itself, and ``audit.py``'s own
+    note beside the row records that the earlier claim here ("handed a real
+    bool", round-8 F3) was the wording that nothing made true. What the
+    ``bool()`` in the fact does is normalise the PUBLISHED key, so a reader of
+    the row cannot get the stored INTEGER's truthiness by accident. The two
+    ``*_terminal`` assertions above therefore cover the PREDICATE's ``bool()``,
+    not this coercion — the coercion is covered by the fact keys asserted here.
     """
     state = _audit_4b_state()
     row = state(_row(carrier_closed=1, next_closed=0))
