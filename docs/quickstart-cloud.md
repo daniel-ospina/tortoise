@@ -79,7 +79,7 @@ tortoise onboard --harness pi   # claude | codex | cursor | pi
 > your agent reads the file. Verify the load the only way it can be verified —
 > restart the client and look for the `tortoise_*` tools.
 >
-> The entry the installer writes carries **`"lazy": false`** and
+> The entry the installer writes **on `pi`** carries **`"lazy": false`** and
 > **`"timeoutMs": 60000`**. That is not decoration: the extension connects a
 > server at session start unless its entry says `lazy`, and it merges the files
 > with *the project's entry winning each field it SETS and inheriting each field it

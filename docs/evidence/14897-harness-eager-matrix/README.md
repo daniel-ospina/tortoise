@@ -165,7 +165,12 @@ All in the same PR as this doc:
 6. **A dry run predicts only what its own layer decides.** With the repo layer
    declaring `lazy: true`, a user-scope write lands underneath it and the install
    stays lazy — the dry run used to promise "eager (planned)" there while the real
-   run refused. Both arms now answer the same question the same way.
+   run refused. The two arms now refuse the same thing the same way, including the
+   remedy: the ONE place they still differ is a FIRST install, where there is no
+   entry to classify yet — the rehearsal says nothing about the tier and the run
+   that writes the entry reports it. That is a gap in what the dry run can know,
+   not two answers to the same question, and it is deliberate: predicting eager
+   from a pending entry is exactly the mistake the paragraph above describes.
 
 Measured after the change, in the same worktree:
 

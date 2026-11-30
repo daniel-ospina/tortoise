@@ -824,6 +824,37 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     return out
 
 
+def _layer_index_of(tiered: str, source: Path, project_dir: Path) -> int | None:
+    """The `HARNESS_CONFIG_PATHS` index whose layer IS `source`, by the READ walk.
+
+    ⛔ `_layer_rank` RANKS THE WRITE TARGET; `read_entry` ranks the file it READ, and
+    OUTSIDE A GIT WORK TREE those are different resolutions of the SAME layer: the
+    read walk finds `<ancestor>/.mcp.json` while `write_layer` names the
+    not-yet-existing `<project_dir>/.mcp.json`. Ranking only the write form made the
+    supplying layer unrankable (`None`), so the dry run kept a refusal the real run
+    disproves — measured: no `.git` anywhere, an ancestor `.mcp.json` declaring
+    `lazy: true`, `--harness pi --scope project` → the DRY run refused ("set
+    `lazy`: false` on <ancestor>") while the REAL run landed eager in
+    `<project_dir>/.mcp.json`, which SHADOWS the ancestor. Same layer, so the
+    precedence question is the ordinary `ours <= theirs` and the answer is EAGER.
+    """
+    try:
+        target = source.resolve()
+    except OSError:
+        return None
+    for index, rel in enumerate(mcp_selfcheck.HARNESS_CONFIG_PATHS.get(tiered, ())):
+        if not rel.startswith("~"):
+            read_path = mcp_selfcheck._project_layer(project_dir, rel)
+            if read_path is not None and read_path.resolve() == target:
+                return index
+        try:
+            if _layer_path(tiered, rel, project_dir) == target:
+                return index
+        except OSError:            # a path we cannot resolve ranks nothing
+            continue
+    return None
+
+
 def _declared_tier(tiered: str, project_dir: Path,
                    entry: dict) -> tuple[object, bool, bool]:
     """`(value the MERGED entry carries, found?, does `entry` ITSELF declare it)`.
@@ -908,9 +939,10 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
         # dry run refused while the real run immediately after landed eager.
         pending_eager = entry.get(mcp_selfcheck.TIER_FIELD) is False
         if pending_eager and tier == mcp_selfcheck.TIER_LAZY:
-            ours = _layer_rank(tiered, path, project_dir) if path is not None else None
-            theirs = (_layer_rank(tiered, Path(source), project_dir)
-                      if source and path is not None else None)
+            our_rank = (_layer_rank(tiered, path, project_dir)
+                        if path is not None else None)
+            their_rank = (_layer_index_of(tiered, Path(source), project_dir)
+                          if source and path is not None else None)
             # ⛔ PROVE THE WRITE WINS; AN UNRESOLVED RANK PROVES NOTHING. `theirs
             # is None` used to fall through to EAGER. Outside a git work tree the
             # supplying layer can sit ABOVE `project_dir` — `_layer_rank` is bounded
@@ -919,7 +951,8 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
             # anywhere, an ancestor `.mcp.json` declaring `lazy: true`, `--scope
             # user` from `<anc>/work` → `DRY refusals: []` ("eager (planned)"),
             # `REAL refusals: ['… inherited from <anc>/.mcp.json']`.
-            if ours is not None and theirs is not None and ours <= theirs:
+            if (our_rank is not None and their_rank is not None
+                    and our_rank <= their_rank):
                 tier, source = mcp_selfcheck.TIER_EAGER, ""
     if tier == mcp_selfcheck.TIER_LAZY:
         # ⛔ "INHERITED" IS A CLAIM ABOUT TWO FILES. `source` is the layer that

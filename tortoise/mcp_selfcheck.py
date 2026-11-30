@@ -981,6 +981,20 @@ def _with_tier(verdict: Verdict, harness: str,
     # state about a config that was never resolved.
     if verdict.status in (ENTRY_ABSENT, PROBE_UNKNOWN):
         return verdict
+    # ⛔ ASK THE MERGE, NOT THE VERDICT'S CLASS. `_classify` RENAMES an
+    # `entry-absent` miss to the fault class it can name (a DROPPED entry becomes
+    # `command-missing`), so the guard above can never fire for the case its own
+    # comment describes: `mcp-status --json` still reported `tier: lazy` and a
+    # `tier_source` for an entry the loader DISCARDS, while the installer refused to
+    # — the two surfaces disagreeing about the same config. Measured: base
+    # `{"lazy": true, "url": ["a","b"]}` (non-string ⇒ dropped) → classify
+    # `command-missing`, tier `lazy`, tier_source `<base>`.
+    try:
+        _r = read_entry(harness, project_dir=project_dir)
+    except Exception:                 # an unreadable layer is not a claim
+        return verdict
+    if _r[3] == ENTRY_ABSENT:
+        return verdict
     tier, source = effective_tier(harness, project_dir=project_dir)
     verdict.tier = tier
     verdict.tier_source = source

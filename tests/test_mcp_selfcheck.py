@@ -3896,6 +3896,107 @@ def test_a_tier_declared_on_the_entry_is_not_called_INHERITED(project,
     assert "inherited from" not in said, said
 
 
+def test_a_no_git_ancestor_layer_is_ranked_the_way_it_was_READ(tmp_path,
+                                                             sandbox_home):
+    """⛔ THE DRY RUN MUST NOT REFUSE AN INSTALL IT WILL SHADOW — AND SUCCEED.
+
+    `_layer_rank` ranks the WRITE target; `read_entry` ranks the file it READ. With
+    no git work tree these are different resolutions of the SAME layer — the read
+    walk finds `<ancestor>/.mcp.json`, `write_layer` names the not-yet-existing
+    `<project_dir>/.mcp.json` — so the supplying layer ranked `None`, the guard kept
+    the refusal, and the dry run printed "set `lazy`: false on <ancestor>" while the
+    real run wrote `<project_dir>/.mcp.json`, which SHADOWS the ancestor, and landed
+    eager. Measured: 9 of 288 matrix cells; every one no-git + ancestor + project
+    scope.
+
+    REDS ON REVERT: rank `their_rank` through `_layer_rank` instead of
+    `_layer_index_of`, or drop the `our_rank <= their_rank` flip.
+    """
+    ancestor = tmp_path / "anc"
+    work = ancestor / "work"
+    work.mkdir(parents=True)
+    (ancestor / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True}}}), encoding="utf-8")
+    _base_layer(sandbox_home, {"lazy": True})
+
+    dry = harness_onboard.write_config("pi", work, dry_run=True)
+    assert not dry.refusals, (
+        "the project-scope write SHADOWS the ancestor layer, so the install lands "
+        "eager — refusing here fails an install that succeeds: " + repr(dry.refusals))
+    real = harness_onboard.write_config("pi", work)
+    assert real.refusals == dry.refusals, (dry.refusals, real.refusals)
+    assert ([a.replace(" (planned)", "") for a in dry.actions]
+            == [a.replace(" (planned)", "") for a in real.actions]), (
+        f"dry={dry.actions!r} real={real.actions!r}")
+    assert any("SESSION START" in a for a in dry.actions), dry.actions
+    assert mcp_selfcheck.effective_tier("pi", project_dir=work)[0] == (
+        mcp_selfcheck.TIER_EAGER)
+
+
+def test_a_DISCARDED_entry_reports_NO_tier_on_the_verifier_surface(project,
+                                                                  sandbox_home):
+    """⛔ THE GUARD `_with_tier` WRITES IN ITS OWN COMMENT COULD NEVER FIRE.
+
+    `_classify` RENAMES an `entry-absent` miss to the fault class it can name, so a
+    DROPPED entry (a non-string transport) comes back as `command-missing` and the
+    `verdict.status in (ENTRY_ABSENT, …)` guard never matches — `mcp-status --json`
+    reported `tier: lazy` and a `tier_source` for a config the harness never loads,
+    while the installer refused to.
+
+    REDS ON REVERT: delete the `read_entry` status check in `_with_tier`.
+    """
+    _base_layer(sandbox_home, {"lazy": True,
+                               "url": ["https://a/mcp", "https://b/mcp"]})
+
+    merged = mcp_selfcheck.read_entry("pi", project_dir=project)
+    assert merged[3] == mcp_selfcheck.ENTRY_ABSENT, (
+        "fixture check: this entry is DROPPED by the loader: " + repr(merged[3]))
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status != mcp_selfcheck.ENTRY_ABSENT, (
+        "fixture check: the class was renamed to the fault it can name: "
+        + verdict.status)
+    assert verdict.tier == mcp_selfcheck.TIER_NONE, (
+        "a tier read out of a layer the merge DISCARDED is not a fact about the "
+        f"entry the harness runs: {verdict.tier!r} ({verdict.tier_source!r})")
+    assert verdict.tier_source == "", repr(verdict.tier_source)
+
+
+def test_an_inherited_tier_names_the_layer_that_SUPPLIED_it(project, sandbox_home):
+    """⛔ `tier_source` MUST NAME THE SUPPLYING LAYER, INCLUDING ON THE DROPPED-BASE ARM.
+
+    `read_entry` hands a DROPPED entry back with its own `_origin` map; without it,
+    an INHERITED tier read as "declared on the entry" — the misattribution this
+    module exists to remove, pointing at the file that is already correct.
+
+    REDS ON REVERT: delete `attributed["_origin"] = …` from the dropped-base arm of
+    `read_entry`.
+    """
+    del project
+    _base_layer(sandbox_home, {"lazy": True,
+                               "type": "stdio", "command": "python3",
+                               "args": ["-m", "tortoise.mcp_bridge"],
+                               "env": {"TORTOISE_MCP_URL": "https://x/mcp/"}})
+    _dropped = sandbox_home / "dropped"
+    _dropped.mkdir(exist_ok=True)
+    # ⛔ BOUND THE PROJECT WALK: `sandbox_home` lives under pytest's `tmp_path`, and
+    # an ancestor `.mcp.json` above `/tmp` would supply the project layer instead of
+    # the base this pin is about (measured: this box has one).
+    (_dropped / ".git").mkdir(exist_ok=True)
+    (sandbox_home / ".pi/agent/.mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "lazy": True, "url": ["https://a/mcp", "https://b/mcp"]}}}),
+        encoding="utf-8")
+
+    tier, source = mcp_selfcheck.effective_tier("pi", project_dir=_dropped)
+    assert tier == mcp_selfcheck.TIER_LAZY, (tier, source)
+    assert source == str(sandbox_home / ".pi/agent/.mcp.json"), (
+        "the dropped base SUPPLIED `lazy`, so `tier_source` must name it rather "
+        f"than presenting it as declared on the entry: {source!r}")
+
+
 def test_the_eager_action_names_the_LAYER_when_one_declares_the_field(project,
                                                                      sandbox_home):
     """⛔ "NO LAYER DECLARES `lazy`" IS FALSE WHEN THE BASE SETS IT.
