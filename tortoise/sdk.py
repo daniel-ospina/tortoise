@@ -30,7 +30,6 @@ from __future__ import annotations  # noqa: I001
 
 import contextlib
 import contextvars
-import functools
 import hashlib
 import json as _json
 import logging
@@ -12941,36 +12940,6 @@ def _discard_published_cache_fold_denial() -> None:
     except Exception:  # noqa: BLE001, RUF100 — a gate that will not import cannot publish
         return
     clear_cache_fold_denial()
-
-
-def _spends_published_cache_verdict(method):
-    """Spend a published cache-fold verdict on ANY raise out of `method` (#13829).
-
-    `_enforce_quota` publishes ONE `allowance_gate.CacheFoldDenial` per DOOR CALL
-    when an over-cap tenant's write is truth-carried, and the only consumer is
-    the fold inside `_create_point` (via `cache_fold_denial()`, consume-once).
-    The declaration is therefore about the CALL, not about one branch of it: a
-    raise ANYWHERE between the gate and that fold — including the door's own
-    validates, which run BEFORE the `point`/`diary` arms are reached
-    (`_validate_extracted_from`, the `_server_id` nested-flatten guard) — would
-    leave the verdict set and deny the NEXT fold in this context a cache write
-    nobody capped. That is the same "publish without a guaranteed consumer"
-    edge #13835 closed on `_create_point`'s bare dedup and #7819 temporal arms.
-
-    Applied to `TortoiseSDK.create_entity` — the unit
-    `mcp_server._container_truth_carried` declares for. Discarding after a
-    consume is a no-op (`cache_fold_denial` is consume-once), so a raise from
-    deeper in a SERVED write cannot weaken the fold it guards.
-    """
-    @functools.wraps(method)
-    def _guard(self, *args, **kwargs):
-        try:
-            return method(self, *args, **kwargs)
-        except BaseException:
-            _discard_published_cache_fold_denial()
-            raise
-
-    return _guard
 
 
 def _with_end_receipt(reply: dict, receipt: dict | None) -> dict:
@@ -57313,14 +57282,6 @@ class TortoiseSDK:
                 self._journal_entity_mutation(label, id_val, "delete")
         return bool(total)
 
-    # ⛔ #13829 — THE VERDICT IS SPENT AT THE DOOR, NOT AT THE ARM. The
-    # `truth_carried` declaration `mcp_server._container_truth_carried` makes is
-    # per CALL, so the raise that must not leave the verdict set is any raise
-    # out of this method — including the validates ABOVE the point/diary arms
-    # (`_validate_extracted_from`, the `_server_id` flatten guard), which the
-    # arm-level guard this replaces could not see. See
-    # `_spends_published_cache_verdict`.
-    @_spends_published_cache_verdict
     def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
                        _server_id: str | None = None, intent: str | None = None,
                        **props) -> dict:
@@ -58444,11 +58405,6 @@ class TortoiseSDK:
         declared_kind = props.pop("pointKind", None)
         if declared_kind is None:
             declared_kind = props.pop("point_kind", None)
-        # ⛔ #13829 — a REFUSAL here must not leave the cache verdict set, but the
-        # guard for that is NOT in this arm: it is `_spends_published_cache_verdict`
-        # on `create_entity`, deliberately wider, because the validates ABOVE the
-        # arms raise before this code is reached and were exactly the leak a
-        # narrower (arm-level) guard missed.
         if t == "diary":
             # `_type_text` is the ONE primitive both sides of this seam read a
             # `type`/kind with (content, lowercased, no subclass dispatch), so a
@@ -63692,3 +63648,50 @@ def _wire_vocabulary_gap_run_reader_10626() -> None:
 
 
 _wire_vocabulary_gap_run_reader_10626()
+
+
+# ⛔ #13829 — THE CACHE VERDICT IS SPENT AT THE DOOR, NOT AT THE ARM. `_enforce_quota`
+# publishes ONE `allowance_gate.CacheFoldDenial` per DOOR CALL when an over-cap
+# tenant's write is declared truth-carried (`mcp_server._container_truth_carried`,
+# `tortoise_diary_write`, `tortoise_assess_source`), and the only consumer is the
+# fold inside `_create_point` (`cache_fold_denial()`, consume-once). The declaration
+# is therefore about the CALL, not one branch of it: a raise ANYWHERE between the
+# gate and that fold — including `create_entity`'s own validates, which run BEFORE
+# the `point`/`diary` arm is reached (`_validate_extracted_from`, the `_server_id`
+# nested-flatten guard) — would leave the verdict set and deny the NEXT fold in
+# this context a cache write nobody capped. That is the "publish without a
+# guaranteed consumer" edge PR #13835 closed on `_create_point`'s bare dedup and
+# #7819 temporal arms, reached from the container instead (#14891 review F2).
+#
+# ⛔ WIRED HERE, AT MODULE SCOPE, FOR THE SAME MEASURED REASON
+# `_wire_vocabulary_gap_run_reader_10626` IS — and the reason is not stylistic: a
+# decorator line on `create_entity` inside the class body would insert ~30 lines
+# ABOVE the middle of a 63k-line module and re-stale 466 `tortoise/sdk.py:NNNNN`
+# citations across `docs/`/`tools/` (measured at this head), which this repo pins by
+# CONTENT (`tests/test_12184_shifted_cites.py`). Wiring after the class changes no
+# existing line at all. `functools.wraps` keeps the name, the signature and the
+# DOCSTRING, and `inspect.getsource`/`getdoc` unwrap, so every pin that reads the
+# door (`test_11609_door_retirement`'s dispatch-arm derivation,
+# `test_taxonomy`'s docstring arms) reads exactly what it read before.
+def _wire_spends_published_cache_verdict_13829() -> None:
+    """Discard a published cache verdict on ANY raise out of `create_entity`.
+
+    Discarding after a consume is a no-op (`cache_fold_denial` is consume-once), so
+    a raise from deeper in a SERVED write cannot weaken the fold it guards.
+    """
+    import functools
+
+    original = TortoiseSDK.create_entity
+
+    @functools.wraps(original)
+    def _spends_the_verdict(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        except BaseException:
+            _discard_published_cache_fold_denial()
+            raise
+
+    TortoiseSDK.create_entity = _spends_the_verdict
+
+
+_wire_spends_published_cache_verdict_13829()
