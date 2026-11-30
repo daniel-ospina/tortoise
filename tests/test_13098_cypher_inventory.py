@@ -1043,9 +1043,8 @@ def test_check_REFUSES_a_duplicated_pin_instead_of_letting_the_last_win(
     pin = live.group(0)
     dup.write_text(
         src.replace(
-            f"<!-- cypher-inventory:sites = {sites} -->",
-            f"<!-- cypher-inventory:sites = {int(sites) + 7} -->\n"
-            f"<!-- cypher-inventory:sites = {sites} -->",
+            pin,
+            f"<!-- cypher-inventory:sites = {int(sites) + 7} -->\n" + pin,
             1,
         ),
         encoding="utf-8",

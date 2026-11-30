@@ -132,7 +132,6 @@ version: 1
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
-# #14723 measured seven-and-four,
 # ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS BLOCK, on purpose. `merge=union` (#5373) applies both
 # parents' hunks with NO conflict marker, so a fold of two re-derivations SPLICES both clauses into
 # this block while every arithmetic reader still finds one it agrees with — the decay
@@ -140,12 +139,6 @@ version: 1
 # `30674016dfb7` rebase did to this block: it left `main`'s clause, this branch's, and two older
 # ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
 # splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
-# ⛔ THE POOL DELTA IS RE-COUNTED ON THIS TREE AND STATED AS THE OPERATION — `set(fast_pool(head)) -
-# set(fast_pool(origin/main))` is exactly this PR's three #14858 pins named above, and the reverse
-# difference is EMPTY. Measured by loading each tree's OWN manifest through `fast_pool()` (`git show
-# origin/main:config/ci-surfaces.yml` for the other side), never remembered: an earlier cut of this
-# paragraph said this lane "adds no test file" and that the delta was ZERO registrations in BOTH
-# directions, and both were true of the folds that measured them and are FALSE here.
 # ⛔ THE ATTRIBUTION CORRECTIONS THAT FOLD CARRIED ARE KEPT, because a corrected attribution is why
 # one is recorded at all: `tests/test_14691_structure_evidence.py` is `main`'s row (already in
 # `git show 344a1c086e06:config/ci-surfaces.yml`), so the `nine-and-two -> seven-and-four` move
