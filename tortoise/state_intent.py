@@ -1560,15 +1560,22 @@ def detect_state_question(text: str | None) -> StateQuestion:
             # attempt unless that token is registered vocabulary. `continue` (not
             # `return`) so a declined `is_predicate` still lets a later shape match
             # — this rule may only ever DECLINE one shape, never suppress the others.
-            # ⛔ TWO SHAPES NOW RUN IT (PR #14780 review, finding 1): the head slot of
-            # `which_predicate` is the same guarded token class, so it inherits the same
-            # weld risk — measured on the widened cut, `which plans\u2014cancelled were
-            # archived`, `\u2026\u2014we-cancelled \u2026`, `\u2026\u2014legal-retracted \u2026` and
-            # `\u2026\u2014uncancelled \u2026` all reached the ended population, where the
-            # previous ASCII slot declined them because `-` was not in its class at all.
-            # The class's own dash arm holds only for the negator frame, so the
-            # closed-vocabulary backstop is what makes the widening SPELLING rather
-            # than a clause.
+            # ⛔ ONE SHAPE RUNS IT TODAY, AND THAT IS A RECORDED DECISION, NOT A
+            # GAP (PR #14780 review, finding 1): the guard is reached only for
+            # `is_predicate`. `which_predicate`'s head slot is a plain ASCII class
+            # (`[a-z]+` — no `-` IN the class), so it cannot weld today. ⚠️ Do NOT
+            # read that as safety: measured on a widened cut (`[a-z][a-z-]*`),
+            # `which plans\u2014cancelled were archived` and `which plans\u2014we-cancelled
+            # archived` reach the ended population — the WHOLE population, for a
+            # question whose predicate is `archived` — and every test stays green,
+            # because the dash-weld sweep sweeps only the `is_predicate` frame
+            # (`tests/test_14033_state_cue_gap.py::test_the_dash_weld_class_leaks_nothing_across_the_sweep`
+            # builds `is the plan<sep><weld> <ending>`). So the widening that was
+            # measured and REJECTED stays rejected, and any future widening of that
+            # head slot is only spelling-robust if it ALSO extends this backstop to
+            # `which_predicate` — the served note's stated bound is the other half of
+            # the same decision (`ROUTING_NOTE`, pinned by
+            # `test_the_served_note_discloses_the_head_noun_bound_it_enforces`).
             if shape == "is_predicate" and not _admits_dash_joined_tokens(t):
                 continue
             return StateQuestion(ENDED, shape, m.group(0))

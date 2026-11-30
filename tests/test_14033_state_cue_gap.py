@@ -399,8 +399,8 @@ def test_the_served_note_names_only_arguments_the_live_door_declares():
     from tortoise.state_intent import ROUTING_NOTE
 
     declared = set(
-        (FunctionTool.from_function(tortoise_search_knowledge).parameters.get(
-            "properties") or {}))
+        FunctionTool.from_function(tortoise_search_knowledge).parameters.get(
+            "properties") or {})
     served = " ".join(ROUTING_NOTE.split())
 
     # The switch the note advertises must be one this door declares.
@@ -431,8 +431,7 @@ def test_the_served_note_names_only_arguments_the_live_door_declares():
     # `ended_scope=` sentence but left the parenthetical naming `fusion_*` and
     # `time_aware`, which the live door REFUSES exactly as it refuses `ended_scope`
     # — measured, `ValidationError: ... Unexpected keyword argument`. The same defect
-    # one line above the sentence being fixed, so the list is PARSED, not eyeballed:
-    # the honoured names come from the parenthetical and each must be in the schema.
+    # one line above the sentence being fixed, so the list is PARSED, not eyeballed.
     honoured = re.search(
         r"retrieval knob at a value other than its default \(([^)]*)\)", served,
         re.IGNORECASE)
@@ -443,11 +442,42 @@ def test_the_served_note_names_only_arguments_the_live_door_declares():
     assert named, (
         "the note's knob parenthetical names no keyword in backticks: "
         f"{honoured.group(1)!r}")
-    for knob in named:
-        assert knob in declared, (
-            f"the note says `{knob}` keeps the read it asked for, and the live door "
-            f"does not declare it — a caller gets a refusal, not the read "
-            f"(declared: {sorted(declared)})")
+
+    # ⛔ MEMBERSHIP IN THE SCHEMA IS NOT THE CLAIM — the sentence's claim is that the
+    # knob GATES THE ROUTER at a non-default value. Schema membership was the first
+    # cut of this pin, and it is not discriminating: `limit` is declared on this door
+    # and is deliberately NOT a router gate (it only bounds the page), so a
+    # parenthetical naming `relationship_filter`, `limit` stayed green, as did one
+    # that DROPPED the genuine gate `traversal_path`. Both mutations were measured
+    # green against the membership-only pin. So the expected set is derived from the
+    # ONE closed list the router reads — `_retrieval_knobs` inside
+    # `search_knowledge` (#13557/#13558: two readers, one list) — intersected with
+    # what this door declares, which is exactly the set of knobs a caller can supply
+    # in a way that suppresses the state route.
+    import inspect
+
+    from tortoise.sdk import TortoiseSDK
+
+    gate_src = inspect.getsource(TortoiseSDK._tortoise_fts_query)
+    knob_src = gate_src.split("def _retrieval_knobs()", 1)[1].split(
+        "if _supplied", 1)[0]
+    gating = set(re.findall(r'\("([a-z_0-9]+)",', knob_src))
+    assert gating, (
+        "`_retrieval_knobs` no longer parses as a (name, supplied) list, so this "
+        "row can no longer derive the gate set it asserts against")
+    # `query` is in the closed list because a supplied query is itself refused beside
+    # a state enumeration — it is the question, not a knob, so it is not the note's
+    # subject.
+    expected = (gating - {"query"}) & declared
+    assert expected, (
+        "no member of the router's closed knob list is declared on the live door, "
+        "so the note's `keeps the read` sentence has nothing it could truthfully name")
+    assert set(named) == expected, (
+        "the note's knob parenthetical is not the set of knobs that actually gate "
+        f"this door's state route: note names {sorted(set(named))}, gate ∩ declared "
+        f"is {sorted(expected)}. A declared-but-non-gating knob in the note promises "
+        "a knob that does not keep the read; a missing gate promises it does not. "
+        f"(router's closed list: {sorted(gating)}; door declares: {sorted(declared)})")
 
     # …and the SDK-only knobs stay OFF this door, so the note may name them only as
     # refused. `fusion_*`/`time_aware` are the ones the first cut wrongly promised.
