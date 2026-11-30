@@ -48,7 +48,6 @@ from tortoise.capture_intake import (
     StagedBodyUnavailable,
     enrol_staged_bodies,
     item_id_for,
-    read_staged_body,
     stage_body,
 )
 
@@ -441,15 +440,14 @@ def test_enrolment_rebuilds_the_index_from_staged_bodies(stage_root):
         graph="g1", session_id="s1", enqueued_at=1000.0,
         payload={"conversation": [{"role": "user", "content": "the fact"}]})
 
-    # A row that ALREADY exists must not be reset by the pass.
+    # A row that ALREADY exists — mid-flight — must not be reset by the pass.
     live = {"item_id": "ci_0000000000001_aaaaaaaaaaaa", "org_id": "o1",
             "graph": "g1", "session_id": "s1", "staged_path": path,
             "content_sha256": sha, "enqueued_at": 1000.0, "attempts": 4,
-            "state": "extracting", "last_error": None, "failed_at": None,
-            "rearms": 0}
+            "state": IntakeState.EXTRACTING.value, "last_error": None,
+            "failed_at": None, "rearms": 0}
     store = MemoryIntakeStore()
     store.put_row(live)
-    store._rows[live["item_id"]].update({"state": "extracting", "attempts": 4})
 
     seen: list[dict] = []
     # Grace: the body is only enrolled once it is old enough that an in-flight

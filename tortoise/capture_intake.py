@@ -559,14 +559,13 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
 
 
 def _sha256_of_file(path: str) -> str:
-    digest = hashlib.sha256()
+    # `hashlib.file_digest` (3.11+) rather than a read loop with `.update`: one
+    # call, no chunk arithmetic, and it streams the file instead of reading it.
     try:
         with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(chunk)
+            return hashlib.file_digest(fh, "sha256").hexdigest()
     except OSError:
         return ""
-    return digest.hexdigest()
 
 
 @dataclass(frozen=True)

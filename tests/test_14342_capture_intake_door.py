@@ -623,7 +623,13 @@ def test_only_an_ANSWERED_capacity_refusal_is_counted(
     """
     monkeypatch.setattr(ha, "_CAPTURE_CAPACITY_REFUSED_TOTAL", 0)
     monkeypatch.setattr(ha, "_CAPTURE_LAST_REFUSED_AT", None)
-    _saturated(monkeypatch)
+    # ⛔ THE REAL GATE, not a stub (#14707 review P2, non-vacuity): the defect
+    # lived INSIDE `_reserve_capture_slot`'s raise arm, so a test that stubs the
+    # gate cannot see it. A ceiling of 1 with one slot already in flight is the
+    # smallest state that makes it raise.
+    monkeypatch.setattr(ha, "_CAPTURE_MAX_IN_FLIGHT", 1)
+    monkeypatch.setattr(ha, "_CAPTURE_IN_FLIGHT", 1)
+    monkeypatch.setattr(ha, "_CAPTURE_SESSIONS", {})
 
     # converted → accepted, so NOT a refusal
     asyncio.run(ha.capture_session(_body(1), None, _org()))

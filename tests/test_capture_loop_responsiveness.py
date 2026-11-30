@@ -141,6 +141,40 @@ def _reset_capture_in_flight():
     ha_mod._CAPTURE_SESSIONS.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_background_retention_sweep(monkeypatch):
+    """Keep the boot/periodic EVENT-RETENTION sweep out of every row's window.
+
+    ⛔ MEASURED (#14707 rebase): `_run_boot_sweeps` arms `_sweep_events` on a
+    `monitoring` daemon worker when an app lifespan starts, and that sweep
+    iterates `_iter_registered_orgs()` and opens `_org_sdk(org["org_id"],
+    namespace=…)` for EACH one — including the org these rows are counting
+    `_org_sdk` calls on. It therefore runs CONCURRENTLY with a capture and lands
+    inside a counting window whenever the worker thread gets scheduled there,
+    which is what red the two `#14086` checkpoint rows:
+    `test_the_capture_completion_gate_reads_the_org_DEFAULT_graph_not_the_capture_graph`
+    and `test_a_graph_bound_capture_skips_the_org_level_checkpoint_entirely` read
+    the sweep's call as a second DEFAULT-graph request (the stub answers the
+    org's id, so the sweeper gets the sentinel handle too).
+
+    ⛔ IT IS TIMING-DEPENDENT, NOT A REGRESSION: both rows pass when this file
+    runs alone and red when a long real-engine file (e.g.
+    `tests/test_capture_intake.py`) runs first — reproduced on this PR's own
+    PRE-rebase head, so the race predates the rebase.
+
+    ⛔ THIS IS NOT A LENIENT ASSERTION. Retention is not what any row in this
+    file measures — no needle here asserts on the sweep (grep: zero references
+    before this fixture) — and the discrimination the two checkpoint rows exist
+    for is untouched: a capture on an ORG-WIDE credential must still ask
+    `_org_sdk` exactly once (and get the sentinel), a GRAPH-BOUND one must ask
+    NONE, and restoring `proj` in either half of the checkpoint block still reds
+    them. What is removed is an UNRELATED CONCURRENT CALLER in the same window.
+    """
+    import tortoise.hosted_api as ha_mod
+
+    monkeypatch.setattr(ha_mod, "_sweep_events", lambda: None)
+
+
 @pytest.mark.parametrize("mode", ["v2", "m2"])
 def test_capture_extraction_runs_off_the_event_loop(client, monkeypatch, mode):
     """The mechanism: the extraction runs in a capture worker, not the loop.
@@ -2509,6 +2543,7 @@ def _measure_capture_graph_work(monkeypatch, turns: int, sid: str,
     import tortoise.hosted_api as ha_mod
     from tortoise import sdk as sdk_mod
     from tortoise.hosted_api import app
+
 
     monkeypatch.setattr(
         TortoiseSDK, "_extract_session_v2",
