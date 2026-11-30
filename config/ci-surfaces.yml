@@ -98,17 +98,20 @@ version: 1
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
 # ⛔ ONE EMISSION CLAUSE, re-derived on the tree this branch MERGES INTO — `origin/main`
-# `30674016dfb7`, which carries #14852's row `tests/test_14852_edge_direction.py` (`core`, flat
+# `0f1f13ac3b08d`, which carries #14852's row `tests/test_14852_edge_direction.py` (`core`, flat
 # 2.0 s) — plus this PR's THREE registrations (the #14858 pins above): the verb packs six shards
 # at 789.5 s (b, c, e, g, h, j) and six at 789.4 s (a, d, f, i, k, l), so `ceil(789.5/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05` (1620 / 789.5 = 2.0519) on every one of the
 # twelve shards, so the two agree by construction rather than by a hand re-read. ⛔ THE FIGURES ARE A
-# MEASUREMENT OF THIS TREE with `--emit-push-matrix`, never a pick-a-side: `main`'s own cut states
-# six-at-789.0 and six-at-788.9, this branch's pre-rebase cut stated two-at-789.2 and ten-at-789.3
-# (its pool was one registration short of the merged one), and its cut before that stated
-# one-and-ten — so the MINUTE and the headroom are identical on every spelling and the PARTITION is
-# not, which is why the partition is stated here and not only the minute.
+# MEASUREMENT OF THIS TREE with `--emit-push-matrix`, never a pick-a-side: both 789-era cuts state
+# the same minute and headroom — `main`'s own six-at-789.0 / six-at-788.9, and this branch's
+# pre-rebase two-at-789.2 / ten-at-789.3, whose pool was one registration short of the merged one —
+# while their PARTITIONS differ, which is why the partition is stated here and not only the minute.
+# ⛔ THE UNIVERSAL DOES NOT HOLD BEYOND THOSE TWO CUTS, and an earlier cut of this sentence claimed
+# it did: the one-and-ten spelling in this file's history reads 28 m with headroom 2.03, and it is
+# `main`'s at 828.5-828.7 (`81e8be108dd0`, `f8c750259cf24`), not a state of this branch — a
+# universal truth-claim widened past the two readings that support it.
 # ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS BLOCK, on purpose. `merge=union` (#5373) applies both
 # parents' hunks with NO conflict marker, so a fold of two re-derivations SPLICES both clauses into
 # this block while every arithmetic reader still finds one it agrees with — the decay
@@ -142,9 +145,10 @@ version: 1
 # COUNTS, and that is not the same claim: each is written in the past tense OF THE FOLD THAT
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
-# and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is `main`'s at this head — and so is that one, which is why
-# reading ANY of them as this lane's delta would attribute a partition move to a row that did not
-# cause it.
+# and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
+# `main`'s at this head, and the only rows this PR adds are the three #14858 pins above — which is
+# why reading any of `main`'s rows as this lane's delta would attribute a partition move to a row
+# that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
