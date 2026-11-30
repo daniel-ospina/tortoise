@@ -1763,21 +1763,21 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     DELETE door carries an arm per lane.
 
     ⛔ THIS IS NOT A COVERAGE GUARANTEE. Writers of ``revoked_at`` exist that do
-    not cascade; the measured list of PER-KEY ones is below, and a delegated
-    child of a row revoked by one of them keeps ``revoked_at IS NULL`` — so the
-    listing reports a key that resolution already refuses (an INVENTORY lie, not
+    not cascade — every per-key one measured is below, plus the one RESTORE
+    whose correctness leans on that; a delegated child of a row revoked by a
+    non-cascading writer keeps ``revoked_at IS NULL`` (an INVENTORY lie, not
     an authority hole: ``key_lineage_live`` is the load-bearing half):
       Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
-        recovery-cap claim, the ``session_key`` rotate branch, and the
-        bootstrap-expiry sweep; ``sdk.py`` ``SET k.revoked_at``: key-cap
-        eviction on mint.
+        recovery-cap claim, the ``session_key`` rotate branch, and the REGISTRY
+        arm of the bootstrap-expiry sweep; ``sdk.py`` ``SET k.revoked_at``:
+        key-cap eviction on mint. The matching ``SET k.revoked_at = NULL`` is
+        the cap-eviction RESTORE, correct only because that revoke cannot cascade.
       SQL RPC — ``supabase/migrations/*_api_key_mint_serialization.sql``
         (``session_key_mint``'s cap eviction) and
         ``supabase/migrations/*_recover_team_key_expiry.sql``
-        (``recover_team_key``'s cap eviction): pure SQL, so they cannot funnel
-        through either Python primitive at all.
-    (Out of that class: ``_soft_delete_registry_org`` stamps EVERY key of the
-    org, delegated children included, so no child is left NULL.)
+        (``recover_team_key``'s cap eviction): pure SQL, no Python funnel.
+    (ORG-WIDE, hence child-safe: ``revoke_org_api_keys`` here and
+    ``_soft_delete_registry_org`` in ``hosted_api.py`` stamp every live key of the org.)
     Treat the list as a census of what was measured, not as a proof of
     exhaustiveness — adding a writer makes it incomplete by construction.
     Routing these through the same primitive is the follow-up.

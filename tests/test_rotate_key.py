@@ -452,7 +452,10 @@ def test_scoped_keys_manage_caller_rotates_to_a_deleg0_child(client, fake, monke
     # has none either. Naming the caller here would make the replacement a live
     # descendant of the row this call is about to revoke — the cascade stamps
     # it dead and resolution rejects the revoked ancestor.
-    assert caller.get("created_by_key_id") is None, caller
+    # The precondition is read from the STORE, not from the mint response: the
+    # `POST /v1/team/keys` body never carries `created_by_key_id`, so
+    # `caller.get(...)` is unconditionally None and could not fail.
+    assert _row_by_id(fake, caller["id"])["created_by_key_id"] is None, caller
     assert row["created_by_key_id"] is None, (
         "a self-rotate must re-inherit the displaced key's ancestry, not "
         "adopt it as parent: the replacement would then die with it"
