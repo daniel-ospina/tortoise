@@ -525,7 +525,6 @@ stand and only the binding is stale. It is stated here rather than silently rege
 791 KB receipt would rewrite every number downstream of it to fix a comment-sized defect.
 `tests/test_14691_structure_evidence.py` pins the binding against that stated exception, so a future
 drift reds instead of going unnoticed (which is what let this one through the first review).
-
 **The fifth edit is a CITATION
 re-point and nothing else** (#14852): the D1 citation was re-pointed because that lane added
 `_hop_query`'s endpoint columns above the `UNION`, so the old range no longer opened on the query
@@ -541,7 +540,8 @@ lives in** (#14854's review round: the producer's own `explore_connections` note
 tree's range to "there" = the measured head, and its ownership-door comment still said the door
 answers `[]`); both are head-scoped now. They move no number the RUN measured — the one figure they
 do move is the producer's own sha256, which §8 records as the series this edit sits in — and they
-change only what the citation arms will ACCEPT on a future edit. 
+change only what the citation arms will ACCEPT on a future edit.
+
 ### 8.1 What the falsifier suite actually pins (5th review cycle)
 
 The 5th review cycle found one class, seven times over: the suite pinned what the *test* believed and
