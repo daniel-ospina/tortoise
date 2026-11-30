@@ -543,52 +543,69 @@ def test_the_served_note_names_the_determiner_set_and_not_a_class(
             "must widen with it")
 
 
-def test_the_served_note_states_which_modes_actually_reach_the_router():
-    """The note is served on a SIX-mode door, and the router reaches all but two.
+def test_the_served_note_scopes_the_ended_rows_to_the_arm_that_serves_them():
+    """Only `mode='hybrid'` SERVES the ended rows, and "reaches the router" is NOT that.
 
-    PR #14780 review, cycle 3, findings 5 and then cycle 4's P1: the first cut of
-    this fix said the table holds `only in mode='hybrid'`, and that was FALSE. The
-    facade reaches `_tortoise_fts_query` from its own `hybrid` arm AND from three
-    delegates it dispatches to — `_search_sessions` (sessions), `_suggest_entry_points`
-    (entry_points) and `_issue_insight` (issue_insight) — while `full_text`
-    (`list_knowledge`) and `tag` (`_query_points_by_tag`) never reach it. So the
-    truthful qualifier is the EXCEPTION list, and this row measures it that way:
-    per-delegate reachability, not the facade's own body. ⛔ The version of this pin
-    that counted `_tortoise_fts_query` in `search_knowledge` alone stayed green while
-    the sentence it guards was false, which is the shape #14780 keeps re-finding.
+    PR #14780 review, cycles 3-5. The ROUTES table was served unqualified on a
+    SIX-mode door, so the first fix scoped it — and the two wrong ways to scope it
+    are recorded here because this row cost two cycles:
+
+    * "only in `mode='hybrid'`" was challenged as false because `sessions`,
+      `entry_points` and `issue_insight` DO reach `_tortoise_fts_query` through
+      their delegates. Replacing it with the exception list "(`full_text`/`tag`
+      excepted)" then asserted something stronger and FALSE: a routed read is not a
+      served one. Measured: `sessions` asks the router for `entity_type="event"`,
+      and the ended population's `FAMILIES` are point/object/subject, so the router
+      DECLINES it (`routed: False, reason: 'family'`); `entry_points` routes and
+      then drops every row (`max_rrf` is 0 — ended rows carry no `scores`), and
+      `issue_insight` routes and then drops them at its relevance gate. So the
+      caller gets ended rows from ONE arm, which is what the note now states.
+    ⛔ Reachability and routing are different facts and this row pins the second
+    one: the hybrid arm forwards, and each other reach either declines by family
+    or discards the rows it routed.
     """
     import inspect
 
+    from tortoise import ended
     from tortoise.sdk import TortoiseSDK
     from tortoise.state_intent import ROUTING_NOTE
 
     served = " ".join(ROUTING_NOTE.split())
-    assert "(`full_text`/`tag` excepted)" in served, (
-        "the note no longer states which modes do NOT reach the state router; it is "
-        "served on a door with six modes, so an unqualified ROUTES table promises "
-        "rows the `full_text` and `tag` arms cannot serve")
+    assert "(in `mode='hybrid'`)" in served, (
+        "the note's ROUTES table no longer names the arm that serves the ended "
+        "rows; it is served on a door with six modes and only one of them serves "
+        "this population")
 
-    # The two modes the note excepts must NOT reach the router...
-    for unreachable in ("list_knowledge", "_query_points_by_tag"):
-        source = inspect.getsource(getattr(TortoiseSDK, unreachable))
-        assert "_tortoise_fts_query" not in source, (
-            f"`{unreachable}` now reaches the state router, so the mode it serves "
-            "IS routed and the note's exception list is wrong in the other "
-            "direction — widen the note, do not narrow this pin")
-    # ...and every other mode's delegate MUST, or the exception is too narrow.
-    for reachable in ("search_knowledge", "_search_sessions",
-                      "_suggest_entry_points", "_issue_insight"):
-        source = inspect.getsource(getattr(TortoiseSDK, reachable))
-        assert "_tortoise_fts_query" in source, (
-            f"`{reachable}` no longer reaches the state router — then the mode it "
-            "serves does not route and the note must except it too")
-    # The default mode is the hybrid arm, and that arm is what a caller gets when
-    # they pass no mode at all.
+    # 1. The hybrid arm is the one that forwards to the router.
     facade = inspect.getsource(TortoiseSDK.search_knowledge)
     hybrid_arm = facade.split('if mode == "hybrid":', 1)[1].split(
         'if mode == "full_text":', 1)[0]
     assert "_tortoise_fts_query(" in hybrid_arm, (
-        "the facade's `mode == 'hybrid'` arm no longer reaches the router")
+        "the facade's `mode == 'hybrid'` arm no longer reaches the router, so the "
+        "arm the note names is not the arm that serves this population")
+
+    # 2. `sessions` reaches the router but asks for a family the population does
+    #    not carry — the decline is the router's, not a row-shape accident.
+    assert "event" not in ended.FAMILIES, (
+        "the ended population now carries an `event` family, so a state question "
+        "in `mode='sessions'` would be SERVED from it — the note's single-arm "
+        "scope is then wrong and must add the mode")
+    sessions = inspect.getsource(TortoiseSDK._search_sessions)
+    assert 'entity_type="event"' in sessions or "entity_type='event'" in sessions, (
+        "`_search_sessions` no longer asks the router for the `event` family, so "
+        "what a state question does in `mode='sessions'` is unmeasured by this row")
+
+    # 3. The other two reaching arms route and then DISCARD: entry_points drops
+    #    rows with no `scores`, issue_insight drops them at its relevance gate.
+    entry_points = inspect.getsource(TortoiseSDK._suggest_entry_points)
+    assert "max_rrf" in entry_points and "return []" in entry_points, (
+        "`_suggest_entry_points` no longer filters routed rows by their RRF score, "
+        "so `mode='entry_points'` may now SERVE the ended population — widen the "
+        "note's scope to say so")
+    insight = inspect.getsource(TortoiseSDK._issue_insight)
+    assert "_issue_insight_relevant" in insight, (
+        "`_issue_insight` no longer applies its relevance gate to routed rows, so "
+        "`mode='issue_insight'` may now serve the ended population")
 
 
 def test_the_adverb_tail_stays_out_until_the_docstring_moves_with_it():

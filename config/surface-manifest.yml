@@ -1660,22 +1660,22 @@ rows:
     — un-routed and un-reported. ⛔ `include_retracted` is this door''s ONLY such switch (it forwards as
     `include_terminal`), while the read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only: naming one
     here is REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the SDK''s own read.
-    ROUTES — rows from the ended population (`full_text`/`tag` excepted), each carrying how it ended: `has
-    anything we relied on been withdrawn` `what ended` `is the onboarding flow retired?` `list what we retired`
-    DOES NOT ROUTE — you get relevance rows, and only the rows differ: `what has ended recently` (trailing
-    adverb; ask `what ended`) `which of our withdrawn claims affected pricing` (the ending word MODIFIES
-    `claims`; ask `which claims were withdrawn`) ⛔ SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE
-    A NORMAL SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated — an EMPTY
-    ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No argument forces the ended read; only the wording gets
-    you there. ⛔ AND A ROUTED READ IS NOT ANNOUNCED IN THE ROW LIST either — this reply is the rows alone, with
-    no field saying a state question was recognised. The `state_question` report rides the HOSTED `GET
-    /v1/search` response body, which is the one customer-facing channel for it; the same payload rides the
-    SDK''s caller-owned state-question sink (a private keyword argument, so it is reachable from the SDK and not
-    from this tool). The report''s keys, exactly: `{routed, population, cue}` on every payload — `cue` is the
-    wording that was SEEN and selected the population: the matched question on a ROUTED read AND on a `reason:
-    family` decline (a shape did fire there, so the question is what selected the population), and the ending
-    word only on a `reason: shape` decline (where none applied, and it may be one that only MODIFIES a noun), so
-    its presence is NOT proof that the route fired — plus `{shape}` on a routed read (the shape that fired), or
+    ROUTES — rows from the ended population (in `mode=''hybrid''`), each carrying how it ended: `has anything we
+    relied on been withdrawn` `what ended` `is the onboarding flow retired?` `list what we retired` DOES NOT
+    ROUTE — you get relevance rows, and only the rows differ: `what has ended recently` (trailing adverb; ask
+    `what ended`) `which of our withdrawn claims affected pricing` (the ending word MODIFIES `claims`; ask
+    `which claims were withdrawn`) ⛔ SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
+    SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated — an EMPTY ANSWER HERE IS
+    NOT EVIDENCE THAT NOTHING HAS ENDED. No argument forces the ended read; only the wording gets you there. ⛔
+    AND A ROUTED READ IS NOT ANNOUNCED IN THE ROW LIST either — this reply is the rows alone, with no field
+    saying a state question was recognised. The `state_question` report rides the HOSTED `GET /v1/search`
+    response body, which is the one customer-facing channel for it; the same payload rides the SDK''s
+    caller-owned state-question sink (a private keyword argument, so it is reachable from the SDK and not from
+    this tool). The report''s keys, exactly: `{routed, population, cue}` on every payload — `cue` is the wording
+    that was SEEN and selected the population: the matched question on a ROUTED read AND on a `reason: family`
+    decline (a shape did fire there, so the question is what selected the population), and the ending word only
+    on a `reason: shape` decline (where none applied, and it may be one that only MODIFIES a noun), so its
+    presence is NOT proof that the route fired — plus `{shape}` on a routed read (the shape that fired), or
     `{reason, hint}` on a declined one (`reason` is a closed token: `shape` when no shape applied, `family` when
     a shape fired but the requested entity_type or `kind` filter has no arm for that population; `hint` is the
     remedy). Branch on `routed`, never on the presence of `shape`. So: this MCP tool cannot report the

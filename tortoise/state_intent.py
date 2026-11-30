@@ -1167,7 +1167,7 @@ such switch (it forwards as `include_terminal`), while the read's other knobs
 (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
 `ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
-  ROUTES \u2014 rows from the ended population (`full_text`/`tag` excepted), each carrying how it ended:
+  ROUTES \u2014 rows from the ended population (in `mode='hybrid'`), each carrying how it ended:
     `has anything we relied on been withdrawn`
     `what ended`
     `is the onboarding flow retired?`
