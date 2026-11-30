@@ -85,17 +85,19 @@ version: 1
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
 # `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
-# #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
-# top of them: `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s).
-# With `main`'s rows AND this PR's registration on the tree, the verb packs ten shards at
-# 789.3 s (b, c, d, e, f, g, h, j, k, l) and two at 789.2 s (a, i), so `ceil(789.3/60 x 2)` = 27 m
+# #14790) — so this tree holds `main`'s rows, and this PR adds only its OWN three registrations on
+# top of them (the #14858 pins above); ⛔ `tests/test_14721_superseded_never_outranks.py` is
+# `main`'s row (it arrived with `f8c750259cf24`), NOT this lane's.
+# With `main`'s rows AND this PR's registrations on the tree, the verb packs ten shards at
+# 789.8 s (a, b, c, d, e, f, g, h, k, l) and two at 789.7 s (i, j), so `ceil(789.8/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 789.3 = 2.05245) on every one of the twelve shards, so the two agree by construction
+# (1620 / 789.8 = 2.0512) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
 # #14860's two `durations` rows (flat 2.0 s each) moved the bins; the previous spellings of this
-# sentence were this branch's `six at 829.1 / five at 829.0` and `main`'s `six at 789.0 / six at
-# 788.9`, NEITHER of which describes the merged tree — a carried figure is the class
+# sentence were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at
+# 788.9` and this branch's pre-fold `six at 789.5 / six at 789.4`, NONE of which describes the
+# merged tree — a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
@@ -110,31 +112,6 @@ version: 1
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
-# ⛔ ONE EMISSION CLAUSE, re-derived on the tree this branch MERGES INTO — `origin/main`
-# `9c18a0a475b7`, whose manifest is byte-identical to this branch's fork point `0f1f13ac3b08d`'s
-# (`git diff --quiet 0f1f13ac3b08d 9c18a0a475b7 -- config/ci-surfaces.yml` → 0), so the figures are
-# ONE reading at either tree and it was the fold, not a manifest move, that separated the cuts. That
-# base carries #14852's row `tests/test_14852_edge_direction.py` (`core`, flat
-# 2.0 s) — plus this PR's THREE registrations (the #14858 pins above): the verb packs six shards
-# at 789.5 s (b, c, e, g, h, j) and six at 789.4 s (a, d, f, i, k, l), so `ceil(789.5/60 x 2)` = 27 m
-# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
-# `watchdog_minutes: 27` with `watchdog_headroom: 2.05` (1620 / 789.5 = 2.0519) on every one of the
-# twelve shards, so the two agree by construction rather than by a hand re-read. ⛔ THE FIGURES ARE A
-# MEASUREMENT OF THIS TREE with `--emit-push-matrix`, never a pick-a-side: the 789-era cut at the base
-# named above states the same minute and the same headroom — `watchdog_minutes: 27` with
-# `watchdog_headroom: 2.05` — over its ten-at-789.3 / two-at-789.2 partition, while the PARTITION
-# differs from this tree's, which is why the partition is stated here and not only the minute.
-# (That pre-rebase pool was one registration
-# short of the merged one, and the missing entry is `main`'s #14852 row. ⛔ The pre-rebase head is
-# deliberately NOT named by a sha — the rebase force-pushed over it and no ref on `origin` reaches
-# it, so a reader cannot resolve the name. The OPERANDS are named instead, from trees every
-# clone has: `git show origin/main:config/ci-surfaces.yml` carries `#14852`'s row, and dropping
-# that ONE name from `HEAD`'s pool leaves the pre-fold pool — which is exactly why the two cuts
-# above agree on the minute and the headroom while their BINS differ.)
-# ⛔ THE UNIVERSAL DOES NOT HOLD BEYOND THOSE TWO CUTS, and an earlier cut of this sentence claimed
-# it did: the one-and-ten spelling in this file's history reads 28 m with headroom 2.03, and it is
-# `main`'s at 828.5-828.7 (`81e8be108dd0`, `f8c750259cf24`), not a state of this branch — a
-# universal truth-claim widened past the two readings that support it.
 # ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS BLOCK, on purpose. `merge=union` (#5373) applies both
 # parents' hunks with NO conflict marker, so a fold of two re-derivations SPLICES both clauses into
 # this block while every arithmetic reader still finds one it agrees with — the decay
@@ -155,10 +132,7 @@ version: 1
 # sentence that called `tests/test_5058_provider_silent_cost.py` "the registration THIS PR adds" was
 # TRUE on #14855's own branch and is FALSE on this tree, because #14855 landed and the row is on both
 # sides; and `tests/test_14721_superseded_never_outranks.py` is `main`'s row too (it arrived with
-# `f8c750259cf24`). ⚠️ An earlier cut attributed `three-and-eight` to this branch: that is `main`'s
-# spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and not a figure any branch state
-# produced — a carried number under an attribution that does not hold, which is the decay this
-# paragraph is about. The rule survives the figure; the figure did not.
+# `f8c750259cf24`).
 # `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
 # name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
 # `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
@@ -170,30 +144,6 @@ version: 1
 # and not a figure any branch state produced — a carried number under an attribution that does not
 # hold, which is the decay this paragraph is about. A row landing moves the bins, so two parents' re-derivations
 # must never be spliced into one sentence — that splice is what this re-derivation replaces.
-# ⛔ #14723 RE-DERIVED THIS SENTENCE ON `main` ITSELF, and the attribution is corrected here rather
-# than carried (#14587 review cycle 10, P2, MEASURED): `tests/test_14691_structure_evidence.py` is
-# `main`'s row — it is already in `git show 344a1c086e06:config/ci-surfaces.yml` — so it is NOT this
-# lane's delta, and the `nine-and-two -> seven-and-four` move that lane measured belongs to `main`'s
-# own commit. ⛔ THE POOL DELTA IS RE-COUNTED ON THE RESOLVED TREE AND STATED AS THE OPERATION —
-# never carried, and never as a pair of counts (⛔ no pool size: it is a live census, and this
-# sentence stated `1343` until #14587 review cycle 12, P2: true the day it was written, unfenced,
-# bound to no sha, and invisible to `_POOL_CENSUS_RE` because `gives` is not one of the verbs it
-# reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
-# origin/main:config/ci-surfaces.yml` for the other side:
-# `set(fast_pool(head)) - set(fast_pool(main))` is EMPTY at this head, in BOTH directions: this lane
-# adds no test file, so the pool it measures is `main`'s. ⛔ IT NAMED ONE ENTRY HERE —
-# `tests/test_5058_provider_silent_cost.py` (`core`/`api`/`eval`) as "the registration THIS PR
-# adds" — and that reading was TRUE on #14855's own branch and is FALSE on this tree, because
-# #14855 landed and the row is now on both sides. The rule survives the figure; the figure did not. ⚠️ An earlier cut of this sentence named
-# `tests/test_14721_superseded_never_outranks.py` there: that row is `main`'s (it arrived with
-# `f8c750259cf24`), so it is on BOTH sides and is not this delta — measured, not assumed, by the
-# same set difference. `main`'s rows
-# are on both sides, so none is this delta — and
-# the reverse difference is empty. So the delta here is ZERO registrations, measured per tree.
-# ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `27 m`
-# cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
-# same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE
-# and the headroom are identical on every spelling.
 # ⛔ No pool SIZE is restated BY THIS RE-DERIVATION, and the reason is a recorded ruling rather
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to
