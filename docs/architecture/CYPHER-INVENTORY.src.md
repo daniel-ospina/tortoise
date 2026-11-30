@@ -113,13 +113,13 @@ The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:
 
-* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 318 files>` → **1,655** across **113** files: exactly the
+* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 319 files>` → **1,655** across **113** files: exactly the
 tool's number. A bare `rg … tortoise/` gives **1,661 / 114**, the 6 extra occurrences living in
 the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces 1,655 / 113 on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
-* `rg -io '\b(MATCH|MERGE)\s*\(' <those 318 files>` → **2,402** across **152** files, while the tool
+* `rg -io '\b(MATCH|MERGE)\s*\(' <those 319 files>` → **2,402** across **152** files, while the tool
 reports 2,415 / 153. The 13-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
 string concatenation, which this paragraph claimed until now: all 13 CROSS-LINE matches (a line that
 ends on the verb whose next line opens the parenthesis) are a comment, docstring or wrapped Cypher
