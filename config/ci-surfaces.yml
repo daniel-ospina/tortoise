@@ -112,39 +112,6 @@ version: 1
 # and not a figure any branch state produced — a carried number under an attribution that does not
 # hold, which is the decay this paragraph is about. A row landing moves the bins, so two parents' re-derivations
 # must never be spliced into one sentence — that splice is what this re-derivation replaces.
-# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
-# #14790) — and `main` also carries `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle,
-# `core`, #14812). So every row this tree inherits from `main` — that trio plus the fold's
-# `tests/test_14721_superseded_never_outranks.py` (`ep`) — is on BOTH sides, and this PR registers
-# exactly ONE row of its OWN on top of them: `tests/test_key_revocation_cascade_8694.py` (`api`,
-# `core` and `sdk`, all at the flat 2.0 s `DEFAULT_FAST_WEIGHT` like every unmeasured row).
-# ⛔ THE NOISE BUNDLE IS *NOT* THIS PR'S ROW (#14832 review, P2, MEASURED): it landed on `main` in
-# `81e8be108dd05` (#14812), its row and weight are in `git show
-# origin/main:config/ci-surfaces.yml` (`:3358`/`:16575` there, measured at `18047f9b`), and `git diff origin/main...HEAD`
-# adds no row for it — only this header's prose ever claimed otherwise. The delta paragraph below was
-# the one that was right.
-# ⛔ THE FIGURES BELOW ARE RE-EMITTED ON THIS MERGED TREE and neither parent's spelling describes it:
-# the verb is `python tools/ci_selection.py --emit-push-matrix`, and with `main`'s rows AND this PR's
-# one registration on the tree it packs five shards at 829.0 s (c, d, e, f, h) and six at 829.1 s
-# (a, b, g, i, j, k), so `ceil(829.1/60 x 2)` = 28 m governs (a shard's job-level wall clock is the
-# SLOWEST shard's) — and the same emission prints `watchdog_minutes: 28` with
-# `watchdog_headroom: 2.03` (1680 / 829.1 = 2.0263) on every one of the eleven shards, so the two
-# agree by construction rather than by a hand re-read.
-# ⛔ ONE ROW MOVED THE BINS AND ONLY A RE-EMISSION CAN SAY SO: the pool changed, so the sentence is
-# re-emitted here rather than nudged. Four spellings exist and NO TWO AGREE, which is exactly why
-# neither parent's can be carried into a third tree: #14723 measured seven-and-four, #14790 measured
-# five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's pre-FOLD cut at
-# `1254b340ef72a` measured one-and-ten (10 shards at 828.7 / 1 at 828.6) — while its own PRE-MERGE tip
-# `f7311b3827e7a` measured three-and-eight at 828.8/828.9, the same split `18047f9` emits. This merged
-# tree emits NATIVE five-and-six, at DIFFERENT seconds than either parent states — not at the
-# pairing they name. ⚠️ An earlier cut of this sentence said `three-and-eight` here, which is `main`'s
-# spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and was not a figure any branch state
-# had produced AT THE HEAD THAT CUT WAS WRITTEN FOR — this branch's later PRE-MERGE tip does
-# produce it, which is why the sentence above now names that head instead of denying the figure. A
-# carried number under an attribution that does not hold is the decay this paragraph is about. A row landing moves the bins, so two parents' re-derivations must NEVER be
-# spliced into one sentence: that splice is what this re-emission replaces (#14832 merge, MEASURED —
-# a `merge=union` fold left the block stating both parents at once, with an orphan parenthesis and
-# two different seconds in the same sentence).
 # ⛔ #14723 RE-DERIVED THIS SENTENCE ON `main` ITSELF, and the attribution is corrected here rather
 # than carried (#14587 review cycle 10, P2, MEASURED): `tests/test_14691_structure_evidence.py` is
 # `main`'s row — it is already in `git show 344a1c086e06:config/ci-surfaces.yml` — so it is NOT this
