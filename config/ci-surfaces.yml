@@ -157,9 +157,9 @@ version: 1
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
 # `main`'s at this head, and the only entries this PR adds are the three #14858 pins named above —
-# and those are surface REGISTRATIONS carrying NO `durations` row between them, which is why the
-# measured pool move (1351 -> 1354 members) is theirs and why reading any of `main`'s rows as this
-# lane's delta would credit that move to a row that did not cause it.
+# and those are surface REGISTRATIONS carrying NO `durations` row between them, which is why the pool
+# move is theirs and why reading any of `main`'s rows as this lane's delta would credit that move
+# to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
@@ -322,7 +322,7 @@ version: 1
 # `surfaces` differed by that same file's three registrations (`core` / `api` / `eval`), while its
 # `ep` key alone was identical — the row there is `main`'s
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. #14855 has since LANDED, so on this
-# tree the per-key answer is this lane's OWN rows and nothing else: `set(fast_pool(head)) -
+# tree the per-key answer is this lane's OWN three registrations and nothing else: `set(fast_pool(head)) -
 # set(fast_pool(main))` is exactly this PR's three #14858 pins with the reverse difference EMPTY, the
 # `durations` row SETS are identical in both directions, and the only `surfaces` delta is those same
 # three files under `api` and `core`. So the blanket word is the defect, and the per-key reading
