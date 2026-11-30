@@ -200,10 +200,7 @@ def resolve_statements(point_rows: dict, needle: str, any_specs=None) -> tuple[l
 # ── content-token cosine: the one baseline this box can actually compute ────
 
 _TOKEN = re.compile(r"[a-z0-9]+")
-_STOP = frozenset("""a an the and or but if of to in on at for with from by as is are was were be been
-being it its this that these those we our you your they their he she his her not no so than then
-there here what which who whom whose do does did done has have had will would can could should may
-might must about into over under again more most other some such only own same too very just""".split())
+_STOP = frozenset(["a", "an", "the", "and", "or", "but", "if", "of", "to", "in", "on", "at", "for", "with", "from", "by", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that", "these", "those", "we", "our", "you", "your", "they", "their", "he", "she", "his", "her", "not", "no", "so", "than", "then", "there", "here", "what", "which", "who", "whom", "whose", "do", "does", "did", "done", "has", "have", "had", "will", "would", "can", "could", "should", "may", "might", "must", "about", "into", "over", "under", "again", "more", "most", "other", "some", "such", "only", "own", "same", "too", "very", "just"])
 
 
 def content_tokens(text) -> list[str]:
@@ -266,7 +263,7 @@ def entity_index(artifact: dict) -> dict:
         if ent.get("id"):
             index[ent["id"]] = {"name": ent.get("name") or "", "kind": ent.get("kind"),
                                 "layer": ent.get("layer")}
-    for eid, entry in (artifact.get("neighbours") or {}).items():
+    for entry in (artifact.get("neighbours") or {}).values():
         reply = ((entry or {}).get("walk") or {}).get("reply") or {}
         entity = reply.get("entity") or {}
         if entity.get("id") and entity.get("name"):
@@ -290,7 +287,7 @@ def edges(artifact: dict, index: dict) -> list[dict]:
     provenance = ("aboutObject", "aboutSubject", "aboutEvent", "mentions",
                   "CONTAINS", "EXTRACTED_FROM")
     seen: dict[tuple, dict] = {}
-    for eid, entry in (artifact.get("neighbours") or {}).items():
+    for entry in (artifact.get("neighbours") or {}).values():
         reply = ((entry or {}).get("walk") or {}).get("reply") or {}
         connected = reply.get("connected") or {}
         for layer in ("objects", "subjects"):
@@ -341,7 +338,7 @@ def points(artifact: dict) -> dict:
                 peer = (rel.get("peer") or {}).get("id")
                 if peer:
                     out.setdefault(peer, "")
-    for pid, relations in (artifact.get("expanded") or {}).items():
+    for relations in (artifact.get("expanded") or {}).values():
         if isinstance(relations, list):
             for rel in relations:
                 peer = rel.get("related_id")
@@ -487,7 +484,6 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     edge_rows = edges(artifact, index)
     pt = points(artifact)
     rels = point_relations(artifact, pt)
-    counts = taxonomy_counts(artifact)
     result: dict = {"tier": tier["tier"], "profile": profile["id"],
                     "graph": artifact.get("graph"),
                     "artifact_ok": artifact.get("ok"),
@@ -789,7 +785,6 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                 "as Points: see `as_points`, reported descriptively)")
 
     # 10. mitigation
-    mit_spec = expect.get("mitigation_contains") or (expect.get("claim_contains") and None)
     if expect.get("claim_contains") and expect.get("mitigation_contains"):
         claim_ids, _ct = resolve_statements(pt, expect["claim_contains"])
         mit_ids, _mt = resolve_statements(pt, expect["mitigation_contains"])

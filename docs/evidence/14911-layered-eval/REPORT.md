@@ -122,18 +122,18 @@ lands.
 `T-same-name-different-parent` (product-strategy) PASSES the hard gate: two products, two features,
 zero over-merges. The way it passes is the finding:
 
-```
+```text
 Beta  --hasPart--> "Beta's SSO-only login"
 Alpha --hasPart--> "Alpha's passwordless magic-link login"
-```
+```text
 
 Neither feature is called `login`; each is named after its parent. Nothing was disambiguated at
 resolution time — the ambiguity never formed. Held from the opposite side, on
 `T-portfolio-reuse`, a module genuinely serving **two** products:
 
-```
+```text
 entities: the platform team, Beta, Alpha        ← the audit-log module is ABSENT
-```
+```text
 
 **One module, two parents is impossible under the same rule that makes two `login`s safe.** The
 mechanism that prevents the over-merge is the mechanism that prevents the merge. On the business pack
@@ -152,10 +152,10 @@ to. Reported as `alias_merge_accuracy` 0.000 **and** `alias_surface_form_coverag
 `T-nand` (both profiles): the NAND is found, read back through the point-expand door as an operator
 edge, on the very points the reversal produced —
 
-```
+```text
 NAND  "Red was believed to be the right dashboard palette … red reads as urgent"
    ↔  "Red was wrong for an alerting surface … every tile look[s] critical"
-```
+```text
 
 and the cosine baseline catches **nothing** at the pre-registered τ = 0.80 (`recall_at_tau` 0.000,
 best-τ upper bound also 0.000 with 0 false positives). That is the issue's headline claim, and it
@@ -290,6 +290,7 @@ verdict — only to stop a reader concluding the mechanism mis-flagged a paraphr
 **7.3 Three scorer defects were fixed after the first score, all in the direction of removing a
 manufactured failure or a manufactured pass** — and each is pinned by a test in
 `tests/test_14911_layered_eval.py`:
+
 - **statement matching** was substring-based, which paired a claim needle with the raw transcript
   turn and reported "the mitigation never landed" about a landed mitigation (`says`, `a_any`);
 - **episodic turn points** (`<doc>_t<N>`, `[assistant] …`) were allowed to satisfy a statement
@@ -299,7 +300,14 @@ manufactured failure or a manufactured pass** — and each is pinned by a test i
 - provenance edges (`aboutObject`/`aboutSubject`) were excluded from the written-edge population.
 
 **No threshold was changed. No ground-truth expectation was changed except the disclosed label
-defect. Nothing in `PREREGISTRATION.md` was edited.**
+defect. `PREREGISTRATION.md` was reformatted for the repo's markdown lint and nothing else** — the
+CI `docs` gate reddens on MD022/MD032, so blank lines were added around headings and lists, and
+`git diff --ignore-blank-lines -w` on that file is **empty**: no threshold, rule or definition moved.
+A one-line check a reviewer can run:
+
+```text
+git diff --ignore-blank-lines -w 8cded3eb160b -- docs/evidence/14911-layered-eval/PREREGISTRATION.md
+```
 
 ## 8. What would falsify this report
 
@@ -329,7 +337,7 @@ TORTOISE_DB_URI="docker://:@127.0.0.1:PORT/x" ./run.sh run_tiers.py --reindex
 
 # 4. the claims pinned
 uv run pytest tests/test_14911_layered_eval.py -v
-```
+```text
 
 Artifacts: `out/tier-<profile>-<tier>.json` (26), `out/scores.json`, `out/run.log`. The raw SDK
 event log is gitignored scratch, not evidence.

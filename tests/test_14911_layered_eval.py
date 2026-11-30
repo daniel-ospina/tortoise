@@ -480,7 +480,7 @@ def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
     scores_path = BUNDLE / "out" / "scores.json"
     before = scores_path.read_bytes()
 
-    def boom(*args, **kwargs):                         # noqa: ANN001, ARG001
+    def boom(*args, **kwargs):
         raise AssertionError("the scorer reached outside the committed files")
 
     monkeypatch.setattr(socket.socket, "connect", boom)

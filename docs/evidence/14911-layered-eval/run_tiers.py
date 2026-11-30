@@ -244,7 +244,7 @@ def taxonomy(sdk) -> dict:
 # ── pack pinning, through the product's own API ─────────────────────────────
 
 def pin_packs(sdk, profile: dict) -> dict:
-    from tortoise.pack_state import set_graph_packs, get_tenant_packs
+    from tortoise.pack_state import get_tenant_packs, set_graph_packs
 
     resolved = set_graph_packs(sdk, packs=list(profile.get("packs") or []),
                                updated_by="evidence-14911")

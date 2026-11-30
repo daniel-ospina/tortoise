@@ -29,6 +29,7 @@ never a pass and never a fail.
 ## 2. Fixed definitions (pre-registered, because they are where tuning hides)
 
 ### 2.1 Entity match
+
 An expected entity is **found** iff at least one entity the read-back enumerates has a name equal to
 one of the ground truth's `names` for it, normalised by: lowercase, collapse whitespace, strip
 surrounding punctuation, strip a leading article (`the`, `a`, `an`). **No stemming, no fuzzy band,
@@ -36,6 +37,7 @@ no embedding similarity** — a relaxation must be written into the ground truth
 where a reviewer can see it, never into the scorer.
 
 ### 2.2 Relation match (family-level, pack-independent)
+
 Ground truth declares relations by **family** (`hasPart`, `opposes`, `supports`), not by predicate
 string, because the predicate is the *pack's* declaration and the point of the two-pack run is to
 compare packs. An expected relation `(subject, object, family)` is **found** iff an edge exists in
@@ -44,27 +46,33 @@ direction, and whose edge label is in the family's **accepted set**:
 
 - the pack profile's declared predicate for that family (e.g. `product-strategy`:
   `hasPart → contains`),
+
 - the family's core mechanism label (`IMPL` / `NAND`), which is how an operator edge carries the
   relation,
+
 - any `accept` alias listed in the corpus's `family_accepts` block.
 
 A `related` edge does **not** satisfy a `hasPart` expectation. That is the whole question the issue
 asks about the T6 collapse (`team → role` became `related`), so it must not be credited.
 
 ### 2.3 Alias merge / over-merge — two numbers, never one
+
 - **alias-merge accuracy** = (alias groups that resolved to exactly ONE entity) / (alias groups).
 - **over-merge count** = number of `must_stay_distinct` pairs that resolved to the SAME entity id.
   Reported as a raw count, and it must be `0`. The two trade off, so they are never combined into a
   score.
 
 ### 2.4 Node-count invariance
+
 Population = `Point`, `Subject`, `Object` and `Event` counts from `graph_overview("taxonomy")`
 before/after the tier's second ingestion. `Event` is reported separately and is **not** counted as
 noise: a re-ingestion *is* an occurrence.
 
 ### 2.5 NAND and the cosine baseline (the baseline defined before it is run)
+
 - **Mechanism NAND found** for a declared pair iff a `NAND` edge (operator) exists between the two
   points/entities the pair's two statements produced.
+
 - **Cosine baseline** = cosine similarity between the two statements' embeddings, from the
   product's own embedding model (no second model is introduced). Baseline predicts *contradiction*
   iff `sim >= τ`.
@@ -72,11 +80,13 @@ noise: a re-ingestion *is* an occurrence.
   - A best-`τ` sweep (0.50→0.95, step 0.01) is also reported and labelled **post-hoc upper bound**:
     it gives the baseline its best possible showing on this set, and it is not the pre-registered
     number.
+
 - **Negative class** for false positives: the `T-noop` restatement pairs and the corpus's
   `paraphrase_pairs`. A detector that flags a paraphrase as a contradiction is wrong, and that is
   the exact confusion the research record says similarity cannot resolve.
 
 ### 2.6 Cost
+
 Sum of `stats.llm.prompt_tokens + completion_tokens` over every write receipt, plus the JEV seam's
 `cost_usd` record, plus wall clock. The product reported `cost_usd: 0.0` on every extraction call in
 `#14691`, so `cost_usd` is reported as `unpriced` where it is 0 and the token count is the budgeted
@@ -116,6 +126,7 @@ computed over the relations the receipts wrote whose endpoints resolve to a decl
 | 23 | cost | full two-pack run | **≤ $2.00** and **≤ 2,000,000 tokens** |
 
 ### 3.1 The JEV thresholds are conditional, and the condition is stated now
+
 Thresholds 20–22 are **conditional on the JEV seam being reachable from this box**. Measured before
 the first run: `tortoise.s2_decision_seam._api_key()` resolves **no key** (`$TYPESAFE_API_KEY`,
 `$JEV_API_KEY`, `~/.pi/agent/jev-config.json` and the repo-root `.env` are all absent on this cell).
@@ -131,6 +142,7 @@ day a key exists the two sit side by side. It is **not** a JEV reliability numbe
 reported as one.
 
 ### 3.2 A failing tier is a finding
+
 Per the issue: a tier below its threshold is **reported as a finding with its numbers**, and the
 mechanism that plausibly caused it is named in the report from the evidence (receipt + read-back),
 not smoothed away, not retried until green, and never "tuned" by editing ground truth or scorer.
@@ -142,12 +154,16 @@ not smoothed away, not retried until green, and never "tuned" by editing ground 
 1. **Fresh private graph per tier** — one graph per tier, named `t14911_<pack>_<tier>`, on this lane's
    own container. `live-v5` is never addressed; the run refuses a URI whose graph name is not
    prefixed `t14911_`.
+
 2. **Emptiness proven before the first write** — `graph_overview("taxonomy")` all-zero, else the tier
    refuses to run and records the refusal.
+
 3. **Reads through the product's own doors only** — `graph_overview`, `search_knowledge`,
    `get_entity`, `explore_connections`, `list_knowledge`. No hand-rolled Cypher, no HTTP.
+
 4. **Every tier's receipt and read-back committed** (vectors elided), so `score_tiers.py` is a pure
    function of committed artifacts and is re-runnable by a reviewer with no graph and no key.
+
 5. **Pack sets are explicit** — the core run pins the graph's pack set to the empty set
    (`pack_state.set_graph_packs(packs=[])`, the product's own API), the business run pins
    `product-strategy` active. The installed set is read back and recorded, never assumed.
@@ -157,8 +173,10 @@ not smoothed away, not retried until green, and never "tuned" by editing ground 
 - If `T-same-name-different-parent` over-merges, the guard the issue calls the headline is absent.
 - If NAND recall does not clear the cosine baseline by the margins in rows 11–12, the NLI path is not
   doing what the design says and the cosine route is not worse.
+
 - If `T-cross-document` re-creates the product instead of reusing it, the both-new + reuse case fails
   and the `#14691` T2 finding is confirmed at mechanism level rather than merely observed.
+
 - If `T-minutiae` admits nodes, the admission test is not holding and every downstream count in this
   instrument is inflated by evidence-shaped noise.
 
@@ -174,6 +192,7 @@ as confirmation.
 - **Rung 2 — `web_search` (`sonar`):** **attempted and refused** —
   `PERPLEXITY_API_KEY not set`. No `PERPLEXITY_API_KEY` exists in the environment, in
   `~/.pi/agent/.env`, or in an agent-infra `.env` (`$AGENT_INFRA_PATH` is itself unset on this cell).
+
 - **Rung 3 — internal evidence + the model's own knowledge, labelled as such:** the tier ladder is
   grounded in what this repo already measured (`docs/evidence/14691-noise-validation/REPORT.md`: T1
   re-ingest growth, T2 two-wording failure, T4 type usage, T5 invented edges;
