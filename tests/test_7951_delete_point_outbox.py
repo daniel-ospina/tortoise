@@ -580,6 +580,34 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     assert contract.count("#2944") >= 2, (
         "both destructive remedies must name #2944's pre-wipe refusal — the "
         f"journal-backed `rebuild_all` is refused too: {contract!r}")
+    # ⛔ AND EVERY PIN ABOVE BINDS A WORD TO ITS CLAIM, NOT JUST TO PRESENCE
+    # (#14846 R22, mutation-proven). Rounds 15-21 pinned that the words are
+    # THERE; they did not pin that each one still says what it stands for, and a
+    # fresh review measured four polarity mutants that left all 17 earlier
+    # predicates true and 79 tests green: the two graph halves SWAPPED (a
+    # cut-over operator sent to the resurrecting `rebuild_all` — round 11's own
+    # P2), the second `#2944` caveat changed from REFUSES to PERMITS, the WIPES
+    # disclosure replaced by "rebuilds in place", and "no delete record"
+    # inverted while `RESURRECTS` stayed. So bind each remedy to its graph, each
+    # disclosure to its verb, and the premise that makes `RESURRECTS` true.
+    assert (contract.index("JOURNAL-BACKED") < contract.index("rebuild_all")
+            < contract.index("CUT-OVER")), (
+        "the journal-backed half must prescribe `rebuild_all` and the cut-over "
+        f"half must come after it — swapping them sends a cut-over graph to the "
+        f"resurrecting rebuild: {contract!r}")
+    assert "cut-over remedy is therefore RECORD-SOURCED" in contract, (
+        "the cut-over half's remedy must be the RECORD, not a journal replay: "
+        f"{contract!r}")
+    assert contract.lower().count("refuses") >= contract.count("#2944"), (
+        "each #2944 caveat must say the guard REFUSES the wipe — 'PERMITS' is "
+        f"the same token with the opposite instruction: {contract!r}")
+    assert "WIPES" in contract, (
+        "the record-restore disclosure must say it WIPES the graph — that is "
+        f"the fact that makes the recommendation safe to follow: {contract!r}")
+    assert "no delete record for a replay" in contract, (
+        "`RESURRECTS` depends on the journal holding NO delete record; with the "
+        f"token kept and the premise inverted the sentence contradicts itself: "
+        f"{contract!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
