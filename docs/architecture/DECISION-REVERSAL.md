@@ -338,7 +338,7 @@ Why derived rather than stored:
 | **(b)** `option`/`criterion`/`evidence` are not kinds | **No** | `option` stays whatever kind the writer gave it (here: a `statement` Point). Being "an option of D" is **membership in D's `about*` set** — a relation, not a type. `criterion` = a reason Point. `evidence` = a Point or a `:Source`. No vocabulary grows. |
 | **(c)** `IMPL`/`NAND` are how competition is expressed, not a recorded selection | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
 | **(d)** `dream.py` is EP recompute, not dedup | **No** | The detector is a **reader that runs after** the write-back. It writes no belief, no dedup, no consolidation. `#14691` T1/T2 untouched. |
-| **(e)** AX — a change is declared, a re-spelling is silent (`docs/ax/ax-principles.md` Rule 1) | **No — and it binds the design twice in its *declared* half** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed". |
+| **(e)** AX — a change is declared, a re-spelling is silent (`docs/ax/ax-principles.md` Rule 1) | **No — and it binds the design three times: twice in its *declared* half, once in its *silent* half** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed"; (3) the **silent** half is a constraint too: §4.2's trigger is a changed **value**, not a changed write, so a re-spelled option cannot produce a receipt Rule 1 says to absorb silently. |
 | **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174)). The doc's own standard for a REST addition (§4.4) applies to this too. |
 
 ⛔ **One recorded line this row departs from, named rather than left to a reader to notice.**
@@ -483,9 +483,11 @@ and never thresholded (§2.2). (`superiority` and `delta_mean` are the two paylo
 > **Alert-on-every-`ConfidenceChanged` is the failure mode.** One dream sweep emits **one `ConfidenceChanged`
 > per committed point** (`dream.py::_journal_belief_writeback`), and the `#14592` graph already produced
 > **120 Points and 24 operators** from five documents. A *log* of point deltas is unreadable at that size, and
-> a *notification* of them is worse: the interruptive-alert literature finds fatigue is driven by the
-> interruptive, non-critical character of alerts more than by aggregate volume (PMC6881214), and high volumes
-> of interruptive alerts produce **desensitisation** (PMC13657796). The rule this document adopts is the one
+> a *notification* of them is worse: one health-system study finds alert fatigue **may** lie in alerts'
+> interruptive, non-critical character rather than in their **time burden** — it measured dwell time and
+> cumulative minutes per provider per month (median 12 alerts, under a minute), and it did **not** measure
+> volume (PMC6881214); separately, high volumes of interruptive alerts produce **desensitisation**
+> (PMC13657796). The rule this document adopts is the one
 > those two findings support and the owner's scope ruling independently requires: **do not decide at write
 > time which deltas matter; record the decision-level delta with its classification and let the reader — or a
 > design partner's UX — decide.**
@@ -601,12 +603,20 @@ classification fields say which case it is.
     // classification the rule cannot emit.)
 
     // The classification (§4.2) — labels, not a filter.
-    "reason":         null,       // set (and leader_now/leader_prev nulled) when no ranking
-                                  // is admissible — §4.2: "insufficient_measured_options";
-                                  // §7 step 2: "decision_not_an_event";
-                                  // §6 moved_by: "edge_messages_invalidated". The field the
-                                  // comment above and §4.2 both name; it is part of the shape,
-                                  // not an implementation detail, because a reader keys on it.
+    "reason":         null,       // WHY this line cannot make its primary claim; null on a
+                                  // normal line. Exactly two values, and they are NOT the same
+                                  // shape — the parenthetical is the distinction:
+                                  //   "insufficient_measured_options" — no ranking is admissible
+                                  //      (§4.2), so leader_now AND leader_prev are null;
+                                  //   "edge_messages_invalidated"     — an `op="clear"`
+                                  //      EdgeMessageChanged could not be attributed to one edge
+                                  //      (§6 moved_by), so the RANKING IS FINE and both leaders
+                                  //      keep their values; only `moved_by` is withheld.
+                                  // ⚠️ §7 step 2's `decision_not_an_event` is NOT a value of this
+                                  // field: it is the outcome of a measurement on the corpus, not a
+                                  // payload — a decision that is not an :Event cannot supply this
+                                  // payload's `decision_id`/`decision_node` at all (§3.1 absence 3).
+                                  // A reader keys on this field, so it is part of the shape.
     "leader_flipped":  true,
     "leader_credible": true,      // P(leader_now > leader_prev) >= 0.90
     "delta_material":  true,      // |Δmean| >= 0.05
@@ -695,7 +705,7 @@ costs no new corpus.
 | 5 | Show the belief moved | per option: `mean_prev → mean_now` with `ep_state` **beside every number** (`#11702`: a measured 0.5 and an absent 0.5 are never the same answer) | a table, not a sentence |
 | 6 | Show the ranking **in both forms** | `P(B>A)` independent (§4.2) **and** `NAND`-coupled (`quadrature.tilted_moments` + `phi_nand`) | both numbers. ⚠️ **The two forms run on different pairs, and the step must say which.** The ranked decision Points (`pt_f0a2b965…` / `pt_9a75c361…`) are **not** `NAND`-linked (`REPORT.md:317`, §6's element-by-element table at row 17, tagged `**G1**`: *"No `NAND`/supersede edge between doc-01's choose-ColdPath and doc-05's revert"* — ⚠️ it is **not** in §7's `G1` prose, which makes the adjacent claim in different words), so the independence form is what the ranking gate actually uses. The coupled form is a **calibration**, and it must run over **all** of the leading node's attack mass, not one edge: `pt_dffe3b5e729…` carries `nand_count 2` — `1a2103889d1…` → `pt_9af28546e85…` **and** `1a210388976…` → `pt_b44d17132b…`, both intra-doc-05 — so compute it over both, or state which is excluded and why. A one-edge number read as the coupled answer would be the modelling gap §9's independence falsifier is judged on |
 | 7 | Show one log line | read it back through a **door** — `poll_events` or a `webhook_delivery` receipt — **not** a logger | the payload, carrying decision id, old→new leader, delta, superiority, and the evidence |
-| 8 | **Negative control — the gate, not an extra**, and it is **two** controls, because they measure different silence | **(a)** re-ingest the **same** graph with its Points and operators written in a different order / spelling — the *"deliberately shuffled-but-equivalent graph"* `#14404` P3's Gate names verbatim — and re-sweep; **(b)** re-write doc-05's claims as **restatements** of doc-01's and re-ingest | **(a) zero `PreferenceFlipped` lines after the initial `DecisionStanceObserved`** — no new evidence means no posterior moves, so §4.2 records nothing. ⛔ **Not "zero decision-level lines", and the difference is the whole point**: §6 emits a `DecisionStanceObserved` on the *first* sighting of a decision, so any rebuild — into a fresh graph, or into the same graph (a new decision id) — legitimately produces exactly one baseline line. Demanding zero of both types would fail a correct detector for a benign reason, and the only fixes are the two this document forbids: suppressing the baseline (§6) or adding a change-magnitude filter (§4.1). ⚠️ **(b) is NOT a zero-line test, and saying it was would be wrong**: it *adds* Points and `IMPL`/`NAND` operators to the decision's family (doc-05's `pt_9af28546e85…`/`pt_b44d17132b…`/`pt_9a75c36123b…` and their operators post-date doc-01's), so §4.2 legitimately emits a line wherever a stored posterior differs. **(b)'s assertion is `leader_flipped: false`** — restated content must not change the ranking. Demanding zero lines from (b) would force a change-**magnitude** filter, which is the notification product by the back door that §4.1 forbids |
+| 8 | **Negative control — the gate, not an extra**, and it is **two** controls, because they measure different silence | **(a)** re-ingest the **same** graph with its Points and operators written in a different order / spelling — the *"deliberately shuffled-but-equivalent graph"* `#14404` P3's Gate names verbatim — and re-sweep; **(b)** re-write doc-05's claims as **restatements** of doc-01's and re-ingest | **(a) zero `PreferenceFlipped` lines after the initial `DecisionStanceObserved`** — ⚠️ **and this control is passable only if the sweep is deterministic on a static graph, which step 9 measures rather than assumes.** If a re-sweep of unchanged evidence reproduces the same stored values, §4.2 sees no change and records nothing. If step 9 comes back with a **nonzero** spread, then 8(a) as written is unpassable — and ⛔ **that is a real finding about §4.2, not a reason to widen the gate**: a spread above zero means the recording rule has no tolerance, so the honest response is a change to §4.2 (a deadband at the RECORD level, which the owner's scope ruling would have to accept) or a determinism fix in the sweep — **never** a reinterpretation of this control. The two must be read together, and §7 exists precisely to produce both numbers before either is decided. ⛔ **Not "zero decision-level lines", and the difference is the whole point**: §6 emits a `DecisionStanceObserved` on the *first* sighting of a decision, so any rebuild — into a fresh graph, or into the same graph (a new decision id) — legitimately produces exactly one baseline line. Demanding zero of both types would fail a correct detector for a benign reason, and the only fixes are the two this document forbids: suppressing the baseline (§6) or adding a change-magnitude filter (§4.1). ⚠️ **(b) is NOT a zero-line test, and saying it was would be wrong**: it *adds* Points and `IMPL`/`NAND` operators to the decision's family (doc-05's `pt_9af28546e85…`/`pt_b44d17132b…`/`pt_9a75c36123b…` and their operators post-date doc-01's), so §4.2 legitimately emits a line wherever a stored posterior differs. **(b)'s assertion is `leader_flipped: false`** — restated content must not change the ranking. Demanding zero lines from (b) would force a change-**magnitude** filter, which is the notification product by the back door that §4.1 forbids |
 | 9 | **Noise floor** (§4.2) | re-sweep the *static* doc-01 graph N ≥ 5 times, no new evidence | the spread of each option's mean — **the number that retires or confirms the 0.05 deadband**. Without it, `delta_material` is a declared guess |
 
 **What the demonstration is expected to expose, and must then state rather than paper over:**
@@ -751,6 +761,15 @@ costs no new corpus.
     frozenset edit as mechanical housekeeping. ⛔ **`#14404` row (a)'s *"a new event kind on the existing
     stream is not a surface change"* does NOT authorise it** — §3.3(f) carries the `OVERRIDES` line that
     settles which of the two recorded positions governs the frozenset.
+12. **No Object-level or Subject-level delta, and no Object-level log line.** The owner's scope ruling names the
+    *"decision-level/**Object-level** delta computation"* as the foundation, and his comment says objects
+    *"matter more for notifications"* than Points (§0, quoted verbatim). ⛔ **This document designs the
+    decision-level half only.** An `:Object` appears here in exactly one role — as an **option of a decision**
+    (§2.1 layer 2) — so an Object that no decision ranges over has **no designed line at all**. That is a
+    deliberate narrowing, stated rather than left to be inferred from the absence: the delta math (§4) is
+    shape-identical for an object's own belief, but its **option set** is the thing this design does not know
+    how to derive, and inventing it here would be the relevance judgement §4.1 refuses. A follow-up that
+    claims *"the foundations the ruling names"* (§8.1) must not read the absence of this item as coverage.
 
 ---
 
