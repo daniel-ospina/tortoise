@@ -58,14 +58,13 @@ verdicts (each lane ran the block above):
 | lane A, on `$HOME=/home/cmux`, seven times 10:52–12:18 | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 | 0 | one file, first-found-wins, base as fallback ⇒ no per-field merge |
 | lane B, same printed path | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-17 | 16 (`:806`) | per-field merge ⇒ an omitted `lazy` IS inherited |
 
-Neither lane's reading can be dismissed — both files exist on this box (the
-2,192-line build under `$AGENT_INFRA_PATH` and several agent-infra worktrees; the
-1,376-line one under `$HOME` and `orchestrator/state/wt-stallfix`) — and **which one
-a given process executes is a fact about that process's `$HOME` and its load path,
-not about this document.** That is why §1 no longer asserts a `mergeMcpLayers` line
-number as *the* one.
-
-**The consequence that DOES hold, and is the only one the fix needs:**
+Neither lane's reading can be dismissed, and **no path is asserted for either
+one here**: a "the 1,376-line copy lives at X" sentence was measured false within an
+hour (that path held a third build, 2,745 lines, by then), and chasing copies is
+what kept this section churning. Both sizes exist on a box running several
+checkouts; **which one a given process executes is a fact about that process's
+`$HOME` and load path, not about this document** — which is why the resolver above,
+not a citation, is the answer.
 
 **The one thing the fix depends on holds under BOTH:** a declared
 `"lazy": false` is eager under the merging loader (it wins the field) and is the

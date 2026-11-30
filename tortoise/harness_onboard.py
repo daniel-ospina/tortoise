@@ -869,12 +869,19 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
         #       base that later sets `lazy: true` WOULD re-lazify it, which is the one
         #       thing the reader needs to know.
         if source:
+            # ⛔ NAME THE VALUE THE LAYER ACTUALLY CARRIES, not the one we wish it
+            # carried: `effective_tier` returns a source for ANY declared value that
+            # is not `True`, so `lazy: 1` or `lazy: null` reached this arm and were
+            # reported as `lazy: false` — misquoting the user's own config, the same
+            # "describes a value the file does not have" class one notch over.
+            declared = mcp_selfcheck.declared_tier_value(
+                tiered, project_dir=project_dir)
             out.actions.append(
                 f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is "
                 f"connected at SESSION START because {source} declares "
-                f"`{mcp_selfcheck.TIER_FIELD}: false` — this entry itself carries no "
-                f"tier, so a layer that outranks {source} could still change it"
-                + (" (planned)" if dry_run else ""))
+                f"`{mcp_selfcheck.TIER_FIELD}` as {declared} — this entry itself "
+                f"carries no tier, so a layer that outranks {source} could still "
+                f"change it" + (" (planned)" if dry_run else ""))
             return
         out.actions.append(
             f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is connected "
