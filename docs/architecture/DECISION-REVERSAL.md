@@ -322,7 +322,22 @@ Why derived rather than stored:
 | **(c)** `IMPL`/`NAND` are the selection mechanism | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
 | **(d)** `dream.py` is EP recompute, not dedup | **No** | The detector is a **reader that runs after** the write-back. It writes no belief, no dedup, no consolidation. `#14691` T1/T2 untouched. |
 | **(e)** AX — declared, never silent | **No — and it binds the design twice** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed". |
-| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible surface widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here.** The doc's own standard for a REST addition (§4.4) applies to this too. |
+| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here.** The doc's own standard for a REST addition (§4.4) applies to this too. |
+
+⛔ **One recorded line this row departs from, named rather than left to a reader to notice.**
+`#14404`'s own `CONTRADICTION TEST` row (a) reads: *"⛔ **no MCP/SDK surface change** without Daniel's
+approval — a new event kind on the existing stream is not a surface change; a new *tool* would be."* That
+sentence is about the **MCP/SDK surface in the narrow sense** — tools and methods — and this design indeed
+changes neither, so it does not contradict (a) *as written*. It also does not authorise the frozenset edit:
+(a) was written before the change-feed analysis above existed, and it does not address the tenant mirror at
+all. This document therefore treats (a) as **not reaching** the frozenset, and says so here so that a lane
+reading the issue cannot take the edit as pre-authorised.
+
+> **OVERRIDES:** `#14404` row (a)'s *"a new event kind on the existing stream is not a surface change"* —
+> the frozenset is mirrored to tenants as `recordedEventTypes` and makes the two types admissible
+> subscription/`poll_events` filter values, so the edit is a tenant-visible widening whose approval
+> belongs to the owner; a lane must not read (a) as pre-authorising it. The *tool/method* half of (a)
+> stands untouched.
 
 **Verdict: adoption. There is no row where a reopen should be argued.** The one place a genuine ontology
 addition would be needed is §3.4 — and this design deliberately does not need it.
@@ -342,8 +357,8 @@ Three routes, **all deliberately deferred**:
 | route | what it costs | verdict |
 |---|---|---|
 | **R1 — one structural predicate** `(:Event:decision)-[:selected]->(:Option)` | A new predicate in `docs/ONTOLOGY.md` §3.2's table. **Not** a kind, **not** an `IMPL`/`NAND` change, **not** an epistemic edge. | Defer. Cheapest *correct* home; not needed for the delta or the log. |
-| **R2 — the Event's `object_name` / `object_type`** (*"What was acted on / produced"*, `docs/ONTOLOGY.md` §4.5) | Zero addition — the fields exist. | **Unpopulated, measured**: `object_name` is a caller-supplied parameter of `api.add_event`, and `ingest.py` uses it only to stamp the source id. Available, not usable today. |
-| **R3 — parse the decision text** | Zero schema cost. | **Rejected outright.** This is the `#8175` class: a gate that read prose and had to be *deleted*, because *"a probability that only the caller can interpret is not a mechanical answer"*. |
+| **R2 — the Event's `object_name` / `object_type`** (*"What was acted on / produced"*, `docs/ONTOLOGY.md` §4.5) | Zero addition — the fields exist. | **Populated, but for a different job** — and *measured*, not assumed: `object_name` is a caller-supplied parameter of `api.add_event`, and `ingest.py` passes **`object_name=source_id` on every `sessionCaptured` event it writes** (`tortoise/ingest.py:1361-1366`), so the field already means *"which Document this capture came from"* on the one Event family this repo writes itself. It never means *"which option the decision selected"*. On a `decision` Event it is **unmeasured** — §3.1 absence 3 is that the run could not read the Events at all — so R2 is not "free", it is "already spoken for". |
+| **R3 — parse the decision text** | Zero schema cost. | **Rejected outright.** This is the `#8175` class: a gate that read prose and had to be *deleted*. The fleet's standing wording for why (from the agent instructions, **not** from `#8175` itself): *"a probability that only the caller can interpret is not a mechanical answer."* |
 
 **🔴 §8.2 says "no new predicate", and R1 is a new predicate — so the honest statement is: R1 is a *future*
 option, costed and deferred, not something this design uses.** Nothing in §4–§7 depends on it: the delta
@@ -403,7 +418,9 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
 * **`leader_credible: true|false`** — `P(leader_now > leader_prev) ≥ 0.90` (**provisional — the research
   rung-3 rule shape, not measured here**; §9 names what would falsify it), evaluated as
   `∫₀¹ f_B(x; a_B, b_B) · F_A(x; a_A, b_A) dx` on the repo's existing Gauss–Jacobi grid
-  (`quadrature.gauss_jacobi_01`, `n_quad=8`) with `scipy.special.betainc`, which is reachable through
+  (`quadrature.tilted_moments(…, n_quad=8)`, which is the caller of `quadrature.gauss_jacobi_01(n, alpha,
+  beta)`; `n_quad` is `tilted_moments`' parameter, **not** `gauss_jacobi_01`'s) with
+  `scipy.special.betainc`, which is reachable through
   `tortoise/heavy_imports.py::import_scipy_special()` — the same helper that supplies `roots_jacobi`, so
   **no new dependency**. ⇒ **No new dependency and no new model call.**
 * **`delta_material: true|false`** — `|Δmean| ≥ 0.05` for the leading pair. **0.05 is provisional**, and
@@ -566,7 +583,7 @@ classification fields say which case it is.
 
     "resolution": null,           // §3.4 — omitted/null until R1 exists. Never guessed.
 
-    "policy": {"superiority_min": 0.90, "deadband": 0.05, "effective_n_min": 2, "n_quad": 8}
+    "policy": {"superiority_min": 0.90, "deadband": 0.05, "effective_n_min_exclusive": 2, "n_quad": 8}
   }
 }
 ```
@@ -578,13 +595,24 @@ Notes that are load-bearing rather than decorative:
   (N options per decision per line), immutable, and re-derivable — and it makes the detector **stateless**,
   which is the point.
 * **`options[]` marks `rankable` per row.** A `Beta(1,1)` option is *recorded* (the log is inclusive) and
-  *excluded from the ranking* (§4.2) — the two are different and the payload shows both.
-* **`moved_by` is computed, not asserted.** Two sources, in order of preference: (1) `ConfidenceChanged`
-  records between the two sweeps, **when a journal is wired** (`TORTOISE_EVENT_LOG_BASE_DIR`); (2) failing
-  that, `mean_prev` from the previous event's `options[]` against the current value, restricted to the
-  decision's operator neighbourhood. **On a hosted graph with no journal, only (2) is available** — so the
-  event must not promise causality it cannot establish. `role` is only emitted when (1) supplied an operator;
-  under (2) the row carries ids + deltas and **no causal word at all**.
+  *excluded from the ranking* (§4.2) — the two are different and the payload shows both. The rule is
+  **`effective_n > 2`, exclusive**, and the policy block spells that out as `effective_n_min_exclusive`
+  precisely because `effective_n` is `alpha + beta` (`ep.py`): a `Beta(1,1)` node is exactly `2.0`, so an
+  inclusive `min: 2` would rank every zero-evidence option — the case §2.2 exists to exclude. The fixture's
+  `pt_…_C` row (`effective_n: 2.0`, `rankable: false`) is that boundary shown on one line.
+* **`moved_by` is computed, not asserted — and the journal does not hand it a causal word.** Two sources,
+  in order of preference: (1) **`EdgeMessageChanged`** records between the two sweeps, **when a journal is
+  wired** (`TORTOISE_EVENT_LOG_BASE_DIR`; both it and `ConfidenceChanged` are in
+  `_JOURNALED_BELIEF_TYPES`) — these carry `{id: "src->tgt:rel", src, tgt, rel}` and so identify **which
+  operator edge moved**, i.e. they supply `operator_id` and nothing more. ⛔ **Neither record carries a
+  direction or a `refutes`/`supports` word** (`ConfidenceChanged` is `{id, confidence, posterior_alpha,
+  posterior_beta}` from `ep.py`, or `{id, confidence, lastDreamedAt}` from `dream.py`), so `role` cannot be
+  read out of the journal: it comes from the operator's **direction policy** — the reading §2.2 already
+  flags as *policy-derived, not measured* — and a line carrying `role` must be labelled that way rather
+  than presented as an observation. (2) Failing a journal, `mean_prev` from the previous event's
+  `options[]` against the current value, restricted to the decision's operator neighbourhood. **On a hosted
+  graph with no journal, only (2) is available** — so the event must not promise causality it cannot
+  establish, and under (2) the row carries ids + deltas and **no causal word at all**.
 * **`baseline: false` is printed in the shape on purpose.** AX cuts both ways: an *observation* must be
   declared as an observation.
 
@@ -659,7 +687,9 @@ costs no new corpus.
 11. **No un-approved surface widening.** Adding the two types to `_GRAPH_EVENT_TYPES` widens what tenants see
     (`recordedEventTypes`, and two new admissible subscription/`poll_events` filter values — §3.3(f)). It is
     **not** done until Daniel approves it on `#14404`; a lane implementing the reader must not treat the
-    frozenset edit as mechanical housekeeping.
+    frozenset edit as mechanical housekeeping. ⛔ **`#14404` row (a)'s *"a new event kind on the existing
+    stream is not a surface change"* does NOT authorise it** — §3.3(f) carries the `OVERRIDES` line that
+    settles which of the two recorded positions governs the frozenset.
 
 ---
 
