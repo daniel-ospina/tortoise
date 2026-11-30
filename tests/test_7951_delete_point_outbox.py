@@ -644,6 +644,31 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
         "`RESURRECTS` depends on the journal holding NO delete record; with the "
         f"token kept and the premise inverted the sentence contradicts itself: "
         f"{contract!r}")
+    # ⛔ AND THE COMPLETION STEP IS PINNED (#14846 R24, measured): the clause that
+    # says how the destruction finally gets RECORDED was unpinned, so inserting
+    # `NOT ` — three characters, no new sentence — inverted it and every pin
+    # stayed green (23 / 58 / 189 passed): a cut-over operator restores the Point
+    # and is then told never to re-issue the delete, so the Point stays and the
+    # destruction is never recorded — the resurrection this contract exists to
+    # prevent, reached by following its own last instruction.
+    assert "the delete must be re-issued once" in contract, (
+        "the completion step: without the re-issue the restored Point stays and "
+        f"the destruction is never recorded: {contract!r}")
+    # ⛔ AND THE REFUSAL'S TIMING IS PINNED (#14846 R24, measured): the
+    # load-bearing fact about #2944's guard is that it refuses BEFORE any
+    # destructive statement (`_assert_test_graph` precedes `_wipe_all_nodes`;
+    # `record_restore._ask_the_wipe_guard` is documented as a PRE-WIPE
+    # attribution). One word — `pre-wipe` -> `post-wipe` — invents a data-loss
+    # diagnosis for a production operator and stayed green (23 / 189 passed).
+    assert "refuses it, pre-wipe" in contract, (
+        "the guard refuses BEFORE the wipe; 'post-wipe' invents a destruction "
+        f"that did not happen: {contract!r}")
+    # ⛔ AND THE CAUSE'S ONE LOAD-BEARING CLAIM IS PINNED (#14846 R24, measured):
+    # this arm is reachable only because the destroy LANDED — `the destroy MAY
+    # have landed` is the OTHER arm's message and stayed green (23 passed).
+    assert "the destroy LANDED in the cache" in msg, (
+        "this arm IS the landed one — 'may have landed' moves the reader to the "
+        f"unverified arm: {msg!r}")
     assert _mutations(events, pid) == [], (
         "premise: the append never landed, so no record exists")
     assert _live(proj, pid) is False, "premise: the destroy landed"
