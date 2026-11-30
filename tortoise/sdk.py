@@ -13626,9 +13626,9 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                 if k_succ[1] < k_old[1]:
                     # Wording is pinned by two tests: the literal substring
                     # "inverted window", and scrub-stability under
-                    # mcp_server._scrub_error, whose `(host=|at |to )[\w.-]+`
-                    # rule rewrites any word ending in at/to followed by a
-                    # space — a scrubbed hint reaches the caller as `***`.
+                    # mcp_server._scrub_error, which redacts whatever follows
+                    # `at `/`to ` unless it is on that module's prose stoplist
+                    # — `at arm` reaches the caller as `at ***`.
                     raise InvertedSupersedeWindow(
                         f"supersede_point: refusing supersede {old_id!r} - "
                         f"{new_id!r} - the successor's window start "
@@ -18922,10 +18922,10 @@ class TortoiseSDK:
         # state R2 exists to prevent (review cycle 7, FINDING 1).
         _record_committed = self._emit_event(
             "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
-            point=_intended)
+            point=_intended, write_sink=(_ws := []))
         if _record_committed is False:
-            from .exceptions import WriteNotLandedError
-            raise WriteNotLandedError(pid, getattr(proj, "graph_name", None))
+            from .live_write import raise_write_not_landed
+            raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
         # #7951 §17.1: the cache write runs inside the live-write scope — the
         # door declares itself to the guard, and every statement below runs
         # strictly AFTER the append above. Since #9124 the declaration is
@@ -24154,15 +24154,15 @@ class TortoiseSDK:
             # `_journal_write_failures` counter, which a CONCURRENT writer on
             # the same instance can move (#5612).
             _record_committed = self._emit_event(
-                "PointRevised", id=id,
+                "PointRevised", id=id, write_sink=(_ws := []),
                 new_content=props.get("content"), **emit_props)
             if _record_committed is False:
                 # No record ⇒ NO cache write: the revision is not applied, and
                 # the caller is told so rather than handed a silent success.
-                from .exceptions import WriteNotLandedError
-                raise WriteNotLandedError(
-                    id, getattr(proj, "graph_name", None),
-                    operation="update_point")
+                # The ARM is NAMED, not OR-ed (#14846 R12) — same signal.
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       _ws, operation="update_point")
 
         # ⛔ #13829 (review P2, PR #13835) — THE CACHE DECLINES HERE TOO.
         # The verdict published for this write had two holes on the DEFAULT MCP
@@ -24949,9 +24949,9 @@ class TortoiseSDK:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(
                 id, getattr(proj, "graph_name", None),
-                "the destroy landed in the cache, and the journal append for "
-                "its record then did not confirm; if that record did not land "
-                "the TRUTH still holds this Point",
+                "the destroy landed in the cache and its record did not confirm —"
+                " on a cut-over graph the RECORD did not take it (declined, outaged or unarmed), otherwise the journal"
+                " append raised; if the record did not land the TRUTH still holds this Point",
                 operation="delete_point",
                 record="EntityMutated op=delete",
                 destroy_verified=True)
@@ -46217,6 +46217,18 @@ class TortoiseSDK:
         # read-status term. Default None = not computed, so every existing
         # caller is byte-identical (and pays nothing).
         _truncation_out: dict | None = None,
+        # #14033: PRIVATE — the STATE-QUESTION sink, the same caller-owned pattern
+        # ``_truncation_out`` uses. The state router either SERVES a state population
+        # (`ended` / `commitments`) or declines and lets the relevance read answer, and
+        # a declined state question is otherwise indistinguishable from an honest
+        # empty: the caller reads rows and cannot tell "the route did not engage" from
+        # "nothing has ended". ⛔ WRITTEN WHEN THE ROUTE PUBLISHED ONE on a PLAIN CALL — a cue
+        # is sufficient, NOT necessary (a ``commitments`` shape fires with ``state_cue()`` None);
+        # one that supplied NO retrieval knob (``_retrieval_knobs()``'s closed list, which the
+        # ended arm refuses by, read here as a guard), no ``ended_scope=``/``include_terminal=True``:
+        # those keep the read, no route, no report. NOT flag-gated (#8447: a default-off marker preserves
+        # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
+        _state_question_out: dict | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -46610,8 +46622,8 @@ class TortoiseSDK:
             """The retrieval keywords THIS call supplied — the ONE closed list.
 
             Two readers, one list (#13557/#13558): the ended-scope arm REFUSES
-            these beside a state enumeration, and the state-question router
-            serves a population only for a call that supplied NONE of them. A
+            these beside an enumeration, and the router serves a population only
+            for a call supplying `query`, EXEMPT as its SELECTOR, and NO OTHERS. A
             second, hand-written list at the router would be the #2901 defect
             (a call-site subset silently omitting a knob) one level up — a knob
             added here is therefore classified for both readers at once.
@@ -46691,12 +46703,28 @@ class TortoiseSDK:
         # on the module's own PRECISION contract (`state_intent.py`: where a
         # shape could go either way it does not fire), whose falsifier is the
         # pinned `NOT_SELECTED` table rather than this comment.
+        # ⛔ THE SINK IS CLEARED AT ENTRY, the hygiene `_truncation_out`'s seed
+        # performs a few hundred lines below and for the same reason: it is
+        # CALLER-OWNED and may be REUSED, so a report written by an EARLIER call
+        # would otherwise ride THIS call's verdict — and `routed` is the one key
+        # the served note tells a caller to branch on, so a stale `routed: True`
+        # reads as a false success. Popped BEFORE either publishing arm writes
+        # (this one and the second, later in the function).
+        if _state_question_out is not None:
+            _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
         if (query is not None and not ended_scope and not include_terminal
                 and not [k for k in _retrieval_knobs() if k != "query"]):
-            from .state_intent import COMMITMENTS, ENDED, detect_state_question
-
+            from .state_intent import (
+                COMMITMENTS,
+                ENDED,
+                MISSED_ROUTE_KIND_HINT,
+                detect_state_question,
+                missed_route_payload,
+                routed_payload,
+                state_cue,
+            )
             _state_q = detect_state_question(query)
             if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
@@ -46708,6 +46736,19 @@ class TortoiseSDK:
                 if entity_type in _ENDED_FAMILIES:
                     ended_scope = True
                     _scope_from_question = query
+                    # #14033: a ROUTED read says so. The population is served, and a
+                    # caller who mistook the rows for relevance hits has no other way
+                    # to know the words selected a population rather than ranked them.
+                    if _state_question_out is not None:
+                        _state_question_out["state_question"] = routed_payload(_state_q)
+                elif _state_question_out is not None:
+                    # #14033: a shape DID fire and the family refusal below is what
+                    # declined it. That is a different remedy from "no shape applied"
+                    # (the caller already asked a recognised question, so telling them
+                    # to ask one would be a runaround), which is why the reason is its
+                    # own closed token rather than the generic hint.
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _state_q.cue or "", "family")
             elif _state_q.population == COMMITMENTS:
                 # The commitment kinds are OBJECT kinds (ONTOLOGY §5), and the
                 # arm below intersects them with the caller's own `kind` — so a
@@ -46718,6 +46759,39 @@ class TortoiseSDK:
                 if entity_type == "object":
                     _commitment_scope = True
                     _scope_from_question = query
+                    # ⛔ THE REPORT IS WRITTEN AT THE SERVING SITE, NOT HERE
+                    # (#14780 review, cycle 3 finding 1). `kind` is not a
+                    # retrieval knob, so a `kind=` narrowing that excludes every
+                    # commitment kind leaves this arm and falls through to the
+                    # relevance read. A payload written at the routing decision
+                    # would then publish `routed: True` for a population this
+                    # read abandoned — on the one key the served note tells
+                    # callers to branch on. The ENDED arm cannot have this hole
+                    # (`ended_scope` is a serve, not a scope flag), so the report
+                    # belongs beside the serve for both.
+                elif _state_question_out is not None:
+                    # #14033: the shape DID fire and this read's ``entity_type`` is
+                    # what declined the population \u2014 the commitment kinds are
+                    # Object kinds (ONTOLOGY \u00a75), so a point/event/subject read
+                    # has no arm for them. Reported for the same reason the family
+                    # refusal above is: silence here reads as "nothing is
+                    # committed", and this arm is reachable on the ONLY publishing
+                    # channel (`GET /v1/search` never passes ``entity_type``, so its
+                    # default `point` is what a customer's commitment question gets).
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _state_q.cue or "", "family", COMMITMENTS)
+            elif _state_question_out is not None:
+                # #14033: NO shape applied. The relevance read below answers, and
+                # that answer is silent about the fact that the caller's state cue
+                # was seen and declined — so an empty or unrelated page reads as
+                # "nothing has ended". `state_cue` is deliberately WIDER than the
+                # shapes (it is a signal, not a router), so re-opening the hijack
+                # class is impossible here: it only adds a sentence to a reply whose
+                # rows the relevance read already decided.
+                _cue = state_cue(query)
+                if _cue:
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _cue, "shape")
 
         if ended_scope:
             _refused_ended = _retrieval_knobs()
@@ -47256,6 +47330,10 @@ class TortoiseSDK:
             # relevance read it asked for instead of being told nothing is
             # committed. `query` is still intact — only the ended arm consumes it.
             if _commit_kinds:
+                if _state_question_out is not None:
+                    # Routed for real: the enumeration below IS the answer, so the
+                    # report is written here, immediately before it serves.
+                    _state_question_out["state_question"] = routed_payload(_state_q)
                 try:
                     _fatter = _commitments.enumerate_live_commitments(
                         graph, kinds=_commit_kinds, limit=limit + 1,
@@ -47283,6 +47361,17 @@ class TortoiseSDK:
                 _trunc["candidates"] = len(_fatter)
                 _trunc["exact"] = len(_fatter) <= limit
                 return _with_read_status(_fatter[:limit])
+            elif _state_question_out is not None:
+                # The caller's `kind` filter excludes every commitment kind, so
+                # this arm cannot serve the population. Report the refusal rather
+                # than a route that was abandoned. ⛔ It refuses on a DIFFERENT
+                # AXIS than `entity_type` above, so it serves that axis's own
+                # sentence: the entity_type hint would assert a cause that is
+                # false here (this read IS `object`) and prescribe a re-read that
+                # returns a byte-identical payload.
+                _state_question_out["state_question"] = missed_route_payload(
+                    _state_q.cue or "", "family", COMMITMENTS,
+                    remedy=MISSED_ROUTE_KIND_HINT)
 
         # C6 (#2520): resolve the freshness intent ONCE and derive the
         # DENSE-leg query. The anchor touches the embedding only — the
