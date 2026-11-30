@@ -21,6 +21,25 @@ What these tests pin, and why each one would have RED-ed before this change:
   second document's provenance never reached the claim (``#14691`` T2's
   *"two Points with no shared id"* is the same loss one layer out).
 
+⛔ **Measured against the branch point** (``1d1debcf7a66``, with
+``PYTHONPATH`` pinned to a worktree of that commit so the pre-fix modules are the
+ones that run — ``tortoise``/``tortoise.sdk``/``tortoise.extractor_v2`` all
+resolve from it; only ``tortoise.batch_normalise``, which did not exist, falls
+through to the editable install): **3 of these 21 tests fail there**, and they are
+exactly the three that need the WIRING:
+
+* ``test_pipeline_merges_the_alias_into_one_node`` → ``['Acme', 'Acme Corp']``
+  (two nodes, the alias defect itself);
+* ``test_reingest_attaches_the_new_source_and_the_node_count_is_unchanged`` and
+  ``test_same_source_twice_is_a_noop_with_nothing_written`` → the capture receipt
+  has no ``sources_attached`` and the second document's source never reaches the
+  claim.
+
+The other 18 pin behaviour the change must PRESERVE (including
+``test_pipeline_creates_two_canonical_entities_and_one_edge``, which already held
+before this change — the "both new" acceptance case was never the defect; the
+claim layer was). Full numbers: ``docs/evidence/14910-batch-normalisation/``.
+
 Run: ``uv run python tools/test_lane.py run -- tests/test_14910_batch_normalisation.py -v``
 (or the embedded lane the SDK fixtures here use — no graph server needed).
 """
