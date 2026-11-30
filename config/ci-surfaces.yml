@@ -91,7 +91,8 @@ version: 1
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
 # `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
 # #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
-# top of them: `tests/test_14721_superseded_never_outranks.py` (`ep`, flat 2.0 s).
+# top of them: `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk` (three
+# registrations, ONE pool member — the pool is a SET).
 # With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
 # 789.4 s (a, d, f, i, k, l) and six at 789.5 s (b, c, e, g, h, j), so `ceil(789.5/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints

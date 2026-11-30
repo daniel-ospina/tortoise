@@ -3476,14 +3476,16 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # ⛔ QUOTE THE THREE-DOT FORM (`origin/main...sdk.py`, i.e. merge-base..HEAD) — the PR's OWN
     # diff, which a forward merge of a moved `main` cannot change. The TWO-DOT form rots every
     # time `main` advances and the branch folds it, and it moves in the direction that reads
-    # BACKWARDS: the same command read `182  12` when written, `198  12` after the `#8694`
-    # docstring landed, then `209  23` on every head that does NOT yet contain the `1d1debcf7a`
-    # fold and `198  12` on every head that does — and `210  12` here, once the cascade fix's +12
+    # BACKWARDS: the same command read `182  12` when written, `193  23` before the `#8694`
+    # docstring landed, `209  23` on every head that CARRIES that +16 but not yet the `1d1debcf7a`
+    # fold, `198  12` on every head that does — and `210  12` here, once the cascade fix's +12
     # ORG-SCOPE paragraph joined that third hunk — because that fold's own `sdk.py` change is net
     # ZERO and in place (`git diff --numstat 9c18a0a475b7a 1d1debcf7a -- tortoise/sdk.py` →
     # `11  11`, four hunks above `:16k`), so folding it REMOVES 11/11 of the reverse diff. A
-    # two-dot reading of `209  23` therefore means the fold is ABSENT, not present. Each row was
-    # re-found by
+    # two-dot reading of `209  23` therefore means the fold is ABSENT, not present — and `193  23`
+    # means the same thing about an EARLIER head of this branch, which is why the figure is quoted
+    # with the commit that produced it rather than as a property of "a fold-absent head". Each row
+    # was re-found by
     # its own first-line text on this tree (and, for the arm, by the `continue` that closes it — the
     # start text alone still occurs twice). Every earlier figure above is that earlier head's
     # measurement and is kept as history.
