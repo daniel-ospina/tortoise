@@ -116,14 +116,6 @@ version: 1
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
-# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
-# sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING this PR's
-# own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
-# `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately
-# NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
-# it TWICE, with figures that disagreed with each other and with the emission this tree actually
-# produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
-# #14723 measured seven-and-four,
 # With every row those paragraphs name on the tree — INCLUDING this PR's own registrations of
 # `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and `main`'s
 # `tests/test_14852_edge_direction.py` (`core`) — the SPAN is stated ONCE, above, and deliberately
