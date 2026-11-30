@@ -94,6 +94,223 @@ END_MARK = "<!-- tortoise:mcp-first:end -->"
 #: every lookup.
 HARNESS_ALIASES: dict[str, str] = {"claude-code": "claude"}
 
+#: The harnesses whose MCP LOADER has a lifecycle tier — a server is either
+#: connected at SESSION START or held behind a manual load call. Exactly one of the
+#: five has one: `pi`'s `mcp-client` extension (`classifyServers` reads `cfg.lazy`,
+#: `~/.pi/agent/extensions/mcp-client/index.ts`), because pi disabled its built-in
+#: loader in favour of that extension (`mcp_selfcheck.HARNESS_LOADER_NOTES`). For
+#: the other four an unknown `lazy` key would be noise in a file we do not own, so
+#: the field is written ONLY here.
+TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
+
+#: The connect budget an EAGER entry needs on the hosted endpoint, in ms.
+#: ⛔ NOT A ROUND NUMBER PICKED FOR LOOKS. `mcp-client`'s own eager-connect retry
+#: note (#802) measured the hosted server COLD: the first request after ~45 s idle
+#: took 15.55 s — exactly pi's 15 s default budget — and after ~100 s idle it
+#: stalled 35.4 s before a zero-byte 503, against 0.30 s warm. An entry made eager
+#: with the default budget therefore spends its connect at the edge of the timeout,
+#: which is the flaky-session-start the hub base's `lazy: true` was chosen to
+#: avoid. 60 s is the value that hub base already carries for this same endpoint;
+#: writing less would be a knowingly-short connect budget.
+EAGER_TIMEOUT_MS = 60000
+
+
+#: The fields that carry a lifecycle tier, in the order they are carried.
+#: `timeoutMs` travels with `lazy` — an eager entry on the loader's default
+#: connect budget times out (see `EAGER_TIMEOUT_MS`), so carrying one without the
+#: other is not a partial fix.
+TIER_FIELDS: tuple[str, ...] = ("lazy", "timeoutMs")
+
+
+def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
+    """Where `rel` resolves for READ/WRITE purposes, the way `_config_path` does.
+
+    ⛔ NOT `project_dir / rel`. Inside a git work tree the project layer is the
+    REPO ROOT file (`mcp_selfcheck.write_layer` → `_project_layer`), so an install
+    run from `<repo>/tortoise` writes `<repo>/.mcp.json`. Resolving against
+    `project_dir` instead made `_tiered_readers_of` answer `[]` for exactly that
+    invocation, so the carry silently did not fire and the tier was dropped —
+    measured: `write_config("claude", <repo>/tortoise)` wrote `<repo>/.mcp.json`
+    with `lazy: None` and the pi tier returned to `('lazy', '~/.pi/agent/.mcp.json')`.
+    """
+    candidate = Path(rel.replace("~", str(Path.home())))
+    if candidate.is_absolute():
+        return candidate.resolve()
+    layer = mcp_selfcheck.write_layer(project_dir, rel)
+    if layer is not None:
+        return layer.resolve()
+    # ⛔ THE SAME ROOT `_config_path` FALLS BACK TO. Falling back to `project_dir`
+    # here (while the writer falls back to `_repo_root`) made `_tiered_readers_of`
+    # answer `[]` for a subdirectory install BEFORE the repo file exists — so the
+    # DRY RUN stayed silent where the real run refuses (measured: subdir + lazy
+    # base + no project file → `refusals: []` dry, `inherited from
+    # ~/.pi/agent/.mcp.json` real).
+    root = mcp_selfcheck._repo_root(Path(project_dir).resolve()) or Path(project_dir).resolve()
+    return (root / candidate).resolve()
+
+
+def _tiered_readers_of(path: Path, project_dir: Path) -> list[str]:
+    """The tiered harnesses that read `path` (`[]` when none does) (#14897).
+
+    ⛔ THE TIER FIELDS ARE A PROPERTY OF THE **FILE**, NOT OF THE HARNESS THAT IS
+    WRITING IT. `pi` and `claude`/`claude-code` all declare the project
+    `.mcp.json` (`HARNESS_CONFIG_PATHS`), so `tortoise onboard --harness claude`
+    replaces the `tortoise` entry in the VERY file `pi` reads.
+    """
+    target = path.resolve()
+    readers: list[str] = []
+    for harness in sorted(TIERED_HARNESSES):
+        for rel in mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ()):
+            if _layer_path(harness, rel, project_dir) == target:
+                readers.append(harness)
+                break
+    return readers
+
+
+def _layer_rank(harness: str, path: Path, project_dir: Path) -> int | None:
+    """`path`'s position in the harness's read order — 0 is HIGHEST precedence.
+
+    `HARNESS_CONFIG_PATHS` lists the layers most-specific first, and
+    `read_entry` merges them in that order, so the index IS the precedence.
+    """
+    for index, rel in enumerate(mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ())):
+        try:
+            if _layer_path(harness, rel, project_dir) == path.resolve():
+                return index
+        except OSError:            # a path we cannot resolve ranks nothing
+            continue
+    return None
+
+
+def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
+                       project_dir: Path, entry: dict,
+                       existing: object, *, dry_run: bool = False) -> None:
+    """Keep the tier fields when a NON-tiered harness rewrites a shared file.
+
+    The other half of `bridge_entry`'s explicit `lazy: false`: the field must not
+    be UNDONE by an install that has no tier of its own but writes the same file.
+    Only fields the new entry does not already set are carried, so this can never
+    override an explicit decision — and only on a file a tiered harness reads, so
+    no unknown key is invented for a harness that has no tier.
+    """
+    if canonical_harness(harness) in TIERED_HARNESSES:
+        return
+    if not isinstance(existing, dict):
+        return
+    readers = _tiered_readers_of(path, project_dir)
+    if not readers:
+        return
+    # ⛔ GATE ON EITHER TIER FIELD, NOT ONLY `lazy`. An existing entry may carry
+    # `timeoutMs` WITHOUT `lazy` — `read_entry`'s own comment names that shape as the
+    # extension's recovery hint ("set ONLY `timeoutMs` in `.mcp.json`") — and returning
+    # early on it dropped the connect budget, leaving an eager entry on pi's 15 s
+    # default: the very failure `EAGER_TIMEOUT_MS` exists to prevent. Measured: an
+    # existing entry with `timeoutMs: 60000` and no `lazy` → `write_config("claude", …)`
+    # wrote no `timeoutMs` at all.
+    if not any(f in existing for f in TIER_FIELDS):
+        return
+    carried = [f for f in TIER_FIELDS if f in existing and f not in entry]
+    for field_name in carried:
+        entry[field_name] = existing[field_name]
+    if carried:
+        kept = ", ".join(f"`{c}`" for c in carried)
+        reader_list = ", ".join(readers)
+        # ⛔ ONLY WHEN THE TIER FIELD WAS ACTUALLY CARRIED. Reading
+        # `entry.get(TIER_FIELD)` unconditionally made the `timeoutMs`-only carry —
+        # `mcp-client`'s own documented recovery shape ("raise `timeoutMs` … set only
+        # that field") — report `lazy: null` as a kept value and assert "because the
+        # entry now SETS it, no machine-level base can override it": the entry sets no
+        # `lazy` at all, so a base declaring `lazy: true` DOES decide the tier, and
+        # the very next line of the same command said so ("NO layer declares `lazy` …
+        # WILL re-lazify it"). Measured on `{timeoutMs: 60000}` with no `lazy`, with
+        # and without a `lazy: true` base, dry and real.
+        value = (entry.get(mcp_selfcheck.TIER_FIELD)
+                 if mcp_selfcheck.TIER_FIELD in carried else _TIER_ABSENT)
+        if value is _TIER_ABSENT:
+            # `timeoutMs` without a tier field: the budget travelled, the TIER DID
+            # NOT — say exactly that, including who still decides it.
+            # ⛔ THE REMEDY MUST BE THE ONE THAT CAN DO IT. "re-run `tortoise onboard
+            # --harness <this install's harness>`" cannot pin a tier when this
+            # install is `claude`/`cursor`/`codex`: those entries carry no `lazy`
+            # field at all (`bridge_entry` writes it for `TIERED_HARNESSES` only), so
+            # the re-run leaves the tier exactly as undecided as it was. The harness
+            # that CAN pin it is the tiered READER of this file — `readers[0]` — which
+            # is also what `_report_tier`'s own line below says. Measured: `claude`
+            # install over `{timeoutMs: 60000}` printed "re-run … --harness claude to
+            # pin it"; re-running it left `lazy` absent from the file again.
+            pin_by = readers[0]
+            out.actions.append(
+                f"tier: kept {kept} on the "
+                f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
+                f"{reader_list}, and NO tier field was carried: a machine-level base "
+                f"that sets `\"{mcp_selfcheck.TIER_FIELD}\": true` still decides the "
+                f"tier for that reader, so re-run "
+                f"`tortoise onboard --harness {pin_by}` to pin it "
+                f"(#14897)"
+                + (" (planned)" if dry_run else ""))
+            return
+        # ⛔ ASK THE LOADER'S QUESTION, NOT A LITERAL. The gate used to be
+        # `value is False`, so every other carried value — `1`, `"true"`, `0`,
+        # `"false"`, `null` — was announced as "NOT eager", while the loader's own
+        # `cfg.lazy === true` (and `effective_tier`) calls all of them EAGER. The
+        # same command then printed the opposite sentence about the same file.
+        # Measured: existing entry `lazy: 1`, `write_config("claude", …)` → "the
+        # value kept is `lazy: 1`, which is NOT eager … stay behind `mcp_load`"
+        # alongside "connected at SESSION START because … declares `lazy: 1`".
+        if value is True:
+            # The value IS the lazy landing: say so, and say what fixes it.
+            out.actions.append(
+                f"tier: kept {kept} on the "
+                f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
+                f"{reader_list}, and the value kept is "
+                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`, which IS lazy: "
+                f"the `{mcp_selfcheck.SERVER_NAME}_*` tools stay behind `mcp_load` "
+                f"for that reader until `\"{mcp_selfcheck.TIER_FIELD}\": false` is "
+                f"declared on {path} (#14897)"
+                # ⛔ --dry-run WRITES NOTHING, so "kept" must not be a past-tense
+                # accomplished action: every sibling planned message in this file
+                # says "(planned)", and the whole-document re-write message was
+                # already corrected for exactly this.
+                + (" (planned)" if dry_run else ""))
+        else:
+            # ⛔ TWO DIFFERENT REASONS THE KEPT VALUE IS NOT LAZY, AND NEITHER IS
+            # "the field is protecting you" unless the value is literally `false`.
+            #   * `false` — a DECLARATION: it is what stops a base that sets
+            #     `lazy: true`. Drop it and the entry is eager only until such a
+            #     base appears — which is the honest cost, not "back behind
+            #     `mcp_load`" (measured: entry `lazy: false` and NO base at all →
+            #     dropping the field leaves `('eager', '')`).
+            #   * anything else (`1`, `"true"`, `0`, `"false"`, `null`) — the loader
+            #     compares `cfg.lazy === true`, so all of these read EAGER, but none
+            #     of them SAYS eager. The old gate was `value is False`, so all of
+            #     them were announced as "NOT eager … stay behind `mcp_load`" while
+            #     `effective_tier` reported the same file EAGER in the next line.
+            if value is False:
+                why = ("that DECLARES the tier, so a machine-level base that sets "
+                       f"`\"{mcp_selfcheck.TIER_FIELD}\": true` cannot re-lazify it; "
+                       "dropping the field would leave the tools eager only until "
+                       "such a base appears")
+            else:
+                # ⛔ THE CARRY ITSELF IS THE IMMUNITY. This value is now SET on the
+                # entry, and the merge gives the repo every field it SETS — so a base
+                # declaring `lazy: true` cannot override it. The old wording said the
+                # opposite ("not immune to a base that sets `lazy: true`"), which is
+                # false for every value this branch covers. `false` is still the value
+                # to prefer, because it STATES the intent instead of relying on the
+                # loader's strict `=== true`.
+                why = ("the loader compares `cfg.lazy === true`, so this value reads "
+                       "EAGER and, because the entry now SETS it, no machine-level "
+                       "base can override it; `false` is still the value to prefer "
+                       "because it states the intent instead of leaving the tier to a "
+                       "non-boolean")
+            out.actions.append(
+                f"tier: kept {kept} on the "
+                f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
+                f"{reader_list}, and the value kept is "
+                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`; {why} "
+                f"(#14897)"
+                + (" (planned)" if dry_run else ""))
+
 
 def canonical_harness(harness: str) -> str:
     """The harness key the seam/version tables are keyed by."""
@@ -137,7 +354,8 @@ class InstallResult:
 # ── The credential-free entry ─────────────────────────────────────────────
 
 def bridge_entry(*, url: str | None = None,
-                 python: str | None = None) -> dict:
+                 python: str | None = None,
+                 harness: str | None = None) -> dict:
     """The harness entry for the bridge: no credential, no `${VAR}`, nothing stale.
 
     `python` defaults to `python3` on PATH, NOT to the installer's own
@@ -146,20 +364,49 @@ def bridge_entry(*, url: str | None = None,
     A box whose `python3` cannot import tortoise is reported as its own class by
     `mcp_selfcheck`, so the portability choice never becomes a silent spawn
     failure.
+
+    ⛔ **THE ENTRY IS EXPLICITLY EAGER ON A TIERED HARNESS, AND THAT KEY IS THE
+    WHOLE FIX (#14897).** An entry that OMITS `lazy` does not mean "eager" — it
+    means "whatever the layer underneath says". pi's loader merges
+    `~/.pi/agent/.mcp.json` under the repo's file *"repo winning each field it SETS
+    and inheriting each field it OMITS"* (`mergeMcpLayers`), and `lazy` is in
+    neither transport-field list, so nothing ever deletes it: a machine-local base
+    carrying `lazy: true` re-lazified every install, and `mcp_selfcheck` — whose
+    live call proves the ENDPOINT — reported `26 tools registered` for an entry the
+    agent would only reach through a manual `mcp_load`. MEASURED in this repo's own
+    worktree before this: the merged effective entry was
+    `{lazy: True, idleTimeoutMs: 900000, timeoutMs: 60000}` inherited from
+    `~/.pi/agent/.mcp.json` over an installer entry that declared none of them.
+
+    Writing `lazy: false` makes the repo layer WIN that field, so the base can no
+    longer decide it. `timeoutMs` travels with it for the reason on
+    `EAGER_TIMEOUT_MS`: an eager connect on the cold hosted endpoint runs at the
+    edge of pi's 15 s default budget, and an eager entry that times out is a
+    session start with no tools — the same defect, louder.
     """
-    return {
+    entry = {
         "type": "stdio",
         "command": python or DEFAULT_PYTHON,
         "args": ["-m", "tortoise.mcp_bridge"],
         "env": {"TORTOISE_MCP_URL": url or default_url()},
-        "_comment": (
-            "Registered by `tortoise onboard`. Deliberately carries NO "
-            "credential: the bridge resolves the key on every request from "
-            "TORTOISE_API_KEY / ./.tortoise / ~/.tortoise/credentials.json "
-            "(#10605 — a credential in a config is a capture of an env var the "
-            "harness read once, at spawn). Diagnose with `tortoise mcp-status`."
-        ),
     }
+    if canonical_harness(harness or "") in TIERED_HARNESSES:
+        entry["lazy"] = False
+        entry["timeoutMs"] = EAGER_TIMEOUT_MS
+    entry["_comment"] = (
+        "Registered by `tortoise onboard`. Deliberately carries NO "
+        "credential: the bridge resolves the key on every request from "
+        "TORTOISE_API_KEY / ./.tortoise / ~/.tortoise/credentials.json "
+        "(#10605 — a credential in a config is a capture of an env var the "
+        "harness read once, at spawn)."
+        + (" `\"lazy\": false` is EXPLICIT so a machine-level base config "
+           "cannot inherit `lazy: true` onto this entry and hide the "
+           "`tortoise_*` tools behind a manual load (#14897); `timeoutMs` "
+           "covers the hosted endpoint's measured cold connect."
+           if "lazy" in entry else "")
+        + " Diagnose with `tortoise mcp-status`."
+    )
+    return entry
 
 
 # ── Config merge (idempotent, diffs shown, foreign entries preserved) ─────
@@ -450,9 +697,13 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     Other servers, other keys and unknown fields are preserved verbatim: this is a
     merge, and a merge that reformats a user's unrelated config is a change they
     did not ask for.
+
+    On a harness whose loader has a lifecycle tier the entry is written EAGER and
+    the result says so (`_report_tier`); on the other four no tier field exists to
+    write.
     """
     out = InstallResult(harness=harness)
-    entry = bridge_entry(url=url, python=python)
+    entry = bridge_entry(url=url, python=python, harness=harness)
     if harness in mcp_selfcheck._TOML_HARNESSES:
         # ⛔ FORMAT IS CHECKED BEFORE ANY PATH IS RESOLVED, AND THE PATH NAMED IS THE
         # ONE THE HARNESS READS. This used to run after `_config_path`, so a Codex
@@ -515,8 +766,19 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         out.refusals.append(f"{path}: `mcpServers` is not an object")
         return out
     existing = servers.get(mcp_selfcheck.SERVER_NAME)
+    # ⛔ BEFORE the idempotency comparison, so the tier survives the write and
+    # every re-install after it converges. (The FIRST cross-harness write really
+    # does write — the claude entry's `_comment` differs from the pi one — so the
+    # guarantee is "the field is kept", not "nothing changes".)
+    _carry_tier_fields(out, harness, path, project_dir, entry, existing,
+                       dry_run=dry_run)
     if existing == entry:
         out.planned.append(str(path))
+        # ⛔ "Nothing to write" is not "nothing to say". An upsert with no delta
+        # still leaves whatever the harness will actually merge — and on a tiered
+        # harness that answer is not visible in this file at all (#14897).
+        _report_tier(out, harness, project_dir, entry,
+                     dry_run=dry_run, path=path)
         return out                      # idempotent: byte-identical, no write
     servers[mcp_selfcheck.SERVER_NAME] = entry
     spliced = _splice_entry(before, mcp_selfcheck.SERVER_NAME, entry) \
@@ -575,6 +837,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             out.actions.append(
                 f"{reason} — the whole document WILL be re-written "
                 f"(planned; nothing was written)")
+        _report_tier(out, harness, project_dir, entry, dry_run=True, path=path)
         return out
     if before and not _git_tracks(path):
         # A backup ONLY for a file git is not already keeping: in a repository
@@ -611,7 +874,293 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     if redumped:
         out.actions.append(f"{reason} — the whole document was re-written")
     out.wrote.append(str(path))
+    _report_tier(out, harness, project_dir, entry, dry_run=dry_run, path=path)
     return out
+
+
+#: Distinguishes "the pending entry declares no tier" from "it declares `null`".
+_TIER_ABSENT = object()
+
+
+def _layer_index_of(tiered: str, source: Path, project_dir: Path) -> int | None:
+    """The `HARNESS_CONFIG_PATHS` index whose layer IS `source`, by the READ walk.
+
+    ⛔ `_layer_rank` RANKS THE WRITE TARGET; `read_entry` ranks the file it READ, and
+    OUTSIDE A GIT WORK TREE those are different resolutions of the SAME layer: the
+    read walk finds `<ancestor>/.mcp.json` while `write_layer` names the
+    not-yet-existing `<project_dir>/.mcp.json`. Ranking only the write form made the
+    supplying layer unrankable (`None`), so the dry run kept a refusal the real run
+    disproves — measured: no `.git` anywhere, an ancestor `.mcp.json` declaring
+    `lazy: true`, `--harness pi --scope project` → the DRY run refused ("set
+    `lazy`: false` on <ancestor>") while the REAL run landed eager in
+    `<project_dir>/.mcp.json`, which SHADOWS the ancestor. Same layer, so the
+    precedence question is the ordinary `ours <= theirs` and the answer is EAGER.
+    """
+    try:
+        target = source.resolve()
+    except OSError:
+        return None
+    for index, rel in enumerate(mcp_selfcheck.HARNESS_CONFIG_PATHS.get(tiered, ())):
+        if not rel.startswith("~"):
+            read_path = mcp_selfcheck._project_layer(project_dir, rel)
+            if read_path is not None and read_path.resolve() == target:
+                return index
+        try:
+            if _layer_path(tiered, rel, project_dir) == target:
+                return index
+        except OSError:            # a path we cannot resolve ranks nothing
+            continue
+    return None
+
+
+def _declared_tier(tiered: str, project_dir: Path,
+                   entry: dict) -> tuple[object, bool, bool]:
+    """`(value the MERGED entry carries, found?, does `entry` ITSELF declare it)`.
+
+    ⛔ THE VALUE, NOT A BOOLEAN. `effective_tier` compares the merged field with
+    `is True` — the loader's own `cfg.lazy === true` — so every value that is not
+    literally `true` reads EAGER, including `1` and `"true"`. Rendering
+    `lazy: false` for those is the same class of false statement about a file
+    that this module exists to remove (measured: base `{"lazy": 1}` → the eager
+    action said the file "declares `lazy: false`").
+
+    `found` is False when the merged entry cannot be read or carries no tier; the
+    caller then says what it knows instead of inventing a value.
+    """
+    try:
+        _src, merged, _read, _status = mcp_selfcheck.read_entry(
+            tiered, project_dir=project_dir)
+    except Exception:                 # an unreadable layer is not a claim
+        merged = None
+    found = isinstance(merged, dict) and mcp_selfcheck.TIER_FIELD in merged
+    value = merged[mcp_selfcheck.TIER_FIELD] if found else None
+    return value, found, mcp_selfcheck.TIER_FIELD in entry
+
+
+def _report_tier(out: InstallResult, harness: str, project_dir: Path,
+                 entry: dict, *, dry_run: bool,
+                 path: Path | None = None) -> None:
+    """Say whether the agent will HAVE the tools at session start (#14897).
+
+    ⛔ THE INSTALL WAS GREEN EITHER WAY, AND THAT WAS THE DEFECT. `mcp_selfcheck`
+    proves the ENDPOINT with a live call, so an install that landed behind a lazy
+    tier still reported `26 tools registered` — a suite of tools the customer's
+    agent only reaches by typing `mcp_load tortoise`, which they have no reason to
+    know exists. The tier is a separate fact from loadability and it is reported
+    as its own line here, computed from the entry the harness will ACTUALLY run
+    (the merged one), never from the file this function just wrote: a repo entry
+    declaring `lazy: false` is the fix precisely because the MERGE is where the
+    old one lost that field.
+    ⛔ A NON-TIERED HARNESS CAN STILL GREEN A LAZY LANDING FOR A TIERED ONE, and
+    returning early here was that hole. The tier fields belong to the FILE (#14897),
+    so a `claude` install on the shared project `.mcp.json` writes the entry `pi`
+    reads — and on a box whose machine base declares `lazy: true`, that entry
+    inherits it. `_carry_tier_fields` cannot close this: on a FIRST claude install
+    there is no field to carry. Measured before this arm existed:
+    `write_config("claude", <repo>/tortoise)` → `refusals: []`, `actions: []`,
+    pi tier `('lazy', '~/.pi/agent/.mcp.json')` — the #14897 defect, through a
+    supported command, reported as success.
+    """
+    tiered = canonical_harness(harness)
+    if tiered not in TIERED_HARNESSES:
+        readers = (_tiered_readers_of(path, project_dir)
+                   if path is not None else [])
+        if not readers:
+            return
+        tiered = readers[0]
+    # ⛔ AN ENTRY THE LOADER DISCARDS HAS NO TIER TO REPORT. `read_entry` re-classes
+    # a dropped entry (non-string transport, …) as `entry-absent`, and `_with_tier`
+    # already skips the tier there — this function called `effective_tier` DIRECTLY
+    # and so bypassed that guard, attributing `lazy` to a layer the merge discarded
+    # and prescribing "edit that file" for a drop its `lazy` field cannot cause.
+    # Measured: project `.mcp.json` = `{"lazy": true, "url": ["…"]}`, `--harness pi
+    # --scope user` → the DRY run refused (exit 1, "inherited from <proj>/.mcp.json")
+    # while the REAL run landed eager (exit 3) without touching the drop. A
+    # rehearsal that refuses where the install succeeds is the asymmetry this
+    # function's heading claims is closed, one layer up.
+    try:
+        _r_src, _r_entry, _r_read, _r_status = mcp_selfcheck.read_entry(
+            tiered, project_dir=project_dir)
+    except Exception:                 # an unreadable layer is not a claim
+        _r_status = None
+    if _r_status == mcp_selfcheck.ENTRY_ABSENT:
+        return
+    tier, source = mcp_selfcheck.effective_tier(tiered, project_dir=project_dir)
+    if dry_run:
+        # Nothing was written yet, so the merged entry still describes the state
+        # BEFORE this install — and a pending entry is not yet the entry the
+        # loader will run. ⛔ PRECEDENCE DECIDES, NOT DIFFERENCE: the write only
+        # loses to a layer that OUTRANKS it. `fetching the written file and
+        # comparing it to the layer that supplied `lazy` got this backwards for a
+        # PROJECT-scope write, which is the highest-precedence layer — measured:
+        # base `lazy: true`, repo entry omitting `lazy`, `scope="project"`; the
+        # dry run refused while the real run immediately after landed eager.
+        # ⛔ THE PENDING ENTRY DECIDES, IN BOTH DIRECTIONS. The old test only knew
+        # one: "the pre-write merge is LAZY and the entry declares `false`" → flip
+        # to EAGER. `_carry_tier_fields` can manufacture the OPPOSITE — it copies the
+        # existing SENTRY's tier onto the entry being written, so a pre-write merge
+        # that reads EAGER (its surviving entry is one the loader IGNORES) becomes a
+        # post-write LAZY (the carried `true` now sits in a loadable entry) — and
+        # nothing flipped it back. Measured: 2 of 264 cells INVERTED (dry "connected
+        # at SESSION START (planned)", real "NOT present at session start") and 8
+        # dropped the lazy sentence the real run prints.
+        pending = entry.get(mcp_selfcheck.TIER_FIELD, _TIER_ABSENT)
+        if pending is not _TIER_ABSENT:
+            our_rank = (_layer_rank(tiered, path, project_dir)
+                        if path is not None else None)
+            their_rank = (_layer_index_of(tiered, Path(source), project_dir)
+                          if source and path is not None else None)
+            # ⛔ PROVE THE WRITE WINS; AN UNRESOLVED RANK PROVES NOTHING. Outside a
+            # git work tree the supplying layer can sit ABOVE `project_dir` —
+            # `_layer_rank` is bounded to the repo root while `read_entry` walks to
+            # the filesystem root — so the dry run claimed a landing the real run
+            # refuses. Measured: no git anywhere, an ancestor `.mcp.json` declaring
+            # `lazy: true`, `--scope user` from `<anc>/work` → `DRY refusals: []`
+            # ("eager (planned)"), `REAL refusals: ['… inherited from
+            # <anc>/.mcp.json']`.
+            if pending is True:
+                # Whatever wins, a `true` on the entry this layer writes is the lazy
+                # landing — the merge hands it to this layer when it wins.
+                tier = mcp_selfcheck.TIER_LAZY
+                source = str(path) if path is not None else ""
+            elif our_rank is not None and (
+                    not source or (their_rank is not None and our_rank <= their_rank)):
+                # This layer wins (or nothing declared the field pre-write), and the
+                # value it sets is not `true` — the loader calls that EAGER.
+                tier, source = mcp_selfcheck.TIER_EAGER, ""
+    if tier == mcp_selfcheck.TIER_LAZY:
+        # ⛔ "INHERITED" IS A CLAIM ABOUT TWO FILES. `source` is the layer that
+        # SUPPLIED the field — for a field the entry's own file declares, that same
+        # file, and nothing was inherited (measured: a repo entry declaring
+        # `lazy: true` with no base at all → "inherited from <proj>/.mcp.json").
+        origin = mcp_selfcheck.tier_origin(tiered, source)
+        # ⛔ NAME THE READER THE VERDICT IS ABOUT. On a non-tiered harness this arm
+        # reports ANOTHER harness's reader (that is the whole point of the shared
+        # file), so a bare "the tools are not present at session start" asserts a
+        # consequence for a harness whose tier nobody knows — and sends the reader
+        # to edit a machine-wide file for an agent they may not use. Measured:
+        # `write_config("claude", …)` over a lazy base said exactly that.
+        subject = (f"for `{tiered}` — which also reads {path or 'this file'} — "
+                   if tiered != canonical_harness(harness) else "")
+        # ⛔ THE REMEDY MUST WORK WHERE IT IS PRINTED — ON BOTH PATHS. This arm is
+        # only REACHABLE when the write does not win the field (the precedence test
+        # above flips the tier to EAGER exactly when it does), so "re-run without
+        # `--dry-run`" — which the dry run used to print here — is the one command
+        # that provably cannot change the answer: it IS that real run. Measured over
+        # base ∈ {none, true, false} × repo entry ∈ {absent, lazy:true, no-lazy} ×
+        # scope ∈ {project, user}: all 3 reachable pi dry-run refusals advised the
+        # re-run, and all 3 refused identically when re-run. Editing the layer that
+        # supplies `lazy` is the fix in every one of them, so it is the only remedy
+        # printed — and it makes the dry and real refusals byte-identical, which is
+        # what lets the pin compare them whole instead of up to the em dash.
+        remedy = f"set `\"lazy\": false` on {source or 'the entry'}"
+        # ⛔ NOT `eager:`. This message says the entry IS lazy — the label contradicted
+        # its own sentence, and the carry lines use `tier:` for the same category, so
+        # a caller filtering tier lines by one prefix could not see them together.
+        message = (
+            f"tier: the effective `{mcp_selfcheck.SERVER_NAME}` entry is `lazy` "
+            f"({origin}), so {subject}the `{mcp_selfcheck.SERVER_NAME}_*` tools are "
+            f"NOT present at session start — the agent has to know to call "
+            f"`mcp_load {mcp_selfcheck.SERVER_NAME}` first (#14897). The endpoint "
+            f"verifies either way, which is why this is said separately. Fix: "
+            f"{remedy}")
+        # ⛔ ANOTHER HARNESS'S TIER IS NOT THIS INSTALL'S VERDICT. On the non-tiered
+        # arm this is an observation about a reader the user may not run, and a
+        # refusal now carries a non-zero exit — so it is REPORTED, not refused.
+        # Measured: fresh repo, base declaring `lazy: true`, `write_config("claude",
+        # …)` refused and `tortoise onboard --harness claude` exited 1 on a
+        # machine-level `pi` setting, where the claude entry the install wrote is
+        # eager. The owner's own rationale for rejecting "make a lazy verdict exit
+        # non-zero" was that it "would red every legitimate lazy configuration on
+        # box one"; a claude-only bootstrap is that box.
+        if tiered != canonical_harness(harness):
+            out.actions.append(message)
+        else:
+            out.refusals.append(message)
+        return
+    if entry.get(mcp_selfcheck.TIER_FIELD) is not False:
+        # ⛔ THE ENTRY MAY CARRY NO TIER AT ALL, AND THE TIER MAY STILL BE DECLARED BY
+        # A LAYER — two different facts, and the message must name the one that is
+        # true. The non-tiered arm reports a TIERED reader's tier, so the entry just
+        # written can declare nothing.
+        #
+        #   (a) a layer declares it (here: the base's explicit `lazy: false`) — say
+        #       WHICH layer, or the reader is told "nothing declares it" about a file
+        #       that does (measured: base `lazy: false` → "NO layer declares `lazy`").
+        #   (b) nothing declares it — then the entry is eager only by absence, and a
+        #       base that later sets `lazy: true` WOULD re-lazify it, which is the one
+        #       thing the reader needs to know.
+        if source:
+            # ⛔ EVERY CLAUSE FROM DATA, NOT FROM THE BRANCH. The old sentence
+            # hard-coded three facts it had never read: that the layer declares
+            # `false` (it may declare `1` or `"true"` — `effective_tier` calls any
+            # value that is not literally `true` EAGER), that this entry carries no
+            # tier (it may carry one), and that a layer might outrank the supplying
+            # one (measured: the supplying layer was the project file, rank 0, with
+            # nothing above it). A green that misdescribes the file is the defect.
+            declared, found, entry_declares = _declared_tier(tiered, project_dir, entry)
+            rank = (_layer_rank(tiered, Path(source), project_dir)
+                    if path is not None else None)
+            what = (f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(declared)}`"
+                    if found else "a non-lazy tier")
+            above = (" — and it is the highest-precedence layer, so no layer above "
+                     "it can change the answer"
+                     if rank == 0 else
+                     f" — a layer that outranks {source} could still change it")
+            out.actions.append(
+                f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is "
+                f"connected at SESSION START because {source} declares {what}"
+                + ("" if entry_declares else ", and this entry itself carries no tier")
+                + above
+                + (" (planned)" if dry_run else ""))
+            return
+        # ⛔ THE ENTRY ITSELF MAY BE THE DECLARER, AND THEN "NO LAYER DECLARES IT" IS
+        # FALSE ABOUT THE VERY FILE THE READER IS LOOKING AT. The dry-run arm above
+        # clears `source` when the pending write WINS the field, so a carried value
+        # that is not literally `true` (the carry copies `1`, `"true"`, `0`,
+        # `"false"`, `null` off an existing sentry — `effective_tier` calls any of
+        # them EAGER, because the loader tests `cfg.lazy === true`) fell through to
+        # this arm's old sentence, which said NO layer declares `lazy` and that a
+        # machine base WILL re-lazify the entry — two lines below the `tier: kept`
+        # line naming the value the entry now sets. Measured: entry `lazy: 1`, base
+        # `lazy: true`, `write_config("claude", …, dry_run=True)`; the REAL run of
+        # the same config said the opposite ("because … declares `lazy: 1`").
+        #
+        # The value comes from the ENTRY, not from `_declared_tier`'s merged read:
+        # on a dry run that read describes the state BEFORE this install, so it can
+        # name the base's value while this sentence names the entry's file.
+        carried = entry.get(mcp_selfcheck.TIER_FIELD, _TIER_ABSENT)
+        if carried is not _TIER_ABSENT:
+            rank = (_layer_rank(tiered, path, project_dir)
+                    if path is not None else None)
+            above = (" — and it is the highest-precedence layer, so no layer above "
+                     "it can change the answer"
+                     if rank == 0 else
+                     " — a layer that outranks it could still change the answer")
+            out.actions.append(
+                f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is "
+                f"connected at SESSION START because "
+                f"{path if path is not None else 'the entry just written'} declares "
+                f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(carried)}`"
+                + above
+                + (" (planned)" if dry_run else ""))
+            return
+        out.actions.append(
+            f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is connected "
+            f"at SESSION START because NO layer declares "
+            f"`{mcp_selfcheck.TIER_FIELD}` — {path if path is not None else 'the entry just written'} "
+            f"itself declares no tier, so a machine-level base that sets "
+            f"`\"{mcp_selfcheck.TIER_FIELD}\": true` WILL re-lazify it; re-run "
+            f"`tortoise onboard --harness {tiered}` to pin it"
+            + (" (planned)" if dry_run else ""))
+        return
+    out.actions.append(
+        f"eager: `{mcp_selfcheck.SERVER_NAME}` is connected at SESSION START "
+        + (f"for `{tiered}` — which also reads {path} — "
+           if tiered != canonical_harness(harness) and path is not None else "")
+        + f"(`\"lazy\": false` on the entry, so a machine-level base config cannot "
+        f"inherit `lazy: true` onto it) — the `{mcp_selfcheck.SERVER_NAME}_*` "
+        f"tools need no `mcp_load`" + (" (planned)" if dry_run else ""))
 
 
 def _git_tracks(path: Path) -> bool:
