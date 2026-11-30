@@ -3499,15 +3499,17 @@ def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_
     monkeypatch.chdir(scratch)
 
     def _args(**over):
-        # ⛔ A dict LITERAL merge, not `base.update(over)`: `sdk_privatise.py
-        # --check` is a RATCHET on untyped `.update(` receivers (baseline 27) and
-        # a test helper's `base.update` moves it to 28, which reds `surface-guard`
-        # — a merge-blocking gate firing on a line of test scaffolding. Merging
-        # in one expression avoids the receiver entirely.
-        return SimpleNamespace(**{**dict(
-            harness="pi", dir=str(project), url=None, dry_run=False,
-            verify=False, no_verify=True, no_hooks=True,
-            no_instructions=True, uninstall=False, scope="project"), **over})
+        # ⛔ A dict LITERAL, not `base = dict(…); base.update(over)`. The sweep
+        # (`tools/sdk_privatise.py --check`) counts untyped `.update(` receivers as
+        # residue and RATCHETS on the total; the mutable form added one in a test
+        # file and reddened the required `surface-guard` job by exactly 1
+        # (11,911 -> 11,912, measured at tests/test_mcp_selfcheck.py:3505).
+        return SimpleNamespace(**{
+            "harness": "pi", "dir": str(project), "url": None,
+            "dry_run": False, "verify": False, "no_verify": True,
+            "no_hooks": True, "no_instructions": True, "uninstall": False,
+            "scope": "project", **over,
+        })
 
     # ── THE TWO EXIT ARMS, TESTED HERMETICALLY. ⛔ NOT through a real classify:
     # the verdict's own integer depends on whether the box's `python3` imports
