@@ -47,8 +47,8 @@ entity→subject; and `SDK._get_owned_entities(subject_id)` reads the DECLARED
 orientation, `(s:Subject)<-[:ownedBy]-(e)`. An inverted row is therefore not
 merely odd — it is the reverse of the relation that door reports as owned.
 ⛔ AT THE HEAD THIS WAS WRITTEN that read was ONE-SIDED, so an inverted row was
-**invisible** to the door that answers *"what does this person own?"*. Since
-#14852 the door reads BOTH orientations and reports a subject-as-source row as
+**invisible** to the door that answers *"what does this person own?"*. Since #14852
+the door reads BOTH orientations and reports a subject-as-source row as
 `direction:"out"` — so the inversion is now VISIBLE there, and this paragraph
 must not be read as saying the read still hides it.
 

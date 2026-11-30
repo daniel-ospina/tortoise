@@ -50,8 +50,8 @@ is not.
 *"what does this Subject own?"* — it dispatches to
 `TortoiseSDK._get_owned_entities` (`tortoise/sdk.py:62793`), which at the head this
 read was measured read `MATCH (s:Subject) … MATCH (s)<-[:ownedBy]-(e)`, i.e.
-ownership in exactly the orientation ONTOLOGY §3.6 declares (one-sided: since
-#14852 the method reads BOTH orientations and reports a subject-as-source row as
+ownership in exactly the orientation ONTOLOGY §3.6 declares (one-sided: since #14852
+the method reads BOTH orientations and reports a subject-as-source row as
 `direction:"out"` instead of answering `[]` for it). Measured on the four owners the corpus names:
 
 ```text

@@ -398,8 +398,8 @@ customers and the segment they sit in.* All of it present, correctly typed (comp
 correctly oriented for composition and dependency.
 
 **Could not:** the wiring of people to things. *Who owns which product or component* — stored
-backwards, and at the head this bundle measured, unreadable in either direction through MCP (since
-#14852 the governance arm states the orientation, so the inversion is reported rather than hidden). *Which team a role belongs to* — absent.
+backwards, and at the head this bundle measured, unreadable in either direction through MCP (since #14852
+the governance arm states the orientation, so the inversion is reported rather than hidden). *Which team a role belongs to* — absent.
 *What relationship a person has to their team or role* — present as `related`, indistinguishable from
 "customer relates to market segment". *Which product a customer runs* — only as `related`, after both
 `transacts` rows were dropped.
