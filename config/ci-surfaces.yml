@@ -78,9 +78,10 @@ version: 1
 # comment blocks account for the rest of the file's divergence — which is exactly why "byte-identical"
 # is the wrong test and ROW MEMBERSHIP is the right one. Measured so: the fold's own two parents
 # differ by `124/118` (a stable pair — `git diff a01675b50c 344a1c086e --
-# config/ci-surfaces.yml` -> `124 118`; ⚠️ A RECORD, NOT A COMMAND THAT REPRODUCES HERE — on the
-# box this was written at, `git cat-file -e a01675b50c^{commit}` did NOT resolve while
-# `344a1c086e` did, so the pair could not be re-measured there. ⛔ AND THE REASON IS NOT STATED AS
+# config/ci-surfaces.yml` -> `124 118`; ⚠️ A RECORD, NOT A COMMAND THAT REPRODUCED ON THE
+# box this was written at — there `git cat-file -e a01675b50c^{commit}` did NOT resolve while
+# `344a1c086e` did, so the pair could not be re-measured there (a clone holding both objects
+# reproduces `124 118`; this claim is about that box, never about yours). ⛔ AND THE REASON IS NOT STATED AS
 # A CLONE PROPERTY (depth, graft, or fetch filter): that property is environment-bound and was
 # observed to change within a single session, so naming it would add a SECOND head-bound claim to
 # the one this sentence exists to retire. The reading is stated as the site it was taken at, not
