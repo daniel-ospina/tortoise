@@ -503,10 +503,15 @@ version: 1
 # status this sentence used to state for them. ⛔ Stating that reading would be the carry this block forbids one paragraph
 # up: a figure beside a row the sweep rewrites re-stales with no human decision, which is exactly
 # how the `carry an explicit 2.0 durations row` spelling this sentence used to use became false —
-# true on the sweep's parent, false on the sweep. So the sentence keeps only the two statuses a
-# sweep CANNOT move (a file still sitting at `DEFAULT_FAST_WEIGHT`, and a file with no row at all),
-# and both halves stay graded in both directions by
-# `test_the_fast_shards_header_block_grades_the_carry_row_spelling`.
+# true on the sweep's parent, false on the sweep. So the sentence states only the two statuses as
+# they stand at THIS head — a file still sitting at `DEFAULT_FAST_WEIGHT` with an explicit row, and a
+# file with no row at all — and it must NOT be read as claiming either is durable: a sweep moves
+# BOTH, by replacing a flat-default row with its reading and by ADDING a row to a rowless file, which
+# is precisely what it did to the seven files named above. ⛔ What makes the pair safe to write is
+# not stability but that both halves are re-graded at every head by
+# `test_the_fast_shards_header_block_grades_the_carry_row_spelling` — the row exists with that
+# value, or it does not, and the arm reds when a sweep moves one under a sentence still asserting the
+# old status.
 # ⛔ This block does not call an absent row "a flat 2.0 s row": the row must EXIST to be called one
 # (`--integrity` is a 0.90 ratio check and stays green over an absent row), which is the
 # #3400/#4348 trap stated as if it had been avoided. EVERY one of them re-partitions every bin,

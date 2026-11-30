@@ -2235,8 +2235,8 @@ jobs:
       # inequalities. `3` here costs ONE extra wave (ceil(5/3) = 2 instead of 1),
       # the one wave THIS matrix adds: measured leg wall p50 8.9m → the band goes
       # ~9m → ~18m (1 wave → 2), still narrower than the fast band under the same cap
-      # (3 waves × 10.5m ≈ 31.5m), so it does not become the run's widest matrix.
-      # It is NOT the whole regression — the fast matrix is pinned at its 3-wave
+      # (4 waves × 10.5m ≈ 42.0m), so it does not become the run's widest matrix.
+      # It is NOT the whole regression — the fast matrix is pinned at its 4-wave
       # ceiling too, and the run-level cost is the simulation's matrix-band end
       # delta (+17.9m p50 / +23.2m max), which is the figure a rollback decision
       # must use. Capping at 5 instead (keeping its single wave) would put a PR's
