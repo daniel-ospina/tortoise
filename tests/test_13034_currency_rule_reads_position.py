@@ -1479,3 +1479,33 @@ def test_the_coercion_is_the_published_one_not_a_paraphrase():
     # the two axes have been conflated.
     assert state(_row(carrier_outdated=1))["carrier_outdated"] is False
     assert state(_row(next_outdated=1))["next_outdated"] is False
+
+
+def test_a_fallback_hit_the_map_never_described_carries_neither_key(monkeypatch):
+    """FAIL VALUE: ``isClosed: False`` stamped on a hit no state map described.
+
+    #14796 (review round 10, nit): the fallback forwards the pair through
+    ``st = state.get(r["id"]) or {}``, and that empty dict is exactly the "the
+    batch read did not return this id" case — a page row the producer's own
+    read missed. The PRIMARY path is ADDITIVE there and says so:
+    ``SearchResult.to_dict`` emits ``isClosed``/``pipelineSlot`` only when the
+    query projected them (``search_engine.py:2196-2199``). An unconditional
+    ``r["isClosed"] = bool(st.get("isClosed", False))`` therefore stamps a key
+    the primary path leaves out — a byte-different response for the same shape,
+    which is the drift this whole block exists to prevent.
+
+    Hermetic: the state map is stubbed EMPTY, so the pin is about the absence
+    case alone (the sibling pin in ``test_time_aware_2520`` covers the
+    forwarding itself).
+    """
+    from tortoise import search_engine
+    from tortoise.sdk import _decorate_fallback_hits
+
+    monkeypatch.setattr(search_engine, "fetch_point_epistemic_state",
+                        lambda graph, ids: {})
+    monkeypatch.setattr(search_engine, "subject_binding_available",
+                        lambda graph: True)
+
+    (hit,) = _decorate_fallback_hits([{"id": "unprojected"}], object())
+    assert "isClosed" not in hit, hit
+    assert "pipelineSlot" not in hit, hit
