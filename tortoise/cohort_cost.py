@@ -75,15 +75,24 @@ increment RPC are the substrate for that. Stated here so it is never read as
 a hard dollar bound.
 
 **An unmeasured capture prices as $0.00.** ``capture_cost_usd`` is the
-provider's *reported* charge (the #3359 measurement). When the provider
-reports none — the analytics row's ``calls_without_cost`` disclosure — or a
-generation is deadline-killed before it can be priced (``deadline_aborts``),
-the recorded cost is 0.0, so the ceiling UNDER-reads by exactly those calls
-and can fire later than a perfect measurement would. The disclosure counters
-are on the analytics row, not on this ledger; carrying them onto the ledger
-(and surfacing unpriced calls in the trip detail) is the follow-up that would
-close it. Stated here so a cohort whose measurement failed is never read as a
-cheap cohort.
+provider's *reported* charge (the #3359 measurement), and since `#5058` a
+provider-SILENT call on a route the committed rate book carries is priced from
+that book at the accumulate seam, so it is no longer part of this residual. The
+under-read is now bounded to calls the product could not price at all, and the
+analytics row says which: ``cost_source: "unknown"`` with
+``cost_complete: false`` (plus the row's own top-level ``calls_without_cost``
+counter, which the report renders in its disclosure block — ⛔ NOT in the
+``tokens`` block, which carries the token percentiles and the
+``partial_captures`` / ``tokenless_captures`` disclosures only). A
+generation deadline-killed before it can be priced (``deadline_aborts``) still
+records 0.0, as does a capture whose row carries no rate entry. So the ceiling
+UNDER-reads by exactly those calls and can fire later than a perfect measurement
+would. The declaration is on the analytics row, not on this ledger; carrying it
+onto the ledger (and surfacing unpriced calls in the trip detail) is the
+follow-up that would close it. Stated here so a cohort whose measurement failed
+is never read as a cheap cohort — and so a reader sizing the bound from
+``calls_without_cost`` alone is not told to exclude the whole DeepSeek-direct
+population, which IS metered now.
 
 **It is not armed by default.** ``TORTOISE_COHORT_COST_CAP_USD`` unset means
 the gate is a no-op; the machinery ships enabled-off so arming is an explicit

@@ -48,7 +48,7 @@ is not.
 
 `tortoise_get_entity(id, type="governance")` is the **supported** door for
 *"what does this Subject own?"* — it dispatches to
-`TortoiseSDK._get_owned_entities` (`tortoise/sdk.py:62780`), which at the head this
+`TortoiseSDK._get_owned_entities` (`tortoise/sdk.py:62793`), which at the head this
 read was measured read `MATCH (s:Subject) … MATCH (s)<-[:ownedBy]-(e)`, i.e.
 ownership in exactly the orientation ONTOLOGY §3.6 declares (one-sided: since
 #14852 the method reads BOTH orientations and reports a subject-as-source row as
