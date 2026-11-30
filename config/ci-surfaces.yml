@@ -118,9 +118,8 @@ version: 1
 # `tests/test_14721_superseded_never_outranks.py` and then
 # `tests/test_5058_provider_silent_cost.py` there: both rows are `main`'s (the first arrived with
 # `f8c750259cf24`, the second with `18047f9bf1`), so each is on BOTH sides and neither is this
-# delta — measured, not assumed, by the same set difference. `main`'s rows
-# are on both sides, so none is this delta — and
-# the reverse difference is empty. So the delta here is that one registration and nothing else.
+# delta — measured, not assumed, by the same set difference — and the reverse difference is
+# empty. So the delta here is that one registration and nothing else.
 # ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `28 m`
 # cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
 # same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE

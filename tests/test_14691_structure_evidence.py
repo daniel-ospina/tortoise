@@ -744,7 +744,8 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
     reverted = _reverted_to_producing_commit(script.read_text())
     assert hashlib.sha256(reverted.encode()).hexdigest() == produced_by, (
         "run_readback.py no longer differs from the producing commit by ONLY the "
-        "`element_kind` -> `_element_kind` rename plus the two documented guards, "
+        "seven documented edits — the `element_kind` -> `_element_kind` rename, the "
+        "two guards, the symbol-citation reversal and the three re-pointed citations — "
         "so REPORT.md §8's stated delta and the artifact's provenance binding no "
         "longer describe it")
     assert actual in _report(), (
