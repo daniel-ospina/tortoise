@@ -1,3 +1,14 @@
+---
+title: "The decision-reversal model — what moves when the logic moves"
+type: engineering
+domain: platform
+doc_status: draft
+created: 2026-11-30
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph
+aboutObjects: DECISION-REVERSAL.md, decision reversal, decision stance, EP ranking, threshold-changes log
+---
+
 # The decision-reversal model — what moves when the logic moves, and what we say about it
 
 **Status:** design record. **No code in this change.** It answers `#14404`'s design question and the
