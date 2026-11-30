@@ -515,7 +515,18 @@ spelling of "the call failed" — so a future
 run cannot manufacture D4 from a call that never answered. **Both guards are inert to the numbers in
 the committed artifact** — they change what a future run would REFUSE, not what this one measured —
 and the sweep that measured them is §8.8 (the producer's `_call()` guard) with §8.10 (the
-`call_failed` envelope-and-reply half); **The fifth edit is a CITATION
+`call_failed` envelope-and-reply half). **The fourth edit is comment-only and it removes a claim this tree
+denied** (#14723's rebase repair): the D6 comment cited the ownership read by LINE RANGE,
+and `origin/main`'s creation hook inserted lines into `tortoise/sdk.py` above that method, so the
+range no longer opened on the `def` — the class of defect this bundle's own citation arms exist to
+catch, found by them rather than by a reader. It now cites the SYMBOL and names no line: a symbol is
+what a reader can resolve, and a line range beside it is exactly what moved. The artifact's numbers
+stand and only the binding is stale. It is stated here rather than silently regenerated, because regenerating a
+791 KB receipt would rewrite every number downstream of it to fix a comment-sized defect.
+`tests/test_14691_structure_evidence.py` pins the binding against that stated exception, so a future
+drift reds instead of going unnoticed (which is what let this one through the first review).
+
+**The fifth edit is a CITATION
 re-point and nothing else** (#14852): the D1 citation was re-pointed because that lane added
 `_hop_query`'s endpoint columns above the `UNION`, so the old range no longer opened on the query
 it names — and both the artifact's copy and this file's now say which head they describe. No
@@ -530,17 +541,7 @@ lives in** (#14854's review round: the producer's own `explore_connections` note
 tree's range to "there" = the measured head, and its ownership-door comment still said the door
 answers `[]`); both are head-scoped now. They move no number the RUN measured — the one figure they
 do move is the producer's own sha256, which §8 records as the series this edit sits in — and they
-change only what the citation arms will ACCEPT on a future edit. **The fourth edit is comment-only and it removes a claim this tree
-denied** (#14723's rebase repair): the D6 comment cited the ownership read by LINE RANGE,
-and `origin/main`'s creation hook inserted lines into `tortoise/sdk.py` above that method, so the
-range no longer opened on the `def` — the class of defect this bundle's own citation arms exist to
-catch, found by them rather than by a reader. It now cites the SYMBOL and names no line: a symbol is
-what a reader can resolve, and a line range beside it is exactly what moved. The artifact's numbers
-stand and only the binding is stale. It is stated here rather than silently regenerated, because regenerating a
-791 KB receipt would rewrite every number downstream of it to fix a comment-sized defect.
-`tests/test_14691_structure_evidence.py` pins the binding against that stated exception, so a future
-drift reds instead of going unnoticed (which is what let this one through the first review).
-
+change only what the citation arms will ACCEPT on a future edit. 
 ### 8.1 What the falsifier suite actually pins (5th review cycle)
 
 The 5th review cycle found one class, seven times over: the suite pinned what the *test* believed and
