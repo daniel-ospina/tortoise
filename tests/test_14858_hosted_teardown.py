@@ -197,7 +197,12 @@ def test_direct_registrations_are_LEASED_so_they_are_torn_down():
     for name in ("test_14_onboarding_journey.py",
                  "test_12_selfhost_migration.py"):
         src = (root / name).read_text(encoding="utf-8")
-        direct = re.findall(r'api\.post\("/v1/register"', src)
+        # ⛔ BOTH ORG-MINTING DOORS. `/internal/provision` creates an org too
+        # (Team + APIKey + owner Membership), so a pin that only greps
+        # `/v1/register` is about ONE SPELLING, not about the invariant — it
+        # missed test_12's provisioned tenant entirely (#14858 review 8).
+        direct = (re.findall(r'api\.post\("/v1/register"', src)
+                  + re.findall(r'api\.post\("/internal/provision"', src))
         # test_12 keeps ONE direct call on purpose: it re-submits a LEASED
         # address to prove the 409, so it must not create a second org.
         allowed = 1 if name.startswith("test_12") else 0
@@ -218,6 +223,19 @@ def test_direct_registrations_are_LEASED_so_they_are_torn_down():
     body = hosted[start:hosted.index("def _teardown_tenants")]
     assert "_teardown_tenants(api, hosted_env, created)" in body, (
         "leased_org does not tear its orgs down")
+    # ⛔ AND THE LEASED DOOR REFUSES A TARGET IT CANNOT CLEAN. Without this the
+    # fixture signs up orgs on a remote target that provably cannot delete them
+    # and every test passes with the orgs surviving — the #14896 population,
+    # from the file whose subject is org creation (#14858 review 8).
+    assert body.index("if not _can_tear_down(hosted_env):") < body.index(
+        'api.post("/v1/register"'), (
+        "leased_org does not apply the create-side refusal before registering")
+    assert "register.provision = provision" in body, (
+        "the /internal/provision door is not leased — an org minted that way "
+        "is in no ledger and is never deleted")
+    assert 'uid = t.get("owner_user_id") or register_identity(t["email"])' in hosted, (
+        "the teardown does not authenticate a provisioned org's delete as the "
+        "principal that created it")
 
 
 def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):

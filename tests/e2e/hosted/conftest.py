@@ -577,6 +577,14 @@ def tenant_factory(api, hosted_env):
     def _register(label: str) -> dict:
         # Remote mode: server-side register limit is 3/hr/IP — rotate a pool
         # of 3 shared tenants (pairwise-isolation tests skip in remote mode).
+        # ⚠️ THE POOL AND THE TEARDOWN SHARE ONE SCOPE — that is what keeps a
+        # teardown from revoking a key another test still uses. This fixture is
+        # `scope="module"` (see the comment above), so `pool` spans the tests of
+        # one module and the finaliser deletes only at the END of that module,
+        # when no test can be handed a pooled tenant again. Splitting the two
+        # scopes — a per-test teardown over a module-scoped pool — would delete
+        # a tenant a later test re-uses, and its key would arrive revoked
+        # (#14858 review 8).
         if hosted_env["remote"] and len(pool) >= 3:
             t = pool[pool_idx["i"] % 3]
             pool_idx["i"] += 1
@@ -626,6 +634,20 @@ def leased_org(api, hosted_env):
 
     Returns ``register(label) -> (org_id, headers)`` so a body keeps its shape.
     """
+    # ⛔ THE CREATE-SIDE REFUSAL APPLIES HERE TOO. `tenant_factory` skips a
+    # target it cannot clean up; this fixture hands the SAME ledger to modules
+    # that register inside a test body, so without the same guard it would sign
+    # up orgs on a remote target that provably cannot delete them — five of them
+    # from test_14 alone, with every test GREEN and every org surviving
+    # (#14858 review 8). One rule, both doors.
+    if not _can_tear_down(hosted_env):
+        pytest.skip(
+            f"remote target ({hosted_env['base_url']}): this suite cannot "
+            f"authenticate `DELETE /v1/organizations/{{id}}` there, so "
+            f"registering a real org would leave it — and its graph — behind "
+            f"(#14858, leased_org). Refusing to create what cannot be torn "
+            f"down; set E2E_REMOTE_LEAK_ACK=1 to accept the leak deliberately.")
+
     created: list[dict] = []
 
     def register(label: str, *, key_header: bool = True):
@@ -645,6 +667,25 @@ def leased_org(api, hosted_env):
         register.last = {"email": email, **body}
         return (body["org_id"], headers) if key_header else body
 
+    def provision(user_id: str, *, label: str = "prov"):
+        """Lease an org minted through `/internal/provision` (#14858 r8).
+
+        That door also creates an org (Team + APIKey + owner Membership owned by
+        `user_id`), so it needs the same ledger — and its delete must
+        authenticate as THAT principal, not as the register anchor.
+        """
+        org_id = f"e2e12p-{uuid.uuid4().hex[:10]}"
+        r = api.post("/internal/provision",
+                     headers={"Authorization": f"Bearer {INTERNAL_KEY}"},
+                     data={"org_id": org_id, "org_name": f"E2E12P {org_id[-6:]}",
+                           "api_key_hash": "e2e:unused-placeholder-hash",
+                           "created_by": user_id})
+        assert r.status == 200, f"internal provision: {r.status} {r.text()}"
+        created.append({"email": None, "api_key": None, "org_id": org_id,
+                        "graph_name": None, "owner_user_id": user_id})
+        return r.json()
+
+    register.provision = provision
     yield register
     _teardown_tenants(api, hosted_env, created)
 
@@ -711,18 +752,22 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
             # counted, not a silent one. It is not a failure: the run's opt-in
             # said to accept it, and reddening every module would add noise to a
             # leak the operator already acknowledged.
-            _live(f"teardown: LEAKING org {org_id} — remote target, no owner "
-                  f"credential (E2E_REMOTE_LEAK_ACK=1 accepted this); the "
-                  f"harness cannot sign the `reg-<sha256(email)>` session whose "
-                  f"JWT the delete door requires (#14858)")
+            _live(f"teardown: LEAKING org {org_id} — no owner credential for "
+                  f"this target, so the delete door cannot be authenticated. "
+                  f"This run was permitted only by E2E_REMOTE_LEAK_ACK=1; the "
+                  f"harness cannot sign the session whose JWT the door "
+                  f"requires (#14858)")
             continue
         try:
             # `_JWKSKeys.mint(url, user_id, email=…)` returns the TOKEN string —
             # the `(uid, token)` pair belongs to the `session_jwt` fixture, not
             # to this method.
+            # A/ registered org is owned by the deterministic anchor; an
+            # org minted through `/internal/provision` is owned by the `sub`
+            # that created it — the delete must authenticate as THAT principal.
+            uid = t.get("owner_user_id") or register_identity(t["email"])
             tok = hosted_env["jwks"].mint(
-                hosted_env["supabase_url"], register_identity(t["email"]),
-                email=t["email"])
+                hosted_env["supabase_url"], uid, email=t.get("email"))
             h = {"Authorization": f"Bearer {tok}"}
             r = api.delete(f"/v1/organizations/{org_id}", headers=h)
             if r.status not in (200, 202):
