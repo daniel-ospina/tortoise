@@ -1153,11 +1153,11 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 ROUTING_NOTE = """\
 \u26d4 WHICH STATE QUESTIONS ROUTE, so you can predict it (#14033). An ENDING question
 is answered from the ended records only when the ending word IS the question's own
-PREDICATE \u2014 never one that merely sits near a wh-word, and never one that only
-MODIFIES a noun. The four rows below are the common spellings; the same rule also
+PREDICATE \u2014 not one merely near a wh-word, nor one that only MODIFIES a noun. The four rows below are the common spellings; the same rule also
 routes an unqualified `which <records> were <ending word>` question (e.g. `which
 claims were withdrawn`) when the records are named by ONE plain lowercase ASCII
-word, optionally behind a determiner (or `of` and one) and nothing else \u2014 so
+word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `their`
+`its` `my` `these` `those`), or `of` and one, and nothing else \u2014 so
 `which all-hands meetings were cancelled` and `which caf\u00e9 plans were archived`
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
@@ -1167,7 +1167,7 @@ such switch (it forwards as `include_terminal`), while the read's other knobs
 (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
 `ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
-  ROUTES \u2014 rows from the ended population, each carrying how it ended:
+  ROUTES \u2014 rows from the ended population (only in `mode='hybrid'`), each carrying how it ended:
     `has anything we relied on been withdrawn`
     `what ended`
     `is the onboarding flow retired?`
@@ -1179,10 +1179,9 @@ such switch (it forwards as `include_terminal`), while the read's other knobs
         (the ending word MODIFIES `claims`; ask `which claims were withdrawn`)
 
 \u26d4 SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
-SEARCH. There is no second attempt and no fallback: you get the rows the words
-match, which may be empty or unrelated, and an EMPTY ANSWER HERE IS NOT EVIDENCE
-THAT NOTHING HAS ENDED. This tool takes no argument that forces the ended read,
-so the wording is the only way in. \u26d4 AND A ROUTED READ IS NOT ANNOUNCED IN THE
+SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
+ \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No
+argument forces the ended read; only the wording gets you there. \u26d4 AND A ROUTED READ IS NOT ANNOUNCED IN THE
 ROW LIST either \u2014 this reply is the rows alone, with no field saying a state
 question was recognised. The `state_question` report rides the HOSTED
 `GET /v1/search` response body, which is the one customer-facing channel for it;
@@ -1198,8 +1197,8 @@ MODIFIES a noun), so its presence is NOT proof that the route fired \u2014 plus
 (`reason` is a closed token: `shape` when no shape applied, `family` when a shape
 fired but the requested entity_type or `kind` filter has no arm for that
 population; `hint` is the
-remedy). Branch on `routed`, never on the presence of `shape`. So the line is:
-this MCP tool cannot report the distinction, the hosted route can.
+remedy). Branch on `routed`, never on the presence of `shape`. So: this MCP tool cannot
+report the distinction, the hosted route can.
 """
 
 #: What a caller is told when a state CUE was seen and no shape applied. ONE
@@ -1565,7 +1564,7 @@ def detect_state_question(text: str | None) -> StateQuestion:
             # `is_predicate`. `which_predicate`'s head slot is a plain ASCII class
             # (`[a-z]+` — no `-` IN the class), so it cannot weld today. ⚠️ Do NOT
             # read that as safety: measured on a widened cut (`[a-z][a-z-]*`),
-            # `which plans\u2014cancelled were archived` and `which plans\u2014we-cancelled
+            # `which plans—cancelled were archived` and `which plans—we-cancelled were
             # archived` reach the ended population — the WHOLE population, for a
             # question whose predicate is `archived` — and every test stays green,
             # because the dash-weld sweep sweeps only the `is_predicate` frame
