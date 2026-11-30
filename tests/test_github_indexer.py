@@ -3389,8 +3389,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # three rows plus `+146` below them (`182`/`12` additions/deletions), while the older `+25`
     # reading belongs to the `ov-14600` head, as the HISTORY note below says. They are not a
     # competing measurement of
-    # this one. Measured on the CURRENT `origin/main` (`f8c750250`): the arm is `56695`, the hint
-    # occurrence `56734`, its `continue` `56704`. ⚠️ The `56598`/`56637`/`56607` triple this note
+    # this one. Measured on `origin/main` `f8c750259cf24`: the arm is `56695`, the hint occurrence `56734`,
+    # its `continue` `56704` — and at today's `origin/main` (`18047f9b`) the same three read
+    # `56708`/`56747`/`56717`, #14855's +13, which is exactly why the head is NAMED here. ⚠️ The `56598`/`56637`/`56607` triple this note
     # used to call "main's three figures" is NOT main's on that tree — `56598` is a comment line and
     # `56607`/`56637` are prose in the same block — so it describes an EARLIER `origin/main` (the
     # same correction the sentence above already records for `56598`/`56637` there).

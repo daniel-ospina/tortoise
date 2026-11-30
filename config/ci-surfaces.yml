@@ -82,7 +82,7 @@ version: 1
 # `core` and `sdk`, all at the flat 2.0 s `DEFAULT_FAST_WEIGHT` like every unmeasured row).
 # ⛔ THE NOISE BUNDLE IS *NOT* THIS PR'S ROW (#14832 review, P2, MEASURED): it landed on `main` in
 # `81e8be108dd05` (#14812), its row and weight are in `git show
-# origin/main:config/ci-surfaces.yml` (`:3342`/`:16536` there), and `git diff origin/main...HEAD`
+# origin/main:config/ci-surfaces.yml` (`:3358`/`:16575` there, measured at `18047f9b`), and `git diff origin/main...HEAD`
 # adds no row for it — only this header's prose ever claimed otherwise. The delta paragraph below was
 # the one that was right.
 # ⛔ THE FIGURES BELOW ARE RE-EMITTED ON THIS MERGED TREE and neither parent's spelling describes it:
@@ -101,8 +101,9 @@ version: 1
 # tree emits NATIVE
 # five-and-six at DIFFERENT seconds than either parent states, not
 # at the pairing they name. ⚠️ An earlier cut of this sentence said `three-and-eight` here, which is `main`'s
-# spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and not a figure any branch state
-# produced — a carried number under an attribution that does not hold, which is the decay this
+# spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and was not a figure any branch state
+# had produced AT THE HEAD THAT CUT WAS WRITTEN FOR — this branch's later PRE-MERGE tip does
+# produce it, which is why the sentence above now names that head instead of denying the figure — a carried number under an attribution that does not hold, which is the decay this
 # paragraph is about. A row landing moves the bins, so two parents' re-derivations must NEVER be
 # spliced into one sentence: that splice is what this re-emission replaces (#14832 merge, MEASURED —
 # a `merge=union` fold left the block stating both parents at once, with an orphan parenthesis and
