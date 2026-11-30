@@ -3915,6 +3915,16 @@ def test_the_carry_keeps_timeoutMs_even_when_the_entry_declares_no_lazy(project,
     assert "override" not in said and "which IS lazy" not in said, (
         "a timeoutMs-only carry must not announce a tier: " + said)
     assert "NO tier field was carried" in said, said
+    # ⛔ AND THE REMEDY MUST BE ONE THAT CAN DO IT. This install is `claude`, whose
+    # entry carries no `lazy` field at all (`bridge_entry` writes it for
+    # `TIERED_HARNESSES` only), so "re-run `--harness claude` to pin it" prescribes a
+    # command that provably cannot pin a tier — the same "remedy that does not work
+    # where it is printed" class this branch has already fixed three times. The
+    # harness that CAN pin it is the tiered READER of this file.
+    assert "--harness pi" in said, (
+        "the remedy must name the tiered reader that can write the field, not the "
+        "installing harness: " + said)
+    assert "--harness claude" not in said, said
 
 
 def test_a_dry_run_CARRY_is_marked_planned(project, sandbox_home):

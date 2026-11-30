@@ -474,9 +474,27 @@ protocol below BEFORE writing):
 field is an agreement constraint rather than a selector, and `tortoise mcp-status`
 grades the merge the same way. Note `tortoise onboard` DOES add a `type: stdio`
 field and a `_comment` to the entry it installs, so what it writes is this block
-plus those two fields — for EVERY harness, Cursor included. The block ABOVE omits `type` because that is the entry by hand; the only harness-specific by-hand recipe that also omits it is the Cursor one in `docs/quickstart-cloud.md`.)
+plus those two fields — for EVERY harness, Cursor included. ⛔ ON `pi` IT ALSO
+WRITES **`"lazy": false`** AND **`"timeoutMs": 60000`**, and those are the two
+fields that matter: `pi`'s loader merges layers per field, so a block that omits
+`lazy` **inherits `lazy: true` from a machine-level base** and the tools never
+appear at session start — that is `#14897` exactly. Pasting the block above on a
+`pi` host is therefore only complete once those two fields are added:
 
-⛔ **This is the entry `tortoise onboard --harness pi` installs (see above), and it
+```json
+{ "mcpServers": { "tortoise": { "type": "stdio", "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }, "lazy": false, "timeoutMs": 60000 } } }
+```
+
+The 60 s budget is not decoration: the hosted endpoint's measured cold start is
+~15–35 s against the client's 15 s default. Better still, let
+`tortoise onboard --harness pi` write it — the block ABOVE (without
+`lazy`/`timeoutMs`) is the portable, non-`pi` shape, and it omits `type` because
+that is the entry by hand; the only harness-specific by-hand recipe that also
+omits it is the Cursor one in `docs/quickstart-cloud.md`.)
+
+⛔ **This is the entry `tortoise onboard --harness claude` installs (plus `type`
+and `_comment`); on `pi` the installer adds `lazy: false` and `timeoutMs` to it
+(see above), and it
 is deliberately credential-free.** The older recipe here expanded
 `${TORTOISE_API_KEY}` in an `Authorization` header; that is a **capture** — the
 value is frozen at the harness's process start, an unset variable expands to an

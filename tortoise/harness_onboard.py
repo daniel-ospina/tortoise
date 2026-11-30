@@ -229,13 +229,23 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
         if value is _TIER_ABSENT:
             # `timeoutMs` without a tier field: the budget travelled, the TIER DID
             # NOT — say exactly that, including who still decides it.
+            # ⛔ THE REMEDY MUST BE THE ONE THAT CAN DO IT. "re-run `tortoise onboard
+            # --harness <this install's harness>`" cannot pin a tier when this
+            # install is `claude`/`cursor`/`codex`: those entries carry no `lazy`
+            # field at all (`bridge_entry` writes it for `TIERED_HARNESSES` only), so
+            # the re-run leaves the tier exactly as undecided as it was. The harness
+            # that CAN pin it is the tiered READER of this file — `readers[0]` — which
+            # is also what `_report_tier`'s own line below says. Measured: `claude`
+            # install over `{timeoutMs: 60000}` printed "re-run … --harness claude to
+            # pin it"; re-running it left `lazy` absent from the file again.
+            pin_by = readers[0]
             out.actions.append(
                 f"tier: kept {kept} on the "
                 f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
                 f"{reader_list}, and NO tier field was carried: a machine-level base "
                 f"that sets `\"{mcp_selfcheck.TIER_FIELD}\": true` still decides the "
                 f"tier for that reader, so re-run "
-                f"`tortoise onboard --harness {canonical_harness(harness)}` to pin it "
+                f"`tortoise onboard --harness {pin_by}` to pin it "
                 f"(#14897)"
                 + (" (planned)" if dry_run else ""))
             return
