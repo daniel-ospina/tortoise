@@ -169,8 +169,7 @@ cutover by the same window. The measured cost above is the alternative.
    `Done:` either way and its counts are the journal's own. ⚠️ The instant is the
    FLAG ROLL, not `arm`: every graph is armed first and the flag is rolled
    afterwards (`live_write.py:105-109`), and `record_owns_position` bails on
-   `record_live_allocate()` before it ever reads the row
-   (`record_writer.py:2852`), so the arm→roll window still appends and a
+   `record_live_allocate()` before it ever reads the row, so the arm→roll window still appends and a
    rebuild dated at `arm` understates the dropped span by that whole window. So
    the operator door
    refuses when a RECORD DSN resolves (`__main__._journal_rebuild_refusal`) —

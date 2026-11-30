@@ -5022,7 +5022,7 @@ the fail-closed Fly secret-provenance gate no longer reports it as `UNDECLARED`:
 ### Arming the allocator's cutover — `TORTOISE_RECORD_ALLOCATE` (#12894)
 
 > ⛔ **THIS FLAG RENUMBERS LIVE WRITES, AND IT IS ROLLED LAST — AFTER THE GRAPHS, NEVER BEFORE.**
-> `record_writer.record_live_allocate()` (`tortoise/record_writer.py:2697-2708`) reads
+> `record_writer.record_live_allocate()` reads
 > `TORTOISE_RECORD_ALLOCATE` **at call time** through `env_flag(..., False)` — read per call, never cached
 > at import — and its default is **OFF**, including for any value `env_flag` cannot parse. That fail-safe
 > direction is deliberate: the ON arm refuses writes on a graph that has not been seeded.
