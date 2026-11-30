@@ -3,11 +3,14 @@
 **Answer, one sentence: yes to the inventory, no to the wiring.** Every product, feature, team,
 role, person, component and customer in this corpus survives extraction under a sensible type and
 the product→feature tree is built correctly — but a reader cannot describe how the business is
-*connected*, because all six ownership edges are stored **inverted** (and the product's own ownership
-door then answers `[]`), team membership and role assignment arrive as the meaning-free `related`
-predicate, **team→role containment does not exist at all**, and **no MCP door reports a structural
-edge's direction** — so the inversion is invisible to any agent reading the graph the way the product
-tells it to.
+*connected*, because all six ownership edges are stored **inverted** (and, at the head this bundle
+measured, the product's own ownership door answered `[]` for them), team membership and role
+assignment arrive as the meaning-free `related` predicate, **team→role containment does not exist at
+all**, and at that head **no MCP door reported a structural edge's direction** — so the inversion was
+invisible to any agent reading the graph the way the product then told it to. (Since #14852 the
+governance arm of `tortoise_get_entity` reports a subject's `ownedBy` orientation, and
+`explore_connections` publishes each hop's edge endpoints — the measured answers above stand; what
+that change removed is the blindness, not the inversion.)
 
 | | |
 |---|---|
@@ -389,7 +392,8 @@ customers and the segment they sit in.* All of it present, correctly typed (comp
 correctly oriented for composition and dependency.
 
 **Could not:** the wiring of people to things. *Who owns which product or component* — stored
-backwards, and unreadable in either direction through MCP. *Which team a role belongs to* — absent.
+backwards, and at the head this bundle measured, unreadable in either direction through MCP (since
+#14852 the governance arm states the orientation, so the inversion is reported rather than hidden). *Which team a role belongs to* — absent.
 *What relationship a person has to their team or role* — present as `related`, indistinguishable from
 "customer relates to market segment". *Which product a customer runs* — only as `related`, after both
 `transacts` rows were dropped.

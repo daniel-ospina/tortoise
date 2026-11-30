@@ -1198,7 +1198,9 @@ def _door_findings() -> list[dict]:
     # `answer_over_mcp` was copied through unread. Measured on `ecf4fd5d92`:
     # reversing D1's answer to "YES — … its direction is visible too" left 79
     # passed, SELF-CONTRADICTING the `the_read_that_can` field beside it in the same
-    # object (that key exists *because* no MCP door reports direction). A prose
+    # object (that key exists *because* no MCP door reported direction AT THE HEAD
+    # THIS BUNDLE MEASURED; since #14852 the governance arm of `tortoise_get_entity`
+    # does, which is why the citation is head-scoped rather than absolute). A prose
     # finding therefore keeps its place only while its answer's polarity matches
     # what its own evidence says, and D4 keeps its place only while a NON-ERRORED
     # witness is still silent — the append path below only ever ADDS, so a stale
