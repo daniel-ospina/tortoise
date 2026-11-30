@@ -1770,8 +1770,9 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
       Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
         recovery-cap claim, the ``session_key`` rotate branch, and the REGISTRY
         arm of the bootstrap-expiry sweep; ``sdk.py`` ``SET k.revoked_at``:
-        key-cap eviction on mint. The matching ``SET k.revoked_at = NULL`` is
-        the cap-eviction RESTORE, correct only because that revoke cannot cascade.
+        key-cap eviction on mint — with NO restore. The one compensating
+        ``SET k.revoked_at = NULL`` is ``hosted_api.py``'s ``session_key``
+        recovery-cap RESTORE, correct only because that revoke cannot cascade.
       SQL RPC — ``supabase/migrations/*_api_key_mint_serialization.sql``
         (``session_key_mint``'s cap eviction) and
         ``supabase/migrations/*_recover_team_key_expiry.sql``
