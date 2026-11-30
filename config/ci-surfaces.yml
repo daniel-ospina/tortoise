@@ -334,8 +334,13 @@ version: 1
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. On THIS tree the forward difference
 # is that one file (`set(fast_pool(head)) - set(fast_pool(main))`, measured above) and the reverse is
 # empty — ⛔ not "BOTH differences are empty", which is what this sentence carried from `main`.
-# `durations` is IDENTICAL to `main`'s (this PR adds no weight row) and `surfaces` differs by that
-# one file's three registrations (`api`/`core`/`sdk`). So the blanket word is the defect, and the per-key reading
+# `durations` differs from `main`'s by exactly ONE row — this PR's own
+# `tests/test_key_revocation_cascade_8694.py`, at the flat default it already packed at (so the
+# emission does not move) — ⛔ NO NUMBER IS QUOTED FOR THAT WEIGHT: `_row_claims` and
+# `_carry_row_claims` are both blind to it (measured: the 8694 file is in NEITHER), so a figure
+# there would be GRADED-OR-ABSENT's failing half — stated, and read by nothing — and `surfaces`
+# differs by that one file's three registrations
+# (`api`/`core`/`sdk`). So the blanket word is the defect, and the per-key reading
 # is the durable form, because it is what settles which of the two a given head is — re-done per
 # head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2: that
 # cycle found the blanket word TRUE because the row registering it had landed; #14855's branch found
