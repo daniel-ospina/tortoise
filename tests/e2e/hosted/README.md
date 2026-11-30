@@ -150,10 +150,21 @@ and declares the leak in the log.
   window either. The drift reaper (`tools/reap_empty_test_graphs.py`, #14565)
   is NOT this suite's janitor and is never invoked here.
 
-⛔ **Every registration goes through a fixture.** `tenant_factory` for the
-shared tenants, and `leased_org` for legs that must register inside a test body
-(the onboarding journey, the selfhost duplicate-email 409). A direct
-`api.post("/v1/register")` bypasses the ledger and its org is never deleted —
-that was six orgs and six graphs per run before #14896, in the very files whose
-subject is org creation. `tests/test_14858_hosted_teardown.py` fails if a new
-direct call appears.
+⛔ **Every org-minting call goes through a fixture.** `tenant_factory` for the
+shared tenants, and `leased_org` (plus its `.provision(user_id)`) for legs that
+must register inside a test body. Three doors create an org —
+`POST /v1/register`, `POST /internal/provision` and `POST /v1/organizations` —
+and all three are scanned: `tests/test_14858_hosted_teardown.py` walks the
+whole directory and fails on any call site that is not leased and not named in
+its `KNOWN_UNLEASED` inventory. That inventory is not zero — `test_01`,
+`test_06`, `test_08` and the duplicate-email leg of `test_12` still mint orgs
+with no fixture teardown, tracked in **#14896**; the pin fails if a *new* one
+appears or an inventoried one grows.
+
+The ledger also records the **intent before the call**: `/v1/register` sits
+inside `WaitBoundMiddleware`, whose handler keeps running when the response is
+withheld ("the work may still complete on the server"), so a 504 can leave a
+committed org behind. The email (or the locally generated provisioned org id)
+is appended first, and the teardown reconciles an unanswered lease by minting
+the `reg-<sha256(email)>` session and deleting the org it finds — absence is
+success.
