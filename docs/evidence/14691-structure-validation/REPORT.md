@@ -512,7 +512,9 @@ error-vs-empty guards this review added** — `_call()` now records the MCP `isE
 discarding it, and the D4 emitter refuses a witness whose call FAILED, asking the scorer's
 `call_failed` — the whole call, envelope AND reply — rather than keeping a second, narrower
 spelling of "the call failed" — so a future
-run cannot manufacture D4 from a call that never answered. **The fifth edit is a CITATION
+run cannot manufacture D4 from a call that never answered. **Both guards are inert to the numbers in
+the committed artifact** — they change what a future run would REFUSE, not what this one measured —
+and the sweep that measured them is §8.7. **The fifth edit is a CITATION
 re-point and nothing else** (#14852): the D1 citation was re-pointed because that lane added
 `_hop_query`'s endpoint columns above the `UNION`, so the old range no longer opened on the query
 it names — and both the artifact's copy and this file's now say which head they describe. No
@@ -525,9 +527,8 @@ the MEASURED head's query and this tree's range, stated as two facts (D1 and D6 
 count, answer or scenario was changed by it either. **The seventh edit is the DOCSTRING the same claim
 lives in** (#14854's review round: the producer's own `explore_connections` note still bound THIS
 tree's range to "there" = the measured head, and its ownership-door comment still said the door
-answers `[]`); both are head-scoped now. Both are inert to the numbers in the committed
-artifact (they change what a future run would refuse, not what this one measured), and the sweep
-that measured them is §8.7. **The fourth edit is comment-only and it removes a claim this tree
+answers `[]`); both are head-scoped now. A comment and a docstring move no number at all: they
+change what the citation arms will ACCEPT on a future edit, not what this run measured. **The fourth edit is comment-only and it removes a claim this tree
 denied** (#14723's rebase repair): the D6 comment cited the ownership read by LINE RANGE,
 and `origin/main`'s creation hook inserted lines into `tortoise/sdk.py` above that method, so the
 range no longer opened on the `def` — the class of defect this bundle's own citation arms exist to
