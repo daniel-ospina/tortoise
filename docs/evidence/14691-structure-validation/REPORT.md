@@ -218,7 +218,7 @@ table. It is below the table now, and the new test pins one row from each half.
    bundle measured (`d4fc8fe51ee5`) was ONE-SIDED — `MATCH (s:Subject) WHERE s.id = $sid WITH s
    MATCH (s)<-[:ownedBy]-(e)` — the **declared**
    orientation and nothing else. (In THIS tree that method spans
-   `tortoise/sdk.py:62882-62978` and reads BOTH orientations, because #14852 is the change that
+   `tortoise/sdk.py:62934-63030` and reads BOTH orientations, because #14852 is the change that
    made it so: the live range is the change's, not the measured head's.) Asked about all four owners the corpus names, it returns **`[]` for every one**
    (`out/readback.json` → `link_witness.*.governance_owned_by`), on a graph holding six `ownedBy`
    rows. So the inversion is not a convention violation a reader could notice — **at the head this
@@ -365,7 +365,7 @@ Every one of these was measured through MCP; none was worked around.
 | **D4** | does `expand_relationships` report the STRUCTURAL edges of an entity, the way it reports the epistemic ones? | **NO — it returns `[]` for a node that has edges, so a structurally-connected entity reads as isolated.** | Lumen Core: 1 row (its `IMPL` to `control-room customers`), 19 real neighbours. Amara Osei / Platform team / event-bus: **0 rows** each, while `explore_connections` sees 6 / 10 / 10. The read covers `IMPL\|NAND\|hasPart` only (`entity_reads.py:551-559`) — and `hasPart` only where it is an operator/point edge. |
 | **D3** | does the full-scan door accept the **bare** kind the packs declare? | **NO — a bare kind returns an EMPTY list with no error while the namespaced spelling returns rows.** | `search_knowledge(kind="product", entity_type="object")` → `[]`; `kind="product-strategy:product"` → 2 rows. Same for `team`/`core:team`. A caller who reads `objectKinds: [product]` in a manifest and asks for it is told *"there is nothing"* — an answer, not a refusal (AX: a surface must not answer where it cannot know). |
 | **D5** | does `graph_overview(section='topics', entity_id=…)` resolve an entity that `get_entity` and `explore_connections` both resolve? | **NO — it answers 'Entity … not found' for 7 of the 7 nodes asked about, including nodes those two doors return.** | Lumen Core, Amara Osei, Platform team, event-bus — all four resolve through `get_entity` and walk through `explore_connections`. |
-| **D6** | does the product's OWNERSHIP door — `tortoise_get_entity(id, type='governance')` — return what each person owns? | **NO — it returns `[]` for all 4 owners asked, on a graph holding 6 `ownedBy` rows.** | `tortoise_get_entity(id, type="governance")` → `_get_owned_entities` read ONE-SIDED at the head this bundle measured (`d4fc8fe51ee5`) — `MATCH (s:Subject) WHERE s.id = $sid WITH s MATCH (s)<-[:ownedBy]-(e)` — the declared orientation and nothing else; the written rows point the other way, so nothing pointed *into* a Subject. (The `sdk.py:62882-62978` range in this tree is #14852's — that read answers BOTH orientations, which is why it is not the code this measurement ran against.) |
+| **D6** | does the product's OWNERSHIP door — `tortoise_get_entity(id, type='governance')` — return what each person owns? | **NO — it returns `[]` for all 4 owners asked, on a graph holding 6 `ownedBy` rows.** | `tortoise_get_entity(id, type="governance")` → `_get_owned_entities` read ONE-SIDED at the head this bundle measured (`d4fc8fe51ee5`) — `MATCH (s:Subject) WHERE s.id = $sid WITH s MATCH (s)<-[:ownedBy]-(e)` — the declared orientation and nothing else; the written rows point the other way, so nothing pointed *into* a Subject. (The `sdk.py:62934-63030` range in this tree is #14852's — that read answers BOTH orientations, which is why it is not the code this measurement ran against.) |
 | **D2** | can a declared structure element be resolved by NAME through the MCP doors? | **NO for 2 of 32** | `out/readback.json` → `unresolved_elements` (2 rows) and `elements` (32 walks, `root_kind`); the *retrieval* half is a different artifact — `out/t6-score.json` → `A5_retrieval.probes[].walk_root_is_entity`, false on 5/5. ⚠️ The **walked** population is 32, **not** the 28 declared elements §1 names: `run_readback.ALL_ELEMENTS` is the 28 declared names plus every `ownedThing` in `_declared_structure.ownership`, and the 32 rows carry `Lumen Core` and `ingest-gateway` a second time each. Of those 32, 2 do not resolve — `explore_connections(query=…)` resolves names to **Points**, and `ingest-gateway`'s stored name is `ingest-gateway component` (from the sentence *"owns the ingest-gateway component"*). ⚠️ An earlier revision wrote `elements[].walk_root_kind`, a field that exists in neither file. Re-derived by `score_t6._door_findings`, so the artifact cannot state a count its own rows deny. |
 
 ⛔ **THE IDs ABOVE ARE THE ARTIFACT'S OWN** (`out/t6-score.json` → `door_findings`,
@@ -460,7 +460,7 @@ pairs — **13** — is the number this report's A2 line derives independently.
 
 **Its strongest finding was not in my first cut, and I re-measured it before adopting it**: the
 `type="governance"` ownership door returns `[]` for every owner (§3/A2, D6). That claim cited
-`sdk.py:62882` and I read the source, then asked the door in this bundle's own readback — four owners,
+`sdk.py:62934` and I read the source, then asked the door in this bundle's own readback — four owners,
 four empty answers — rather than take the finding on trust.
 
 ⚠️ **Two lanes were writing into one evidence directory and one git branch at the same time.** Its
@@ -1227,6 +1227,25 @@ method any more: #14852's docstring sits INSIDE it, so the two `MATCH` arms are 
 `62971` and the `return` at `62977`-`62978`. The 21-line `62882`..`62902` figure stated above is
 kept as the WIDTH record the refused-shape vectors are measured against (21 lines of start slack),
 not as this head's query window — the two ranges are NOT the same claim at two widths here.
+
+⛔ **THE SITE MOVED A SEVENTH TIME, ON THE MERGE OF `origin/main` `30674016dfb` INTO THIS BRANCH —
+`62882-62978` → `62934-63030`, and the SAME re-derivation was repeated, BY CONTENT.** That merge is
+the one that brings `#14852` into this branch: this side's method was still the ONE-SIDED read, so
+the merged `_get_owned_entities` is #14852's (both orientation branches, each with its own
+`LIMIT 100`, and the `direction` key), and this branch's tree carries **52** lines ABOVE the
+method that `origin/main`'s does — so no offset from EITHER side's figure is meaningful here.
+Re-derived at the MERGE RESULT, never by adding a delta: `grep -n 'def _get_owned_entities'
+tortoise/sdk.py` → `62934`, the declared-orientation arm
+`MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)` → `63019` (the reverse arm → `63023`), and the
+method's last body line → `63030` (next `def` at `63031`), so the METHOD SPAN is `62934`..`63030`
+— 97 lines inclusive, the same width the `62882`..`62978` it replaces carried. ⛔ The 21-line
+query window above does NOT reach a `MATCH` at this head at all: #14852's docstring sits between
+the `def` and the arms, so the live citation stays the METHOD SPAN, on the rule stated in the
+paragraph above rather than as an exception to it. The same every-LIVE-citation re-point was
+applied to the same four places: `out/t6-score.json` → `door_findings[D6].code_path`
+(REGENERATED by `score_t6.py`, never hand-edited), §3/A2's prose, the §6 D6 table row and
+`VERIFICATION-independent.md`. The six earlier references above remain records of the site they
+were written at.
 
 ⚠️ The same class, NOT corrected here: `run_readback.py`'s docstring names two `sdk.py` addresses
 for the full-scan predicate and for `kind_field`, and at this head NEITHER address holds the line it

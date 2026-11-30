@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:56797-56806`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:56849-56858`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:56797-56806`) — so each poll minted another `-reopened`
+    `sdk.py:56849-56858`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:56645-56647`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:56697-56699`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3488,12 +3488,30 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     #   grep -n 'SET n += $props' in the per-label `_update_entity`       → 57312
     # The uniform +13 is the consistency check on that reading, never its input: it holds only
     # because `main`'s insert sits above every row, which is a fact about THIS merge.
-    ("sdk.py", 56645, 56647): (
+    # ⛔ A NINTH READING — THIS merge's (`origin/main` `3c95775d7e96`, on top of `18047f9bf1`):
+    # the EIGHTH READING above is `18047f9bf1`'s tree and is KEPT AS HISTORY, not a base to add
+    # to. `main` grew again between the two, and this branch's own `sdk.py` insertions do not all
+    # sit in one region, so NO SINGLE DELTA DESCRIBES THIS TREE relative to either side: against
+    # `main` the three rows below `update_knowledge` move **+52** while `update_knowledge` itself
+    # moves **+19**; against this branch's own last reading (`56595`/`56747`/`23136`/`57262`) the
+    # same split reads **+102** and **+13**. That is why the rows below are re-derived by CONTENT
+    # and never by a sum — measured at the MERGE RESULT with `grep -n` on each row's own
+    # FIRST-line text, and on the admission arm's own `continue`:
+    #   grep -n 'A row that ALREADY holds a non-scalar'                  → 56697 (`:56699` end)
+    #   grep -n 'if (_np_dead == \[_SUPERSEDED_STATUS\]'                  → 56849 (`56888` is the
+    #        second occurrence, a hint-message expression, not an arm); the arm's `continue`
+    #                                                                    → 56858
+    #   grep -n 'def update_knowledge('                                  → 23149 (`:23324` end)
+    #   grep -n 'SET n += $props' in the per-label `_update_entity`       → 57364
+    # Every SPAN is unchanged (176, 3, 10 and 1 lines), so the addresses moved WITH the statements
+    # rather than being re-pointed at neighbouring code. Re-run these greps at your head: a
+    # further hunk anywhere above them moves them again.
+    ("sdk.py", 56697, 56699): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 56797, 56806): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
-    ("sdk.py", 23130, 23305): (
+    ("sdk.py", 56849, 56858): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 23149, 23324): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57312, 57312): (
+    ("sdk.py", 57364, 57364): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 
