@@ -82,7 +82,6 @@ omission→inherit mechanism (its model merges per field), and it is not establi
 which of the two readings this particular box's pre-fix `[lazy, sleeping]` came from.
 Nothing in the fix needs that resolved.
 
-
 ⛔ **METHOD, so this passage stops churning.** A figure quoted about "the deployed
 copy" must be printed **with its path, size, mtime and hash in the same block** —
 a peer report on this very PR labelled the agent-infra copy (2,192 lines,
