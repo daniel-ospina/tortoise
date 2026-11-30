@@ -10215,7 +10215,7 @@ async def get_current_org(request: Request) -> dict:
         # only as live as the key it was minted from — a revoked parent takes
         # the child down with it, AT RESOLUTION (never merely out of a list).
         # The Supabase twin lives in ``resolve_api_key`` and the MCP/selfhost
-        # twin in ``TortoiseSDK.apikey_verify``; this is the REST/selfhost
+        # twin in ``TortoiseSDK._apikey_verify``; this is the REST/selfhost
         # door, and leaving it out would make selfhost the fail-open lane.
         # A directly-minted key carries a NULL lineage and is unaffected.
         from tortoise.sdk import _registry_key_lineage_live

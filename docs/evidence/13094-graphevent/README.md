@@ -361,7 +361,9 @@ Both suites are re-run after this PR's last push; counts are in `WORKTREE-REPORT
 
 **#13094 changed no product code. No graph write changed. No record read changed. Nothing deleted.**
 That is MEASURED, not restated, because the line counts move with every rebase. ⛔ THERE IS NO
-TREE-LEVEL FIGURE HERE, and typing one is the rot this bundle's D5 rule forbids: this branch is a
+TREE-LEVEL FIGURE HERE, and typing one is the rot the D5 rule in
+`docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md` forbids (a citation set must name the head
+it was read at): this branch is a
 SHARED VESSEL and now also carries another PR's product work — `#8694`'s rotate/revoke cascade in
 `tortoise/hosted_api.py`, `tortoise/sdk.py`, `tortoise/supabase_control.py` and `tortoise/auth.py` —
 so the count over `tortoise/*.py` is that PR's behavioural work, not a drift in this record, and it
