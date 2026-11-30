@@ -200,8 +200,12 @@ def test_remote_mode_DECLARES_the_leak_instead_of_failing_every_module(monkeypat
 def test_every_ORG_MINTING_DOOR_IS_EITHER_LEASED_OR_NAMED():
     """The gate must cover the suite's org-minting DOORS, not one spelling.
 
-    Four doors create an org: `POST /v1/register`, `POST /internal/provision`,
-    `POST /v1/organizations` and `POST /v1/agent/signup`. The first version of
+    Five doors create an org: `POST /v1/register`, `POST /internal/provision`,
+    `POST /v1/organizations`, `POST /v1/agent/signup` and
+    `POST /v1/onboarding/team` (a SUB-org: Team + owner Membership + its graph —
+    KEYLESS by #1716, no APIKey; round 13 found it missing from the list,
+    so a suite leg posting it would have minted an org in no ledger and this pin
+    would have stayed green). The first version of
     this pin grepped `api.post("` in two hard-coded files, so it missed
     `test_13`'s agent-signup (spelled through a `_post` helper) and could not see
     growth through a helper at all — `test_08` mints four orgs via one literal
@@ -215,7 +219,7 @@ def test_every_ORG_MINTING_DOOR_IS_EITHER_LEASED_OR_NAMED():
 
     root = REPO_ROOT / "tests" / "e2e" / "hosted"
     doors = ("/v1/register", "/internal/provision", "/v1/organizations",
-             "/v1/agent/signup")
+             "/v1/agent/signup", "/v1/onboarding/team")
     # file -> (allowed MENTIONS of the door paths, {helper: allowed}|None, why)
     #
     # ⛔ COUNT MENTIONS, NOT ONE CALL SPELLING. Two earlier versions of this pin
