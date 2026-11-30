@@ -394,14 +394,13 @@ response_fields:
     are byte-identical to their pre-#8447 form
 - response: tortoise_search
   field: state_question
-  emitted_when: 'the hosted GET /v1/search response, ALWAYS when the read SAW a state cue on a call that supplied
+  emitted_when: 'the hosted GET /v1/search response, ALWAYS when the ROUTE published one on a call that supplied
     no retrieval knob and no `include_retracted=True` — not flag-gated, for the same reason #8447''s truncation marker is not: a declined state question is otherwise
     indistinguishable from an honest empty (the caller reads rows and cannot tell "the route did not engage" from
     "nothing has ended"), and gating the marker off is that silent-subset defect itself (precedent: #8487). Present
-    only when the read saw a state cue — `{routed, population, cue}` on every payload, plus `shape` on a ROUTED
+    whenever the ROUTE published one — `{routed, population, cue}` on every payload, plus `shape` on a ROUTED
     read or `reason` + `hint` on a DECLINED one (`reason` is a closed token: `shape` when no shape applied, `family`
-    when a shape fired but this read has no arm for that population; `hint` is the remedy). ABSENT entirely for
-    a cueless query. `cue` is the wording that was SEEN — the matched question on a routed read and on a `reason:
+    when a shape fired but this read has no arm for that population; `hint` is the remedy). ABSENT if no shape and no cue seen. `cue` is the wording that was SEEN — the matched question on a routed read and on a `reason:
     family` decline, the ending word only on a `reason: shape` decline — so its presence is NOT proof the route
     fired: branch on `routed`. NO report on a call that supplied any retrieval knob (`min_confidence`, `threshold`, `order_by`,
     `relationship_filter`, `traversal_path`) at a value other than its default, or the door''s own `include_retracted=True` (which the SDK
@@ -409,7 +408,7 @@ response_fields:
     for a plain question). The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and
     `ended_scope=` / `include_terminal=` are parameters of the SDK''s own read, NOT of this tool, which declares and forwards neither
     (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
-  unchanged_when_off: yes — no flag; the key is absent for a cueless query (and for any knob-bearing call), so `results`,
+  unchanged_when_off: yes — no flag; the key is absent with no shape and no cue (and on any knob-bearing call), so `results`,
     `count` and every other field stay byte-identical and the parameter set is unchanged
 - response: tortoise_search
   field: provenance.source

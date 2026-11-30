@@ -2480,4 +2480,5 @@ def test_the_hosted_search_response_is_unchanged_without_a_state_cue(monkeypatch
     response = asyncio.run(ha.search(q="launch event", limit=10, org={}))
     assert "state_question" not in response, (
         f"an ordinary content query published {response.get('state_question')!r} — "
-        f"the field must ride only a query that carries an ENDED-STATE cue")
+        f"the field must ride only a query the state ROUTE engaged or a state cue"
+        f" selected — a plain content query is neither")

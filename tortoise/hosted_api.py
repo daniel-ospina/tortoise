@@ -17332,9 +17332,9 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
     # is unreachable by any follow-up call: exempted pagination (which reports
     # ``total``/``hasMore``) is a different surface, see ``truncation.py``.
     response.update(truncation_field(trunc_out))
-    # #14033: the state-question report — present only when the read saw a state
-    # CUE, so a caller can tell "the state route declined my question" from "the
-    # graph says nothing has ended". Absent (not null) for every other query, so a
+    # #14033: the state-question report — present whenever the READ published one,
+    # which the ROUTE decides (a commitments shape fires with `state_cue()` None);
+    # absent where neither a shape nor a cue was seen or a knob was supplied, so a
     # caller who never asks about state gets a byte-identical response.
     if state_out.get("state_question"):
         response["state_question"] = state_out["state_question"]
