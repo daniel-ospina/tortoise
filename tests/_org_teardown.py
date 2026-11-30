@@ -207,6 +207,39 @@ def _physical_graphs_for(db, org_id: str, *, namespace: str | None = None,
     ]
 
 
+def teardown_record(rec: dict) -> list[str]:
+    """Tear down ONE fixture record — the ONLY place a record is interpreted.
+
+    ⛔ THIS EXISTS SO THE FORWARDING CANNOT BE FORGOTTEN. The setup-failure path
+    passes the provisional `org_<org_name>` name as `also=`, because that graph
+    does NOT start with the fixture's namespace. When the fixture loop built that
+    call inline, a mutation that dropped the argument left the behavioural test
+    GREEN (it called the helper by hand) and only a source-substring pin noticed —
+    a pin that goes green if the argument is present but wrong (#14858 review 12,
+    mutation-attribution). With the record interpreted here, the loop has no
+    argument to drop: the mutant can only be applied to code a test exercises
+    behaviourally.
+    """
+    if not rec.get("uri_backed"):
+        return []  # an embedded store died with its temp dir
+    if rec.get("org_id") is None:
+        # `_org_create` raised AFTER materialising the server graphs: no org id
+        # to cascade through, but the namespace plus the provisional default
+        # graph name still name everything it minted.
+        graph_name = rec.get("graph_name")
+        left = drop_namespace_graphs(
+            rec["sdk"], rec["namespace"],
+            also=tuple(n for n in (graph_name,) if n))
+        if left:
+            raise OrgTeardownError(
+                f"namespace {rec['namespace']}: graphs still present after a "
+                f"setup failure: {left}")
+        return left
+    return teardown_org(rec["sdk"], rec["org_id"],
+                        namespace=rec.get("namespace"),
+                        team_graph_name=rec.get("graph_name"))
+
+
 def _registry_graph_rows(sdk, org_id: str) -> list:
     """The org's ``:Graph`` nodes — FAIL-CLOSED when the registry cannot answer.
 

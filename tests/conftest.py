@@ -1344,25 +1344,12 @@ def provision_test_user():
         if not rec.get("uri_backed"):
             continue  # an embedded store died with its temp dir below
         try:
-            if rec.get("org_id") is None:
-                # `_org_create` raised AFTER materialising the server graphs —
-                # there is no org id to cascade through, but the namespace is
-                # still the name of everything it minted, so drop those.
-                from tests._org_teardown import drop_namespace_graphs
-                # `graph_name` is the provisional `org_<org_name>` — a graph the
-                # org's namespace does NOT cover, so it must be named explicitly.
-                left = drop_namespace_graphs(
-                    rec["sdk"], rec["namespace"],
-                    also=tuple(n for n in (rec.get("graph_name"),) if n))
-                if left:
-                    _teardown_errors.append(
-                        f"namespace {rec['namespace']}: graphs still present "
-                        f"after a setup failure: {left}")
-                continue
-            from tests._org_teardown import teardown_org
-            teardown_org(rec["sdk"], rec["org_id"],
-                         namespace=rec["namespace"],
-                         team_graph_name=rec["graph_name"])
+            # ⛔ ONE PLACE INTERPRETS A RECORD (`teardown_record`), so the loop
+            # cannot drop the provisional `org_<name>` argument that the
+            # setup-failure path needs — a mutant that removed it here used to
+            # survive every behavioural test (#14858 review 12).
+            from tests._org_teardown import teardown_record
+            teardown_record(rec)
         except Exception as exc:
             _teardown_errors.append(f"org {rec.get('org_id')}: {exc}")
     for rec in created:
