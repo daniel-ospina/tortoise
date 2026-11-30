@@ -3478,7 +3478,7 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # time `main` advances and the branch folds it, and it moves in the direction that reads
     # BACKWARDS: the same command read `182  12` when written, `193  23` before the `#8694`
     # docstring landed, `209  23` on every head that CARRIES that +16 but not yet the `1d1debcf7a`
-    # fold, `198  12` on every head that does — and `210  12` here, once the cascade fix's +12
+    # fold, `198  12` on a head that does — and `210  12` here, once the cascade fix's +12
     # ORG-SCOPE paragraph joined that third hunk — because that fold's own `sdk.py` change is net
     # ZERO and in place (`git diff --numstat 9c18a0a475b7a 1d1debcf7a -- tortoise/sdk.py` →
     # `11  11`, four hunks above `:16k`), so folding it REMOVES 11/11 of the reverse diff. A
