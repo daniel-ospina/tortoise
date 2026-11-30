@@ -84,40 +84,6 @@ version: 1
 # the row is present in `origin/main`'s
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
-# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
-# #14790) — and `main` also carries `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle,
-# `core`, #14812). So every row this tree inherits from `main` — that trio plus the fold's
-# `tests/test_14721_superseded_never_outranks.py` (`ep`) — is on BOTH sides, and this PR registers
-# exactly ONE row of its OWN on top of them: `tests/test_key_revocation_cascade_8694.py` (`api`,
-# `core` and `sdk`, all at the flat 2.0 s `DEFAULT_FAST_WEIGHT` like every unmeasured row).
-# ⛔ THE NOISE BUNDLE IS *NOT* THIS PR'S ROW (#14832 review, P2, MEASURED): it landed on `main` in
-# `81e8be108dd05` (#14812), its row and weight are in `git show
-# origin/main:config/ci-surfaces.yml` (`:3358`/`:16575` there, measured at `18047f9b`), and `git diff origin/main...HEAD`
-# adds no row for it — only this header's prose ever claimed otherwise. The delta paragraph below was
-# the one that was right.
-# ⛔ THE FIGURES BELOW ARE RE-EMITTED ON THIS MERGED TREE and neither parent's spelling describes it:
-# the verb is `python tools/ci_selection.py --emit-push-matrix`, and with `main`'s rows AND this PR's
-# one registration on the tree it packs five shards at 829.0 s (c, d, e, f, h) and six at 829.1 s
-# (a, b, g, i, j, k), so `ceil(829.1/60 x 2)` = 28 m governs (a shard's job-level wall clock is the
-# SLOWEST shard's) — and the same emission prints `watchdog_minutes: 28` with
-# `watchdog_headroom: 2.03` (1680 / 829.1 = 2.0263) on every one of the eleven shards, so the two
-# agree by construction rather than by a hand re-read.
-# ⛔ ONE ROW MOVED THE BINS AND ONLY A RE-EMISSION CAN SAY SO: the pool changed, so the sentence is
-# re-emitted here rather than nudged. Four spellings exist and NO TWO AGREE, which is exactly why
-# neither parent's can be carried into a third tree: #14723 measured seven-and-four, #14790 measured
-# five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's pre-FOLD cut at
-# `1254b340ef72a` measured one-and-ten (10 shards at 828.7 / 1 at 828.6) — while its own PRE-MERGE tip
-# `f7311b3827e7a` measured three-and-eight at 828.8/828.9, the same split `18047f9` emits. This merged
-# tree emits NATIVE
-# five-and-six at DIFFERENT seconds than either parent states, not
-# at the pairing they name. ⚠️ An earlier cut of this sentence said `three-and-eight` here, which is `main`'s
-# spelling (`git show b29990a471dc:config/ci-surfaces.yml`) and was not a figure any branch state
-# had produced AT THE HEAD THAT CUT WAS WRITTEN FOR — this branch's later PRE-MERGE tip does
-# produce it, which is why the sentence above now names that head instead of denying the figure — a carried number under an attribution that does not hold, which is the decay this
-# paragraph is about. A row landing moves the bins, so two parents' re-derivations must NEVER be
-# spliced into one sentence: that splice is what this re-emission replaces (#14832 merge, MEASURED —
-# a `merge=union` fold left the block stating both parents at once, with an orphan parenthesis and
-# two different seconds in the same sentence).
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
@@ -131,11 +97,12 @@ version: 1
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
-# With every row those paragraphs name on the tree, the verb packs two shards at
-# 788.7 s (a, i) and ten at 788.8 s (b, c, d, e, f, g, h, j, k, l), so `ceil(788.8/60 x 2)` = 27 m
+# With every row those paragraphs name on the tree — INCLUDING this PR's own registration of
+# `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk` — the verb packs six shards
+# at 788.9 s (a, d, f, i, k, l) and six at 789.0 s (b, c, e, g, h, j), so `ceil(789.0/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 788.8 = 2.0538) on every one of the twelve shards, so the two agree by construction
+# (1620 / 789.0 = 2.0532) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
@@ -155,18 +122,6 @@ version: 1
 # bound to no sha, and invisible to `_POOL_CENSUS_RE` because `gives` is not one of the verbs it
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
-# `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry,
-# `tests/test_key_revocation_cascade_8694.py` (`api`, `core` and `sdk`, flat 2.0 s) — the
-# registration THIS PR adds; the REVERSE difference is empty, so the delta here is that one
-# registration and nothing else.
-# ⛔ `main`'s own rows are NOT this delta, and calling one of them "the registration THIS PR adds"
-# is the splice this block was rewritten to remove (#14832 merge, MEASURED): they are
-# `tests/test_14691_structure_evidence.py` (#14723), `tests/test_relation_orientation_14304.py`
-# (#14790), `tests/test_14721_superseded_never_outranks.py` (the fold's, `ep`),
-# `tests/test_14691_noise_evidence.py` (#14812) and `tests/test_5058_provider_silent_cost.py`
-# (#5058) — every one of them is in `git show origin/main:config/ci-surfaces.yml`, which is the
-# reading that settles it; the set difference above is how the delta is stated instead of counted.
-# ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `28 m`
 # `set(fast_pool(head)) - set(fast_pool(main))` is EMPTY at this head, in BOTH directions: this lane
 # adds no test file, so the pool it measures is `main`'s. ⛔ IT NAMED ONE ENTRY HERE —
 # `tests/test_5058_provider_silent_cost.py` (`core`/`api`/`eval`) as "the registration THIS PR
@@ -349,21 +304,6 @@ version: 1
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
-# nor the selector) and FALSE from the moment a lane that REGISTERS a row carried it: on this tree
-# `surfaces[api]`, `surfaces[core]` and `surfaces[sdk]` each hold exactly one entry `main` lacks
-# (`tests/test_key_revocation_cascade_8694.py`, this PR's registration — no `durations` row, so the
-# flat `DEFAULT_FAST_WEIGHT` applies) — its `ep` key alone is identical, holding `main`'s
-# `tests/test_14721_superseded_never_outranks.py` on BOTH sides, so `ep` is not this delta. ⛔
-# `tests/test_5058_provider_silent_cost.py` is NOT this PR's registration: it is `main`'s row
-# (#5058), present in `git show origin/main:config/ci-surfaces.yml`, and the set difference above
-# resolves to exactly ONE entry for that reason. `durations` (the weight map),
-# `durations_floors`, `tier1`,
-# `slow_files`, `carve_out` and `on_demand` carry no entry `main` lacks and drop none `main` holds
-# — so the blanket word is the defect here, and the per-key reading is the
-# durable form, because it is what settles which of the two a given head is (measured at this head
-# with a per-key parse of the two manifests, #14587 review cycle 10, P2 — that cycle found the word
-# TRUE because the row registering it had since landed on `main`; this PR registers a new one, so it
-# is false again, which is exactly why the reading is re-done rather than remembered). ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # nor the selector) and FALSE from the moment a lane that REGISTERS a row carried it. ⛔ THOSE ARE
 # THAT LANE'S FIGURES, NOT THIS HEAD'S: on #14855's own branch `durations` held exactly ONE entry
 # `main` lacked (`tests/test_5058_provider_silent_cost.py`, at the flat `DEFAULT_FAST_WEIGHT`) and
