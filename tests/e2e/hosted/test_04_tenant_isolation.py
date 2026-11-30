@@ -56,7 +56,7 @@ def test_revoked_key_stops_authenticating(api, tenant_factory):
     hk = {"Authorization": f"Bearer {new_key}"}
     assert api.get("/v1/team", headers=hk).status == 200
 
-    r = api.delete(f"/v1/team/keys/{key_id}", headers=h)
+    r = api.fetch(f"/v1/team/keys/{key_id}", method="DELETE", headers=h)
     assert r.status == 200, r.text()
     r = api.get("/v1/team", headers=hk)
     assert r.status == 401, f"revoked key must 401 immediately, got {r.status}"

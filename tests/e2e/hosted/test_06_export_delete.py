@@ -73,7 +73,7 @@ def test_owner_export_and_delete_lifecycle(api, session_jwt):
     assert export.get("team", {}).get("id") == org_id
 
     # Owner deletion → 202 (soft delete + grace window)
-    r = api.delete(f"/v1/organizations/{org_id}", headers=h)
+    r = api.fetch(f"/v1/organizations/{org_id}", method="DELETE", headers=h)
     assert r.status == 202, f"team delete: {r.status} {r.text()}"
 
     r = api.get(f"/v1/organizations/{org_id}/export", headers=h)

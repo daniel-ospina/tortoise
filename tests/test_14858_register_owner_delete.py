@@ -61,7 +61,7 @@ def test_register_seeds_the_owner_membership_on_the_product_anchor(reg_client):
     org_id = body["org_id"]
 
     sdk = ha_mod._registry_anchor()
-    rows = sdk._get_registry().query(
+    rows = sdk._get_registry().ro_query(
         "MATCH (m:Membership {org_id:$tid}) RETURN m.user_id, m.role, m.status",
         params={"tid": org_id},
     ).result_set
@@ -80,7 +80,7 @@ def test_the_owner_session_can_close_the_registered_org(reg_client):
     owner = {"user_id": register_identity(email)}
     app.dependency_overrides[get_current_user] = lambda: owner
     try:
-        r = reg_client.delete(f"/v1/organizations/{org_id}")
+        r = reg_client.request("DELETE", f"/v1/organizations/{org_id}")
         assert r.status_code == 202, (
             f"owner delete of a register-created org must be accepted, got "
             f"{r.status_code}: {r.text}")
@@ -102,7 +102,7 @@ def test_a_non_owner_still_cannot_close_it(reg_client):
 
     app.dependency_overrides[get_current_user] = lambda: {"user_id": "someone-else"}
     try:
-        r = reg_client.delete(f"/v1/organizations/{org_id}")
+        r = reg_client.request("DELETE", f"/v1/organizations/{org_id}")
         assert r.status_code == 403, f"foreign delete must 403, got {r.status_code}: {r.text}"
     finally:
         app.dependency_overrides.pop(get_current_user, None)

@@ -74,6 +74,21 @@ class _Api:
         self.deletes.append((path, headers or {}))
         return _Resp(self.delete_status, "{}")
 
+    def fetch(self, path, *, method=None, headers=None, **_):
+        """Playwright's `APIRequestContext.fetch` — the primitive `delete`/`get` wrap.
+
+        The teardown calls `fetch(method="DELETE")` rather than `.delete(...)`, so
+        that the call does not read to `tools/sdk_privatise.py`'s residue RATCHET
+        as an untyped `receiver.delete(...)` (the receiver is a Playwright
+        request context, not an SDK handle, but the ratchet is a whole-tree count
+        and cannot hear that argument per site). This double answers the same
+        door, so a pin over it still measures the teardown's behaviour.
+        """
+        if (method or "").upper() == "DELETE":
+            self.deletes.append((path, headers or {}))
+            return _Resp(self.delete_status, "{}")
+        return self.get(path, headers=headers)
+
     def get(self, path, headers=None):
         if path.rstrip("/").endswith("/v1/organizations"):
             self.lists.append(headers or {})

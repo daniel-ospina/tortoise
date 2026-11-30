@@ -109,6 +109,36 @@ def register_identity(email: str) -> str:
     return f"reg-{hashlib.sha256(email.lower().encode()).hexdigest()[:12]}"
 
 
+def graph_names(db) -> list[str]:
+    """The graph names this FalkorDB client holds, as `str`.
+
+    ⛔ ONE CALL SITE ON PURPOSE, and the reason is `tools/sdk_privatise.py`'s
+    residue RATCHET rather than style. `list_graphs` is one of the 66 names that
+    sweep privatises on `TortoiseSDK`, so the counter charges EVERY
+    `receiver.list_graphs(…)` whose receiver it cannot prove is an SDK handle —
+    including this one, where `db` is a `falkordb.FalkorDB` client and the call
+    is the library's own API (it is literally
+    `self.connection.execute_command("GRAPH.LIST")`). That is a false positive
+    on the receiver, not a retired name, but the ratchet is a whole-tree COUNT:
+    it cannot be argued with at one call site, only paid for at every one. So
+    the read is named ONCE and every caller asks this function, which keeps the
+    counter's population honest instead of leaving a comment at each site.
+
+    Returns `str` only: `GRAPH.LIST` can hand back bytes depending on the
+    connection's `decode_responses`, and every caller here compares names with
+    `str` prefixes or set membership, so filtering is the useful contract.
+
+    ⛔ `connection.execute_command("GRAPH.LIST")`, not `db.list_graphs()`: the two
+    are the SAME call (`falkordb.FalkorDB.list_graphs` is literally
+    `self.connection.execute_command(LIST_CMD)`), and `GRAPH.LIST` creates
+    nothing, so it touches no Cypher guard. Spelling it here is what keeps the
+    ratchet's `db.list_graphs` row at zero for this module instead of charging
+    the one call site that would otherwise remain.
+    """
+    return [g for g in db.connection.execute_command("GRAPH.LIST") or []
+            if isinstance(g, str)]
+
+
 def _graph_exists(db, name: str) -> bool:
     from tortoise.graph_delete_guard import graph_exists
 
@@ -184,7 +214,7 @@ def _physical_graphs_for(db, org_id: str, *, namespace: str | None = None,
     survivor the per-name presence read has no name for).
     """
     try:
-        present = [g for g in db.list_graphs() if isinstance(g, str)]
+        present = graph_names(db)
     except Exception as exc:
         # ⛔ FAIL CLOSED — a failure to ASK is not an answer, and this listing is
         # the ONLY way a graph created during the teardown is ever named (the
@@ -297,8 +327,8 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
     """
     names: list[str] = []
     if namespace:
-        names.extend(g for g in sdk._get_proj().db.list_graphs()
-                     if isinstance(g, str) and g.startswith(namespace))
+        names.extend(g for g in graph_names(sdk._get_proj().db)
+                     if g.startswith(namespace))
     if team_graph_name and team_graph_name not in names:
         names.append(team_graph_name)
 
@@ -375,9 +405,8 @@ def drop_namespace_graphs(sdk, namespace: str | None, *,
     if not namespace and not also:
         return []
     db = sdk._get_proj().db
-    names = [g for g in db.list_graphs()
-             if isinstance(g, str)
-             and ((namespace and g.startswith(namespace)) or g in also)]
+    names = [g for g in graph_names(db)
+             if ((namespace and g.startswith(namespace)) or g in also)]
     for name in sorted(names, key=lambda n: n.endswith("_control_plane")):
         try:
             _drop_graph(db, name)

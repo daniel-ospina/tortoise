@@ -1741,7 +1741,7 @@ def assemble_cohort(*, orgs: Sequence[str], payloads: Sequence[dict | None],
     two are different kinds of statement, not a typo.
     """
     payload = roll_up_cohort(orgs, payloads, errors)
-    payload.update({
+    payload |= {
         "surface": COHORT_SURFACE,
         "schema_version": SCHEMA_VERSION,
         "window": {"since": since, "until": until},
@@ -1749,6 +1749,6 @@ def assemble_cohort(*, orgs: Sequence[str], payloads: Sequence[dict | None],
         "limits": dict(limits or {}),
         "limitations": list(COHORT_LIMITATIONS),
         "notes": shared_stage_notes(payloads),
-    })
+    }
     assert_no_activation_claim(payload)
     return payload

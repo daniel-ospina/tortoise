@@ -34,6 +34,7 @@ import pytest
 
 from tests._org_teardown import (
     OrgTeardownError,
+    graph_names,
     register_identity,
     teardown_org,
 )
@@ -98,10 +99,10 @@ def test_teardown_org_drops_every_graph_and_the_org(uri_shaped_sdk):
     team = _make_org(sdk)
     db = sdk._get_proj().db
 
-    before = sorted(g for g in db.list_graphs() if g.startswith(namespace))
+    before = sorted(g for g in graph_names(db) if g.startswith(namespace))
     assert before, ("fixture mint should have produced a namespace graph; "
                     "an empty set would make this test vacuous")
-    assert team["graph_name"] in db.list_graphs(), (
+    assert team["graph_name"] in graph_names(db), (
         f"the org's default graph {team['graph_name']!r} must exist before "
         f"teardown, else the assertion below proves nothing")
 
@@ -109,7 +110,7 @@ def test_teardown_org_drops_every_graph_and_the_org(uri_shaped_sdk):
                            team_graph_name=team["graph_name"])
     assert dropped, "teardown reported nothing dropped — it did no work"
 
-    after = [g for g in db.list_graphs()
+    after = [g for g in graph_names(db)
              if g.startswith(namespace) or g == team["graph_name"]]
     assert after == [], f"graphs survived teardown: {after} (dropped={dropped})"
 
@@ -123,7 +124,7 @@ def test_teardown_org_drops_every_graph_and_the_org(uri_shaped_sdk):
     sdk.close()
     raw = _write_free_handle()
     try:
-        still = [g for g in raw.db.list_graphs()
+        still = [g for g in graph_names(raw.db)
                  if g.startswith(namespace) or g == team["graph_name"]]
     finally:
         try:  # noqa: SIM105
@@ -300,13 +301,17 @@ def test_teardown_drops_a_CUSTOM_graph_named_by_its_registry_node(uri_shaped_sdk
     # Materialise the namespace so there is a real graph to drop (a custom
     # namespace is not minted until a consumer exists — `_graph_create` only
     # records it).
+    # ⛔ `.query(`, not `.ro_query(`: this statement's job is to MATERIALISE the
+    # namespace, and `GRAPH.RO_QUERY` refuses a graph that does not exist yet
+    # (measured: `Invalid graph operation on empty key`), so the read-only verb
+    # cannot stand in here. The residue it leaves is deliberate.
     db.select_graph(custom_ns).query("RETURN 1")
-    assert custom_ns in db.list_graphs(), "custom graph did not materialise"
+    assert custom_ns in graph_names(db), "custom graph did not materialise"
 
     teardown_org(sdk, team["id"], namespace=namespace,
                  team_graph_name=team["graph_name"])
 
-    assert custom_ns not in db.list_graphs(), (
+    assert custom_ns not in graph_names(db), (
         f"custom graph {custom_ns!r} survived teardown")
     reg = sdk._get_registry()
     rows = reg.query("MATCH (g:Graph {org_id:$tid}) RETURN count(g)",
@@ -430,7 +435,7 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
     with pytest.raises(RuntimeError):
         sdk._org_create(org_name)
 
-    present = [g for g in sdk._get_proj().db.list_graphs() if isinstance(g, str)]
+    present = graph_names(sdk._get_proj().db)
     assert f"org_{org_name}" in present, (
         "the reproduction did not leave the org's default graph behind — the "
         f"test would prove nothing; present={present}")
@@ -443,9 +448,8 @@ def test_a_raise_INSIDE_org_create_leaks_nothing(uri_shaped_sdk, monkeypatch):
     left = teardown_mod.teardown_record(record)
 
     assert left == [], f"the failed setup's graphs survived teardown: {left}"
-    after = [g for g in sdk._get_proj().db.list_graphs()
-             if isinstance(g, str)
-             and (g.startswith(namespace) or g == f"org_{org_name}")]
+    after = [g for g in graph_names(sdk._get_proj().db)
+             if (g.startswith(namespace) or g == f"org_{org_name}")]
     assert after == [], f"graphs still present after the teardown: {after}"
 
 
@@ -470,6 +474,7 @@ def test_a_graph_CREATED_AFTER_the_listing_is_still_dropped(uri_shaped_sdk,
     def _materialise_a_graph(_sdk, _tid):
         # Exactly what the bind does: a graph absent at enumeration time comes
         # into existence during the registry work.
+        # `.query(` for the same reason as above: it is what CREATES the graph.
         _sdk._get_proj().db.select_graph(late_name).query("RETURN 1")
         return real(_sdk, _tid)
 
@@ -536,15 +541,15 @@ def test_drop_namespace_graphs_disposes_a_FAILED_setup(uri_shaped_sdk):
     sdk._get_proj()
     sdk._get_registry()
 
-    before = [g for g in sdk._get_proj().db.list_graphs()
-              if isinstance(g, str) and g.startswith(namespace)]
+    before = [g for g in graph_names(sdk._get_proj().db)
+              if g.startswith(namespace)]
     assert before, "the setup did not materialise the expected graphs"
 
     left = teardown_mod.drop_namespace_graphs(sdk, namespace)
 
     assert left == [], f"graphs survived the namespaced teardown: {left}"
-    assert not [g for g in sdk._get_proj().db.list_graphs()
-                if isinstance(g, str) and g.startswith(namespace)], (
+    assert not [g for g in graph_names(sdk._get_proj().db)
+                if g.startswith(namespace)], (
         "the namespace still holds graphs after drop_namespace_graphs")
 
 
