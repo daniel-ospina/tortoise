@@ -23020,19 +23020,11 @@ class VolunteerTurnRequest(BaseModel):
         return v
 
 
-# ⛔ ``min_confidence`` is a floor for SETTLED claims, not a hard filter over
-# the whole response: since #14857 a contested claim that carries an ACTIVE
-# NAND and is touched by the window is admitted at ANY measured mean, so a
-# caller cannot suppress dispute surfacing by raising this to 1.0 (#14892
-# review). That is the point of the branch — a belief floor answers "is this
-# claim well supported", and a dispute does not pose that question — but it is
-# stated HERE, directly above the model that carries the field, because a
-# caller reading ``min_confidence`` on THIS request is who it is for.
 class VolunteerContextRequest(BaseModel):
     window: list[VolunteerTurnRequest] = Field(...)
     session_id: str | None = Field(None, max_length=256)
     prior_context: str | None = Field(None, max_length=20000)
-    min_confidence: float = Field(0.7, ge=0.0, le=1.0)
+    min_confidence: float = Field(0.7, ge=0.0, le=1.0)  # SETTLED only — see EOF
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
 
@@ -55507,3 +55499,18 @@ def _session_list_conds(actor_filter: str | None) -> tuple[list[str], dict]:
 from tortoise.gate_visibility import report_effective_switches as _report_gates  # noqa: E402
 
 _report_gates()
+
+# ── #14892: ``min_confidence`` bounds SETTLED claims only ────────────────────
+# A contested claim that carries an ACTIVE NAND and is touched by the window is
+# admitted at ANY measured mean, so a caller CANNOT suppress dispute surfacing
+# by raising ``min_confidence`` to 1.0 — a belief floor answers "is this claim
+# well supported", and a dispute does not pose that question. That is the point
+# of #14857; ``tortoise/volunteer.py``'s ``validate_request`` and
+# ``_admitted_dispute`` state it in full. ⛔ Stated at the END of the module on
+# purpose, like the `list_sessions` note above: this file is cited by ABSOLUTE
+# line number (see the census note there), and a comment placed above
+# ``VolunteerContextRequest`` shifts every one of the 60 ``hosted_api.py:<n>``
+# cites above it by its own length — measured, and invisible to both
+# ``hosted_api_cite_census.py --check`` (which grades figures, not addresses)
+# and ``tests/test_docs_citation_refs.py`` (a shift onto a different non-blank
+# line stays green). The field carries a one-line pointer instead.

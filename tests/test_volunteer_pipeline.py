@@ -647,6 +647,69 @@ def test_a_superseded_pair_never_names_the_claim_as_its_own_counterargument():
         f"\n{r['block']}")
 
 
+def test_a_counterargument_whose_display_identity_collides_with_the_target_is_kept():
+    """#14894 — the ONLY shape that separates the internal-id guard from a
+    display-id one, executed through the real ``_CONFLICTS_CYPHER``.
+
+    ``_CONFLICTS_CYPHER`` refuses a self-peer with
+    ``AND (id(src) IS NULL OR id(src) <> id(n))`` — INTERNAL node ids. The
+    tempting rewrite is the coalesced DISPLAY identity
+    (``coalesce(src.id, src.eventId) <> n.id``), which reads as equivalent and
+    is not: ``live.EPISTEMIC_ID_KEYS`` is ``("id", "eventId")`` and two DISTINCT
+    nodes can coalesce to ONE value (#8879's ``:Event {id:'X'}`` beside
+    ``:Event {eventId:'X'}``), so a display comparison silently DROPS a genuine
+    counter-claim.
+
+    The sibling arms do not pin this, and neither does
+    ``test_a_counterargument_sharing_the_targets_display_id_is_not_dropped``
+    (``tests/test_volunteer_contract.py``) — that one drives
+    ``_assemble_conflicts`` on a pre-built ROW, so it pins the assembly half and
+    never executes the query. The superseded-pair arm above has ``src == n``, so
+    BOTH guards agree there and either would pass it.
+
+    So the graph below is the distinguishing one: an ``:Event`` whose ONLY
+    identity key is ``eventId`` equal to the target Point's ``id`` — a different
+    node, an identical display value, and a real counterargument to read.
+
+    Mutant killed: replacing the guard with
+    ``AND (src IS NULL OR coalesce(src.id, src.eventId) <> n.id)`` makes
+    ``conflicts.nands`` empty here (assertion 1) — verified by applying that
+    rewrite and re-running this arm.
+    """
+    from tortoise.why import assemble_why_blocks
+
+    sdk = _fresh_sdk()
+    planted = _plant_claim(sdk, "the Zephyr retention window is 90 days, not 30 days",
+                           alpha=1.5, beta=2.5)
+    target = planted["claim"]
+    proj = sdk._get_proj()
+
+    # The rival: an :Event carrying ONLY `eventId`, set to the target's own id.
+    # Distinct node (distinct internal id), colliding DISPLAY identity.
+    proj.g.query(
+        "MATCH (n:Point {id:$tid}) "
+        "CREATE (e:Event {eventId:$tid, name:'the window is 30 days'}) "
+        "CREATE (op:Point {id:$opid, is_operator:true, label:'NAND-op'}) "
+        "CREATE (e)-[:INPUT {idx:0}]->(op) "
+        "CREATE (op)-[:NAND {idx:1}]->(n)",
+        params={"tid": target, "opid": f"op-collide-{target}"},
+    )
+
+    block = assemble_why_blocks(proj, [target])[target]
+    nands = (block.get("conflicts") or {}).get("nands") or []
+
+    # (1) KEPT: a display-identity comparison would have dropped this row.
+    assert nands, (
+        "#14894: a genuine counter-claim was DROPPED because its display "
+        "identity collides with the target's — the guard must compare INTERNAL "
+        "node ids (`id(src) <> id(n)`), never `epistemic_identity(src)`."
+    )
+    # (2) And it really is the colliding peer that was kept (the display value
+    #     equals the target's id by construction — that is the whole premise).
+    assert any(n.get("point_id") == target for n in nands), (
+        f"#14894: expected the colliding peer to be kept → {nands!r}")
+
+
 # ── Fail-open degraded mappings ────────────────────────────────────────────
 
 def test_retrieval_error_degrades_assembly_error():
