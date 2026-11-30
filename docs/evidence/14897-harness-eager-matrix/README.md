@@ -72,62 +72,95 @@ the mechanism:
 
 An omission is not "eager". It is "whatever the layer below says".
 
-⛔ **FOUR NOTES HAVE NOW STOOD HERE, AND THE FILE QUESTION IS UNSETTLED BY
-INSPECTION ALONE — so this section states the measurements, identifies WHICH copy
-the running session executes, and claims nothing that depends on the others.**
-
-Which copy is executing is decidable from the loader's own log line, because the
-two copies WORD it differently:
+⛔ **THIS PASSAGE HAS BEEN WRONG IN FOUR DIFFERENT WAYS, SO IT NOW CARRIES ONE
+MEASURED ACCOUNT AND THE METHOD FAILURE THAT PRODUCED THE OTHERS.** Earlier notes
+here argued (in turn) that the deployed copy merges, that it does not, that the two
+copies are byte-identical, and that a log string decides which one runs. Measured
+on 2026-11-30 at 11:05–11:40 UTC on `cmux`, at the path the argument is about:
 
 ```text
-$ rg -n 'searched up from' <copy>
-~/.pi/agent/extensions/mcp-client/index.ts:1352
-  `[mcp-client] Resolved .mcp.json: ${mcpJsonPath} (searched up from ${searchedDir} incl. ~/.pi/agent fallback)`
-$AGENT_INFRA_PATH/extensions/mcp-client/index.ts:2168
-  `searched up from ${searchedDir})`                       ← no "incl. ~/.pi/agent fallback"
-
-$ head -20 <this lane's own session log>
-[mcp-client] Resolved .mcp.json: <worktree>/.mcp.json (searched up from <worktree> incl. ~/.pi/agent fallback)
+$ stat -c '%n size=%s mtime=%y' ~/.pi/agent/extensions/mcp-client/index.ts
+/home/cmux/.pi/agent/extensions/mcp-client/index.ts size=108121 mtime=2026-11-17 01:36:44
+$ wc -l ~/.pi/agent/extensions/mcp-client/index.ts            # DEPLOYED
+2192
+$ md5sum ~/.pi/agent/extensions/mcp-client/index.ts /home/cmux/agent-infra/extensions/mcp-client/index.ts
+e817c5a8d06702734ff6b1b5a899f805  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
+e817c5a8d06702734ff6b1b5a899f805  /home/cmux/agent-infra/extensions/mcp-client/index.ts
+$ grep -c 'mergeMcpLayers' ~/.pi/agent/extensions/mcp-client/index.ts
+16
 ```
 
-⇒ **on this box the RUNNING loader is the deployed `~/.pi/agent/extensions` copy**
-(54,537 B · 1,376 lines · md5 `24b31d70…` · mtime 2026-11-05 · **no
-`mergeMcpLayers`**), which resolves ONE config file first-found-wins
-(`resolveMcpJsonPath`, `:580`) and tests `cfg.lazy === true` at `:681`, `:873`,
-`:1125`. The 108,121 B · 2,192-line copy that DOES merge (`mergeMcpLayers` `:806`,
-`HTTP_TRANSPORT_FIELDS` `:617`, `STDIO_TRANSPORT_FIELDS` `:621`) is the agent-infra
-source tree (`$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`, md5 `e817c5a8…`,
-mtime 2026-11-07) — a different box on this fleet executes that one, and its
-`mcp_catalog` line (`tortoise [lazy, sleeping]`, carrying the base-only
-`purpose`/`whenToLoad`/`cost`) is that inheritance observed at runtime.
+| path | size · lines · md5 | mtime | `mergeMcpLayers` |
+|---|---|---|---|
+| `~/.pi/agent/extensions/mcp-client/index.ts` (the deployed copy) | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-17 01:36:44 | `:806` (16 refs) |
+| `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts` (the source) | 108,121 B · 2,192 · `e817c5a8…` | — | `:806` (16 refs) |
 
-| box / path | size · lines · md5 | mtime | `mergeMcpLayers` | what it implies |
-|---|---|---|---|---|
-| **this box** (cmux), `~/.pi/agent/extensions/…` — the copy the log line above proves is running | 54,537 B · 1,376 · `24b31d70…` | 2026-11-05 | none | one file wins ⇒ an omitted `lazy` is simply absent (eager) |
-| the agent-infra source, `$AGENT_INFRA_PATH/extensions/…` — executed on the lane that measured the `[lazy, sleeping]` catalog line | 108,121 B · 2,192 · `e817c5a8…` | 2026-11-07 | `:806` (16 refs) | merges per field ⇒ an omitted `lazy` IS inherited |
+Both files are the **same bytes**, so on this box the deployed copy IS the merging
+loader. Its real line numbers, each read out of the file:
 
-**Consequence for §1, stated plainly:** the inheritance story is true of the
-merging loader, and `mcp_selfcheck.read_entry` models exactly that — but on THIS
-box the loader that ran does not merge, so **which mechanism produced the
-original `[lazy, sleeping]` on this box is NOT established by this pass** (a
-first-found-wins read of a file that itself declared `lazy: true` would produce
-the same catalogue line). Nothing in the fix depends on resolving that: **a
-declared `"lazy": false` is eager under the merging loader (it wins the field)
-and is the only value there is under the first-found-wins one**, which is why the
-entry declares it instead of relying on inheritance.
+```text
+$ sed -n '617p;621p;806p;1218p;1364p;1682p;1938p;2168p' <deployed>
+617:  const HTTP_TRANSPORT_FIELDS = ["url", "headers", "oauth"] as const;
+621:  const STDIO_TRANSPORT_FIELDS = ["command", "args", "env", "cwd"] as const;
+806:  export function mergeMcpLayers(
+1218: export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
+1364:    if (cfg.lazy === true && !forcedEager) lazySkipped.push(name);
+1682:       lazy: config.lazy === true,
+1938:       const lazy = cfg.lazy === true;
+2168:         `searched up from ${searchedDir})`
+```
 
-⛔ **Read this as a measurement, not a citation.** Each row names the box, the
-size, the hash and the mtime; a reader answering "does MY entry inherit `lazy`?"
-must take the log line above from their own session (or hash their own file) —
-this document is evidence for the *mechanism*, never for a particular box's build.
-A line number in it is a claim about ONE deployment.
+⛔ **THE METHOD FAILURE, named so it is not repeated.** Two claims above were built
+on refs that do not exist in this file: `cfg.lazy === true` was cited at `:681`,
+`:873`, `:1125` — those are three *comments* (an SSE note, a merge `continue` note,
+a `timeoutMs` note) — and `resolveMcpJsonPath` at `:580`. Those are the line
+numbers of a **different, older file** that sits on this same box:
 
-⛔ **The residual to carry forward: which copy a box executes is a deployment
-artefact this repo does not control, so a reader answering "does this entry
-inherit `lazy`?" must measure the RUNNING loader (`mcp_catalog`) or that box's own
-file — not another box's.** A citation of a line number is a claim about one
-deployment, and this document is evidence for the *mechanism*, not for a
-particular box's build.
+```text
+$ stat -c '%n size=%s mtime=%y' /home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts
+/home/cmux/orchestrator/state/wt-stallfix/extensions/mcp-client/index.ts size=54537 mtime=2026-11-04 04:56:58
+$ wc -l  …  1376        $ md5sum …  24b31d70e26bb7f789531d3987dc3a87
+$ grep -c 'mergeMcpLayers' …   0
+$ grep -n '^export function resolveMcpJsonPath\|cfg.lazy === true' …
+580:  export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
+681:     if (cfg.lazy === true && !forcedEager) lazySkipped.push(name);
+1125:      const lazy = cfg.lazy === true;
+```
+
+That is an abandoned **worktree** copy from 2026-11-04 — not `~/.pi/agent/extensions`,
+which was replaced on 2026-11-17, two weeks before any of these notes were written.
+A search result with the right basename was promoted to "the deployed copy" without
+printing the path or its mtime, and the `:580`/`:681`/`:1125` refs came with it.
+
+⛔ **And the log-string discriminator was not a discriminator.** A note here quoted
+`[mcp-client] Resolved .mcp.json: … incl. ~/.pi/agent fallback` as the deployed
+copy's wording, attributing it to `:1352`. Both halves are false on this box:
+`:1352` is a comment ("THE BELT FOR A DIRECT CALLER"), the real log lines are
+`:2168`/`:2172` and read `searched up from ${searchedDir})`, and
+
+```text
+$ rg -n 'incl\. ~/\.pi/agent fallback' <deployed> <source>
+(no match in either copy — exit 1)
+```
+
+so that string cannot distinguish the two files, because neither contains it.
+
+**Consequence for §1:** on this box the deployed loader **does** merge, which is
+§1's inheritance story, and the original `tortoise [lazy, sleeping]` catalogue line
+is that merge observed at runtime. `mcp_selfcheck.read_entry` models the same merge
+(`reversed(layers[:-1])`, project layer applied last), which is why the verifier
+reproduced the defect. Nothing in the fix depends on settling which build a given
+process loaded: **a declared `"lazy": false` is eager under the merging loader (it
+wins the field) and is the only value there is under a first-found-wins one**, which
+is why the entry declares it instead of relying on inheritance.
+
+⛔ **The residual to carry forward:** a citation of a line number is a claim about
+ONE deployment, and stale worktree copies of `extensions/mcp-client/` exist on a
+busy box. Before concluding anything about inheritance, print the **path**, its
+**mtime** and its **hash** — `find … -name index.ts -printf '%s %TY-%Tm-%Td %p\n'`
+— and remember that the files on disk are not proof of the build a running process
+loaded. This document is evidence for the *mechanism*, never for a particular box's
+build.
 
 ---
 
@@ -139,7 +172,7 @@ The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |
 |---|---|---|---|---|---|---|
-| **pi** | `.mcp.json` (project) · `~/.pi/agent/.mcp.json` (user) — `mcp_selfcheck.HARNESS_CONFIG_PATHS:136` | JSON, `mcpServers.<name>` | **TIER EXISTS**: `mcp-client` reads `cfg.lazy === true` — `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts:1364` in the SOURCE copy this repo pins, `:681`/`:873`/`:1125` in the deployed `~/.pi/agent/extensions` copy (§1: the two differ). Absent/false ⇒ connected at startup. ⛔ pi's **built-in** loader is a *different* file set (`.pi/mcp.json`, `~/.pi/agent/mcp.json`, keys `enabled`/`exposure`/`toolExposure`) — external doc: `@earendil-works/pi-coding-agent/docs/mcp.md` §"Configure servers" | `AGENTS.md` (`INSTRUCTION_FILES`) | `tortoise/pi-hooks/tortoise-capture.ts` | file:line **and** the harness's own shipped docs |
+| **pi** | `.mcp.json` (project) · `~/.pi/agent/.mcp.json` (user) — `mcp_selfcheck.HARNESS_CONFIG_PATHS:136` | JSON, `mcpServers.<name>` | **TIER EXISTS**: `mcp-client` reads `cfg.lazy === true` — `~/.pi/agent/extensions/mcp-client/index.ts:1364` (also `:1682`, `:1938`), which on this box is byte-identical to `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts` (§1 carries the measurement). Absent/false ⇒ connected at startup. ⛔ pi's **built-in** loader is a *different* file set (`.pi/mcp.json`, `~/.pi/agent/mcp.json`, keys `enabled`/`exposure`/`toolExposure`) — external doc: `@earendil-works/pi-coding-agent/docs/mcp.md` §"Configure servers" | `AGENTS.md` (`INSTRUCTION_FILES`) | `tortoise/pi-hooks/tortoise-capture.ts` | file:line **and** the harness's own shipped docs |
 | **claude** / **claude-code** | `.mcp.json` (project) · `~/.claude.json` · `~/.claude/settings.json` — `HARNESS_CONFIG_PATHS:139-140` | JSON, `type: "http"` required for a url entry | **no documented tier** — servers are registered/connected by the client; UNKNOWN whether any deferred-load exists. External: `code.claude.com/docs/en/mcp-servers`, `/mcp-quickstart`, `/settings-reference` | `CLAUDE.md` — **still current**: `code.claude.com/docs/en/debug-your-config`, `/best-practices` ("loaded into every session") | `tortoise/claude-hooks/session-end.sh` (+ per-turn hook) | external docs only (no local install to read) |
 | **cursor** | `.cursor/mcp.json` (project) · `~/.cursor/mcp.json` (user) — `HARNESS_CONFIG_PATHS:144` | JSON; stdio entries need `type: "stdio"`, remote entries must not carry it (`__main__._harness_mcp_config`) | **no documented tier** — UNKNOWN | `AGENTS.md` (ours) — Cursor *also* reads `.cursor/rules/*.mdc`, which take precedence over `AGENTS.md` (external, secondary sources; not corroborated by Cursor's own docs in this pass) | `tortoise/cursor-hooks/session-end.sh` | config path: our code; instruction precedence: **secondary sources only** |
 | **codex** | TOML only: `~/.codex/config.toml` — the installer **refuses** and prints a `[mcp_servers.tortoise]` table to paste (`write_config`, `_TOML_HARNESSES`) | TOML, `[mcp_servers.<name>]` | **no documented tier** — UNKNOWN. External: `learn.chatgpt.com/docs/config-file/config-advanced` (nested `mcp_servers.<n>.enabled`), `shipyard.build` cheat-sheet | `AGENTS.md` (external: `symposium.dev`, `shipyard.build`, `learn.chatgpt.com` all describe `AGENTS.md` discovery) | `tortoise/codex-hooks/session-end.sh` | external docs only |
