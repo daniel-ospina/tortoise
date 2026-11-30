@@ -29,9 +29,9 @@ What is read:
       name to a **Point**, and the Object's own edges are then two hops away and
       invisible. `explore_connections(node_id=<id>)` is the entity-centric BFS
       (every edge type; `_relationship` = the traversed edge type; NO direction at
-      the head this bundle measured — `tortoise/navigation.py:198-216` UNIONs
-      `-[r]->` with `<-r-` there; in THIS tree that range keeps `type(r)` and
-      #14852 has since added the traversed edge's endpoints).
+      the head this bundle measured — there the UNION kept `type(r)` only; the
+      range `tortoise/navigation.py:198-216` is THIS tree's, where #14852 has
+      added the traversed edge's endpoints to it).
       `expand_relationships` DOES report direction, but only for the EPISTEMIC
       predicates (`tortoise/entity_reads.py:551-559`), so it is asked too and its
       silence about structural edges is measured, not assumed.
@@ -419,10 +419,13 @@ async def run() -> int:
             # The OWNERSHIP door: `type="governance"` dispatches to
             # `tortoise_get_governance` → `sdk._get_owned_entities`, which reads
             # `MATCH (s:Subject)<-[:ownedBy]-(e)` — cited by SYMBOL in `sdk.py`,
-            # not by line range (this one moved 23 lines on a rebase) — is the
-            # DECLARED orientation. If the writer points the other way, this door
-            # answers `[]` on a graph that holds ownership rows, which is the one
-            # read that can witness the inversion directly.
+            # not by line range (this one moved 23 lines on a rebase) — the
+            # DECLARED orientation. At the head this bundle measured, a writer
+            # pointing the other way made this door answer `[]` on a graph that
+            # holds ownership rows, which is the one read that could witness the
+            # inversion directly. ⛔ Since #14852 the method reads BOTH
+            # orientations and reports such a row as `direction:"out"` instead
+            # of `[]`, so the recorded answers below are the measured head's.
             governance_r = await _call(client, "tortoise_get_entity",
                                        {"id": eid, "type": "governance"})
             report["link_witness"][name] = {

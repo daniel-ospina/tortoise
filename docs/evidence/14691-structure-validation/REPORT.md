@@ -221,8 +221,10 @@ table. It is below the table now, and the new test pins one row from each half.
    `tortoise/sdk.py:62780-62876` and reads BOTH orientations, because #14852 is the change that
    made it so: the live range is the change's, not the measured head's.) Asked about all four owners the corpus names, it returns **`[]` for every one**
    (`out/readback.json` → `link_witness.*.governance_owned_by`), on a graph holding six `ownedBy`
-   rows. So the inversion is not a convention violation a reader could notice — **it makes ownership
-   unreadable through the one door the product provides for it.** Finding **D6**.
+   rows. So the inversion is not a convention violation a reader could notice — **at the head this
+   bundle measured it made ownership unreadable through the one door the product provided for it**
+   (since #14852 that door reports the inverted row as `direction:"out"`, which is what makes the
+   inversion visible rather than silent). Finding **D6**.
 
 2. **`produces` is inverted by the same mechanism, in the opposite direction.** §8 puts `produces` at
    `<-` — *"the TARGET brought the source into existence"* — so `A --produces--> B` asserts that **B
@@ -408,8 +410,9 @@ backwards, and at the head this bundle measured, unreadable in either direction 
    #14606 §7 — and they were still sufficient to return every expected fact.
 2. **One corpus, one run, one model** (`deepseek-v4-flash` via `deepseek-direct`). No idempotency
    re-run: A3's duplicate `hasPart` write rows are recorded but not resolved here.
-3. **The orientation verdict rests on the write receipt plus `get_entity`**, because no MCP read
-   reports structural direction (D1). It is therefore a statement about *what the product says it
+3. **The orientation verdict rests on the write receipt plus `get_entity`**, because at the head
+   this bundle measured no MCP read reported structural direction (D1; since #14852
+   `explore_connections` publishes each hop's edge endpoints). It is therefore a statement about *what the product says it
    wrote*, corroborated by an independent depth-2 probe (§7) that reached the same rows from the
    graph.
 4. **`check_structure` returned `[]`** on a graph holding 15 inverted relation rows (13 distinct
@@ -489,7 +492,7 @@ measurement. It is also the process fact worth carrying back: the pre-dispatch c
 `provenance.probe_sha256`, the hash of the `run_readback.py` that produced it. It was produced at
 `d4fc8fe51ee5`, where that file hashed
 `5a441859d7f953a91d493d9606b8c8404018a40eac35b658a75e4fbe6200f192`; the file in this tree hashes
-`8b805436ce08c6b04015904bd0fa32f0d87f5c569ff11966eccc2657eba8f94c`, because six edits landed after it: a later commit renamed
+`bfd73143d0f9c1a8a56239dc060135075e7c7013f0c64516ff2284183acedda1`, because seven edits landed after it: a later commit renamed
 one unused loop variable (`element_kind` → `_element_kind`) to clear a `B007` finding on the
 `agent-infra-ci / lint` leg — **not a required context** (`main`'s protection, the active
 ruleset and `.mergify.yml` require `python-ci-gate`, `docs`, `pricing-artifact`,
@@ -511,7 +514,10 @@ only the line range that locates the code is newer. **The sixth edit is the same
 head this bundle measured" — so the record asserted the post-fix code produced the pre-fix
 measurement, the opposite of what the re-point was for. Each half now carries the head it describes:
 the MEASURED head's query and this tree's range, stated as two facts (D1 and D6 alike). No probe,
-count, answer or scenario was changed by it either. Both are inert to the numbers in the committed
+count, answer or scenario was changed by it either. **The seventh edit is the DOCSTRING the same claim
+lives in** (#14854's review round: the producer's own `explore_connections` note still bound THIS
+tree's range to "there" = the measured head, and its ownership-door comment still said the door
+answers `[]`); both are head-scoped now. Both are inert to the numbers in the committed
 artifact (they change what a future run would refuse, not what this one measured), and the sweep
 that measured them is §8.7. **The fourth edit is comment-only and it removes a claim this tree
 denied** (#14723's rebase repair): the D6 comment cited the ownership read by LINE RANGE,

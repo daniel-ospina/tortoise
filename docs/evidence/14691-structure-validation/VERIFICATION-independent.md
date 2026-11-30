@@ -83,8 +83,10 @@ The live neighbourhood doors, on the same two nodes:
 | `tortoise_list_topics(entity_id)` | `{"error": "Entity 1a2165c9fd5-… not found"}` | `{"error": "Entity 1a2165cddc0-… not found"}` |
 
 Two doors, one node, two different wrong answers — `[]` from one, `not found`
-from the other — and neither can answer *"what does this product contain?"* or
-*"which way does this edge run?"*. This is the second way
+from the other — and at the head this was measured neither could answer
+*"what does this product contain?"* or *"which way does this edge run?"* (the
+second is #14852's: `explore_connections` now publishes each hop's edge
+endpoints, so this snapshot is the measured head's). This is the second way
 `out/t6-score.json`'s `door_findings.D1` was measured, and it explains A5's
 `0/5`: the structural walk starts from a Point because the entity is not
 addressable.

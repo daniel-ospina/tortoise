@@ -670,8 +670,7 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
         cited_by_symbol = (
             "            # `MATCH (s:Subject)<-[:ownedBy]-(e)` — cited by SYMBOL in "
             "`sdk.py`,\n"
-            "            # not by line range (this one moved 23 lines on a rebase) — "
-            "is the\n")
+            "            # not by line range (this one moved 23 lines on a rebase) — the\n")
         assert cited_by_symbol in text, (
             "the documented D6 SYMBOL citation is gone from run_readback.py, so the "
             "delta below no longer describes the file it binds")
@@ -690,11 +689,22 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
         for new_text, old_text in (
             (
                 '''      (every edge type; `_relationship` = the traversed edge type; NO direction at
-      the head this bundle measured — `tortoise/navigation.py:198-216` UNIONs
-      `-[r]->` with `<-r-` there; in THIS tree that range keeps `type(r)` and
-      #14852 has since added the traversed edge's endpoints).''',
+      the head this bundle measured — there the UNION kept `type(r)` only; the
+      range `tortoise/navigation.py:198-216` is THIS tree's, where #14852 has
+      added the traversed edge's endpoints to it).''',
                 '''      (every edge type; `_relationship` = the traversed edge type; NO direction —
       `tortoise/navigation.py:172-179` UNIONs `-[r]->` with `<-r-`).''',
+            ),
+            (
+                '''            # DECLARED orientation. At the head this bundle measured, a writer
+            # pointing the other way made this door answer `[]` on a graph that
+            # holds ownership rows, which is the one read that could witness the
+            # inversion directly. ⛔ Since #14852 the method reads BOTH
+            # orientations and reports such a row as `direction:"out"` instead
+            # of `[]`, so the recorded answers below are the measured head's.''',
+                '''            # DECLARED orientation. If the writer points the other way, this door
+            # answers `[]` on a graph that holds ownership rows, which is the one
+            # read that can witness the inversion directly.''',
             ),
             (
                 '''                "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
