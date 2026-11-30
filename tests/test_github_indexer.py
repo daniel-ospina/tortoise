@@ -3465,19 +3465,21 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # `56721`-`56723` (the non-scalar refusal), `56873`-`56882` (the arm, its `continue` at `56882`),
     # `23149`-`23324` (`update_knowledge`, span still 176) and `57388` (the per-label
     # `SET n += $props`), with the arm's second start-text occurrence at `56912`. Spans still
-    # 3/10/176/1. ⛔ THE NUMSTAT IS `198  12`, NOT `182  12`, and the reason is worth keeping: the
-    # docstring rewrite inside `_registry_revoke_key_descendants` (it lands in that THIRD hunk)
-    # shipped AFTER the paragraph above was written, so the branch's own contribution GREW by its
-    # +16 and "unchanged" is no longer a true statement about it. Only the offsets are stable: the
-    # three hunks at `:52989` (+16), `:53056` (+8) and `:63902` (+162) — NEW-side addresses, ONE
-    # convention — net **+24** above these rows
-    # and **+162** below — 198 − 12 = **+186**, the net the consistency check above measures.
+    # 3/10/176/1. ⛔ THE NUMSTAT IS `210  12` AT THIS HEAD, and the reason is worth keeping: the
+    # docstring inside `_registry_revoke_key_descendants` (it lands in that THIRD hunk) shipped
+    # AFTER the paragraph above was written, so the branch's own contribution GREW by its +16, and
+    # again by the +12 ORG-SCOPE paragraph the cascade fix added to the same hunk — "unchanged" is
+    # not a true statement about it. Only the offsets are stable: the three hunks at `:52992`
+    # (+16), `:53059` (+8) and `:63905` (+174) — NEW-side addresses, ONE convention — net **+24**
+    # above these rows
+    # and **+174** below — 210 − 12 = **+198**, the net the consistency check above measures.
     # ⛔ QUOTE THE THREE-DOT FORM (`origin/main...sdk.py`, i.e. merge-base..HEAD) — the PR's OWN
     # diff, which a forward merge of a moved `main` cannot change. The TWO-DOT form rots every
     # time `main` advances and the branch folds it, and it moves in the direction that reads
-    # BACKWARDS: the same command read `182  12` when written and `198  12` after the `#8694`
+    # BACKWARDS: the same command read `182  12` when written, `198  12` after the `#8694`
     # docstring landed, then `209  23` on every head that does NOT yet contain the `1d1debcf7a`
-    # fold and `198  12` on every head that does — because that fold's own `sdk.py` change is net
+    # fold and `198  12` on every head that does — and `210  12` here, once the cascade fix's +12
+    # ORG-SCOPE paragraph joined that third hunk — because that fold's own `sdk.py` change is net
     # ZERO and in place (`git diff --numstat 9c18a0a475b7a 1d1debcf7a -- tortoise/sdk.py` →
     # `11  11`, four hunks above `:16k`), so folding it REMOVES 11/11 of the reverse diff. A
     # two-dot reading of `209  23` therefore means the fold is ABSENT, not present. Each row was
