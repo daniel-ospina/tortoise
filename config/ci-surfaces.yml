@@ -97,11 +97,12 @@ version: 1
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
-# With every row those paragraphs name on the tree, the verb packs two shards at
-# 788.7 s (a, i) and ten at 788.8 s (b, c, d, e, f, g, h, j, k, l), so `ceil(788.8/60 x 2)` = 27 m
+# With every row those paragraphs name on the tree — including this PR's own
+# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the verb packs six shards at
+# 789.0 s (b, c, e, g, h, j) and six at 788.9 s (a, d, f, i, k, l), so `ceil(789.0/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 788.8 = 2.0538) on every one of the twelve shards, so the two agree by construction
+# (1620 / 789.0 = 2.0532) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `--emit-push-matrix`, and neither parent's spelling describes it: #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
@@ -8627,6 +8628,16 @@ surfaces:
   # run this file. Dual-registered with `api` (the middleware is in hosted_api.py).
   - test_compute_attribution.py
   - test_navigation.py
+  # #14852: the structural reads' DIRECTION — `navigation._hop_query`'s per-hop
+  # edge endpoints (`explore_connections`' `_from`/`_to`, `tortoise_traverse`'s
+  # `from`/`to`) and the ownership door's two-orientation read
+  # (`sdk._get_owned_entities`). ⚠️ The two subjects resolve DIFFERENTLY, measured
+  # with `--changed-files`: `navigation.py` matches no `SOURCE_PATTERNS` row and
+  # resolves through the `tortoise/` fallback to `core` (this row), while `sdk.py`
+  # is a `SHARED_MODULES` path — a diff to it selects the FULL matrix, so no row
+  # can contain that half. The arms drive the MCP handlers themselves, so they also
+  # cover `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
+  - test_14852_edge_direction.py
   # #5080: the D12/O4 never-across boundary. Both write-path fold sites — the
   # against-store classifier and the in-capture band — resolve it from one
   # implementation (extractor_v2.fold_allowed), so the file is registered
@@ -15441,6 +15452,7 @@ durations:
   test_model_adapters_taxonomy.py: 0.1  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.3
   test_models.py: 0.1
   test_navigation.py: 0.1
+  test_14852_edge_direction.py: 2.0  # new in #14852 — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. It opens one embedded SDK per case (an `sdk_factory` graph, a subject, an object and one or two edges, then the door), which is why the flat weight is right rather than a 0.1 reading: the wall clock is SDK SETUP, not assertions. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_no_tests_imports_in_production.py: 0.3  # ci-timing junit-census+top-15 2026-11-09 (run 42546828652); was 0.2 — ci-timing junit-census+top-15 2026-11-23 (run 45071394329): a single-test file cannot prove full coverage from a partial reading; the reading (0.2s) is a LOWER bound; kept 0.3
   test_onboard_prompt_ref.py: 0.1
   test_onboarding_auto_complete.py: 0.2  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.1

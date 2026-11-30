@@ -62880,26 +62880,102 @@ class TortoiseSDK:
     # ── Query Helpers ─────────────────────────────────────────────
 
     def _get_owned_entities(self, subject_id: str) -> list:
-        """Return all entities owned by a Subject (governance query)."""
+        """Return every entity joined to a Subject by an `ownedBy` edge (governance).
+
+        #14852 — ⛔ THIS DOOR READ ONE ORIENTATION AND ANSWERED THE OTHER AS
+        ``[]``. `ownedBy` has a DECLARED direction (`docs/ONTOLOGY.md` §3.6,
+        `pack_registry.SEMANTICS_DIRECTIONS`: `x --ownedBy--> y` is *y owns x*),
+        and the write path that folded a stated sentence into an edge used to
+        store it in the sentence's word order (#14304/#14790) — so a graph
+        written before that fix holds `(owner)-[:ownedBy]->(owned)` and this
+        read, which matched only `(s)<-[:ownedBy]-(e)`, answered `[]` for a
+        subject that has owned entities. `#14691` measured exactly that on a
+        fresh corpus: **6 `ownedBy` rows, `[]` for all four owners asked**. An
+        empty list is a POSITIVE claim ("nothing is governed by this subject"),
+        so answering it from a one-sided match is the "absence read as an
+        answer" class `docs/ax/ax-principles.md` forbids.
+
+        Both orientations are therefore read, and every row says which one it
+        came from:
+
+        * ``direction: "in"`` — ``(e)-[:ownedBy]->(s)``: the DECLARED
+          orientation. `e` is an entity the subject OWNS; this is what the door
+          has always meant.
+        * ``direction: "out"`` — ``(s)-[:ownedBy]->(e)``: the edge runs
+          AGAINST the declaration, so it asserts that **`e` owns the subject**,
+          not that the subject owns `e` — and the row above it is not an owned
+          entity. It is reported rather than dropped because the inversion is a
+          fact about the graph a caller must be able to SEE (that is the whole
+          of #14852); a consumer that needs only the declared relation filters
+          on ``direction == "in"``, and one that ignores the key gets the same
+          answer this door gives on a correctly-written graph plus rows it can
+          now identify as inverted instead of silence.
+
+        ⛔ EACH ORIENTATION HAS ITS OWN ``LIMIT 100``, and that is not decoration.
+        A single window over the UNION let the FIRST branch spend it: measured on
+        this engine, 100 declared rows beside 1 inverted row returned the 100 and
+        dropped the inverted one — the exact signal this change exists to surface,
+        lost silently at the cap, i.e. the "absence read as an answer" defect one
+        level down. With a bound inside each branch, a busy declared side cannot
+        starve the reverse (measured: 105 declared + 3 inverted → 100 `in` and 3
+        `out`). The bound is per orientation and the reply carries no truncation
+        marker — a pre-existing property of this door (it was 100 before, with the
+        same silence), unchanged in kind and now symmetric across the two
+        directions instead of one-sided.
+
+        ``direction`` is relative to the SUBJECT the caller asked about — the
+        same rule (and the same two tokens) `entity_reads.entity_relations`
+        publishes for `GET /v1/entities/{id}/relations`, relative to the entity
+        that request names, so the two doors can be compared row for row. (Row for
+        row WHERE both doors resolve the same identity: this read resolves a
+        neighbour's identity in this module's order — ``id`` then ``url`` then
+        ``eventId`` — while `entity_relations` resolves ``id``, ``eventId``,
+        ``url``. A node carrying both ``url`` and ``eventId`` and no ``id`` would
+        therefore be named differently by the two doors; no writer in this tree
+        sets that shape, and the two orders are stated here rather than assumed
+        equal.)
+        ⛔ It is deliberately the ONLY new key: the remaining fields are the
+        entity's own stored properties, unrenamed, so a caller that reads them
+        positionally is unaffected. A node carrying a stored property literally
+        named `direction` has it replaced by the edge's orientation, which is
+        what the field means on this response.
+        """
         proj = self._get_proj()
         # Issue #327: start from the labeled, indexed Subject and traverse
-        # ownedBy inward. Narrowing: ownedBy/memberOf targets are canonically
+        # ownedBy. Narrowing: ownedBy/memberOf targets are canonically
         # Subject (#216); non-Subject targets are out of contract.
         # #3633 route-then-refuse: the `s.id = $sid OR s.name = $sid` start
         # unioned BOTH same-name carriers' owned entities. Resolve to exactly
         # one live id (>=2 -> AmbiguousEntityName), then traverse from that id.
         resolved_sid = resolve_entity_id_same_entity(
             proj.g, "Subject", subject_id)
+        # ⛔ `CALL { … } RETURN … LIMIT`, never `… UNION ALL … LIMIT` flat: the
+        # flat form SILENTLY DROPS the window on the deployed engine — the same
+        # FalkorDB shape `entity_reads.entity_relations` records at its own
+        # query (measured there: `SKIP 0/1/2/3 LIMIT 2` each returned the SAME
+        # first rows). The bound is the read's, not the caller's; it was 100
+        # before this change and it still is.
+        #
+        # Each branch binds `(s:Subject {id:$sid})` by PROPERTY MAP rather than
+        # `WHERE s.id = $sid`, which is the index-backed form `entity_relations`
+        # uses and needs no #6976 `WITH s` barrier: there is no id PREDICATE for
+        # a later MATCH to re-bind and drop. The self-loop is excluded on ONE
+        # branch only (a self-edge matches both orientations) so it is reported
+        # once, as outgoing — the rule, and the reason, are `entity_relations`'.
         r = proj.g.query(
-            # #6976: load-bearing `WITH s` — without it FalkorDB 6.0.0 drops the
-            # id predicate at the re-binding MATCH below (foreign rows).
-            # (#3633 removed the name arm that made this an id/name predicate.)
-            "MATCH (s:Subject) WHERE s.id = $sid "
-            "WITH s "
-            "MATCH (s)<-[:ownedBy]-(e) RETURN properties(e) LIMIT 100",
+            "CALL { "
+            "  MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
+            "  WHERE id(e) <> id(s) "
+            "  RETURN e, 'in' AS direction LIMIT 100 "
+            "  UNION ALL "
+            "  MATCH (s:Subject {id:$sid})-[:ownedBy]->(e) "
+            "  RETURN e, 'out' AS direction LIMIT 100 "
+            "} "
+            "RETURN properties(e) AS props, direction",
             params={"sid": resolved_sid},
         )
-        return [dict(row[0]) for row in r.result_set]
+        return [{**dict(row[0]), "direction": row[1]}
+                for row in r.result_set]
     def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 

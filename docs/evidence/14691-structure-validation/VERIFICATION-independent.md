@@ -48,9 +48,11 @@ is not.
 
 `tortoise_get_entity(id, type="governance")` is the **supported** door for
 *"what does this Subject own?"* — it dispatches to
-`TortoiseSDK._get_owned_entities` (`tortoise/sdk.py:62882`), which is
-`MATCH (s:Subject) … MATCH (s)<-[:ownedBy]-(e)`, i.e. ownership in exactly the
-orientation ONTOLOGY §3.6 declares. Measured on the four owners the corpus names:
+`TortoiseSDK._get_owned_entities` (`tortoise/sdk.py:62882`), which at the head this
+bundle measured read `MATCH (s:Subject) … MATCH (s)<-[:ownedBy]-(e)`, i.e.
+ownership in exactly the orientation ONTOLOGY §3.6 declares (one-sided: since #14852
+the method reads BOTH orientations and reports a subject-as-source row as
+`direction:"out"` instead of answering `[]` for it). Measured on the four owners the corpus names:
 
 ```text
 Amara Osei      → []
@@ -61,16 +63,21 @@ Jonas Bauer     → []
 
 `[]` for **every** owner, on a graph holding six `ownedBy` rows. The reader does
 not throw; it resolves the Subject id and finds no edge pointing into it. So the
-inversion is not merely a departure from the declared convention — **it makes
-the ownership relation unreadable through the door the product provides for
-it**. (Control: the same call on an Object also returns `[]` under either
-orientation, so it is not evidence; the four owner Subjects are.)
+inversion is not merely a departure from the declared convention — **at that head
+it made the ownership relation unreadable through the door the product provides
+for it**. (Control: the same call on an Object also returns `[]` under either
+orientation, so it is not evidence; the four owner Subjects are.) ⛔ The `[]`
+answers above are the MEASURED head's; #14852 is the change that made the door
+report the inverted rows as `direction:"out"`.
 
 ### W2 — the supported neighbourhood door cannot see structural edges at all
 
-The retired name `tortoise_recall` still answers through a shim, and its
-`mode="subgraph"` is the only read that returns edge **direction**. Its declared
-replacement, `tortoise_check_confidence(recall=True, …)`, has no subgraph mode.
+The retired name `tortoise_recall` still answers through a shim, and at the head
+this was measured its `mode="subgraph"` was the only read that returned edge
+**direction** (since #14852 `tortoise_explore_connections` publishes each BFS
+neighbour's two edge endpoints, and the governance arm of `tortoise_get_entity`
+publishes a `direction` — so this is the measured head's, not this tree's). Its
+declared replacement, `tortoise_check_confidence(recall=True, …)`, has no subgraph mode.
 The live neighbourhood doors, on the same two nodes:
 
 | Door | `Lumen Core` (3 `hasPart` children) | `Amara Osei` (4 structural edges) |
@@ -79,8 +86,10 @@ The live neighbourhood doors, on the same two nodes:
 | `tortoise_list_topics(entity_id)` | `{"error": "Entity 1a2165c9fd5-… not found"}` | `{"error": "Entity 1a2165cddc0-… not found"}` |
 
 Two doors, one node, two different wrong answers — `[]` from one, `not found`
-from the other — and neither can answer *"what does this product contain?"* or
-*"which way does this edge run?"*. This is the second way
+from the other — and at the head this was measured neither could answer
+*"what does this product contain?"* or *"which way does this edge run?"* (the
+second is #14852's: `explore_connections` now publishes each hop's edge
+endpoints, so this snapshot is the measured head's). This is the second way
 `out/t6-score.json`'s `door_findings.D1` was measured, and it explains A5's
 `0/5`: the structural walk starts from a Point because the entity is not
 addressable.
@@ -169,7 +178,9 @@ is one mechanism behind all three failures.
 Measured from this graph alone, a reader could name every product, feature,
 team, role, person, component, customer and dependency this business has, and
 could recover the product→feature and component→dependency trees only by reading
-the *sentences* that mention them — because **who owns what is unreadable**
-(the ownership edges point the wrong way and the ownership door answers nothing)
-and no supported door walks a structural edge with its direction; so the graph
+the *sentences* that mention them — because **who owns what was unreadable at the
+head this bundle measured** (the ownership edges point the wrong way and the
+ownership door answered nothing then; since #14852 that door reports the
+inversion as `direction:"out"`) and at that head no supported door walked a
+structural edge with its direction; so the graph
 holds the business's **inventory and its sentences**, not its **shape**.

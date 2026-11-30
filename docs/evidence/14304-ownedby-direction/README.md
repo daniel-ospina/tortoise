@@ -43,9 +43,14 @@ subject owns the goal'"*), `packs/project-management` `assignedTo: pm:card ->
 Subject`, `packs/venture` `holds: venture:investment -> Subject`. `ONTOLOGY.md`
 §3.5 gives the canonical row as `(:Object "Customer Profile")-[ownedBy]->(:Subject
 "Daniel")`; `projection/edges.create_owned_by(entity_id, subject_id)` writes
-entity→subject; and `SDK._get_owned_entities(subject_id)` reads
-`(s:Subject)<-[:ownedBy]-(e)`. An inverted row is therefore not merely odd — it
-is **invisible to the read door** that answers *"what does this person own?"*.
+entity→subject; and `SDK._get_owned_entities(subject_id)` reads the DECLARED
+orientation, `(s:Subject)<-[:ownedBy]-(e)`. An inverted row is therefore not
+merely odd — it is the reverse of the relation that door reports as owned.
+⛔ AT THE HEAD THIS WAS WRITTEN that read was ONE-SIDED, so an inverted row was
+**invisible** to the door that answers *"what does this person own?"*. Since #14852
+the door reads BOTH orientations and reports a subject-as-source row as
+`direction:"out"` — so the inversion is now VISIBLE there, and this paragraph
+must not be read as saying the read still hides it.
 
 ## 2. What changed
 
