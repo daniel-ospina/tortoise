@@ -64020,9 +64020,22 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 
     Stamps ``revoked_at`` on ``key_id``'s live delegated descendants and
     returns the ids, breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH``
-    (written for depths > 0 even though one level exists today). The
-    ``revoked_at IS NULL`` predicate makes the read-then-write a claim, so an
-    already revoked child is not re-stamped and re-running is free.
+    (written for depths > 0 even though one level exists today).
+
+    ⛔ LIVENESS DECIDES THE STAMP, NEVER THE WALK. The frontier read returns
+    EVERY child, revoked or not, and ``revoked_at`` is only consulted when the
+    write is made, so an already revoked child is not re-stamped (re-running
+    is free) while its own children are still REACHED. Filtering the walk
+    instead (``WHERE k.revoked_at IS NULL`` on the frontier read) prunes the
+    whole subtree under a pre-revoked middle node, leaving the grandchild's
+    INVENTORY row live (``revoked_at IS NULL``) behind a revoked grandparent —
+    an inventory lie, not an authority hole, but still a divergence from the
+    Supabase twin, which builds the tree from ALL ``org_api_keys`` rows and
+    tests ``live`` only at its stamp. Authority never depended on this walk:
+    the lineage gate at resolution kills the grandchild at both doors either
+    way. ``tests/test_key_revocation_cascade_8694.py``
+    (``test_a_live_grandchild_behind_a_pre_revoked_middle_node_dies``) holds
+    that shape so the predicate cannot come back unnoticed.
     """
     from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
 
@@ -64032,19 +64045,22 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
     depth = 0
     while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
         depth += 1
-        nxt: list[str] = []
+        nxt: list[tuple[str, bool]] = []
         for parent in frontier:
             rows = reg.query(
                 "MATCH (k:APIKey {created_by_key_id:$pid}) "
-                "WHERE k.revoked_at IS NULL RETURN k.id",
+                "RETURN k.id, k.revoked_at",
                 params={"pid": parent},
             ).result_set
-            # A cycle cannot loop: an id is stamped at most once, and one
+            # A cycle cannot loop: an id is walked at most once, and one
             # already seen is not walked again.
-            nxt.extend(r[0] for r in rows if r[0] not in seen)
-            seen |= set(nxt)
-        for child in nxt:
-            _registry_stamp_revoked(reg, child, now)
-        stamped.extend(nxt)
-        frontier = nxt
+            for r in rows:
+                if r[0] not in seen:
+                    seen.add(r[0])
+                    nxt.append((r[0], r[1] is None))
+        for child, live in nxt:
+            if live:
+                _registry_stamp_revoked(reg, child, now)
+                stamped.append(child)
+        frontier = [child for child, _ in nxt]
     return stamped

@@ -462,6 +462,62 @@ class TestRegistryLane:
             "the cascade must stamp the child node"
         )
 
+    def test_a_live_grandchild_behind_a_pre_revoked_middle_node_dies(
+            self, reg_client, reg):
+        """Depth > 0 with an ALREADY REVOKED middle node — the shape a pruned
+        frontier read silently loses.
+
+        A→B→C, with B revoked OUT OF BAND (the ``SET k.revoked_at`` paths the
+        design doc lists as not cascading: an out-of-band update, the key-cap
+        eviction, ``_force_revoke_key_row``). Revoking A must still reach C:
+        liveness decides whether B is RE-STAMPED, never whether B's subtree is
+        WALKED.
+
+        MUTATION LEG: restore ``WHERE k.revoked_at IS NULL`` on the frontier
+        read of ``sdk._registry_revoke_key_descendants`` and this reds with
+        ``[]`` — the grandchild's INVENTORY row (``revoked_at IS NULL``) stays
+        live behind a revoked grandparent, while the Supabase twin (which builds
+        the tree from ALL ``org_api_keys`` rows and tests ``live`` only at the
+        stamp) stamps it. Same API call, two lanes, one answer. Authority is
+        resolution's, not the stamp's (the lineage gate kills C at both doors
+        either way), which is why the inventory assertion below is the
+        discriminating half.
+        """
+        import tortoise.sdk as sdk_mod
+
+        tc = reg_client
+        chain = _reg_chain(reg)
+        grand = reg._apikey_create(
+            chain["team"]["id"], "api", scopes=["graphs:read"],
+            delegation_depth=0, created_by_key_id=chain["child"]["id"],
+            prefix="tk_")
+        assert _probe(tc, grand["api_key"]) == 200, "the grandchild must be live first"
+
+        now = datetime.now(UTC).isoformat()
+        # B revoked OUT OF BAND: the stamp only, no cascade — exactly what a
+        # non-cascading revoke path leaves behind.
+        sdk_mod._registry_stamp_revoked(
+            reg._get_registry(), chain["child"]["id"], now)
+
+        cascaded = sdk_mod._registry_revoke_key_descendants(
+            reg._get_registry(), chain["parent"]["id"], now)
+        assert cascaded == [grand["id"]], (
+            "the walk must reach PAST a pre-revoked middle node and stamp the live "
+            f"grandchild (got {cascaded!r}); pruning the subtree there leaves the "
+            "grandchild's INVENTORY row live (revoked_at NULL) behind a revoked "
+            "grandparent, which the Supabase twin does not do"
+        )
+        assert _probe(tc, grand["api_key"]) == 401, (
+            "the cascaded grandchild must fail closed on the REST resolve door"
+        )
+        assert reg._apikey_verify(grand["api_key"]) is None, (
+            "the cascaded grandchild must fail closed on the MCP/selfhost resolve door"
+        )
+        assert _reg_revoked_ids(tc, chain["direct"]["api_key"])[
+            grand["id"]] is not None, (
+            "the listing must show the grandchild this revoke took down as revoked"
+        )
+
     def test_registry_cascade_failure_does_not_mask_a_completed_revoke(
             self, reg_client, reg, monkeypatch):
         """#8694, the REGISTRY twin of the supabase leg — the door that was missed.

@@ -93,6 +93,28 @@ def _kwarg_true(call: ast.Call, name: str) -> bool:
     return False
 
 
+def _audit_detail(call: ast.Call) -> tuple[bool, set[str] | None, str]:
+    """``detail=`` on an ``_async_audit`` call: (present, keys, expression).
+
+    ``present`` is False when the call passes no ``detail=`` at all. When it
+    passes one that is NOT a dict literal (a hoisted name, a computed call) the
+    keys are ``None`` and ``expression`` carries ``ast.unparse`` of the value — so
+    the arm fails closed on an unread shape while naming the REAL cause instead
+    of claiming the keyword is missing.
+    """
+    for kw in call.keywords:
+        if kw.arg != "detail":
+            continue
+        if not isinstance(kw.value, ast.Dict):
+            return True, None, ast.unparse(kw.value)
+        return True, {
+            k.value
+            for k in kw.value.keys
+            if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        }, ""
+    return False, None, ""
+
+
 def _string_constants(node: ast.AST) -> list[str]:
     return [
         sub.value
@@ -555,6 +577,40 @@ def test_revoke_audits_the_cascade_and_the_doc_says_so():
         "mint; a fourth name here would conflate them). Two call sites, one action: the "
         "Supabase lane and the registry lane each audit it, and neither may invent a name"
     )
+    # ⛔ The action literal is HALF the claim. §8's row says the revoke audit row
+    # NAMES THE CASCADE, and `_audit_actions` cannot see that: it reads
+    # ``call.args[2]`` only. Strip `detail=` from both call sites and the arm
+    # above stays green while the row it pins becomes false — so the detail
+    # keys are pinned here too (mutation leg).
+    revoke_calls = [
+        call for call in _calls(revoke, "_async_audit")
+        if len(call.args) >= 3
+        and isinstance(call.args[2], ast.Constant)
+        and call.args[2].value == "api_key_revoke"
+    ]
+    assert len(revoke_calls) == 2, (
+        f"`api_key_revoke` is audited from {len(revoke_calls)} call site(s) — exactly two "
+        "lanes revoke (Supabase, registry); a third site would be a lane nobody named"
+    )
+    for idx, call in enumerate(revoke_calls, start=1):
+        present, keys, expr = _audit_detail(call)
+        assert present, (
+            f"`api_key_revoke` call site {idx} passes NO `detail=` — the audit row then "
+            "says a revoke happened but not that it cascaded, which §8's row "
+            "('naming the cascade') asserts it does"
+        )
+        assert keys is not None, (
+            f"`api_key_revoke` call site {idx} passes `detail={expr}` — not a dict "
+            "LITERAL, so this arm cannot read its keys. Spell the dict inline at the "
+            "two call sites (one lane each) or teach `_audit_detail` to follow it; do "
+            "not delete the pin"
+        )
+        assert {"cascaded", "cascaded_key_ids", "cascade_failed"} <= keys, (
+            f"`api_key_revoke` call site {idx} carries detail={sorted(keys)!r} — it must "
+            "name `cascaded` (the COUNT), `cascaded_key_ids` (WHICH rows) and "
+            "`cascade_failed` (None≠[]: a failed sweep is UNKNOWN, never 'nothing was "
+            "delegated')"
+        )
     rows = _doc_lines_matching("api_key_revoke", "hosted_api.py")
     assert rows, (
         "§8/§7 must state that revoke IS audited (the `api_key_revoke` action) now that "
