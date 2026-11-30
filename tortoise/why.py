@@ -942,15 +942,17 @@ _CONFLICTS_CYPHER = (
     # counter-claim. Same form, same reasoning as
     # `ranking.resolve_contested_relevance` (#14894 is the producer-side defect).
     "AND id(c) <> id(n) "
-    "AND (id(src) IS NULL OR id(src) <> id(n)) AND ("    "  (c.is_operator = true AND r.idx > 0 AND ri.idx = 0) OR "
+    "AND (id(src) IS NULL OR id(src) <> id(n)) AND ("
+    "  (c.is_operator = true AND r.idx > 0 AND ri.idx = 0) OR "
     "  (c.is_operator = false OR c.is_operator IS NULL)) "
     f"AND {_exclude_status_clause('c')} "
-    f"RETURN n.id, coalesce({epistemic_identity('src')}, {epistemic_identity('c')}), "    # The counter-claim TEXT comes from the node that actually carries it. A
+    # The counter-claim TEXT comes from the node that actually carries it. A
     # src that did not match is NULL, so the chain must fall THROUGH to the
     # NANDer (`c.label` first — that is the operator's Layer-3 name, and the
     # counterargument is its INPUT source), never stop at a ``''`` that would
     # make every direct operator-less NAND render an empty snippet (#11928;
     # the same chain ``ranking.resolve_contested_relevance`` reads).
+    f"RETURN n.id, coalesce({epistemic_identity('src')}, {epistemic_identity('c')}), "
     "  coalesce(src.content, src.name, src.title, c.label, "
     "           c.content, c.name, c.title, ''), "
     # #11702: the RAW belief columns of the counter-claim (mirror first, then

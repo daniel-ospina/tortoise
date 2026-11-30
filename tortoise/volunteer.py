@@ -490,7 +490,9 @@ def _eligible(block: dict, *, min_confidence: float,
 
     ⛔ **This change is NOT monotone — it also REMOVES an admission.** Before
     #14857 a variance-contested, NAND-LESS claim whose mean sat in
-    ``[floor − 0.1, floor)`` was admitted (0.6–0.7 at the shipped default) and
+    ``[max(NEUTRAL_CONFIDENCE, floor − 0.1), floor)`` was admitted (0.6–0.7 at the
+    shipped default; below a floor of 0.6 the removed rule's own 0.5 clamp is
+    what bounds it, so at floor 0.5 it removed nothing) and
     printed the counterargument mark with no counterargument to read. It is now
     silent, which is the same lie this branch exists to stop telling; the
     contracted arm is pinned in ``tests/test_volunteer_contract.py``
