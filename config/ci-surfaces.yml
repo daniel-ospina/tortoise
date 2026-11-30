@@ -89,8 +89,10 @@ version: 1
 # the row is present in `origin/main`'s
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
-# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
-# #14790) — so this tree holds `main`'s rows, and this PR registers ONE row of its OWN on
+# `tests/test_relation_orientation_14304.py` (`core`, #14790 — no weight is quoted here: it
+# landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
+# measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
+# and this PR registers ONE row of its OWN on
 # top of them: `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk` (three
 # registrations, ONE pool member — the pool is a SET).
 # With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
@@ -124,6 +126,17 @@ version: 1
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
 # #14723 measured seven-and-four,
+# With every row those paragraphs name on the tree — INCLUDING this PR's own registrations of
+# `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and `main`'s
+# `tests/test_14852_edge_direction.py` (`core`) — the SPAN is stated ONCE, above, and deliberately
+# not restated here: both parents had re-derived that sentence, and the `merge=union` fold of this
+# file printed it TWICE with figures that disagreed with each other and with the emission this tree
+# actually produces, which is the #5373 splice
+# `test_the_fast_shards_header_block_states_no_span_twice` reds. ⛔ THE EMISSION ITSELF IS A
+# RE-MEASUREMENT ON THIS REBASED TREE with
+# `--emit-push-matrix`, and neither parent's spelling describes it.
+# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
+# name, and it is registered on this tree. #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
 # pre-rebase cut measured one-and-ten — so the two sides do NOT share a figure, which is exactly
 # why neither spelling can be carried into a third tree. ⚠️ An earlier cut of this sentence said
@@ -16647,6 +16660,7 @@ durations:
   #     the skip, not the two Postgres legs it arms on that job.
   test_14860_record_loss_vs_lag.py: 2.0
   test_14860_non_ulid_id_two_stores.py: 2.0
+  test_key_revocation_cascade_8694.py: 2.0  # new in #8694 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `api`/`core`/`sdk` registrations above are what put the file in `fast_pool()`, and `--integrity` stays green over an absent row, so only this row records the weight — and `ROWED_BY_THIS_FOLD` in tests/test_ci_selection.py names it so a later edit cannot drop the row silently (the #3400/#4348 trap: a file a PR ADDS cannot have a junit reading yet). `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose.
   test_14592_read_parity.py: 38.6  # new in #14592 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` and `api` registrations above are what put the file in `fast_pool()`. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority). What the weight covers: the suite drives the real ASGI app (middleware, auth dependency, SDK, graph) and it takes its graph from ``tests/_http_fixtures.patched_tortoise_sdk(db_path)`` — against a private temp EMBEDDED DB when no ambient URI is set, and against the ambient docker lane when one is (epic #1647's redirect; that fixture's docstring owns the conditional). It does NOT skip when no live URI is configured — it carries no skip marker at all — which is why the file is a normal pool member rather than a `uri_requiring` one — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_14559_reaper_schedule.py: 1.7  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_14592_operating_model_evidence.py: 2.0  # new in #14592 phase D (this PR) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (committed JSON/text reads, four producer module imports, one `bash` invocation of `run.sh` against a throwaway interpreter symlink, one `stamp_provenance.py --check` subprocess — no DB, no graph, no network, no model call, no provider key): the identity selection rule over every input ORDER (the pre-fix ranking chose the wrong row in 18 of 24 permutations of the real 4-way tie), the REFUSAL of a near-miss instead of expanding it, the retired `startswith` preference reddening on a lookalike row, §5's 8 rows / 6 operators / duplicated mitigation, G5's 96-row claim door with its 62+34 bins, §3's 120 = 62 + 34 + 24, the stale sentences asserted ABSENT from the report, every artifact's truthful `produced_by_committed_producer: false` block, the refusal to stamp over a producer-written block, the read-only recipe running with NO credential while `run_ingest.py` demands one, and a non-zero exit for an empty relation read (with an AST pin on the wiring). ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
