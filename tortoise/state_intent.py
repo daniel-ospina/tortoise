@@ -1134,8 +1134,11 @@ _COMMITMENT_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: ⛔ IT IS SERVED FROM ``tool_registry`` — NOT from a docstring. ``FastMCPAdapter``
 #: hands FastMCP ``ToolDefinition.description`` and an explicit ``description=``
 #: OVERRIDES the handler's docstring, so prose added to ``tortoise_search.__doc__``
-#: reaches NO caller. ``ToolDefinition.description`` for ``tortoise_search`` is
-#: built from THIS string, so the served text and the test read one value.
+#: reaches NO caller. ``ToolDefinition.description`` for the LIVE door
+#: ``tortoise_search_knowledge`` is built from THIS string; ``tortoise_search`` is
+#: RETIRED and its description carries none of it — measured, the retired entry's
+#: description is 262 chars and does not contain this block. So the served text,
+#: the caller and the test read one value, and it is the live door's.
 #:
 #: ⛔ AND THE ROWS ARE A CONTRACT, NOT PROSE: ``tests/test_14033_state_cue_gap.py``
 #: parses the two headed sections below and asserts each row's stated routing
@@ -1162,8 +1165,8 @@ word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `th
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
 `relationship_filter`, `traversal_path`) or `include_retracted=True` keeps the read it
-asked for \u2014 un-routed and un-reported. \u26d4 `include_retracted` is this door's ONLY
-such switch (it forwards as `include_terminal`), while the read's other knobs
+asked for \u2014 un-routed and un-reported. \u26d4 `include_retracted` is this door's only
+switch that forwards as `include_terminal`; the read's other knobs
 (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
 `ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
 
@@ -1181,12 +1184,12 @@ such switch (it forwards as `include_terminal`), while the read's other knobs
 \u26d4 SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
 SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
  \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No
-argument forces the ended read; only the wording gets you there. \u26d4 AND A ROUTED READ IS NOT ANNOUNCED IN THE
-ROW LIST either \u2014 this reply is the rows alone, with no field saying a state
-question was recognised. The `state_question` report rides the HOSTED
-`GET /v1/search` response body, which is the one customer-facing channel for it;
-the same payload rides the SDK's caller-owned state-question sink (a private
-keyword argument, so it is reachable from the SDK and not from this tool). The
+argument forces the ended read; only the wording gets you there. \u26d4 A ROUTED READ IS NOT ANNOUNCED IN THE
+ROWS either \u2014 this reply is the rows alone. It is NOT reported on every surface: the report rides the
+HOSTED `GET /v1/search` response body only \u2014 a SELF-HOST `/v1/search` runs the
+same ended read and answers with the rows alone, unreported \u2014 plus the SDK's
+caller-owned state-question sink (a private keyword argument, so it is reachable
+from the SDK and not from this tool). The
 report's keys, exactly: `{routed, population, cue}` on every payload \u2014 `cue` is the
 wording that was SEEN and selected the population: the matched question on a
 ROUTED read AND on a `reason: family` decline (a shape did fire there, so the

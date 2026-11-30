@@ -349,6 +349,20 @@ def test_the_served_note_discloses_the_head_noun_bound_it_enforces():
         ("which all-hands meetings were cancelled", "a MODIFIED head noun (two words)"),
         ("which caf\u00e9 plans were archived", "a non-ASCII head noun, and two words"),
         ("which r\u00e9sum\u00e9s were archived", "a non-ASCII head noun"),
+        # ⛔ THE DASH-WELD CLASS (PR #14780 review, cycle 6 finding 4). These two are
+        # the exact spellings `state_intent.py`'s backstop comment says a widened
+        # head slot would admit: the separator dash welds a participle (or a clause
+        # subject) onto the head noun, so the ending word is no longer the question's
+        # own predicate but the whole ended population is served for it. Measured
+        # on a widened cut (`[a-z][a-z-]*`): both ROUTE, and every assertion in this
+        # row stayed GREEN — the unicode spellings above stay declined under that
+        # widening, so they alone do not discriminate the weld class. Pinned here so
+        # the widening that was measured and REJECTED cannot be re-applied with a
+        # green suite.
+        ("which plans\u2014cancelled were archived",
+         "a dash-WELD separator: `\u2014` welds the ending word onto the head noun"),
+        ("which plans\u2014we-cancelled were archived",
+         "a dash-WELD clause subject welded onto the head noun"),
     ):
         got = detect_state_question(declined)
         assert got.population is None, (
@@ -454,21 +468,72 @@ def test_the_served_note_names_only_arguments_the_live_door_declares():
     # `search_knowledge` (#13557/#13558: two readers, one list) — intersected with
     # what this door declares, which is exactly the set of knobs a caller can supply
     # in a way that suppresses the state route.
+    import ast
     import inspect
+    import textwrap
 
     from tortoise.sdk import TortoiseSDK
 
     gate_src = inspect.getsource(TortoiseSDK._tortoise_fts_query)
-    knob_src = gate_src.split("def _retrieval_knobs()", 1)[1].split(
-        "if _supplied", 1)[0]
-    gating = set(re.findall(r'\("([a-z_0-9]+)",', knob_src))
-    assert gating, (
-        "`_retrieval_knobs` no longer parses as a (name, supplied) list, so this "
+    # ⛔ PARSE THE WHOLE METHOD, not a text slice of the nested function: the inner
+    # `_retrieval_knobs` body ends in `sorted(name for name, _supplied in (…) if
+    # _supplied)`, so a slice cut at `if _supplied` truncates the call and no longer
+    # parses (measured: `SyntaxError: '(' was never closed`).
+    gate_tree = ast.parse(textwrap.dedent(gate_src))
+    knob_fn = next(n for n in ast.walk(gate_tree)
+                   if isinstance(n, ast.FunctionDef)
+                   and n.name == "_retrieval_knobs")
+    gen = next((n for n in ast.walk(knob_fn)
+                if isinstance(n, ast.GeneratorExp)), None)
+    assert gen is not None and isinstance(gen.generators[0].iter, ast.Tuple), (
+        "`_retrieval_knobs` no longer returns a (name, supplied) tuple list, so this "
         "row can no longer derive the gate set it asserts against")
+    gating = {}
+    for pair in gen.generators[0].iter.elts:
+        assert (isinstance(pair, ast.Tuple) and len(pair.elts) == 2
+                and isinstance(pair.elts[0], ast.Constant)), (
+            f"`_retrieval_knobs` entry {ast.unparse(pair)} is not a (name, supplied) "
+            "pair, so this row cannot tell what it gates")
+        gating[pair.elts[0].value] = pair.elts[1]
+    assert gating, (
+        "`_retrieval_knobs` parses to an EMPTY gate set, so the note's `keeps the "
+        "read` sentence has nothing it could truthfully name")
+
+    # ⛔ A NAME IN THE LIST IS NOT A GATE: the gate is the SECOND element of each
+    # pair, and a CONSTANT there gates nothing at all. `("traversal_path", False)`
+    # passed the name-only cut of this pin with the whole file green (#14780
+    # review, cycle 6 finding 2), so the expression is checked, not just the name.
+    for knob, supplied in gating.items():
+        assert not isinstance(supplied, ast.Constant), (
+            f"`{knob}` carries a CONSTANT `supplied` expression "
+            f"({ast.unparse(supplied)}), so it can never be non-default and never "
+            "gates the state route — yet the note promises it keeps the read. "
+            "The supplied test must be an expression over the keyword itself")
+
+    # ⛔ THE OTHER HALF OF THE GATE: supplying one of these is what SILENCES the
+    # route (`and not [k for k in _retrieval_knobs() if k != "query"]`). Narrowing
+    # that filter to exempt a name is a second way to make the note false with the
+    # name list untouched — measured, exempting `threshold` stayed 205-green.
+    route_guards = [
+        n for n in ast.walk(gate_tree)
+        if isinstance(n, (ast.ListComp, ast.SetComp, ast.GeneratorExp))
+        and isinstance(n.generators[0].iter, ast.Call)
+        and getattr(n.generators[0].iter.func, "id", None) == "_retrieval_knobs"]
+    assert len(route_guards) == 1, (
+        "expected exactly ONE comprehension over `_retrieval_knobs()` in the router "
+        f"(the state-route silencer), found {len(route_guards)}")
+    exempt = {c.value for c in ast.walk(route_guards[0])
+              if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+    assert exempt == {"query"}, (
+        f"the router's state-route guard exempts {sorted(exempt)}; it must exempt "
+        "ONLY `query` (the question, not a knob). Every other name in the closed "
+        "list has to silence the route, or the note promises a knob that does not "
+        "keep the read it asked for")
+
     # `query` is in the closed list because a supplied query is itself refused beside
     # a state enumeration — it is the question, not a knob, so it is not the note's
     # subject.
-    expected = (gating - {"query"}) & declared
+    expected = (set(gating) - {"query"}) & declared
     assert expected, (
         "no member of the router's closed knob list is declared on the live door, "
         "so the note's `keeps the read` sentence has nothing it could truthfully name")
@@ -543,7 +608,37 @@ def test_the_served_note_names_the_determiner_set_and_not_a_class(
             "must widen with it")
 
 
-def test_the_served_note_scopes_the_ended_rows_to_the_arm_that_serves_them():
+def _method_ast(fn):
+    """Parse a method's OWN source, so an assertion can require a CALL, not a word.
+
+    ⛔ THE SOURCE-SUBSTRING CUT OF THE ASSERTIONS BELOW WAS NOT DISCRIMINATING
+    (#14780 review, cycle 6 finding 3): `"entity_type='event'" in source` was
+    satisfied by a DOCSTRING inside `_search_sessions`, `"max_rrf" and "return []"`
+    by an unrelated guard 70 lines earlier, and `"_issue_insight_relevant" in source`
+    by the method's own definition. Each was measured green against a mutation that
+    made the note false. So the facts are read from the AST (or by CALLING the
+    method), never from `inspect.getsource(...)` membership.
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    return ast.parse(textwrap.dedent(inspect.getsource(fn)))
+
+
+def _router_calls(tree, method_name="_tortoise_fts_query"):
+    """Every CALL to the router in a parsed method — never a mention of its name."""
+    import ast
+
+    return [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and (getattr(n.func, "attr", None) or getattr(n.func, "id", None))
+        == method_name]
+
+
+def test_the_served_note_scopes_the_ended_rows_to_the_arm_that_serves_them(
+        monkeypatch):
     """Only `mode='hybrid'` SERVES the ended rows, and "reaches the router" is NOT that.
 
     PR #14780 review, cycles 3-5. The ROUTES table was served unqualified on a
@@ -564,8 +659,10 @@ def test_the_served_note_scopes_the_ended_rows_to_the_arm_that_serves_them():
     one: the hybrid arm forwards, and each other reach either declines by family
     or discards the rows it routed.
     """
-    import inspect
+    import ast
+    from types import SimpleNamespace
 
+    import tortoise.sdk as sdk_module
     from tortoise import ended
     from tortoise.sdk import TortoiseSDK
     from tortoise.state_intent import ROUTING_NOTE
@@ -576,36 +673,150 @@ def test_the_served_note_scopes_the_ended_rows_to_the_arm_that_serves_them():
         "rows; it is served on a door with six modes and only one of them serves "
         "this population")
 
-    # 1. The hybrid arm is the one that forwards to the router.
-    facade = inspect.getsource(TortoiseSDK.search_knowledge)
-    hybrid_arm = facade.split('if mode == "hybrid":', 1)[1].split(
-        'if mode == "full_text":', 1)[0]
-    assert "_tortoise_fts_query(" in hybrid_arm, (
-        "the facade's `mode == 'hybrid'` arm no longer reaches the router, so the "
+    # 1. The hybrid arm is the one that forwards to the router — the CALL, in that
+    #    arm's own body, not the phrase anywhere in the facade.
+    facade_ast = _method_ast(TortoiseSDK.search_knowledge)
+    hybrid_arms = [
+        n for n in ast.walk(facade_ast)
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+        and any(isinstance(c, ast.Constant) and c.value == "hybrid"
+                for c in n.test.comparators)]
+    assert len(hybrid_arms) == 1, (
+        "expected exactly ONE `if mode == 'hybrid'` branch in the facade, found "
+        f"{len(hybrid_arms)} — the arm the note names cannot be located")
+    hybrid_forwards = [
+        c for stmt in hybrid_arms[0].body for c in _router_calls(ast.Module(
+            body=[stmt], type_ignores=[]))]
+    assert hybrid_forwards, (
+        "the facade's `mode == 'hybrid'` arm no longer CALLS the router, so the "
         "arm the note names is not the arm that serves this population")
 
     # 2. `sessions` reaches the router but asks for a family the population does
-    #    not carry — the decline is the router's, not a row-shape accident.
+    #    not carry — the decline is the router's, not a row-shape accident. The
+    #    `entity_type` is read from the CALL's own keyword: a docstring naming the
+    #    family is exactly what made the previous cut of this pin non-discriminating.
     assert "event" not in ended.FAMILIES, (
         "the ended population now carries an `event` family, so a state question "
         "in `mode='sessions'` would be SERVED from it — the note's single-arm "
         "scope is then wrong and must add the mode")
-    sessions = inspect.getsource(TortoiseSDK._search_sessions)
-    assert 'entity_type="event"' in sessions or "entity_type='event'" in sessions, (
-        "`_search_sessions` no longer asks the router for the `event` family, so "
-        "what a state question does in `mode='sessions'` is unmeasured by this row")
+    session_calls = _router_calls(_method_ast(TortoiseSDK._search_sessions))
+    assert len(session_calls) == 1, (
+        "expected `_search_sessions` to call the router exactly once, found "
+        f"{len(session_calls)} — the family it asks for is unmeasured")
+    session_kw = {k.arg: k.value for k in session_calls[0].keywords if k.arg}
+    family_node = session_kw.get("entity_type")
+    assert (isinstance(family_node, ast.Constant)
+            and family_node.value == "event"), (
+        "`_search_sessions` no longer asks the router for the `event` family "
+        f"(its call passes entity_type="
+        f"{ast.unparse(family_node) if family_node is not None else 'NOTHING'}), so "
+        "what a state question does in `mode='sessions'` is unmeasured by this row "
+        "— and a family the ended population DOES carry would serve it, making the "
+        "note's single-arm scope false")
 
-    # 3. The other two reaching arms route and then DISCARD: entry_points drops
-    #    rows with no `scores`, issue_insight drops them at its relevance gate.
-    entry_points = inspect.getsource(TortoiseSDK._suggest_entry_points)
-    assert "max_rrf" in entry_points and "return []" in entry_points, (
-        "`_suggest_entry_points` no longer filters routed rows by their RRF score, "
-        "so `mode='entry_points'` may now SERVE the ended population — widen the "
-        "note's scope to say so")
-    insight = inspect.getsource(TortoiseSDK._issue_insight)
-    assert "_issue_insight_relevant" in insight, (
-        "`_issue_insight` no longer applies its relevance gate to routed rows, so "
-        "`mode='issue_insight'` may now serve the ended population")
+    # 3. The other two reaching arms route and then DISCARD. Both are measured
+    #    BEHAVIOURALLY or structurally, because the text of a method says nothing
+    #    about what it does: `entry_points` is CALLED with a synthetic routed row.
+    class _EmptyGraph:
+        def query(self, *a, **k):
+            return SimpleNamespace(result_set=[])
+
+    fake = SimpleNamespace(
+        _get_proj=lambda: SimpleNamespace(g=_EmptyGraph()),
+        _tortoise_fts_query=lambda *a, **k: [
+            {"id": "p1", "content": "a withdrawn claim",
+             "point_kind": "Claim", "scores": {}}],
+    )
+    monkeypatch.setattr(sdk_module, "_ledger_record", lambda *a, **k: None)
+    assert TortoiseSDK._suggest_entry_points(fake, "withdrawn") == [], (
+        "a routed row carrying NO `scores` now reaches the caller from "
+        "`mode='entry_points'`: the `max_rrf` gate that discards it is gone or "
+        "relaxed, so the note's single-arm scope is false for that mode")
+
+    # …and the CONTROL arm: the same call with a real RRF score DOES return the
+    # row, so the assertion above cannot be satisfied by a method that always
+    # returns []. Measured — `if max_rrf <= 0` relaxed to `< 0` passed the old
+    # source-substring pin; this pair reds it.
+    fake._tortoise_fts_query = lambda *a, **k: [
+        {"id": "p2", "content": "c", "point_kind": "Claim",
+         "scores": {"rrf": 0.5}}]
+    served_rows = TortoiseSDK._suggest_entry_points(fake, "withdrawn")
+    assert [r["id"] for r in served_rows] == ["p2"], (
+        "the control arm failed: `_suggest_entry_points` no longer serves a routed "
+        f"row that DOES carry an RRF score (got {served_rows!r}), so the discard "
+        "assertion above proves nothing about the gate")
+
+    # `issue_insight` drops routed rows at its relevance gate. The gate must be the
+    # comprehension's WHOLE condition: `if True or self._issue_insight_relevant(…)`
+    # still contains the call, and passed the source-substring cut of this pin.
+    insight_filters = [
+        n for n in ast.walk(_method_ast(TortoiseSDK._issue_insight))
+        if isinstance(n, ast.ListComp)
+        and isinstance(n.elt, ast.Name) and n.elt.id == "h"
+        and isinstance(n.generators[0].iter, ast.Name)
+        and n.generators[0].iter.id == "semantic_hits"]
+    assert len(insight_filters) == 1, (
+        "expected ONE `[h for h in semantic_hits if …]` relevance filter in "
+        f"`_issue_insight`, found {len(insight_filters)} — the gate that discards "
+        "routed rows cannot be located")
+    insight_gate = insight_filters[0].generators[0].ifs
+    assert (len(insight_gate) == 1 and isinstance(insight_gate[0], ast.Call)
+            and getattr(insight_gate[0].func, "attr", None)
+            == "_issue_insight_relevant"), (
+        "the relevance gate is now "
+        f"`{ast.unparse(insight_gate[0]) if insight_gate else 'ABSENT'}` — a gate "
+        "that is short-circuited (`True or …`) or dropped serves every routed row, "
+        "so `mode='issue_insight'` would no longer discard the ended population")
+
+
+def test_the_served_note_claims_nothing_exclusive_and_no_surface_that_cannot_report():
+    """Two served-text claims were FALSE, both P2, and both are pinned here (#14780 cycle 6).
+
+    * **finding 5** — the note called `include_retracted` "this door's ONLY such
+      switch (it forwards as `include_terminal`)", three lines after naming five
+      more switches on a door that DECLARES six silencers
+      (`min_confidence`, `threshold`, `order_by`, `relationship_filter`,
+      `traversal_path`, `include_retracted`) and whose router gates on all six. The
+      exclusive was false on the natural reading; the axis it meant (which one
+      forwards as `include_terminal`) is stated instead.
+    * **finding 6** — the note told a caller that the state-question report rides
+      "the one customer-facing channel for it", the HOSTED `GET /v1/search`. The
+      SELF-HOST twin `tortoise/selfhost_api.py::search` (`GET /v1/search`) calls
+      `_tortoise_fts_query(query=q, limit=limit)` — same ended read, no retrieval
+      knob — and `_state_question_out` appears NOWHERE in that module, so it answers
+      with the rows alone, unreported. The note now says so, and this row pins both
+      directions: if the sink is ever threaded through the self-host route, the
+      note must stop claiming it cannot report.
+    """
+    import pathlib
+
+    from tortoise.state_intent import ROUTING_NOTE
+
+    served = " ".join(ROUTING_NOTE.split())
+
+    # finding 5 — no exclusive about a switch the door declares five more of.
+    assert "ONLY such switch" not in served, (
+        "the note again claims `include_retracted` is this door's ONLY switch that "
+        "keeps the read — it declares five more silencers named in the same "
+        "sentence, and the router gates on all of them")
+    assert "only switch that forwards as `include_terminal`" in served, (
+        "the note no longer states the AXIS on which `include_retracted` is unique "
+        "(it forwards as `include_terminal`); a caller reading a bare `switch` "
+        "cannot tell which one the sentence means")
+
+    # finding 6 — the self-host twin, measured, and the note's claim about it.
+    selfhost = (pathlib.Path(__file__).resolve().parents[1]
+                / "tortoise" / "selfhost_api.py").read_text()
+    assert "_state_question_out" not in selfhost and "state_question" not in selfhost, (
+        "the self-host `GET /v1/search` route now threads the state-question report, "
+        "so the note's 'a SELF-HOST `/v1/search` … answers with the rows alone, "
+        "unreported' is FALSE — the note must now name the self-host surface as a "
+        "reporting one, and this row must stop asserting it cannot report")
+    assert "SELF-HOST" in served and "unreported" in served, (
+        "the note no longer tells a caller that the report is HOSTED-only, so a "
+        "self-host caller is told about a channel their deployment has no "
+        "equivalent of — and the silence #14033 exists to fix persists there, "
+        "unannounced")
 
 
 def test_the_adverb_tail_stays_out_until_the_docstring_moves_with_it():
