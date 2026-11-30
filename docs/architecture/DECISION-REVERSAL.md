@@ -449,9 +449,12 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   pair-dependent, so it flips the label **both** ways (`Beta(4,4)` vs `Beta(6,2)`: naive `1.32` reads
   credible, true `0.867` is not). ⇒ **divide by `Σw`.** With that, the fixture reproduces exactly:
   `0.917302140` against `scipy.integrate.quad`'s `0.917302148`.
-  **(ii) the grid belongs to the measure in the DENOMINATOR.** `P(B > A) = ∫ f_B · F_A`, so the nodes must
-  come from **`gauss_jacobi_01(n, a_B, b_B)`** and the CDF is `A`'s. Passing `A`'s parameters returns
-  `1 − P(B > A)`, which on the fixture is `0.083` rather than `0.917` — a silently inverted verdict.
+  **(ii) the grid and the CDF must come from DIFFERENT distributions.** `P(B > A) = ∫ f_B · F_A`, so the
+  nodes must come from **`gauss_jacobi_01(n, a_B, b_B)`** and the CDF is `A`'s. Measured all four ways on
+  the fixture (`A = Beta(5.4,4.6)`, `B = Beta(8.1,1.9)`), because each wrong pairing has its own signature:
+  grid `B` + CDF `A` = **`0.9173021`** (correct); grid `A` + CDF `B` = **`0.0826978`** = `1 − P(B > A)` — an
+  inverted verdict that still looks like a probability; grid `A` + CDF `A` = **`0.5000000`**, which is the
+  giveaway rather than a plausible number, because the same distribution on both sides is `½` by symmetry.
   ⇒ the verified recipe is: `x, w = gauss_jacobi_01(8, a_B, b_B)`; `P = Σ wᵢ·F_A(xᵢ) / Σ w`. ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
   φ-**coupled** moments of both nodes, which is §7 step 6's *other* form; the independence integral is
   **new code** (a few lines: grid nodes, `betainc`, a weighted sum). `scipy.special.betainc` is reachable
@@ -684,10 +687,10 @@ Notes that are load-bearing rather than decorative:
   `{op, id: "edge-messages-clear", scope, point_ids?}` with **no** `src`/`tgt`/`rel`, and it is emitted
   from three ordinary call sites (`scope` = `"all"`, `"touching"`, `"operator-neighbourhood"`) reachable
   from an ordinary write. ⇒ **a `clear` record must be skipped or surfaced as
-  `reason: "edge_messages_invalidated"` — never read as one operator edge**, or a bulk invalidation
-  attributes an unrelated edge from the same window as this line's cause — set
-  `moved_by_withheld: "edge_messages_invalidated"` and emit no causal word (§6's payload carries the
-  field for exactly this, distinct from `reason`, because the two can co-occur). ⛔ **And even `op="set"` is
+  `moved_by_withheld: "edge_messages_invalidated"` — never read as one operator edge**, or a bulk
+  invalidation attributes an unrelated edge from the same window as this line's cause. ⛔ **NOT `reason`**: that
+  field is line-level only (§6) and setting it would null a valid ranking, which is the two-meanings-one-name
+  collision the split exists to end. The two fields are separate because the two conditions can co-occur. ⛔ **And even `op="set"` is
   graph-wide over the sweep window**, not scoped to the decision: it must be intersected with the
   decision's operator neighbourhood exactly as arm (2) below requires. ⛔ **And it carries the edge's
   IDENTITY, not an operator node id** — `ep.py::_emit_edge_message`'s own docstring says the edge *"has no
@@ -736,9 +739,11 @@ costs no new corpus.
 
 * **The decision is a Point, not an Event** (§2.2) ⇒ step 2's measurement will most likely report that the
 decision is a `statement` Point, not an `:Event` with `eventKind: "decision"` — ⚠️ **a step-2 RESULT, not a
-`reason` value on a payload**: §6's field carries exactly two runtime values and this is neither of them (a
-decision that is not an `:Event` cannot supply `decision_id`/`decision_node` at all, §3.1 absence 3; §8.11
-governs the emit path it would take). The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
+`reason` value on a payload**: after §6's split, `reason` carries exactly **one** runtime value
+(`insufficient_measured_options`) and `edge_messages_invalidated` lives on `moved_by_withheld` — so
+`decision_not_an_event` is neither field's value, and reading it back into either re-creates the collision
+the split ended. (A decision that is not an `:Event` cannot supply `decision_id`/`decision_node` at all,
+§3.1 absence 3; §8.11 governs the emit path it would take.) The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
   treats a `statement` Point with an 8-row / 6-operator `IMPL` expansion as a decision with options. It is not: those `IMPL` sources
   are **reasons** (`"ColdPath offers a 9pm cutoff"` ⇒ the decision; `"our own van needs 48k"` ⇒ the decision),
   not **alternatives** — which is exactly why the option set is not recoverable from `IMPL` and why ruling (c)
