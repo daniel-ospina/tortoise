@@ -3288,7 +3288,7 @@ def test_the_installed_entry_says_it_is_eager_in_the_install_output(project, san
     joined = "\n".join(result.actions)
     assert "eager" in joined and "SESSION START" in joined, (
         "the install must report the tier it achieved: " + repr(result.actions))
-    assert not [r for r in result.refusals if r.startswith("eager")], result.refusals
+    assert not [r for r in result.refusals if r.startswith(("eager", "tier"))], result.refusals
 
 
 def test_a_lazy_landing_is_a_REFUSAL_rather_than_a_green_install(project, monkeypatch,
@@ -3304,7 +3304,7 @@ def test_a_lazy_landing_is_a_REFUSAL_rather_than_a_green_install(project, monkey
                         lambda **kw: {k: v for k, v in real(**kw).items()
                                       if k != "lazy"})
     result = harness_onboard.write_config("pi", project)
-    refusals = [r for r in result.refusals if r.startswith("eager")]
+    refusals = [r for r in result.refusals if r.startswith(("eager", "tier"))]
     assert refusals, (
         "an install whose effective entry is lazy must REFUSE, not report success: "
         + repr(result.refusals))
@@ -3576,8 +3576,9 @@ def test_an_install_that_REFUSED_cannot_exit_zero(project, monkeypatch, sandbox_
                                       if k != "lazy"})
     rc = cli._cmd_onboard_harness(_args())
     out = capsys.readouterr().out
-    assert "eager" in out and "mcp_load" in out, (
-        "the refusal must still be SAID on the install path: " + out[-400:])
+    assert "tier:" in out and "mcp_load" in out, (
+        "the refusal must still be SAID on the install path - and labelled "
+        "`tier:`, because its own sentence says the entry is LAZY: " + out[-400:])
     assert rc != 0, (
         "an install whose effective tier is lazy must exit NON-ZERO — a refusal "
         f"that exits 0 is read as success by every unattended caller; got rc={rc}")
@@ -3698,7 +3699,8 @@ def test_a_CLAUDE_FIRST_install_cannot_green_a_lazy_pi_landing(project, sandbox_
     # ⛔ REPORTED, NOT REFUSED. This sentence is about `pi`, on a `claude` install,
     # and a refusal now carries a non-zero exit — so it must not fail the install
     # the user actually asked for. It must still be SAID: greening it is the defect.
-    said = [r for r in result.actions + result.refusals if r.startswith("eager")]
+    said = [r for r in result.actions + result.refusals
+            if r.startswith(("eager", "tier"))]
     assert said, (
         "a FIRST `claude` install has nothing to carry, so the entry it writes "
         "into the file `pi` reads inherits `lazy: true` from the base — that must "
@@ -3860,7 +3862,8 @@ def test_a_CARRIED_lazy_true_makes_the_dry_run_predict_LAZY(project, sandbox_hom
         "type": "http", "url": "https://api.premiselabs.co/mcp/", "lazy": True})
 
     dry = harness_onboard.write_config("claude", project, dry_run=True)
-    tier_said = " ".join(a for a in dry.actions if a.startswith("eager:"))
+    tier_said = " ".join(a for a in dry.actions
+                         if a.startswith(("eager:", "tier:")))
     assert tier_said, dry.actions
     assert "NOT present at session start" in tier_said, (
         "the carried `lazy: true` IS the landing, so the rehearsal must predict "
@@ -3869,11 +3872,63 @@ def test_a_CARRIED_lazy_true_makes_the_dry_run_predict_LAZY(project, sandbox_hom
                    for a in dry.actions), dry.actions
 
     real = harness_onboard.write_config("claude", project)
-    assert ([a.replace(" (planned)", "") for a in dry.actions if a.startswith("eager:")]
-            == [a for a in real.actions if a.startswith("eager:")]), (
+    assert ([a.replace(" (planned)", "") for a in dry.actions
+             if a.startswith(("eager:", "tier:"))]
+            == [a for a in real.actions
+                if a.startswith(("eager:", "tier:"))]), (
         f"dry={dry.actions!r} real={real.actions!r}")
     assert mcp_selfcheck.effective_tier("pi", project_dir=project)[0] == (
         mcp_selfcheck.TIER_LAZY)
+
+
+def test_the_carry_keeps_timeoutMs_even_when_the_entry_declares_no_lazy(project,
+                                                                       sandbox_home):
+    """⛔ THE CONNECT BUDGET IS HALF THE FIX, AND IT WAS DROPPED ON ITS OWN.
+
+    `_carry_tier_fields` returned early unless the existing entry declared `lazy`,
+    so an entry carrying `timeoutMs` WITHOUT it — the shape `read_entry` names as the
+    extension's own recovery hint ("set ONLY `timeoutMs` in `.mcp.json`") — lost the
+    budget, and an eager entry then ran on pi's 15 s default: the exact failure
+    `EAGER_TIMEOUT_MS` exists to prevent (the hosted endpoint is cold for 15-35 s).
+
+    REDS ON REVERT: gate the carry on `TIER_FIELD not in existing` again.
+    """
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "timeoutMs": harness_onboard.EAGER_TIMEOUT_MS})
+    result = harness_onboard.write_config("claude", project)
+    entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["tortoise"]
+    assert entry.get("timeoutMs") == harness_onboard.EAGER_TIMEOUT_MS, (
+        "the carried connect budget must survive an entry that declares no `lazy`: "
+        + repr(entry))
+    assert any("timeoutMs" in a for a in result.actions), result.actions
+
+
+def test_a_dry_run_CARRY_is_marked_planned(project, sandbox_home):
+    """⛔ --dry-run WRITES NOTHING, so "kept" must not be a past-tense claim.
+
+    Every sibling planned message in `harness_onboard` says "(planned)"; the carry
+    said "kept `lazy` …" identically on both paths, so a rehearsal reported an
+    accomplished action it had not performed — the false-statement class this file's
+    own comment condemns for the whole-document re-write message.
+
+    REDS ON REVERT: drop the `dry_run` argument from `_carry_tier_fields`.
+    """
+    _write_config(project, {
+        "type": "stdio", "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True})
+    dry = harness_onboard.write_config("claude", project, dry_run=True)
+    kept = [a for a in dry.actions if a.startswith("tier: kept")]
+    assert kept, dry.actions
+    assert all(a.endswith("(planned)") for a in kept), (
+        "a dry run must not claim it already kept the field: " + repr(kept))
+    real = harness_onboard.write_config("claude", project)
+    assert all(not a.endswith("(planned)") for a in real.actions
+               if a.startswith("tier: kept")), real.actions
 
 
 def test_a_MACHINE_layer_is_called_inherited_and_the_entry_is_not(project, sandbox_home):
@@ -3913,7 +3968,8 @@ def test_a_MACHINE_layer_is_called_inherited_and_the_entry_is_not(project, sandb
     assert "declared on the entry" in declared.line(), declared.line()
 
     reported = harness_onboard.write_config("claude", project)
-    said = " ".join(a for a in reported.actions if a.startswith("eager:"))
+    said = " ".join(a for a in reported.actions
+                    if a.startswith(("eager:", "tier:")))
     assert said, reported.actions
     assert "inherited" not in said, (
         "the installer and the verifier must not disagree about the same file: "
@@ -4052,7 +4108,8 @@ def test_a_dry_run_does_not_deny_the_tier_the_entry_itself_CARRIES(project,
             "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
             "lazy": value})
         dry = harness_onboard.write_config("claude", project, dry_run=True)
-        said = " ".join(a for a in dry.actions if a.startswith("eager:"))
+        said = " ".join(a for a in dry.actions
+                        if a.startswith(("eager:", "tier:")))
         assert said, (value, dry.actions)
         assert "NO layer declares" not in said, (
             f"the entry SETS `lazy: {value!r}`, so something declares it: {said!r}")
@@ -4063,8 +4120,9 @@ def test_a_dry_run_does_not_deny_the_tier_the_entry_itself_CARRIES(project,
             "a field the entry SETS is not re-lazified by a base: " + said)
         real = harness_onboard.write_config("claude", project)
         assert ([a.replace(" (planned)", "") for a in dry.actions
-                 if a.startswith("eager:")]
-                == [a for a in real.actions if a.startswith("eager:")]), (
+                 if a.startswith(("eager:", "tier:"))]
+                == [a for a in real.actions
+                    if a.startswith(("eager:", "tier:"))]), (
             f"dry={value!r} {dry.actions!r}\nreal={real.actions!r}")
 
 
@@ -4289,7 +4347,12 @@ def test_an_unresolvable_layer_rank_is_not_a_prediction_of_eager(tmp_path,
     from `<anc>/work` → `DRY refusals: []` and "eager (planned)", `REAL refusals:
     ['… inherited from <anc>/.mcp.json']`.
 
-    REDS ON REVERT: restore `or theirs is None` in the precedence test.
+    REDS ON REVERT: rank `their_rank` through `_layer_rank` instead of
+    `_layer_index_of` in the dry-run precedence test — that is the mutant that
+    reproduces the measured hazard (`_layer_index_of` resolves the ancestor by the
+    READ walk, so the rank is no longer `None` and the `their_rank is None` guard is
+    a belt rather than the fix; a mutant of the guard alone stays green, which is
+    why it is not claimed as the pin).
     """
     ancestor = tmp_path / "anc"
     work = ancestor / "work"

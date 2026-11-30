@@ -184,7 +184,7 @@ def _layer_rank(harness: str, path: Path, project_dir: Path) -> int | None:
 
 def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
                        project_dir: Path, entry: dict,
-                       existing: object) -> None:
+                       existing: object, *, dry_run: bool = False) -> None:
     """Keep the tier fields when a NON-tiered harness rewrites a shared file.
 
     The other half of `bridge_entry`'s explicit `lazy: false`: the field must not
@@ -200,7 +200,14 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
     readers = _tiered_readers_of(path, project_dir)
     if not readers:
         return
-    if mcp_selfcheck.TIER_FIELD not in existing:
+    # ⛔ GATE ON EITHER TIER FIELD, NOT ONLY `lazy`. An existing entry may carry
+    # `timeoutMs` WITHOUT `lazy` — `read_entry`'s own comment names that shape as the
+    # extension's recovery hint ("set ONLY `timeoutMs` in `.mcp.json`") — and returning
+    # early on it dropped the connect budget, leaving an eager entry on pi's 15 s
+    # default: the very failure `EAGER_TIMEOUT_MS` exists to prevent. Measured: an
+    # existing entry with `timeoutMs: 60000` and no `lazy` → `write_config("claude", …)`
+    # wrote no `timeoutMs` at all.
+    if not any(f in existing for f in TIER_FIELDS):
         return
     carried = [f for f in TIER_FIELDS if f in existing and f not in entry]
     for field_name in carried:
@@ -226,7 +233,12 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
                 f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`, which IS lazy: "
                 f"the `{mcp_selfcheck.SERVER_NAME}_*` tools stay behind `mcp_load` "
                 f"for that reader until `\"{mcp_selfcheck.TIER_FIELD}\": false` is "
-                f"declared on {path} (#14897)")
+                f"declared on {path} (#14897)"
+                # ⛔ --dry-run WRITES NOTHING, so "kept" must not be a past-tense
+                # accomplished action: every sibling planned message in this file
+                # says "(planned)", and the whole-document re-write message was
+                # already corrected for exactly this.
+                + (" (planned)" if dry_run else ""))
         else:
             # ⛔ TWO DIFFERENT REASONS THE KEPT VALUE IS NOT LAZY, AND NEITHER IS
             # "the field is protecting you" unless the value is literally `false`.
@@ -263,7 +275,8 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
                 f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
                 f"{reader_list}, and the value kept is "
                 f"`{mcp_selfcheck.TIER_FIELD}: {json.dumps(value)}`; {why} "
-                f"(#14897)")
+                f"(#14897)"
+                + (" (planned)" if dry_run else ""))
 
 
 def canonical_harness(harness: str) -> str:
@@ -724,7 +737,8 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     # every re-install after it converges. (The FIRST cross-harness write really
     # does write — the claude entry's `_comment` differs from the pi one — so the
     # guarantee is "the field is kept", not "nothing changes".)
-    _carry_tier_fields(out, harness, path, project_dir, entry, existing)
+    _carry_tier_fields(out, harness, path, project_dir, entry, existing,
+                       dry_run=dry_run)
     if existing == entry:
         out.planned.append(str(path))
         # ⛔ "Nothing to write" is not "nothing to say". An upsert with no delta
@@ -1007,8 +1021,11 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
         # printed — and it makes the dry and real refusals byte-identical, which is
         # what lets the pin compare them whole instead of up to the em dash.
         remedy = f"set `\"lazy\": false` on {source or 'the entry'}"
+        # ⛔ NOT `eager:`. This message says the entry IS lazy — the label contradicted
+        # its own sentence, and the carry lines use `tier:` for the same category, so
+        # a caller filtering tier lines by one prefix could not see them together.
         message = (
-            f"eager: the effective `{mcp_selfcheck.SERVER_NAME}` entry is `lazy` "
+            f"tier: the effective `{mcp_selfcheck.SERVER_NAME}` entry is `lazy` "
             f"({origin}), so {subject}the `{mcp_selfcheck.SERVER_NAME}_*` tools are "
             f"NOT present at session start — the agent has to know to call "
             f"`mcp_load {mcp_selfcheck.SERVER_NAME}` first (#14897). The endpoint "

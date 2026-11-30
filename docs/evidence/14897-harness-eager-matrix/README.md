@@ -109,7 +109,8 @@ build.
 
 The harness list is the CLI's own (`tortoise onboard --harness`): `claude`,
 `claude-code`, `pi`, `codex`, `cursor` (`tortoise/__main__.py:18771` — the
-`choices=[…]` of the `onboard` group's `--harness`).
+`choices=[…]` of the `onboard` group's `--harness`; a line number in a
+file this PR edits moves, so re-measure it rather than trusting this one).
 
 | harness | config we write · source | format | eager / lazy mechanism | instruction surface we write | hook seam (`CAPTURE_SEAM`) | verified |
 |---|---|---|---|---|---|---|
