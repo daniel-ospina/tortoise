@@ -222,7 +222,7 @@ answer, with the refutations executed rather than argued:
 
 1. **A payload-only emit writes NO journal record at all.** `_emit_event` returns before the JSONL
    half when it carries no `point`, no `id`, and no `turns` (`sdk.py:16367`, the `return None` under the
-   comment at `:16363`, contract restated at `event_store.py:58` in its module docstring and again as a
+   comment at `:16365`, contract restated at `event_store.py:58` in its module docstring and again as a
    comment at the append site (`:808`): *"a payload-only emit writes one with no JSONL record
    at all"*). This is not hypothetical: the turn hard-delete lane calls exactly that shape —
    `sdk._emit_event("PointRetracted", _deleted_point_payload(tid))` (`sdk.py:3905`) — and the
