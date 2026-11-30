@@ -722,3 +722,72 @@ def test_both_fixtures_still_call_their_teardown():
         "the fixture interprets a record itself instead of calling "
         "`teardown_record` — that is exactly the duplication whose forwarding "
         "no behavioural test could see (#14858 review 12)")
+
+
+def test_a_failed_provision_teardown_FAILS_the_test(monkeypatch):
+    """The falsifier, driven through the FIXTURE itself (#14858 review, P2).
+
+    ``provision_test_user``'s finaliser collects per-org failures and re-raises,
+    so the creating test goes RED instead of passing with a leak. Until now the
+    ONLY pin on that ``raise`` was a source-substring match
+    (``"_teardown_errors" in body and "except Exception as exc" in body``,
+    ``test_both_fixtures_still_call_their_teardown``), which stays GREEN when
+    the terminating ``raise`` is deleted outright or downgraded to a log line:
+    the collection still happens, the two substrings still match, and a drop
+    that did not take reports clean — the #14858 falsifier defeated silently,
+    in the fixture that hosts the PRIMARY leak.
+
+    So drive the generator directly and make the door RAISE.
+
+    ⛔ The fake delegates to the REAL door BEFORE reporting failure, so this
+    test cannot leak what it creates: a test about leaks that leaked would be
+    its own contradiction. What it then exercises is exactly the contract —
+    the finaliser must turn a reported failure into a red test, and must still
+    attempt every remaining org.
+    """
+    import tests._org_teardown as teardown_mod
+    from tests import conftest as root_conftest
+    from tortoise.config import is_db_uri
+    from tortoise.projection import _is_supported_uri_scheme
+
+    uri = os.environ.get("TORTOISE_DB_URI")
+    # Mirror the fixture's OWN gate rather than approximating it: on an
+    # embedded session the graphs die with the temp dir, so the loop is skipped
+    # by design and there is no raise to observe.
+    if not (uri and (_is_supported_uri_scheme(uri) or is_db_uri(uri))):
+        pytest.skip("needs a URI-backed session — the embedded lane reclaims "
+                    "its graphs with the temp dir, so the teardown loop never "
+                    "runs and this pin would prove nothing")
+
+    real = teardown_mod.teardown_record
+    attempted: list = []
+
+    def drop_then_report_failure(rec):
+        real(rec)  # the drop genuinely lands — no residue from this test
+        attempted.append(rec.get("org_id"))
+        raise OrgTeardownError(
+            f"refused: simulated post-drop survivor for org {rec.get('org_id')!r}")
+
+    monkeypatch.setattr(teardown_mod, "teardown_record",
+                        drop_then_report_failure, raising=True)
+
+    gen = root_conftest.provision_test_user.__wrapped__()
+    factory = next(gen)
+    first = factory(tier="free", demo_seed=False)
+    second = factory(tier="free", demo_seed=False)
+    assert first["org_id"] and second["org_id"], (
+        "the factory did not mint two orgs — the fixture's return shape moved")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        next(gen)  # run the finaliser
+    message = str(excinfo.value)
+
+    # ⛔ ONE FAILURE MUST NOT ABORT THE OTHERS. A bare call in the loop would
+    # leak every remaining org's graphs, which is the defect amplified — so the
+    # ORDER is asserted, not just the count.
+    assert attempted == [first["org_id"], second["org_id"]], (
+        "the finaliser stopped at the first failing teardown, so the second "
+        f"org's graphs would leak as well (#14858): attempted={attempted}")
+    assert first["org_id"] in message and second["org_id"] in message, (
+        "the raised message does not name every org that failed, so a reader "
+        f"cannot tell what leaked (#14858): {message!r}")
