@@ -1569,8 +1569,9 @@ def detect_state_question(text: str | None) -> StateQuestion:
             # read that as safety: measured on a widened cut (`[a-z][a-z-]*`),
             # `which plans—cancelled were archived` and `which plans—we-cancelled were
             # archived` reach the ended population — the WHOLE population, for a
-            # question whose predicate is `archived` — and every test stays green,
-            # because the dash-weld sweep sweeps only the `is_predicate` frame
+            # question whose predicate is `archived` — and, before the dash-weld pin
+            # was added to the served-note row (`ebf72fe548`), every test stayed
+            # green, because the dash-weld sweep sweeps only the `is_predicate` frame
             # (`tests/test_14033_state_cue_gap.py::test_the_dash_weld_class_leaks_nothing_across_the_sweep`
             # builds `is the plan<sep><weld> <ending>`). So the widening that was
             # measured and REJECTED stays rejected, and any future widening of that
