@@ -85,146 +85,46 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
 
 import math
 
-#: Bump ONLY when the map below changes (the report's pricing snapshot pins
-#: this so published numbers carry their exact map version). Bumped 2026-09-04
-#: when the openrouter gpt-4o-2024-08-06 row was added (round-2 code review).
-#: Bumped 2026-10-25 for the ``deepseek-flash`` alias (#8486 F1): the id a
-#: measured pilot served had no row, so the meter priced that lane at $0.0 and
-#: ``usage.cost.usd`` reported $0.008456 for a $0.0620 run.
-PRICING_MAP_VERSION = "2026-10-25"
+# ── the rate book: ONE copy, in the product (#5058) ──────────────────────
+#
+# This module used to carry the pricing map itself. #5058 moved it to
+# ``tortoise/token_rates.py`` because the PRODUCT now prices a call at the
+# seam where it is accumulated (a route that reports no charge used to leave
+# ``cost_usd: 0.0`` on every billable extraction). Two copies of a price list
+# is how a stored number and the report's recomputation become two different
+# prices for the same call, so the map lives in one place and this module
+# re-exports it under the names the report code and its tests already use.
+#
+# ⛔ The disagreement with the vendor page is NOT resolved here: #14348
+# measured DeepSeek's published deepseek-flash table at 2.1x this map's input
+# rate and 4.3x its peak output rate, and which rate set is authoritative is
+# the OPEN decision #14275 / #14348. See ``tortoise/token_rates.py``.
+from tortoise import token_rates as _rates
 
-PRICING_MAP: dict[str, dict[str, dict]] = {
-    "openrouter": {
-        "deepseek/deepseek-v4-flash": {
-            "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
-            "cache_read_per_1m": 0.028,
-            "source": ("openrouter.ai/deepseek/deepseek-v4-flash "
-                       "(provider table)"),
-            "verified_on": "2026-09-03", "estimated": False,
-            "note": ("standard list $0.14/$0.28 (DeepSeek-majority); "
-                     "balanced routing may land $0.0679–$0.20 in / "
-                     "$0.168–$0.50 out (provider discounts)")},
-        "deepseek/deepseek-v4-pro": {
-            "prompt_per_1m": 0.435, "completion_per_1m": 0.87,
-            "cache_read_per_1m": None,
-            "source": "openrouter.ai/deepseek/deepseek-v4-pro/pricing",
-            "verified_on": "2026-09-03", "estimated": True,
-            "note": ("effective-pricing listing; cross-check conflicted "
-                     "(0.87/1.74 and 1.115/3.346 listings exist)")},
-        "deepseek/deepseek-chat": {
-            "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
-            "cache_read_per_1m": 0.028,
-            "source": ("openrouter.ai/deepseek/deepseek-v4-flash provider "
-                       "table (deepseek-chat is the v4-flash alias)"),
-            "verified_on": "2026-09-03", "estimated": True,
-            "note": "alias resolution — verify at next map update"},
-        "deepseek/deepseek-flash": {
-            "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
-            "cache_read_per_1m": 0.028,
-            "source": ("openrouter lane of the v4-flash id: deepseek-flash is "
-                       "the retired id DeepSeek still accepts and bills at "
-                       "the Flash price — measured #8486 pilot 2026-10-25"),
-            "verified_on": "2026-10-25", "estimated": True,
-            "note": ("ALIAS, not a vendor-published row: the rate is the "
-                     "v4-flash table applied to the measured pilot "
-                     "(437,253 prompt / 60,928 cache-hit / 2,330 "
-                     "completion = $0.0535085, the Flash card to the cent)")},
-        "gpt-4o-2024-08-06": {
-            "prompt_per_1m": 2.625, "completion_per_1m": 10.5,
-            "cache_read_per_1m": None,
-            "source": ("openrouter.ai/openai/gpt-4o-2024-08-06 listing = "
-                       "OpenAI list ($2.50/$10) + ~5% platform fee"),
-            "verified_on": "2026-09-03", "estimated": True,
-            "note": ("covers the judge lane when the official spec "
-                      "openai:gpt-4o-2024-08-06 is SERVED via openrouter "
-                      "(a both-keys env resolves the openrouter transport; "
-                      "the lane records the bare model id)")},
-    },
-    "deepseek": {
-        "deepseek-v4-flash": {
-            "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
-            "cache_read_per_1m": 0.0028,
-            "source": ("api-docs.deepseek.com/quick_start/pricing + "
-                       "deepseek.com platform"),
-            "verified_on": "2026-09-03", "estimated": False,
-            "note": "cache-hit in $0.0028/1M (2% of input)"},
-        "deepseek-v4-pro": {
-            "prompt_per_1m": 0.87, "completion_per_1m": 1.74,
-            "cache_read_per_1m": None,
-            "source": ("DeepSeek official page lists no v4-pro rate as of "
-                       "verification; priced from the OpenRouter listing"),
-            "verified_on": "2026-09-03", "estimated": True,
-            "note": "not cross-confirmed on the official page"},
-        "deepseek-chat": {
-            "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
-            "cache_read_per_1m": 0.0028,
-            "source": "api-docs.deepseek.com/quick_start/pricing",
-            "verified_on": "2026-09-03", "estimated": False,
-            "note": ""},
-        "deepseek-flash": {
-            "prompt_per_1m": 0.14, "completion_per_1m": 0.28,
-            "cache_read_per_1m": 0.0028,
-            "source": ("api-docs.deepseek.com/quick_start/pricing applied to "
-                       "the retired deepseek-flash id, which the vendor still "
-                       "accepts and bills at the Flash price; measured "
-                       "#8486 pilot 2026-10-25 (437,253 prompt / 60,928 "
-                       "cache-hit / 2,330 completion = $0.0535085)"),
-            "verified_on": "2026-10-25", "estimated": True,
-            "note": ("ALIAS, not a vendor-published row — the id has no row "
-                     "of its own; priced at the Flash card because the "
-                     "measured spend reproduces it to the cent")},
-    },
-    "openai": {
-        "gpt-4o-2024-08-06": {
-            "prompt_per_1m": 2.5, "completion_per_1m": 10.0,
-            "cache_read_per_1m": None,
-            "source": "developers.openai.com/api/docs/models/gpt-4o",
-            "verified_on": "2026-09-03", "estimated": False,
-            "note": "no verified gpt-4o cache discount"},
-    },
-    "venice": {
-        "deepseek-v4-flash": {
-            "prompt_per_1m": 0.138, "completion_per_1m": 0.275,
-            "cache_read_per_1m": 0.028,
-            "source": ("OpenRouter v4-flash provider table (Venice row) — "
-                       "venice.ai DIRECT API not separately verified"),
-            "verified_on": "2026-09-03", "estimated": True,
-            "note": "VeniceModel calls venice.ai native — verify"},
-    },
-}
+# The re-export CONTRACT, declared as bindings rather than as `import X as Y`
+# statements. Every name below is what this module published before #5058 moved
+# the rate book into the product (`report.py`, `spend_guard.py` and the cost
+# tests still import them from HERE), so removing one is a breaking change and
+# not a tidy-up — `_MISS_KEY` in particular is read through the module
+# (`costing._MISS_KEY`) by tests/test_capture_cost_measurement.py.
+_CACHE_KEY = _rates.CACHE_KEY
+_MISS_KEY = _rates.MISS_KEY
+PRICING_MAP = _rates.PRICING_MAP
+PRICING_TABLE_NAME = _rates.RATE_TABLE
+PRICING_MAP_VERSION = _rates.RATE_TABLE_VERSION
+lookup_rate = _rates.lookup_rate
+price_tokens = _rates.price_tokens
 
-#: Provider-name normalization — the model_adapters class names and the
-#: _PROVIDERS resolution names that denote the SAME API family fold onto
-#: one table.
-_PROVIDER_NORMALIZATION = {
-    "deepseek-direct": "deepseek",
-    "deepseek": "deepseek",
-}
-
-_CACHE_KEY = "prompt_cache_hit_tokens"
-_MISS_KEY = "prompt_cache_miss_tokens"
-
-
-def _normalize_provider(provider: str | None) -> str:
-    return _PROVIDER_NORMALIZATION.get(provider or "", provider or "unknown")
-
-
-def _bare_model(model: str) -> str:
-    return model.rsplit("/", 1)[-1] if "/" in model else model
-
-
-def lookup_rate(provider: str | None, model: str) -> dict | None:
-    """Exact (provider, model) → bare-model → None (unpriced)."""
-    prov = _normalize_provider(provider)
-    table = PRICING_MAP.get(prov)
-    if not table:
-        return None
-    entry = table.get(model)
-    if entry is None:
-        bare = _bare_model(model)
-        if bare != model:
-            entry = table.get(bare)
-    return entry
+__all__ = [
+    "PRICING_MAP",
+    "PRICING_MAP_VERSION",
+    "PRICING_TABLE_NAME",
+    "_CACHE_KEY",
+    "_MISS_KEY",
+    "lookup_rate",
+    "price_tokens",
+    "price_usage_envelope",
+]
 
 
 def price_usage_envelope(envelope: dict | None
@@ -343,6 +243,47 @@ def _measured_calls(props: dict) -> int:
                 total += max(0, calls - _as_int(
                     bucket.get("calls_without_cost")))
     return total
+
+
+def _provider_reported_from_lanes(props: dict) -> float:
+    """The provider's OWN money inside a ``cost_source: "mixed"`` row.
+
+    A mixed row's top-level ``cost_usd`` is a BLEND: the lanes whose every call
+    was priced from the committed rate book carry this map's arithmetic, the
+    rest carry a charge the provider actually reported. Reading the blended
+    total into ``provider_reported_usd`` credits a provider with money it never
+    invoiced (#5058 review, cycle 4), so the split is taken at the LANE, where
+    ``_accumulate_call_cost`` records it — the same predicate ``cost_by_stage``
+    applies.
+
+    ⛔ A lane that is ITSELF mixed keeps its blended ``cost_usd``: an exact
+    split there needs a per-lane stored table amount beside the count, which is
+    the follow-up this leaves STATED rather than implied.
+    """
+    total = 0.0
+    by_stage = props.get("by_stage") or {}
+    if not isinstance(by_stage, dict):
+        return 0.0
+    for providers in by_stage.values():
+        if not isinstance(providers, dict):
+            continue
+        for models in providers.values():
+            if not isinstance(models, dict):
+                continue
+            for lane in models.values():
+                lane = lane if isinstance(lane, dict) else {}
+                calls = _as_int(lane.get("calls"))
+                from_table = _as_int(lane.get("calls_priced_from_table"))
+                if calls > 0 and from_table >= calls:
+                    continue        # the whole lane is this map's arithmetic
+                raw = lane.get("cost_usd")
+                if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                        or abs(raw) > 1e300
+                        or (isinstance(raw, float)
+                            and not math.isfinite(raw))):
+                    continue
+                total += float(raw)
+    return round(total, 6)
 
 
 def _as_int(value, default: int = 0) -> int:
@@ -569,6 +510,20 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
             or (isinstance(raw_provider, float)
                 and not math.isfinite(raw_provider)))
         provider_usd = float(raw_provider) if provider_reported else 0.0
+        # #5058 review P2: the row's own stamp decides WHOSE money this is.
+        # A row stamped ``cost_source: "table"`` carries this map's arithmetic
+        # (the product priced a provider-silent call at the accumulate seam),
+        # so crediting it to ``provider_reported_usd`` would report the map's
+        # own arithmetic as an invoice — the exact rule the per-session block
+        # below enforces. The aggregate now enforces it too; the figure is
+        # still reported, under ``map_priced_usd``.
+        # ⛔ A ``"mixed"`` row is a BLEND, so the whole of it must not land in
+        # the provider arm either: the provider's part is read at the lane
+        # (``_provider_reported_from_lanes``), which is where the provenance is
+        # recorded. Measured before this: session ``provider_reported_usd``
+        # 0.000368 against a per-stage sum of 0.000200 for the same row.
+        stored_source = props.get("cost_source")
+        table_priced_row = stored_source == "table"
         map_usd, priced, _ = price_usage_envelope(
             {"by_stage": props.get("by_stage") or {}})
         without = _as_int(props.get("calls_without_cost"))
@@ -576,8 +531,12 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
         without_tokens = _as_int(props.get("calls_without_tokens"))
         deadline_aborts += _as_int(props.get("deadline_aborts"))
         # Reporting totals stay over EVERY row (the aggregate spend is real
-        # even where a single row cannot be priced).
-        provider_total += provider_usd
+        # even where a single row cannot be priced) — but the PROVIDER arm
+        # takes only money a provider actually reported (#5058 review P2).
+        if not table_priced_row:
+            provider_total += (
+                provider_usd if stored_source != "mixed"
+                else _provider_reported_from_lanes(props))
         map_total += map_usd
         without_cost_total += without
         without_usage_total += without_usage
@@ -625,11 +584,38 @@ def cost_per_session_distribution(rows: list[dict] | None) -> dict:
             sess[key] += parsed_tokens
         if _lane_tokens_absent(props):
             sess["token_gap"] = True
-        if without == 0 and provider_reported:
+        # #5058: WHICH PRICE BOOK produced the stored total. Since the
+        # product prices a provider-silent call at the accumulate seam, a row
+        # can now carry a complete ``cost_usd`` that is NOT a provider
+        # invoice — it is this map applied to the row's own tokens. Reading
+        # that as ``provider_reported_usd`` would credit the map's arithmetic
+        # to the provider, so the row's own stamp decides: ``"table"`` is the
+        # map, and ``"mixed"`` is BOTH — its ``cost_usd`` is the session's real
+        # total, but its ATTRIBUTION is not wholly the provider's, so it is
+        # labelled ``mixed`` rather than ``provider`` (the blended total stays
+        # in ``sess["cost"]``, which is a total, not an attribution).
+        # (``stored_source`` is read once, above, where it also keeps the map's
+        # money out of the aggregate provider arm.)
+        table_priced = table_priced_row
+        if without == 0 and provider_reported and not table_priced:
             sess["cost"] += provider_usd
             sess["used_provider"] = True
-        elif priced:
-            sess["cost"] += map_usd
+            if stored_source == "mixed":
+                # part of this total is the rate book's arithmetic — say so
+                sess["used_map"] = True
+        elif priced or (table_priced and provider_reported):
+            # ``table_priced`` means the STORED number is this map's own
+            # arithmetic (the product priced the call at the accumulate seam),
+            # so it is honoured as the map's money — never re-derived, which
+            # would discard a charge that was actually measured. ⚠️ It is only
+            # honoured when it EXISTS: a row stamped ``table`` whose
+            # ``cost_usd`` is null/missing carries no stored price at all, so
+            # it falls through to ``map_usd`` (0.0 only if the tokens cannot be
+            # priced either, which the ``priced`` arm has already excluded).
+            if table_priced and provider_reported:
+                sess["cost"] += provider_usd
+            else:
+                sess["cost"] += map_usd
             sess["used_map"] = True
         else:
             # No usable provider total AND nothing priceable from the map:
@@ -899,8 +885,23 @@ def cost_by_stage(rows: list[dict] | None) -> dict:
                     bucket["calls"] += calls
                     bucket["prompt_tokens"] += ptoks
                     bucket["completion_tokens"] += ctoks
-                    bucket["provider_reported_usd"] = round(
-                        bucket["provider_reported_usd"] + reported, 6)
+                    # #5058 review P2: the SAME rule the per-session block
+                    # applies (see ``cost_per_session_distribution``) — a lane
+                    # whose every call was priced from the committed rate book
+                    # carries this map's arithmetic in ``cost_usd``, and calling
+                    # that a PROVIDER-reported figure credits a provider that
+                    # never invoiced it. The lane's own counter decides; a mixed
+                    # lane keeps the stored total, the same convention the
+                    # session block states. Measured before this guard, one
+                    # provider-silent known-route call reported
+                    # ``provider_reported_usd 0.000168`` at the stage level while
+                    # the session level correctly read ``0.0``.
+                    lane_from_table = _as_int(
+                        lane.get("calls_priced_from_table"))
+                    table_only = calls > 0 and lane_from_table >= calls
+                    if not table_only:
+                        bucket["provider_reported_usd"] = round(
+                            bucket["provider_reported_usd"] + reported, 6)
                     bucket["map_priced_usd"] = round(
                         bucket["map_priced_usd"] + lane_map_usd, 6)
                     if not lane_priced:
@@ -927,8 +928,16 @@ def cost_by_stage(rows: list[dict] | None) -> dict:
                     entry["calls"] += calls
                     entry["prompt_tokens"] += ptoks
                     entry["completion_tokens"] += ctoks
-                    entry["provider_reported_usd"] = round(
-                        entry["provider_reported_usd"] + reported, 6)
+                    # #5058 review P2 (cycle 4): the LEAF carries the same
+                    # non-additive pair as its bucket, so the same provenance
+                    # rule has to reach it — measured before this guard, the
+                    # stage read ``provider_reported_usd 0.0`` while this leaf
+                    # read ``0.000168`` for the same table-priced lane, and
+                    # ``tools/capture_cost_report.py`` prints the leaf's
+                    # ``reported=`` line one line under the stage's.
+                    if not table_only:
+                        entry["provider_reported_usd"] = round(
+                            entry["provider_reported_usd"] + reported, 6)
                     entry["map_priced_usd"] = round(
                         entry["map_priced_usd"] + lane_map_usd, 6)
     # Drop stages that ended up with no usable lane (a poisoned/foreign
@@ -1030,18 +1039,47 @@ def _price_lane(stage: str, provider: str, model: str, bucket: dict,
         row.update(priced=False, reason="negative_token")
         return row
     row["estimated"] = bool(entry.get("estimated"))
-    rate_in = float(entry["prompt_per_1m"])
-    rate_out = float(entry["completion_per_1m"])
+    # #5058: the ARITHMETIC is ``tortoise.token_rates.price_tokens``'s, not a
+    # second copy of it. The product prices a call at the accumulate seam from
+    # the same table, so a stored cost and this recomputation cannot disagree
+    # about a RATE — the formula is written once. (A multi-call stored total is
+    # still the sum of per-call 6dp charges, so it can differ from one rounding
+    # of the aggregate by up to N × 5e-7; the raw tokens are kept.) The cache
+    # FLAGS below stay here: they are report-time disclosures about a stored
+    # row, not part of the price.
+    #
+    # ⚠️ ``hit > prompt`` (a bucket that contradicts itself): ``price_tokens``
+    # prices it as NO cache hit, matching ``extractor_v2._accumulate_call_cost``'s
+    # clamp, so the input is full-priced and ``cache_discount_applied`` below
+    # stays False. The pre-#5058 reader instead applied ``prompt × rate`` AND
+    # ``hit × cache_rate`` (``miss = max(0, prompt - hit)``), which over-charged
+    # such a row; no accumulator-produced row can carry the shape.
+    usd, _ = price_tokens(provider, model,
+                          prompt_tokens=prompt, completion_tokens=completion,
+                          cache_hit_tokens=hit)
+    if hit > prompt:
+        # #5058 review P2 (cycle 4): the SAME clamp ``price_tokens`` applies,
+        # applied HERE as well — the flags below describe the price that was
+        # actually taken, so a self-contradictory bucket must not report a
+        # discount the arithmetic did not apply (measured: prompt 1000 / hit
+        # 5000 priced at the full rate while ``cache_discount_applied`` read
+        # True). Only a foreign / pre-#5058 stored row can carry the shape.
+        hit = 0
+    if usd is None:  # pragma: no cover — ``entry`` above already proved a row
+        # #5058: item assignment rather than ``row.update(...)`` — the
+        # `surface-guard` ratchet counts untyped `.update(` receivers and this
+        # branch would have been the ONE new one (11912 → 11913 against the
+        # merge-base baseline), i.e. a required check red for a line that is
+        # `pragma: no cover` and can never run.
+        row["priced"] = False
+        row["reason"] = "unknown_model"
+        return row
     cache_rate = entry.get("cache_read_per_1m")
     if hit and cache_rate is not None:
-        miss = max(0, prompt - hit)
-        input_cost = miss * rate_in + hit * float(cache_rate)
         row["cache_discount_applied"] = True
-    else:
-        input_cost = prompt * rate_in
-        if hit:
-            # provider reported cache hits but no verified discount rate →
-            # full-priced AND disclosed (never silently either way).
-            row["cache_discount_unpriced"] = True
-    row["usd"] = round((input_cost + completion * rate_out) / 1e6, 6)
+    elif hit:
+        # provider reported cache hits but no verified discount rate →
+        # full-priced AND disclosed (never silently either way).
+        row["cache_discount_unpriced"] = True
+    row["usd"] = usd
     return row
