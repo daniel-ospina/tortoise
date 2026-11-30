@@ -24,11 +24,23 @@ from tortoise.volunteer import (
 )
 
 
+def _cypher(sdk, cypher: str, params: dict | None = None) -> list:
+    """Run ONE raw statement against `sdk`'s graph and return its result rows.
+
+    ⛔ EVERY raw call in this module goes through here. `tools/sdk_privatise.py
+    --check` is a RATCHET over untyped `.query(`/`.update(`/`.delete(`
+    receivers: an object it cannot type is counted, and a NEW one reds the gate.
+    One door, not one per test — the pattern
+    `tests/test_rebuild_graph_only_derived_parity.py` records (#14567).
+    """
+    return sdk._get_proj().g.query(cypher, params=params or {}).result_set
+
+
 def _fresh_sdk():
     db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_vc_"), "test.db")
     sdk = TortoiseSDK(db_path)
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _cypher(sdk, "MATCH (n) DETACH DELETE n")
     except Exception:
         pass
     return sdk
@@ -36,10 +48,11 @@ def _fresh_sdk():
 
 def _set_posterior(sdk, pid: str, alpha: float, beta: float):
     mean = round(alpha / (alpha + beta), 4) if (alpha + beta) > 0 else 0.5
-    sdk._get_proj().g.query(
+    _cypher(
+        sdk,
         "MATCH (n:Point {id:$id}) SET n.confidence = $c, "
         "n.posterior_alpha = $a, n.posterior_beta = $b",
-        params={"id": pid, "a": alpha, "b": beta, "c": mean},
+        {"id": pid, "a": alpha, "b": beta, "c": mean},
     )
 
 
@@ -80,8 +93,7 @@ def _plant_superseded(sdk, old_content: str, new_content: str) -> dict:
 
 
 def _point_count(sdk) -> int:
-    rows = sdk._get_proj().g.query(
-        "MATCH (n) RETURN count(n)").result_set
+    rows = _cypher(sdk, "MATCH (n) RETURN count(n)")
     return int(rows[0][0]) if rows else 0
 
 
@@ -440,9 +452,9 @@ def test_explicit_re_ask_refires_after_surfacing():
     assert claim["claim"] in ids  # explicit re-ask re-fires
 
 
-# ── Contentiousness participation (contested-but-relevant boost) ───────────
+# ── Contentiousness participation (the window-touched dispute admit) ──────
 
-def test_contested_but_relevant_boost_clears_gate_only_when_touched():
+def test_contested_claim_clears_the_gate_only_when_the_window_touches_it():
     sdk = _fresh_sdk()
     # Balanced-but-contested dispute (mean .5, variance .05): the claim and
     # its counterargument both live; neither clears the 0.7 floor.
@@ -466,18 +478,24 @@ def test_contested_but_relevant_boost_clears_gate_only_when_touched():
         proj, [{"role": "user", "content": "How is the weather in Paris?"}],
         why=False, _search_fn=stub_search)
     assert r["pointers"] == []
-    # Same mean .5 — the floor stays closed even for contested states; the
-    # boost only spans floor−0.1 → .5 is never boosted (documented bound).
+    # Same mean .5, window now TOUCHING the dispute → it fires. #14857: the
+    # boost carries no mean term at all, so a window-touched disputed claim is
+    # admitted wherever its posterior sits — a coinflip is the archetypal
+    # dispute, not the exception. (Before #14857 the boost was "floor − 0.1",
+    # which silenced this arm AND the birth-contested one.)
     r2 = run_volunteer_pipeline(
         proj, [{"role": "user", "content": "Orion rollout slipped quarter "
                                            "targets end month"}],
         why=False, _search_fn=stub_search)
-    assert r2["pointers"] == []
+    assert [p["id"] for p in r2["pointers"]] == [claim["id"]]
 
 
-def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
+def test_window_touched_contested_claim_fires_regardless_of_floor():
     sdk = _fresh_sdk()
-    # α=2 β=1.2 → mean .625 (≥ max(.5, .6)), variance .056 → contested.
+    # α=2 β=1.2 → mean .625, variance .056 → contested. #14857: .625 is BELOW
+    # the shipped .7 floor, so this arm is admitted by the mean-free dispute
+    # branch and not by the floor — it fires at any floor, which is why the
+    # name no longer speaks of a "boost floor" (the boost is gone).
     planted = _plant_contested(
         sdk,
         "Harborlight wants a larger allocation in the round",
@@ -493,7 +511,7 @@ def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
 
     from tortoise.volunteer import run_volunteer_pipeline
     # Window touches the dispute (counterargument content tokens) → the
-    # contested-but-relevant state clears the gate with the boost.
+    # contested-but-relevant claim is admitted by the dispute branch.
     r = run_volunteer_pipeline(
         proj, [{"role": "user", "content": "Orlando opposes Harborlight "
                                            "allocation — what's the claim?"}],
@@ -508,6 +526,203 @@ def test_contested_mean_at_boost_floor_fires_when_window_touches_conflict():
         proj, [{"role": "user", "content": "What is the weather in Oslo?"}],
         why=False, _search_fn=stub_search)
     assert r2["pointers"] == []
+
+
+def test_born_contested_dispute_surfaces_at_the_default_threshold():
+    """#14857 — the end-to-end half of the read path, at the SHIPPED default.
+
+    A contradiction the write path just detected (#14794) leaves BOTH points
+    contested from birth: the NAND is attached at creation, and contention's
+    own down-weighting is what puts the pair's posterior at ~0.33–0.39. The
+    boost used to be bounded at ``floor − 0.1`` = 0.6 at the 0.7 default, so
+    the exact case it exists for could not reach it: nothing cleared, the
+    block was empty, and the loop ran "write silently, detect, and then say
+    nothing".
+
+    Pins the issue's INDICATOR through the pipeline a caller actually gets
+    (no ``min_confidence`` / ``max_pointers`` overrides — the shape the
+    installed pi seam sends): the claim is returned, its pointer line carries
+    the contested flag, and the rival is NAMED on its relations line.
+    """
+    sdk = _fresh_sdk()
+    # α=1.5 β=2.5 → mean .375, variance .0469 > CONTESTED_VARIANCE_THRESHOLD:
+    # the measured birth-contested band from the issue (0.3948 / 0.3294),
+    # which no floor of the old shape could reach.
+    planted = _plant_contested(
+        sdk,
+        "the Zephyr retention window is 30 days",
+        "the Zephyr retention window is 90 days, not 30 days",
+        alpha=1.5, beta=2.5,
+    )
+    proj = sdk._get_proj()
+
+    def stub_search(query, **kwargs):
+        return [{"id": planted["claim"],
+                 "content": "the Zephyr retention window is 30 days",
+                 "point_kind": "statement"}]
+
+    from tortoise.volunteer import (
+        DEFAULT_MAX_POINTERS,
+        DEFAULT_MIN_CONFIDENCE,
+        run_volunteer_pipeline,
+    )
+    r = run_volunteer_pipeline(
+        proj,
+        [{"role": "user", "content": "How long is the Zephyr retention "
+                                       "window?"}],
+        min_confidence=DEFAULT_MIN_CONFIDENCE,
+        max_pointers=DEFAULT_MAX_POINTERS,
+        why=True, _search_fn=stub_search)
+    assert r["degraded_reason"] is None
+    assert planted["claim"] in [p["id"] for p in r["pointers"]], (
+        "#14857: a birth-contested dispute must survive the shipped default "
+        f"threshold; pointers={[p['id'] for p in r['pointers']]!r}")
+    # Flag-first: the pointer line says WHY it is worth reading, and the rival
+    # that contradicts it is named on the relations line — the whole point of
+    # surfacing a dispute rather than the belief.
+    line = next(ln for ln in r["block"].splitlines()
+                if f"point/{planted['claim']}" in ln)
+    assert "contested — read the counterargument" in line, line
+    relations = next(ln for ln in r["block"].splitlines()
+                     if "relations:" in ln and "NAND" in ln)
+    assert "90 days" in relations, relations
+
+
+def test_a_superseded_pair_never_names_the_claim_as_its_own_counterargument():
+    """#14894 — the measured shape, which the arm above deliberately does NOT model.
+
+    #14857's own capture supersedes the older point (`status: superseded`) as
+    well as NANDing it. `_supersede_point` RE-POINTS the incident NAND rows onto
+    the successor, so for an operator-NAND both edges end up on the successor
+    and `conflicts.nands` resolved its peer to the successor ITSELF. Measured at
+    #14892's head: the successor was admitted at mean .375 and rendered
+
+        [contested — read the counterargument] … NAND ← "<its own text>"
+
+    — a flag promising a counterargument that names the claim. The guard is now
+    in `_CONFLICTS_CYPHER` on internal node ids (`AND (id(src) IS NULL OR
+    id(src) <> id(n))`, the form `ranking.resolve_contested_relevance` already
+    uses): a comparison on the coalesced DISPLAY identity would drop a genuine
+    counter-claim whenever two nodes collide on that value (`live.EPISTEMIC_ID_KEYS`).
+    With the self-peer gone the successor has no distinct opponent left, so it is
+    silent at every floor ABOVE ITS OWN POSTERIOR (.375) — which is the shipped
+    default.
+
+    At or below .375 the PLAIN floor still admits it and the mark prints with no
+    counterargument to read: that is the #14893 residual (variance-only, NAND-less
+    contested claim), unchanged by this branch. #14857's authored fallback covers
+    the default-threshold outcome; making the opposition survive supersession is
+    #14894. What must never come back is the LYING FLAG at the shipped default.
+    """
+    from tortoise.why import assemble_why_blocks
+
+    sdk = _fresh_sdk()
+    older = _plant_claim(sdk, "the Zephyr retention window is 30 days",
+                         alpha=1.5, beta=2.5)
+    newer = _plant_claim(sdk, "the Zephyr retention window is 90 days, not 30 days",
+                         alpha=1.5, beta=2.5)
+    # The canonical direction: the NEWER claim carries the counterargument.
+    sdk._create_operator("NAND", newer["claim"], [older["claim"]])
+    _set_posterior(sdk, older["claim"], 1.5, 2.5)
+    _set_posterior(sdk, newer["claim"], 1.5, 2.5)
+    sdk._supersede_point(older["claim"], newer["claim"])
+    proj = sdk._get_proj()
+
+    # (1) Producer: the block may carry no NAND, but never a SELF-peer.
+    block = assemble_why_blocks(proj, [newer["claim"]])[newer["claim"]]
+    for nand in (block.get("conflicts") or {}).get("nands") or []:
+        assert nand.get("point_id") != newer["claim"], (
+            "#14894: the successor's own id leaked into conflicts.nands "
+            f"→ {nand!r}")
+
+    # (2) Pipeline at the SHIPPED default: no pointer, and above all no block
+    #     line that promises a counterargument it does not have.
+    def stub_search(query, **kwargs):
+        return [{"id": newer["claim"],
+                 "content": "the Zephyr retention window is 90 days, not 30 days",
+                 "point_kind": "statement"}]
+
+    from tortoise.volunteer import run_volunteer_pipeline
+    r = run_volunteer_pipeline(
+        proj,
+        [{"role": "user", "content": "How long is the Zephyr retention "
+                                       "window?"}],
+        min_confidence=DEFAULT_MIN_CONFIDENCE,
+        max_pointers=DEFAULT_MAX_POINTERS,
+        why=True, _search_fn=stub_search)
+    assert r["degraded_reason"] is None
+    assert newer["claim"] not in [p["id"] for p in r["pointers"]], (
+        "#14894: the superseded shape was surfaced with no distinct "
+        f"counterargument to read; pointers={[p['id'] for p in r['pointers']]!r}")
+    assert "read the counterargument" not in (r["block"] or ""), (
+        "#14894: a contested mark was emitted with no counterargument to read:"
+        f"\n{r['block']}")
+
+
+def test_a_counterargument_whose_display_identity_collides_with_the_target_is_kept():
+    """#14894 — the ONLY shape that separates the internal-id guard from a
+    display-id one, executed through the real ``_CONFLICTS_CYPHER``.
+
+    ``_CONFLICTS_CYPHER`` refuses a self-peer with
+    ``AND (id(src) IS NULL OR id(src) <> id(n))`` — INTERNAL node ids. The
+    tempting rewrite is the coalesced DISPLAY identity
+    (``coalesce(src.id, src.eventId) <> n.id``), which reads as equivalent and
+    is not: ``live.EPISTEMIC_ID_KEYS`` is ``("id", "eventId")`` and two DISTINCT
+    nodes can coalesce to ONE value (#8879's ``:Event {id:'X'}`` beside
+    ``:Event {eventId:'X'}``), so a display comparison silently DROPS a genuine
+    counter-claim.
+
+    The sibling arms do not pin this, and neither does
+    ``test_a_counterargument_sharing_the_targets_display_id_is_not_dropped``
+    (``tests/test_volunteer_contract.py``) — that one drives
+    ``_assemble_conflicts`` on a pre-built ROW, so it pins the assembly half and
+    never executes the query. The superseded-pair arm above has ``src == n``, so
+    BOTH guards agree there and either would pass it.
+
+    So the graph below is the distinguishing one: an ``:Event`` whose ONLY
+    identity key is ``eventId`` equal to the target Point's ``id`` — a different
+    node, an identical display value, and a real counterargument to read.
+
+    Mutant killed: replacing the guard with
+    ``AND (src IS NULL OR coalesce(src.id, src.eventId) <> n.id)`` makes
+    ``conflicts.nands`` empty here (assertion 1) — verified by applying that
+    rewrite and re-running this arm.
+    """
+    from tortoise.why import assemble_why_blocks
+
+    sdk = _fresh_sdk()
+    planted = _plant_claim(sdk, "the Zephyr retention window is 90 days, not 30 days",
+                           alpha=1.5, beta=2.5)
+    target = planted["claim"]
+    proj = sdk._get_proj()
+
+    # The rival: an :Event carrying ONLY `eventId`, set to the target's own id.
+    # Distinct node (distinct internal id), colliding DISPLAY identity.
+    # ⛔ Raw Cypher on purpose: the write door generates an `id`, and a node with
+    # a real `id` cannot carry the COLLISION this arm exists to prove.
+    _cypher(
+        sdk,
+        "MATCH (n:Point {id:$tid}) "
+        "CREATE (e:Event {eventId:$tid, name:'the window is 30 days'}) "
+        "CREATE (op:Point {id:$opid, is_operator:true, label:'NAND-op'}) "
+        "CREATE (e)-[:INPUT {idx:0}]->(op) "
+        "CREATE (op)-[:NAND {idx:1}]->(n)",
+        params={"tid": target, "opid": f"op-collide-{target}"},
+    )
+
+    block = assemble_why_blocks(proj, [target])[target]
+    nands = (block.get("conflicts") or {}).get("nands") or []
+
+    # (1) KEPT: a display-identity comparison would have dropped this row.
+    assert nands, (
+        "#14894: a genuine counter-claim was DROPPED because its display "
+        "identity collides with the target's — the guard must compare INTERNAL "
+        "node ids (`id(src) <> id(n)`), never `epistemic_identity(src)`."
+    )
+    # (2) And it really is the colliding peer that was kept (the display value
+    #     equals the target's id by construction — that is the whole premise).
+    assert any(n.get("point_id") == target for n in nands), (
+        f"#14894: expected the colliding peer to be kept → {nands!r}")
 
 
 # ── Fail-open degraded mappings ────────────────────────────────────────────
