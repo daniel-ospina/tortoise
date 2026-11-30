@@ -258,9 +258,9 @@ def _identity_evidence(
     if m_fold == c_fold:
         return 1.0
     aliases = candidate.get("aliases") or ()
-    if isinstance(aliases, (list, tuple, set, frozenset)):
-        if m_fold in {_fold(a) for a in aliases if str(a or "").strip()}:
-            return 0.95
+    if isinstance(aliases, (list, tuple, set, frozenset)) and m_fold in {
+            _fold(a) for a in aliases if str(a or "").strip()}:
+        return 0.95
     # ``Acme`` / ``Acme Corp`` — a legal form is a spelling of the same name, so
     # the two fold together ONCE the declared suffix is removed. Both sides are
     # normalised, so ``Acme Corp`` / ``Acme Corporation`` also match.
@@ -544,7 +544,7 @@ def _majority_choice(
         stats["rounds"] += 1
         try:
             got, sub = decider([(item_id, text, list(offered))])
-        except Exception as exc:  # noqa: BLE001 — a decider failure is no verdict
+        except Exception as exc:
             stats["error"] = f"{type(exc).__name__}: {exc}"
             break
         stats["calls"] += int((sub or {}).get("calls") or 0)
@@ -636,7 +636,7 @@ def decide_existing_id(
     if escalate is not None:
         try:
             picked = escalate(cluster, ranked[:MAX_CHOICE_CANDIDATES])
-        except Exception as exc:  # noqa: BLE001 — escalation failure is no verdict
+        except Exception as exc:
             record["escalation_error"] = f"{type(exc).__name__}: {exc}"
             picked = None
         if picked == "create":

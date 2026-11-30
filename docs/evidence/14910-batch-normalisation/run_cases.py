@@ -225,7 +225,7 @@ def main() -> None:
                      ("identity_outcomes", case_identity_outcomes)):
         try:
             out[name] = fn()
-        except Exception as exc:  # noqa: BLE001 — a missing stage is a RESULT here
+        except Exception as exc:
             out[name] = {"error": f"{type(exc).__name__}: {exc}"}
         print(f"── {name} ──")
         print(json.dumps(out[name], indent=2, default=str))
