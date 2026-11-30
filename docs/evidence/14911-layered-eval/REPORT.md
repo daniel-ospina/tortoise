@@ -192,9 +192,31 @@ and 2 on the business pack** (`fact_points`), with `ΔObject +1`, `ΔSubject +2`
 new source" arrives as new entities rather than as an added source. Entity growth and claim
 duplication are not separable here: both fail together.
 
-## 4. Relation precision: 5 planted of 25 written (0.200, bar 0.60)
+## 4. Per-relation-type precision / recall / F1, and the invention axis
 
-Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dependsOn` 4.
+Per relation type, over all 26 tier runs (`scores.json` → `relation_prf`):
+
+| family | declared | found | precision | recall | F1 |
+|---|---|---|---|---|---|
+| `hasPart` | 16 | 3 | **0.800** (4 TP / 1 FP) | **0.188** (3/16) | 0.304 |
+| `opposes` | 0 | 0 | — | — | — |
+| `supports` | 0 | 0 | — | — | — |
+
+`opposes` and `supports` have **no entity-edge ground truth in this corpus** and their blank cells
+are the honest consequence: NAND is an OPERATOR between Points, so it is measured at that level
+(§3.4, a 1.000 recall read back through the point-expand door), not as an entity edge. A family with
+0 declared relations cannot have a precision or a recall, and a number there would be invented.
+
+**Precision per family is EXCLUSIVE about labels.** `IMPL` is a *mechanism* label that both the
+`hasPart` and the `supports` families accept, so an edge labelled `IMPL` is credited to **neither**
+family's precision and is reported under `unmapped` — the first cut of the scorer credited it to both
+and reported `hasPart` precision 0.500 when every `hasPart`-labelled edge was planted. Across all
+written edges: 25 written, **5 planted, 20 unplanted → global precision 0.200** (the pre-registered
+row 19, which counts every written edge, including labels no family owns).
+
+Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dependsOn` 4. The
+`related` bucket is the #14691 T6 collapse at tier granularity — it is never credited to a family,
+and its 11 occurrences are why global precision and `hasPart` precision differ so sharply.
 
 Of the 20 unplanted edges, **6 name an endpoint the tier's own text does not contain** — the
 invention axis the issue's T5 asked about:

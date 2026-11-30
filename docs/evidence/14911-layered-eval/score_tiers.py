@@ -1092,6 +1092,7 @@ def main(argv: list[str]) -> int:
         "deterministic_decisions": deterministic_decisions(scores),
         "usage": usage,
         "aggregate_edges": _aggregate_edges(scores),
+        "relation_prf": relation_prf(scores, profiles),
     }
     (OUT / "scores.json").write_text(json.dumps(report, indent=1))
     print(_render(report))
@@ -1115,6 +1116,88 @@ def jev_threshold_rows(jev: dict) -> list[dict]:
         for i, metric in enumerate(("jev_entity_match", "jev_predicate_selection",
                                     "jev_nli_triage"))
     ]
+
+
+def assign_label_family(profile: dict, label: str) -> str | None:
+    """Which relation family OWNS this edge label — EXCLUSIVELY, or nobody.
+
+    ⛔ Why exclusive: `IMPL` is a MECHANISM label, and both `hasPart` and `supports`
+    list it as acceptable. Counting one `IMPL` edge against both families' precision
+    double-counts the same invention and makes a family look worse than it is — the
+    first cut of this function did exactly that and reported `hasPart` precision 0.5
+    when every `hasPart`-labelled edge was planted (1.0). The mapping is:
+
+    1. the profile's DECLARED predicate for a family (`product-strategy`: `contains`);
+    2. the family's own core label (`hasPart`, `NAND`);
+    3. the address/support vocabulary (`addresses`, `supports`);
+    4. `IMPL` and anything else → **None**, reported as `mechanism_ambiguous` rather
+       than credited to a family it cannot be shown to belong to.
+    """
+    label = str(label or "")
+    for family in ("hasPart", "opposes", "supports"):
+        declared = ((profile.get("families") or {}).get(family) or {}).get("declared")
+        if declared and label == declared:
+            return family
+    if label == "hasPart":
+        return "hasPart"
+    if label == "NAND":
+        return "opposes"
+    if label in ("addresses", "supports"):
+        return "supports"
+    return None
+
+
+def relation_prf(scores: list[dict], profiles: dict) -> dict:
+    """Precision / recall / F1 PER RELATION TYPE, from the declared ground truth.
+
+    The issue asks for per-relation-type numbers, so they are computed rather than
+    left as counts:
+
+    - **recall** for a family = declared relations of that family FOUND under the
+      pre-registered DIRECTIONAL test / declared relations of that family;
+    - **precision** for a family = planted / (planted + unplanted) over the written
+      edges whose label that family EXCLUSIVELY owns (`assign_label_family`);
+    - **F1** beside both, never used as a gate;
+    - a label nobody owns (`related`, `dependsOn`, and the shared mechanism `IMPL`)
+      is reported under `unmapped.by_predicate` and in neither family's precision.
+    """
+    families = ("hasPart", "opposes", "supports")
+    out: dict = {}
+    for family in families:
+        declared = found = tp = fp = 0
+        for score in scores:
+            profile = profiles.get(score["profile"]) or {}
+            for row in score.get("relations") or []:
+                if row.get("family") != family:
+                    continue
+                declared += 1
+                found += 1 if row.get("found") else 0
+            rows = score.get("relation_edges") or {}
+            for pred, count in (rows.get("planted_by_predicate") or {}).items():
+                if assign_label_family(profile, pred) == family:
+                    tp += count
+            for row in rows.get("unplanted_rows") or []:
+                if assign_label_family(profile, row.get("predicate")) == family:
+                    fp += 1
+        recall = round(found / declared, 4) if declared else None
+        precision = round(tp / (tp + fp), 4) if (tp + fp) else None
+        f1 = (round(2 * precision * recall / (precision + recall), 4)
+              if precision and recall else None)
+        out[family] = {"declared": declared, "found": found, "tp": tp, "fp": fp,
+                       "precision": precision, "recall": recall, "f1": f1}
+    unmapped: dict = {}
+    for score in scores:
+        profile = profiles.get(score["profile"]) or {}
+        rows = score.get("relation_edges") or {}
+        for pred in (rows.get("by_predicate") or {}):
+            if assign_label_family(profile, pred) is None:
+                unmapped[pred] = unmapped.get(pred, 0) + (rows["by_predicate"][pred])
+    out["unmapped"] = {
+        "note": ("edge labels no declared family owns. `related` is the #14691 T6 collapse "
+                 "and is never credited; `IMPL` is a MECHANISM label two families both "
+                 "accept, so it is reported here rather than counted against either"),
+        "by_predicate": unmapped}
+    return out
 
 
 def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
@@ -1165,6 +1248,13 @@ def _render(report: dict) -> str:
         lines.append(f"{row['tier']:<32}{row['profile']:<18}{row['metric']:<28}"
                      f"{value:>8}  {row['op'] + str(row['bar']):>8}  {row['verdict']}")
     agg = report["aggregate_edges"]
+    prf = report.get("relation_prf") or {}
+    for family in ("hasPart", "opposes", "supports"):
+        row = prf.get(family) or {}
+        lines.append(f"{family}: declared={row.get('declared')} found={row.get('found')} "
+                     f"precision={row.get('precision')} recall={row.get('recall')} "
+                     f"f1={row.get('f1')}")
+    lines.append(f"unmapped labels: {(prf.get('unmapped') or {}).get('by_predicate')}")
     lines += ["", f"edges: written={agg['written']} planted={agg['planted']} "
                   f"unplanted={agg['unplanted']} precision={agg['precision']}",
               f"by predicate: {agg['by_predicate']}",
