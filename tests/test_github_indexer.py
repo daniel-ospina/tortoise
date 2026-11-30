@@ -3457,8 +3457,11 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # `git diff --numstat origin/main -- tortoise/sdk.py` is STILL `182  12`, because the +89 is
     # `main`'s own and not this branch's. Measured by content on this tree, never by offset.
     # ⛔ RE-DERIVED AGAIN ON THE `origin/main` MERGE `9c18a0a475b7` (`#14801`'s own diff on
-    # `tortoise/sdk.py` is `60 8` — net +52, every hunk ABOVE these rows; this branch's +24 sits
-    # above them too, so the two deltas are NOT interchangeable): the merge result carries
+    # `tortoise/sdk.py` is `60 8` — net +52 — but its hunks SPLIT, so the shift is PER ROW and not
+    # one offset per side: only `+9` at `:7371` and `+10` at `:12343` sit above `update_knowledge`,
+    # which is why THAT row moves `+19` (`23130` → `23149`) while the eight hunks from `:24248` down
+    # sit below it and never reach its address; the three rows at `:56k` take the whole `+52`.) The
+    # merge result carries
     # `56721`-`56723` (the non-scalar refusal), `56873`-`56882` (the arm, its `continue` at `56882`),
     # `23149`-`23324` (`update_knowledge`, span still 176) and `57388` (the per-label
     # `SET n += $props`), with the arm's second start-text occurrence at `56912`. Spans still
