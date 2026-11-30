@@ -229,13 +229,51 @@ def org_graph_names(sdk, org_id: str, *, namespace: str | None = None,
                 or (namespace and ns_candidate.startswith(namespace))):
             names.append(ns_candidate)
         else:
-            logger.warning(
-                "[#14858] :Graph %r names a namespace that is NOT this org's "
-                "(%s) — leaving it alone", ns_candidate, org_id)
+            # ⛔ FAIL CLOSED. This row belongs to THIS org (`{org_id:$tid}`), but
+            # the namespace it names is not one this org's graphs can carry —
+            # so its physical graph is either a foreign tenant's (do not touch)
+            # or a shape this teardown cannot attribute (do not destroy the only
+            # name). Both answers are "stop": the cascade deletes this row
+            # moments later, and after that the graph is unnameable by anything.
+            # Warning-and-continuing would orphan it and still report success.
+            raise OrgTeardownError(
+                f"org {org_id!r} has a :Graph node {graph_name!r} naming "
+                f"namespace {ns_candidate!r}, which is neither this org's "
+                f"(org_{{id}}_* / team_{{id}}_*), its team graph, nor the "
+                f"fixture's own namespace. Deleting the row would leave the "
+                f"graph unnameable and deleting the graph could hit another "
+                f"tenant — so nothing was dropped; resolve this org by hand.")
 
     # De-dupe, order-stable.
     seen: set[str] = set()
     return [n for n in names if not (n in seen or seen.add(n))]
+
+
+def drop_namespace_graphs(sdk, namespace: str | None) -> list[str]:
+    """Drop every graph in ``namespace``'s family; return what survived.
+
+    The teardown for a fixture call that FAILED INSIDE ``_org_create``: the SDK
+    redirected to the server and its own first lookups created
+    ``<namespace>_tortoise`` and ``<namespace>_control_plane`` before the org
+    existed, so there is no org id to cascade through — but those names are
+    enough (#14858 review 4).
+
+    ``*_control_plane`` is dropped LAST for the same reason as in
+    :func:`teardown_org`: a projection bind re-materialises an absent graph
+    (#11113), so dropping the registry first keeps it from re-creating its own
+    twin.
+    """
+    if not namespace:
+        return []
+    db = sdk._get_proj().db
+    names = [g for g in db.list_graphs()
+             if isinstance(g, str) and g.startswith(namespace)]
+    for name in sorted(names, key=lambda n: n.endswith("_control_plane")):
+        try:
+            _drop_graph(db, name)
+        except Exception as exc:
+            logger.warning("[#14858] drop of %r raised (%r)", name, exc)
+    return [n for n in names if _graph_exists(db, n)]
 
 
 def _purge_registry_org_nodes(sdk, org_id: str) -> None:

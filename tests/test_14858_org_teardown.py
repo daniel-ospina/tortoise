@@ -345,6 +345,72 @@ def test_a_transient_lock_refusal_is_RETRIED_not_red(uri_shaped_sdk, monkeypatch
     assert dropped, "teardown reported nothing dropped"
 
 
+def test_an_UNATTRIBUTABLE_graph_row_FAILS_CLOSED(uri_shaped_sdk, monkeypatch):
+    """A row whose namespace is not this org's must STOP the teardown (#14858 r4).
+
+    The cascade deletes every `:Graph` row of the org. If one of those rows names
+    a namespace the ownership filter refuses, deleting the row would leave the
+    physical graph unnameable by anything, and deleting the graph could hit
+    another tenant. Warning-and-continuing did exactly the first: the row was
+    destroyed, the graph stayed, and `survivors` could not see it because it was
+    never enumerated — a clean report over a permanent leak.
+    """
+    sdk, namespace = uri_shaped_sdk
+    team = _make_org(sdk)
+
+    import tests._org_teardown as teardown_mod
+
+    real = teardown_mod._registry_graph_rows
+    monkeypatch.setattr(
+        teardown_mod, "_registry_graph_rows",
+        lambda _sdk, _tid: [("someone-elses-namespace", "g-foreign")])
+
+    try:
+        with pytest.raises(OrgTeardownError) as exc:
+            teardown_org(sdk, team["id"], namespace=namespace,
+                         team_graph_name=team["graph_name"])
+    finally:
+        monkeypatch.setattr(teardown_mod, "_registry_graph_rows", real)
+
+    assert "someone-elses-namespace" in str(exc.value), (
+        f"the unattributable row was not named in the refusal: {exc.value!r}")
+    # Nothing may have been dropped: refusing means the org is left intact for a
+    # human, not half-disposed with its rows gone.
+    assert sum(teardown_mod.org_nodes_present(sdk, team["id"]).values()) > 0, (
+        "the refused teardown deleted registry rows anyway — the graph is now "
+        "unnameable")
+
+    teardown_org(sdk, team["id"], namespace=namespace,
+                 team_graph_name=team["graph_name"])
+
+
+def test_drop_namespace_graphs_disposes_a_FAILED_setup(uri_shaped_sdk):
+    """A raise inside `_org_create` leaves graphs with no org id (#14858 r4).
+
+    The SDK's redirect materialises `test_e2e_<ns>_tortoise` and its
+    `_control_plane` twin on its FIRST lookups, before any org exists, and
+    `_org_create`'s own rollback deletes only the `Team` node. The provisional
+    record carries the namespace so those graphs can still be found.
+    """
+    import tests._org_teardown as teardown_mod
+
+    sdk, namespace = uri_shaped_sdk
+    # Touch the two lookups the way `_org_create` does, without an org.
+    sdk._get_proj()
+    sdk._get_registry()
+
+    before = [g for g in sdk._get_proj().db.list_graphs()
+              if isinstance(g, str) and g.startswith(namespace)]
+    assert before, "the setup did not materialise the expected graphs"
+
+    left = teardown_mod.drop_namespace_graphs(sdk, namespace)
+
+    assert left == [], f"graphs survived the namespaced teardown: {left}"
+    assert not [g for g in sdk._get_proj().db.list_graphs()
+                if isinstance(g, str) and g.startswith(namespace)], (
+        "the namespace still holds graphs after drop_namespace_graphs")
+
+
 def test_register_identity_is_the_products_own_anchor():
     """The hosted teardown signs in as the identity the PRODUCT seeds.
 
@@ -449,7 +515,24 @@ def test_both_fixtures_still_call_their_teardown():
     # And it must be gated on the URI-backed session, which is the only shape
     # where the temp dir does NOT hold the graphs. An unconditional drop would
     # be WRONG in the embedded lane (the graphs are in the temp dir, and a
-    # drop there is pure churn).
-    assert '_uri_backed = bool(os.environ.get("TORTOISE_DB_URI"))' in body, (
+    # drop there is pure churn). The gate is a FACT recorded at setup, not a
+    # second environment read at teardown (#14858 review 4).
+    assert '_uri_backed = _is_db_uri(os.environ.get("TORTOISE_DB_URI"))' in body, (
         "the record/cloud-backed gate that decides whether a temp dir actually "
         "reclaims the graphs was removed or reworded (#14858)")
+    assert 'if not rec.get("uri_backed"):' in body, (
+        "the teardown no longer reads the recorded gate — a teardown decision "
+        "re-derived from the environment can disagree with the setup that "
+        "minted the graphs (#14858)")
+    # ⛔ AND THE RECORD MUST PREDATE `_org_create`. A raise INSIDE `_org_create`
+    # (its first lookups materialise the server graphs; its rollback deletes
+    # only the Team node) would otherwise abort the factory with nothing
+    # recorded — the leak in the state nobody inspects (a setup ERROR).
+    assert body.index("created.append(record)") < body.index(
+        'team = sdk._org_create('), (
+        "the fixture records the org AFTER `_org_create` returns, so a raise "
+        "inside `_org_create` leaks the graphs its own lookups materialised "
+        "with nothing recording them (#14858)")
+    assert 'if rec.get("org_id") is None:' in body, (
+        "the provisional record (no org id) is never handled — a setup failure "
+        "before `_org_create` returns would leave its graphs undropped (#14858)")

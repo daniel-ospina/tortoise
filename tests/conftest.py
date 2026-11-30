@@ -1239,23 +1239,36 @@ def provision_test_user():
         # team_e2e-tests graph on the server, shared by the whole suite.
         # URI unset → today's namespace unchanged (P1 zero-change).
         from tortoise.config import is_db_uri as _is_db_uri
+        # Recorded as a FACT, not re-derived at teardown: the decision that "a
+        # temp dir reclaims nothing here" belongs to the setup that minted the
+        # graphs, and re-reading the environment later is a second, independent
+        # state read that can disagree with it.
+        _uri_backed = _is_db_uri(os.environ.get("TORTOISE_DB_URI"))
         _ns = "e2e-tests"
-        if _is_db_uri(os.environ.get("TORTOISE_DB_URI")):
+        if _uri_backed:
             _ns = f"test_e2e_{os.urandom(4).hex()}"
         sdk = TortoiseSDK(os.path.join(tmpdir, "e2e.db"), namespace=_ns)
-        team = sdk._org_create(f"e2e-{os.urandom(4).hex()}")
-        # ⛔ RECORD IT IMMEDIATELY, before anything else can raise. `_org_create`
-        # has already minted the `Team` row, its `org_<name>` graph and its
-        # `:Graph` node ON THE SERVER (sdk.py: guarded eager-init CREATE +
-        # write-ahead), so a failure in ANY of the side effects below (the tier
-        # SET, the demo `_graph_create`, `_membership_create` — each a registry
-        # round trip that can fail on a contended shared instance) would abort
-        # `factory()` with nothing recorded, and the finaliser would have
-        # nothing to tear down. That is the leak state nobody inspects, because
-        # the fixture ERRORS at setup. Record first; fill in the rest after.
-        record = {"sdk": sdk, "org_id": team["id"], "namespace": _ns,
-                  "graph_name": team["graph_name"]}
+        # ⛔ RECORD BEFORE ANYTHING CAN RAISE — INCLUDING `_org_create` ITSELF.
+        #
+        # Under a supported URI the SDK's redirect sends this instance to the
+        # SERVER, and `_org_create` materialises graphs *before* it returns: its
+        # first two statements are `_get_proj()` / `_get_registry()`, each of
+        # which creates a graph on the server (`test_e2e_<ns>_tortoise` and its
+        # `_control_plane` twin), and its own rollback deletes only the `Team`
+        # node (sdk.py:51539-51546). Measured (#14858 review 4): a raise inside
+        # `_org_create` leaves BOTH graphs present with nothing naming them, and
+        # a setup ERROR is exactly the state nobody inspects for leaks. The
+        # provisional record carries the namespace, which is enough to find and
+        # drop those graphs even though no org id was ever returned.
+        record = {"sdk": sdk, "org_id": None, "namespace": _ns,
+                  "graph_name": None, "uri_backed": _uri_backed}
         created.append(record)
+
+        team = sdk._org_create(f"e2e-{os.urandom(4).hex()}")
+        # The org exists now, so the record can name it — the teardown can then
+        # use the product's own cascade instead of only dropping graphs.
+        record["org_id"] = team["id"]
+        record["graph_name"] = team["graph_name"]
         lim = tier_limits(tier)
         # #310 (review fix 16b): mirror production CREATE semantics — write
         # max_points (= max_graph_nodes, GAP-B mapping). #4010: max_sessions is
@@ -1306,17 +1319,28 @@ def provision_test_user():
     # shared store — the very defect, amplified) and leave every SDK and temp
     # dir open for the rest of the session. So: attempt EVERY teardown, always
     # close and reclaim, then re-raise so the test is still red.
-    _uri_backed = bool(os.environ.get("TORTOISE_DB_URI"))
     _teardown_errors: list[str] = []
-    if _uri_backed:
-        from tests._org_teardown import teardown_org
-        for rec in created:
-            try:
-                teardown_org(rec["sdk"], rec["org_id"],
-                             namespace=rec["namespace"],
-                             team_graph_name=rec["graph_name"])
-            except Exception as exc:
-                _teardown_errors.append(f"org {rec['org_id']}: {exc}")
+    for rec in created:
+        if not rec.get("uri_backed"):
+            continue  # an embedded store died with its temp dir below
+        try:
+            if rec.get("org_id") is None:
+                # `_org_create` raised AFTER materialising the server graphs —
+                # there is no org id to cascade through, but the namespace is
+                # still the name of everything it minted, so drop those.
+                from tests._org_teardown import drop_namespace_graphs
+                left = drop_namespace_graphs(rec["sdk"], rec["namespace"])
+                if left:
+                    _teardown_errors.append(
+                        f"namespace {rec['namespace']}: graphs still present "
+                        f"after a setup failure: {left}")
+                continue
+            from tests._org_teardown import teardown_org
+            teardown_org(rec["sdk"], rec["org_id"],
+                         namespace=rec["namespace"],
+                         team_graph_name=rec["graph_name"])
+        except Exception as exc:
+            _teardown_errors.append(f"org {rec.get('org_id')}: {exc}")
     for rec in created:
         try:  # noqa: SIM105
             rec["sdk"].close()
