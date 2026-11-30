@@ -6523,7 +6523,18 @@ def tortoise_diary_write(agent_name: str, entry: str,
     """Write an agent diary entry (AAAK format suggested).
     Creates a Point with pointKind=diary, authoredBy=agent.
     """
-    return _safe(_quota_gated(_get_org_sdk()._diary_write, "points", abuse_weight=1), agent_name, entry, topic=topic, wing=wing)
+    # ⛔ #13829 — TRUTH-CARRIED, for the SAME reason `tortoise_create_point`'s
+    # shim is: this retired door still ANSWERS, and its write relays to
+    # `TortoiseSDK._create_point` (`sdk.py::_diary_write` → `self._create_point(
+    # "diary", …)`), the one writer whose proof (journal first, then a cache fold
+    # that consumes `cache_fold_denial`) the declaration rests on. ONE write per
+    # call, so one published verdict and one consumer. Left undeclared, an
+    # over-cap tenant's diary write was REFUSED at the door while the SAME write
+    # through `tortoise_create_entity(type="diary")` was served — the two
+    # spellings of one write disagreeing about the ruling on #13989.
+    return _safe(_quota_gated(_get_org_sdk()._diary_write, "points",
+                              abuse_weight=1, truth_carried=True),
+                 agent_name, entry, topic=topic, wing=wing)
 
 
 def tortoise_diary_read(agent_name: str, last_n: int = 10,
@@ -7542,7 +7553,14 @@ def tortoise_assess_source(url: str, assessor: str, score: float,
     (compute_reputation at write time). Feeds the source's reliability factor
     (clamped [0.1, 2.0]).
     """
-    return _safe(_quota_gated(_get_org_sdk()._assess_source, "points"),
+    # ⛔ #13829 — TRUTH-CARRIED: `_assess_source` creates exactly ONE Point per
+    # call, through `TortoiseSDK._create_point` (`sdk.py: _assess_source` →
+    # `self._create_point("assessment", …)`) — the writer whose journal-first
+    # ordering and `cache_fold_denial` consumption are the proof this declaration
+    # rests on. The rows it marks `outdated` afterwards are UPDATES, not folds,
+    # so they neither publish nor consume a verdict. One write, one consumer.
+    return _safe(_quota_gated(_get_org_sdk()._assess_source, "points",
+                              truth_carried=True),
                  url, assessor, score, rationale)
 
 

@@ -30,6 +30,7 @@ from __future__ import annotations  # noqa: I001
 
 import contextlib
 import contextvars
+import functools
 import hashlib
 import json as _json
 import logging
@@ -12940,6 +12941,36 @@ def _discard_published_cache_fold_denial() -> None:
     except Exception:  # noqa: BLE001, RUF100 — a gate that will not import cannot publish
         return
     clear_cache_fold_denial()
+
+
+def _spends_published_cache_verdict(method):
+    """Spend a published cache-fold verdict on ANY raise out of `method` (#13829).
+
+    `_enforce_quota` publishes ONE `allowance_gate.CacheFoldDenial` per DOOR CALL
+    when an over-cap tenant's write is truth-carried, and the only consumer is
+    the fold inside `_create_point` (via `cache_fold_denial()`, consume-once).
+    The declaration is therefore about the CALL, not about one branch of it: a
+    raise ANYWHERE between the gate and that fold — including the door's own
+    validates, which run BEFORE the `point`/`diary` arms are reached
+    (`_validate_extracted_from`, the `_server_id` nested-flatten guard) — would
+    leave the verdict set and deny the NEXT fold in this context a cache write
+    nobody capped. That is the same "publish without a guaranteed consumer"
+    edge #13835 closed on `_create_point`'s bare dedup and #7819 temporal arms.
+
+    Applied to `TortoiseSDK.create_entity` — the unit
+    `mcp_server._container_truth_carried` declares for. Discarding after a
+    consume is a no-op (`cache_fold_denial` is consume-once), so a raise from
+    deeper in a SERVED write cannot weaken the fold it guards.
+    """
+    @functools.wraps(method)
+    def _guard(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException:
+            _discard_published_cache_fold_denial()
+            raise
+
+    return _guard
 
 
 def _with_end_receipt(reply: dict, receipt: dict | None) -> dict:
@@ -57282,6 +57313,14 @@ class TortoiseSDK:
                 self._journal_entity_mutation(label, id_val, "delete")
         return bool(total)
 
+    # ⛔ #13829 — THE VERDICT IS SPENT AT THE DOOR, NOT AT THE ARM. The
+    # `truth_carried` declaration `mcp_server._container_truth_carried` makes is
+    # per CALL, so the raise that must not leave the verdict set is any raise
+    # out of this method — including the validates ABOVE the point/diary arms
+    # (`_validate_extracted_from`, the `_server_id` flatten guard), which the
+    # arm-level guard this replaces could not see. See
+    # `_spends_published_cache_verdict`.
+    @_spends_published_cache_verdict
     def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
                        _server_id: str | None = None, intent: str | None = None,
                        **props) -> dict:
@@ -58405,38 +58444,11 @@ class TortoiseSDK:
         declared_kind = props.pop("pointKind", None)
         if declared_kind is None:
             declared_kind = props.pop("point_kind", None)
-        # ⛔ #13829 — A REFUSAL HERE MUST NOT LEAVE THE CACHE VERDICT SET.
-        # `tortoise_create_entity` now declares these two arms
-        # `truth_carried=True` (`mcp_server._container_truth_carried`), so an
-        # over-cap tenant's point/diary call arrives holding a PUBLISHED
-        # `CacheFoldDenial` that only `_create_point`'s fold consumes. The
-        # validations below raise before anything is written — no journal row, no
-        # record row, no fold — so without this the verdict would outlive the
-        # write it describes and deny the NEXT fold in this context a cache write
-        # nobody capped. That is the same "publish without a guaranteed
-        # consumer" edge PR #13835 closed on `_create_point`'s bare dedup and
-        # #7819 temporal arms, reached from the container instead. Discarding
-        # after a consume is a no-op (`cache_fold_denial` is consume-once), so
-        # this cannot weaken the fold it guards.
-        try:
-            return self._absorbed_point_write_body(
-                t, name, props, is_episodic=is_episodic, guard=guard,
-                declared_kind=declared_kind)
-        except BaseException:
-            _discard_published_cache_fold_denial()
-            raise
-
-    def _absorbed_point_write_body(self, t: str, name: str, props: dict, *,
-                                   is_episodic: bool | None,
-                                   guard: object | None,
-                                   declared_kind) -> dict:
-        """The validating body of :meth:`_absorbed_point_write` (#13829).
-
-        Split out ONLY so the caller can discard a published cache verdict on
-        every raise without wrapping the whole method in a `try` that also hides
-        where the raises come from. Behaviour is otherwise unchanged: this is the
-        same sequence, in the same order, on the same values.
-        """
+        # ⛔ #13829 — a REFUSAL here must not leave the cache verdict set, but the
+        # guard for that is NOT in this arm: it is `_spends_published_cache_verdict`
+        # on `create_entity`, deliberately wider, because the validates ABOVE the
+        # arms raise before this code is reached and were exactly the leak a
+        # narrower (arm-level) guard missed.
         if t == "diary":
             # `_type_text` is the ONE primitive both sides of this seam read a
             # `type`/kind with (content, lowercased, no subclass dispatch), so a
