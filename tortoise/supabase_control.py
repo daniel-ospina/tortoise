@@ -1756,21 +1756,26 @@ def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
     #8694: revocation CASCADES — the row's delegated descendants are stamped in
     the same call, and the ids are returned so a caller can audit the blast
     radius. The cascade lives on this low-level primitive (not on one endpoint)
-    on purpose: every revoke path on THIS (Supabase) lane — and the registry
-    lane's :func:`_claim_key_revocation` — funnels through here or through
-    :func:`claim_api_key_revocation`, so a future caller cannot forget it there.
+    on purpose: the two Python functions that CASCADE are exactly this one and
+    :func:`claim_api_key_revocation`. That is a statement about those two, NOT a
+    claim that every writer cascades — so no reader should take this docstring
+    as proof of coverage.
 
-    ⛔ NOT UNIVERSAL — do not read the sentence above as "every writer". Four
-    per-key revoke paths write ``revoked_at`` WITHOUT a cascade today, so a
-    delegated child of such a row keeps ``revoked_at IS NULL`` and the listing
-    reports a key that resolution already refuses (an INVENTORY lie, not an
-    authority hole — ``key_lineage_live`` is the load-bearing half):
-      * ``hosted_api.py`` ``SET k.revoked_at`` — the ``session_key``
+    ⛔ KNOWN NON-CASCADING WRITERS of ``revoked_at`` (a delegated child of a row
+    revoked by one of these keeps ``revoked_at IS NULL``, so the listing reports
+    a key that resolution already refuses — an INVENTORY lie, not an authority
+    hole, since ``key_lineage_live`` is the load-bearing half):
+      Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
         recovery-cap claim, the ``session_key`` rotate branch, and the
-        bootstrap-expiry sweep;
-      * ``sdk.py`` ``SET k.revoked_at`` — key-cap eviction on mint.
-    Routing those through the same primitive is the follow-up; naming them here
-    is so no reader takes this docstring as a proof of coverage.
+        bootstrap-expiry sweep; ``sdk.py`` ``SET k.revoked_at``: key-cap
+        eviction on mint.
+      SQL RPC — ``supabase/migrations/*_api_key_mint_serialization.sql``
+        (``session_key_mint``'s cap eviction) and
+        ``supabase/migrations/*_recover_team_key_expiry.sql``
+        (``recover_team_key``'s cap eviction): pure SQL, so they cannot funnel
+        through either Python primitive at all.
+    This list is the census as measured; adding a writer makes it incomplete by
+    construction. Routing these through the same primitive is the follow-up.
 
     The load-bearing half is still :func:`key_lineage_live` at resolution —
     a stamp only keeps the INVENTORY truthful.
