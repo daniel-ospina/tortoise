@@ -3667,13 +3667,12 @@ def _live_write_verdict(
     if consult_breaker and _breaker_is_open():
         # A recent connect FAILED. Refuse locally: paying the connect timeout
         # once per record is what turns a degraded record into a wedged capture.
-        # ⛔ NOT "a replay heals it" (#14860): on the record-only arm the caller
-        # did not append, so there is no line — this verdict cannot see which arm
-        # it is on, so it states only the cost bound, and the DOOR counts the
-        # refusal in the class the write's own `journal_skipped` names (a
-        # `circuit_open` refusal on a cut-over write is LOST, and the bounded
-        # retry does not cover it: a retry re-connects, which the breaker forbids).
-        # A READER
+        # ⛔ THE CLASS IS `lagging`, AND IT COMES FROM A FACT: a PRE-WRITE refusal
+        # makes `record_owns_position` false, so `live_write` KEEPS the append
+        # and the door counts this `lost=False` (#14860 round-5 review) — "a
+        # replay heals it" is therefore true, and the bounded retry deliberately
+        # does NOT cover this reason (a retry re-connects, which the breaker
+        # forbids). A READER
         # opts out (see `consult_breaker` above): it has one request, not N
         # records, and this refusal is not evidence about a stored transcript.
         return "circuit_open", None, None
