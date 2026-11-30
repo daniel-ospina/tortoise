@@ -13718,6 +13718,15 @@ def _cmd_onboard_harness(args) -> int:
         # `--verify` path without a verdict is a programming error, not a pass.
         print("  ⛔ no verdict was produced — reporting DOWN, never OK")
         return 1
+    if result.refusals:
+        # ⛔ A REFUSAL THAT EXITS 0 IS NOT A REFUSAL — an unattended caller (CI, a
+        # customer bootstrap) reads the exit status, not the prose. The tier
+        # refusal lives in `refusals`, and `verdict.exit_code` cannot see it
+        # (#14897): that integer grades the ENDPOINT, which is fine either way,
+        # which is why the tier is also a separate field. The `--uninstall` arm of
+        # this same function already folds refusals into a non-zero exit for this
+        # exact reason; the install arm now says the same thing.
+        return 1
     return result.verdict.exit_code
 
 

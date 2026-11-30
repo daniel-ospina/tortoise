@@ -704,7 +704,15 @@ def read_entry(harness: str, *, project_dir: Path | None = None
         # about a file that contains no `url` at all. That is the one sentence this
         # module exists to get right, pointing at the file that is fine.
         if dropped_base is not None:
-            return _base_source, dropped_base, read, ENTRY_ABSENT
+            attributed = dict(dropped_base)
+            # ⛔ ATTRIBUTE THE FIELDS TOO. `effective_tier` reads `_origin` to name
+            # the layer that SUPPLIED `lazy`; returning a transport-less entry
+            # without the map made an INHERITED tier read as "declared on the
+            # entry" — the misattribution this module exists to remove, pointing at
+            # the file that is already correct.
+            attributed["_origin"] = {key: _base_source for key in attributed}
+            return _base_source, attributed, read, ENTRY_ABSENT
+        merged["_origin"] = dict(origin)
         return (_base_source if base_survives else layers[0][0]), merged, read, ENTRY_ABSENT
     # ⛔ THE ORIGIN MAP TRAVELS WITH THE ENTRY. `source` is ONE file, but a merged
     # entry's fields come from DIFFERENT files, and several verdicts describe a field
@@ -910,10 +918,12 @@ def effective_tier(harness: str, *,
     report it LAZY. That inversion is the same class of error as the false PASS
     this module exists to remove, one layer down.
 
-    Returns `(TIER_NONE, "")` for a harness whose loader has no tier, and
-    `(TIER_EAGER, "")` when the field is absent (the loader's own default) or
-    explicitly `false` — in both cases with an empty source, since no layer
-    declared it.
+    Returns `(TIER_NONE, "")` for a harness whose loader has no tier. For a tiered
+    one it returns `(TIER_EAGER, "")` when the field is **absent** (the loader's
+    own default, which no layer declared), and `(TIER_EAGER, <path>)` or
+    `(TIER_LAZY, <path>)` when a layer supplied it — the path is that layer on
+    both arms, because "which file decided this" is the question a reader asks
+    precisely when the answer is wrong.
     """
     if harness not in TIERED_HARNESSES:
         return TIER_NONE, ""

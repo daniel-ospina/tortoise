@@ -115,6 +115,69 @@ TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
 EAGER_TIMEOUT_MS = 60000
 
 
+#: The fields that carry a lifecycle tier, in the order they are carried.
+#: `timeoutMs` travels with `lazy` — an eager entry on the loader's default
+#: connect budget times out (see `EAGER_TIMEOUT_MS`), so carrying one without the
+#: other is not a partial fix.
+TIER_FIELDS: tuple[str, ...] = ("lazy", "timeoutMs")
+
+
+def _tiered_readers_of(path: Path, project_dir: Path) -> list[str]:
+    """The tiered harnesses that read `path` (`[]` when none does) (#14897).
+
+    ⛔ THE TIER FIELDS ARE A PROPERTY OF THE **FILE**, NOT OF THE HARNESS THAT IS
+    WRITING IT. `pi` and `claude`/`claude-code` all declare the project
+    `.mcp.json` (`HARNESS_CONFIG_PATHS`), so `tortoise onboard --harness claude`
+    replaces the `tortoise` entry in the VERY file `pi` reads. Measured: after a
+    `pi` install the entry carried `lazy: false`; a following `claude` install on
+    the same tree wrote its own entry over it and the effective pi tier went back
+    to `('lazy', '<home>/.pi/agent/.mcp.json')` — the #14897 defect restored, with
+    the install reporting success.
+    """
+    target = path.resolve()
+    readers: list[str] = []
+    for harness in sorted(TIERED_HARNESSES):
+        for rel in mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ()):
+            candidate = Path(rel.replace("~", str(Path.home())))
+            if (candidate if candidate.is_absolute()
+                    else project_dir / candidate).resolve() == target:
+                readers.append(harness)
+                break
+    return readers
+
+
+def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
+                       project_dir: Path, entry: dict,
+                       existing: object) -> None:
+    """Keep the tier fields when a NON-tiered harness rewrites a shared file.
+
+    The other half of `bridge_entry`'s explicit `lazy: false`: the field must not
+    be UNDONE by an install that has no tier of its own but writes the same file.
+    Only fields the new entry does not already set are carried, so this can never
+    override an explicit decision — and only on a file a tiered harness reads, so
+    no unknown key is invented for a harness that has no tier.
+    """
+    if canonical_harness(harness) in TIERED_HARNESSES:
+        return
+    if not isinstance(existing, dict):
+        return
+    readers = _tiered_readers_of(path, project_dir)
+    if not readers:
+        return
+    if mcp_selfcheck.TIER_FIELD not in existing:
+        return
+    carried = [f for f in TIER_FIELDS if f in existing and f not in entry]
+    for field_name in carried:
+        entry[field_name] = existing[field_name]
+    if carried:
+        out.actions.append(
+            f"tier: kept {', '.join('`' + c + '`' for c in carried)} on the "
+            f"`{mcp_selfcheck.SERVER_NAME}` entry — {path} is also read by "
+            f"{', '.join(readers)}, and dropping the field would put the "
+            f"`{mcp_selfcheck.SERVER_NAME}_*` tools back behind `mcp_load` "
+            f"(#14897)")
+
+
 def canonical_harness(harness: str) -> str:
     """The harness key the seam/version tables are keyed by."""
     return HARNESS_ALIASES.get(harness, harness)
@@ -569,12 +632,17 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         out.refusals.append(f"{path}: `mcpServers` is not an object")
         return out
     existing = servers.get(mcp_selfcheck.SERVER_NAME)
+    # ⛔ BEFORE the idempotency comparison, so a `claude` re-install on a file a
+    # `pi` install made eager is a byte-identical no-op instead of a rewrite that
+    # silently drops the tier.
+    _carry_tier_fields(out, harness, path, project_dir, entry, existing)
     if existing == entry:
         out.planned.append(str(path))
         # ⛔ "Nothing to write" is not "nothing to say". An upsert with no delta
         # still leaves whatever the harness will actually merge — and on a tiered
         # harness that answer is not visible in this file at all (#14897).
-        _report_tier(out, harness, project_dir, entry, dry_run=dry_run)
+        _report_tier(out, harness, project_dir, entry,
+                     dry_run=dry_run, path=path)
         return out                      # idempotent: byte-identical, no write
     servers[mcp_selfcheck.SERVER_NAME] = entry
     spliced = _splice_entry(before, mcp_selfcheck.SERVER_NAME, entry) \
@@ -633,7 +701,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             out.actions.append(
                 f"{reason} — the whole document WILL be re-written "
                 f"(planned; nothing was written)")
-        _report_tier(out, harness, project_dir, entry, dry_run=True)
+        _report_tier(out, harness, project_dir, entry, dry_run=True, path=path)
         return out
     if before and not _git_tracks(path):
         # A backup ONLY for a file git is not already keeping: in a repository
@@ -670,12 +738,13 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     if redumped:
         out.actions.append(f"{reason} — the whole document was re-written")
     out.wrote.append(str(path))
-    _report_tier(out, harness, project_dir, entry, dry_run=dry_run)
+    _report_tier(out, harness, project_dir, entry, dry_run=dry_run, path=path)
     return out
 
 
 def _report_tier(out: InstallResult, harness: str, project_dir: Path,
-                 entry: dict, *, dry_run: bool) -> None:
+                 entry: dict, *, dry_run: bool,
+                 path: Path | None = None) -> None:
     """Say whether the agent will HAVE the tools at session start (#14897).
 
     ⛔ THE INSTALL WAS GREEN EITHER WAY, AND THAT WAS THE DEFECT. `mcp_selfcheck`
@@ -693,11 +762,19 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
     tier, source = mcp_selfcheck.effective_tier(harness, project_dir=project_dir)
     if dry_run:
         # Nothing was written yet, so the merged entry still describes the state
-        # BEFORE this install. What a dry run must answer is what the install
-        # WOULD produce — and the entry above is that answer, exactly.
-        tier, source = ((mcp_selfcheck.TIER_EAGER, "")
-                        if entry.get(mcp_selfcheck.TIER_FIELD) is False
-                        else (tier, source))
+        # BEFORE this install — and a pending entry is not yet the entry the
+        # loader will run. ⛔ A PLAN THAT IGNORES THE LAYER ABOVE IT LIES: with the
+        # repo layer declaring `lazy: true`, a USER-scope write lands UNDERNEATH
+        # it, so the install still ends lazy while the dry run promised eager
+        # (measured). The prediction is therefore conditional on our own layer
+        # being the one that decides: if the LAZY field comes from a file we are
+        # not about to overwrite, the write cannot flip it and the refusal stands.
+        pending_eager = entry.get(mcp_selfcheck.TIER_FIELD) is False
+        if pending_eager and not (
+                tier == mcp_selfcheck.TIER_LAZY and source
+                and path is not None
+                and Path(source).resolve() != path.resolve()):
+            tier, source = mcp_selfcheck.TIER_EAGER, ""
     if tier == mcp_selfcheck.TIER_LAZY:
         origin = f"inherited from {source}" if source else "declared on the entry"
         out.refusals.append(

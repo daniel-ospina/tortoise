@@ -3342,3 +3342,120 @@ def test_a_TRUTHY_NON_BOOLEAN_lazy_is_EAGER_the_way_the_loader_reads_it(project,
     tier, _source = mcp_selfcheck.effective_tier("pi", project_dir=project)
     assert tier == mcp_selfcheck.TIER_EAGER, (
         f"the loader compares strictly, so `lazy: 1` is EAGER — got {tier!r}")
+
+
+def test_a_non_tiered_install_on_a_SHARED_file_cannot_drop_the_tier(project,
+                                                                    sandbox_home):
+    """⛔ THE SAME DEFECT, ONE COMMAND OVER.
+
+    `pi` and `claude`/`claude-code` all declare the project `.mcp.json`, so
+    `tortoise onboard --harness claude` REPLACES the `tortoise` entry in the very
+    file `pi` reads. Measured before this pin: a `pi` install left the effective
+    tier at `('eager', '<proj>/.mcp.json')`, a following `claude` install wrote its
+    own entry over it (no tier fields at all), and the effective pi tier went back
+    to `('lazy', '~/.pi/agent/.mcp.json')` — #14897 restored, silently, by a
+    supported command that reported success.
+
+    REDS ON REVERT: delete the `_carry_tier_fields` call from `write_config`.
+    """
+    _base_layer(sandbox_home, {"lazy": True, "idleTimeoutMs": 900000})
+    harness_onboard.write_config("pi", project)
+    assert mcp_selfcheck.effective_tier("pi", project_dir=project)[0] == (
+        mcp_selfcheck.TIER_EAGER), "fixture check: the pi install lands eager"
+
+    result = harness_onboard.write_config("claude", project)
+    written = json.loads((project / ".mcp.json").read_text())
+    entry = written["mcpServers"]["tortoise"]
+    assert entry.get("lazy") is False, (
+        "a claude install must not drop the tier from a file pi also reads: "
+        + repr(entry))
+    assert entry.get("timeoutMs") == harness_onboard.EAGER_TIMEOUT_MS, (
+        "`timeoutMs` must travel with `lazy` — eager on the default connect "
+        f"budget times out: {entry!r}")
+    assert mcp_selfcheck.effective_tier("pi", project_dir=project)[0] == (
+        mcp_selfcheck.TIER_EAGER), "the pi tools must still be present at start"
+    assert any("kept" in a and "lazy" in a for a in result.actions), (
+        "the carry must be SAID, not silent: " + repr(result.actions))
+
+
+def test_the_install_that_writes_nothing_still_says_the_tier(project, sandbox_home):
+    """The idempotent no-op is a real path: a second run writes nothing.
+
+    "Nothing to write" is not "nothing to say" — the merged tier is exactly what
+    this file cannot show, so the no-op path must still report it (or a re-run
+    looks silent right where the reader is checking).
+    """
+    _base_layer(sandbox_home, {"lazy": True})
+    harness_onboard.write_config("pi", project)
+    second = harness_onboard.write_config("pi", project)
+    assert second.wrote == [], f"a second install must be a no-op: {second.wrote}"
+    assert any("eager" in a for a in second.actions), (
+        "the no-op path must still report the tier: " + repr(second.actions))
+
+
+def test_the_dry_run_does_not_promise_what_the_install_will_not_deliver(project,
+                                                                       sandbox_home):
+    """⛔ A PLAN THAT IGNORES THE LAYER ABOVE IT LIES.
+
+    With the REPO layer declaring `lazy: true`, a USER-scope write lands
+    UNDERNEATH it — the repo still wins the field, so the install stays lazy. The
+    dry run used to predict "eager (planned)" from the pending entry alone and the
+    real run then refused: measured, side by side, before this pin.
+    """
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
+        "type": "stdio", "command": "python3", "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        "lazy": True}}}), encoding="utf-8")
+
+    dry = harness_onboard.write_config("pi", project, dry_run=True, scope="user")
+    real = harness_onboard.write_config("pi", project, scope="user")
+    assert [r.split("—")[0] for r in dry.refusals] == [
+        r.split("—")[0] for r in real.refusals], (
+        "the dry run must refuse exactly what the real run refuses: "
+        f"dry={dry.refusals!r} real={real.refusals!r}")
+    assert not [a for a in dry.actions if "connected at SESSION START" in a], (
+        "a dry run must not claim a tier the write cannot deliver: "
+        + repr(dry.actions))
+
+    # …and it still says EAGER when its own layer IS the one that decides.
+    deliverable = harness_onboard.write_config("pi", project, dry_run=True)
+    assert [a for a in deliverable.actions if "connected at SESSION START" in a], (
+        "the dry run must predict the eager landing on the layer it writes: "
+        + repr(deliverable.actions))
+
+
+def test_the_committed_dogfood_entry_declares_the_tier():
+    """The repo's OWN `.mcp.json` is the artifact every session here runs.
+
+    Pinned to the committed FILE (not to `bridge_entry`) because that is what the
+    loader reads: the entry was regenerated by the installer, so a hand-edit that
+    drops the field would leave the dogfood box exactly as #14897 found it.
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    entry = json.loads((repo_root / ".mcp.json").read_text())["mcpServers"]["tortoise"]
+    assert entry.get("lazy") is False, (
+        f"the committed entry must declare `\"lazy\": false`: {entry!r}")
+    assert entry.get("timeoutMs") == harness_onboard.EAGER_TIMEOUT_MS, entry
+    # …and it is exactly what a re-install would write, so the install is a no-op.
+    assert entry == harness_onboard.bridge_entry(
+        harness="pi", url=entry["env"]["TORTOISE_MCP_URL"],
+        python=entry["command"]), "the committed entry must be installer-generated"
+
+
+def test_mcp_status_json_carries_the_tier_without_parsing_prose(monkeypatch, capsys):
+    """`--json` is the caller's surface: the tier must be a FIELD, not a sentence."""
+    from types import SimpleNamespace
+
+    from tortoise import __main__ as cli
+
+    verdict = mcp_selfcheck.Verdict(status=mcp_selfcheck.OK,
+                                    detail="the endpoint answered")
+    verdict.tier = mcp_selfcheck.TIER_LAZY
+    verdict.tier_source = "/home/u/.pi/agent/.mcp.json"
+    monkeypatch.setattr(mcp_selfcheck, "check", lambda *a, **k: verdict)
+    rc = cli._cmd_mcp_status(SimpleNamespace(
+        harness="pi", dir=".", offline=True, json=True))
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["tier"] == mcp_selfcheck.TIER_LAZY, payload
+    assert payload["tier_source"].endswith(".mcp.json"), payload
+    assert rc == verdict.exit_code, "the tier must not change the exit code"

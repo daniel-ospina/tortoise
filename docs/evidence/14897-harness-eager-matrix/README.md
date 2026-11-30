@@ -53,10 +53,21 @@ the mechanism:
 | # | file:line | what it says |
 |---|---|---|
 | 1 | `tortoise/harness_onboard.py:139` (`bridge_entry`) | wrote `type`/`command`/`args`/`env`/`_comment` — **no `lazy`** |
-| 2 | `~/.pi/agent/extensions/mcp-client/index.ts:933,972` (`mergeMcpLayers`) | repo wins *each field it SETS*, inherits *each field it OMITS*; `lazy` is in neither `HTTP_TRANSPORT_FIELDS` (:617) nor `STDIO_TRANSPORT_FIELDS` (:621), so nothing ever deletes it |
+| 2 | `$AGENT_INFRA_PATH/extensions/mcp-client/index.ts:806` (`mergeMcpLayers`) | repo wins *each field it SETS*, inherits *each field it OMITS*; `lazy` is in neither `HTTP_TRANSPORT_FIELDS` (:617) nor `STDIO_TRANSPORT_FIELDS` (:621), so nothing ever deletes it |
 | 3 | `tortoise/mcp_selfcheck.py` (`read_entry`) | merged base+repo *correctly*, then no code ever **read** `lazy` |
 
 An omission is not "eager". It is "whatever the layer below says".
+
+⛔ **THE CITATION NAMES THE SOURCE TREE, AND THE DEPLOYED COPY CAN LAG IT.**
+`mergeMcpLayers` is the merge that decides this, and on 2026-11-30 it lived in the
+agent-infra **source** (`$AGENT_INFRA_PATH/extensions/mcp-client/index.ts`, 2,192
+lines); the **deployed** copy `~/.pi/agent/extensions/mcp-client/index.ts` (1,376
+lines) contained no `mergeMcpLayers` at all — it resolves its config first-found-
+wins (`resolveMcpJsonPath`) and tests `cfg.lazy === true` at `:681`, `:873`,
+`:1125`. **The fix is correct under both**, and that is worth stating rather than
+citing one line range that does not resolve where a reader will look: a reader who
+checked the deployed path concluded the inheritance mechanism did not exist.
+Where a copy sits is a deployment artefact, not a property of this change.
 
 ---
 
@@ -109,10 +120,24 @@ All in the same PR as this doc:
    `is True` because the loader tests `cfg.lazy === true` in JS and `1 === true` is
    false (truthiness would call an eager config lazy).
 3. `Verdict.line()` says it on the OK line; `mcp-status --json` carries `tier` /
-   `tier_source`. Exit codes stay 0/1/3 — they grade **loadability**, and folding a
-   deliberate lazy choice into the same integer would make the two indistinguishable.
+   `tier_source`. The **`mcp-status` exit codes stay 0/1/3** — that integer grades
+   **loadability**, and folding a deliberate lazy choice into it would make the two
+   indistinguishable. The **install** verb is a different caller with a different
+   promise: it now exits **1** whenever it refused anything, so an install that
+   landed lazy cannot exit 0 with the refusal only in prose (an unattended caller
+   reads the status, not the message). `--uninstall` already did exactly that.
 4. The installer reports the tier after the write: an `action` when eager, a
    **refusal** naming the layer that supplied `lazy` when not.
+5. **The tier field belongs to the FILE, not to whoever installs next.** `pi` and
+   `claude`/`claude-code` all declare the project `.mcp.json`, so a `claude`
+   install replaces the entry `pi` reads — measured: it dropped `lazy`/`timeoutMs`
+   and the effective pi tier returned to `('lazy', '~/.pi/agent/.mcp.json')`. A
+   non-tiered harness now CARRIES the fields it does not set and says so, so one
+   supported command cannot silently undo the other.
+6. **A dry run predicts only what its own layer decides.** With the repo layer
+   declaring `lazy: true`, a user-scope write lands underneath it and the install
+   stays lazy — the dry run used to promise "eager (planned)" there while the real
+   run refused. Both arms now answer the same question the same way.
 
 Measured after the change, in the same worktree:
 
