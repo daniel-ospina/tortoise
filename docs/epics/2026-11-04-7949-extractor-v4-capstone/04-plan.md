@@ -697,7 +697,7 @@ hierarchy (which both routes need), and routes the choice to the owner — becau
 
 Corrected after review: "retry once on 5xx" would have manufactured the silent zero this epic exists to
 prevent. A re-POST of an **existing** `session_id` takes the **replay path** - it skips extraction and returns a
-200 *success-shaped* receipt (`hosted_api.py:18729`; the abandoned-marker code says "same-session retry would
+200 *success-shaped* receipt (`hosted_api.py:18717`; the abandoned-marker code says "same-session retry would
 legacy-replay (#3129)"). So a "retry" after a 5xx is not a retry of the measurement. **The contract is on the
 receipt, not on the status code:**
 
