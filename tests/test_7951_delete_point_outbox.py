@@ -96,6 +96,7 @@ Plan of record: `docs/plans/2026-10-18-7951-delete-point-outbox.md`.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util as _ilu
 import inspect
 from pathlib import Path
@@ -666,6 +667,33 @@ def test_the_landed_destroy_arm_does_not_claim_the_statement_succeeded(env,
     # ⛔ AND THE CAUSE'S ONE LOAD-BEARING CLAIM IS PINNED (#14846 R24, measured):
     # this arm is reachable only because the destroy LANDED — `the destroy MAY
     # have landed` is the OTHER arm's message and stayed green (23 passed).
+    # ⛔ AND THE TWO "THIS DOES NOT REPAIR IT" CLAIMS ARE PINNED (#14846 R25,
+    # measured): on a production graph BOTH destructive remedies are refused
+    # pre-wipe by #2944's guard, so "accept the counted divergence" is the only
+    # option the message leaves — and it was the one remedy-bearing sentence with
+    # NO pin. Rewording it to "run `record-reconcile`, which repairs the
+    # divergence in place" (it does not: it compares and reports, exit 3) shipped
+    # green (23 / 58 / 132 passed), and so did prescribing `recover_from_log`
+    # ("rebuilds only an EMPTY graph" — `consistency.py:3333-3338`; on a populated
+    # cache missing one Point it is a silent no-op).
+    assert "nothing repairs in place" in contract, (
+        f"`record-reconcile` COUNTS the divergence; nothing repairs it in "
+        f"place: {contract!r}")
+    assert "NOTHING repairs that by itself" in msg, (
+        f"neither recovery verb repairs this state on a populated cache: {msg!r}")
+    assert "rebuilds only an EMPTY graph" in msg, (
+        "`recover_from_log` leaves a partial divergence alone, so it must not "
+        f"be offered as the repair here: {msg!r}")
+    # ⛔ AND THE WHOLE CONTRACT IS PINNED BY DIGEST (#14846 R25). The layers above
+    # bind the claims reviewers have already seen inverted; a digest is what stops
+    # the NEXT in-place reword of an operator-facing safety message from landing
+    # unread. Recompute it (the failure prints the actual value) when you
+    # deliberately change this text — a change here is a change to what an
+    # operator is told to do, and it should not be able to happen silently.
+    assert hashlib.sha256(contract.encode()).hexdigest() == "8065cec1d5b7f8ce3a7bfd1b33d28b21e7643fc8efac4deeb75df76a124f3864", (
+        "the delete-door contract changed — if that was deliberate, update this "
+        "digest; if not, it is exactly the silent reword this pin exists for: "
+        f"{hashlib.sha256(contract.encode()).hexdigest()}")
     assert "the destroy LANDED in the cache" in msg, (
         "this arm IS the landed one — 'may have landed' moves the reader to the "
         f"unverified arm: {msg!r}")
@@ -820,6 +848,24 @@ def test_an_unreadable_after_state_writes_no_record_and_claims_nothing(
     assert absent_branch.count("#2944") >= 2, (
         "both destructive remedies must name #2944's pre-wipe refusal — "
         f"`rebuild_all` is refused too: {absent_branch!r}")
+    # ⛔ AND THE "NOTHING REPAIRS IT IN PLACE" CLAIM IS PINNED (#14846 R25,
+    # measured): with both destructive remedies refused pre-wipe on production,
+    # the counted divergence is what the operator is left with — and rewording it
+    # into a repair ("run `record-reconcile`, which repairs the divergence in
+    # place") shipped GREEN (23 / 58 passed) on this arm too, while
+    # `record-reconcile` only compares and reports (exit 3).
+    assert "nothing repairs in place" in absent_branch, (
+        "`record-reconcile` COUNTS the divergence; nothing repairs it in "
+        f"place: {absent_branch!r}")
+    # ⛔ AND THE WHOLE BRANCH IS PINNED BY DIGEST (#14846 R25): the layers above
+    # bind the claims already seen inverted. A digest is what stops the NEXT
+    # in-place reword of this operator-facing text from landing unread. Recompute
+    # it (the failure prints the actual value) when you deliberately change the
+    # text.
+    assert hashlib.sha256(absent_branch.encode()).hexdigest() == "eceb95025ece185ada825080416a1a0dcb6fe99df883c4e4c3f1f21317647a28", (
+        "the delete door's ABSENT branch changed — if that was deliberate, "
+        "update this digest; if not, it is the silent reword this pin exists "
+        f"for: {hashlib.sha256(absent_branch.encode()).hexdigest()}")
     assert _mutations(events, pid) == [], (
         "an unverified cache state must never be recorded")
     assert _live(proj, pid) is True, (
