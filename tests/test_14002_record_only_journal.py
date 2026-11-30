@@ -1140,7 +1140,7 @@ def test_a_rebuild_is_refused_where_the_record_owns_the_ordinal(monkeypatch,
         "cut-over graph, so an operator sent looking for one finds nothing")
     # ⛔ AND THE INSTANT IT NAMES IS THE FLAG ROLL, NOT `arm` (PR #14081 review,
     # P2). `record_writer.record_owns_position` bails on `record_live_allocate()`
-    # BEFORE it reads the row (`record_writer.py:2852`; the row read is `:2870`),
+    # BEFORE it reads the row (`record_writer.record_live_allocate`, before the cursor row is read),
     # and the documented cutover order arms every graph FIRST and rolls the box
     # flag afterwards
     # (`live_write.py:105-109`) — so the arm→roll window is normal and the file
@@ -1228,7 +1228,7 @@ def test_every_surface_that_names_the_freeze_point_names_the_flag_roll():
     any site to `it stops at the cutover instant` (or the refusal to `as of the
     arming point`, or the evidence record to `a graph as of the arming point`)
     reds this leg. `record_owns_position` bails on `record_live_allocate()`
-    before it reads the row (`record_writer.py:2852`; the row read is `:2870`),
+    before it reads the row (`record_writer.record_live_allocate`, before the cursor row is read),
     and the documented order arms every graph first and rolls the flag
     afterwards (`live_write.py:105-109`), so the arm→roll window is normal and
     the file still grows in it.

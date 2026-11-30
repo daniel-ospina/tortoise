@@ -684,9 +684,14 @@ _MUTATIONS = {
     # `allocate=False` at the door's `write_records(...)` call. Before this
     # mutant was added, the gate answered `[]` (WIRED) for it — a switch that
     # does nothing, certified.
+    # ⚠️ RE-POINTED at #14860: the door now forwards through
+    # `_write_records_with_retry(...)` (a bounded retry re-issues the whole
+    # call), so the spelling this mutant targets is that call's. Pointing it at
+    # the old `write_records(` spelling is exactly the drift this file's own
+    # `assert old in source` guard exists to catch.
     "door-binds-it-but-never-forwards-it": (
-        "                              allocate=allocate)",
-        "                              allocate=False)"),
+        "            allocate=allocate, lost=journal_skipped)",
+        "            allocate=False, lost=journal_skipped)"),
     "constant-deleted": (
         'RECORD_ALLOCATE_ENV = "TORTOISE_RECORD_ALLOCATE"',
         'DEFAULT_ALLOCATE_ENV = "TORTOISE_RECORD_ALLOCATE"'),
