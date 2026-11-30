@@ -30,7 +30,7 @@ What is read:
       invisible. `explore_connections(node_id=<id>)` is the entity-centric BFS
       (every edge type; `_relationship` = the traversed edge type; NO direction at
       the head this bundle measured — there the UNION kept `type(r)` only; the
-      range `tortoise/navigation.py:198-216` is THIS tree's, where #14852 has
+      range `tortoise/navigation.py:204-222` is THIS tree's, where #14852 has
       added the traversed edge's endpoints to it).
       `expand_relationships` DOES report direction, but only for the EPISTEMIC
       predicates (`tortoise/entity_reads.py:551-559`), so it is asked too and its
@@ -463,7 +463,7 @@ async def run() -> int:
             "evidence": {
                 "structural_edges_seen": sorted(structural_edges & seen_edges),
                 "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
-                                       "only (tortoise/navigation.py:198-216 in "
+                                       "only (tortoise/navigation.py:204-222 in "
                                        "this tree; the UNION this bundle "
                                        "measured kept `type(r)` only, and #14852 "
                                        "has since added the traversed edge's "

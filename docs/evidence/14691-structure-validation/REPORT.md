@@ -361,7 +361,7 @@ Every one of these was measured through MCP; none was worked around.
 
 | id | question | answer over MCP | evidence |
 |---|---|---|---|
-| **D1** | is this structural edge oriented `src → dst`? | **NO — the edge and its type are visible, its direction is not.** | `explore_connections` UNIONs `(n)-[r]->(m)` with `(n)<-[r]-(m)` and keeps `type(r)` only (`tortoise/navigation.py:198-216` in this tree; the UNION this bundle measured kept `type(r)` only, and #14852 has since added the traversed edge's endpoints to it — so the range here is the change's, not the measured head's). The read that states direction RELATIVE TO THE ENTITY A REQUEST NAMES is `entity_reads.entity_relations`, behind `GET /v1/entities/{id}/relations` and with **no MCP/SDK door** (`tortoise/entity_reads.py:533-559`) — also a fact about the measured head: since #14852 the governance arm of `tortoise_get_entity` states a subject's `ownedBy` orientation too. |
+| **D1** | is this structural edge oriented `src → dst`? | **NO — the edge and its type are visible, its direction is not.** | `explore_connections` UNIONs `(n)-[r]->(m)` with `(n)<-[r]-(m)` and keeps `type(r)` only (`tortoise/navigation.py:204-222` in this tree; the UNION this bundle measured kept `type(r)` only, and #14852 has since added the traversed edge's endpoints to it — so the range here is the change's, not the measured head's). The read that states direction RELATIVE TO THE ENTITY A REQUEST NAMES is `entity_reads.entity_relations`, behind `GET /v1/entities/{id}/relations` and with **no MCP/SDK door** (`tortoise/entity_reads.py:533-559`) — also a fact about the measured head: since #14852 the governance arm of `tortoise_get_entity` states a subject's `ownedBy` orientation too. |
 | **D4** | does `expand_relationships` report the STRUCTURAL edges of an entity, the way it reports the epistemic ones? | **NO — it returns `[]` for a node that has edges, so a structurally-connected entity reads as isolated.** | Lumen Core: 1 row (its `IMPL` to `control-room customers`), 19 real neighbours. Amara Osei / Platform team / event-bus: **0 rows** each, while `explore_connections` sees 6 / 10 / 10. The read covers `IMPL\|NAND\|hasPart` only (`entity_reads.py:551-559`) — and `hasPart` only where it is an operator/point edge. |
 | **D3** | does the full-scan door accept the **bare** kind the packs declare? | **NO — a bare kind returns an EMPTY list with no error while the namespaced spelling returns rows.** | `search_knowledge(kind="product", entity_type="object")` → `[]`; `kind="product-strategy:product"` → 2 rows. Same for `team`/`core:team`. A caller who reads `objectKinds: [product]` in a manifest and asks for it is told *"there is nothing"* — an answer, not a refusal (AX: a surface must not answer where it cannot know). |
 | **D5** | does `graph_overview(section='topics', entity_id=…)` resolve an entity that `get_entity` and `explore_connections` both resolve? | **NO — it answers 'Entity … not found' for 7 of the 7 nodes asked about, including nodes those two doors return.** | Lumen Core, Amara Osei, Platform team, event-bus — all four resolve through `get_entity` and walk through `explore_connections`. |
@@ -496,7 +496,10 @@ measurement. It is also the process fact worth carrying back: the pre-dispatch c
 `provenance.probe_sha256`, the hash of the `run_readback.py` that produced it. It was produced at
 `d4fc8fe51ee5`, where that file hashed
 `5a441859d7f953a91d493d9606b8c8404018a40eac35b658a75e4fbe6200f192`; the file in this tree hashes
-`bfd73143d0f9c1a8a56239dc060135075e7c7013f0c64516ff2284183acedda1`, because seven edits landed after it: a later commit renamed
+`bfd73143d0f9c1a8a56239dc060135075e7c7013f0c64516ff2284183acedda1` at the #14852 head measured here,
+and `a7be2e2fe003c5acb94ae218d3421f0842475102c74168236cdd94cf9accabf4` after the `origin/main` fold re-pointed the D1
+citation's live range to `:204-222` (the range itself is byte-neutral — 7 characters either way — so the artifact's 810,008 bytes do not
+move); those edits landed after it: a later commit renamed
 one unused loop variable (`element_kind` → `_element_kind`) to clear a `B007` finding on the
 `agent-infra-ci / lint` leg — **not a required context** (`main`'s protection, the active
 ruleset and `.mergify.yml` require `python-ci-gate`, `docs`, `pricing-artifact`,
@@ -989,7 +992,7 @@ and three of the P2s, and states the residual rather than implying it away.
   grep for, and both arms are now scoped to the owning cell.
 - **P2 — the report's COPIES of the door citations were free.** `readback.json`'s copies are
   pinned to code content, but the report repeats them: the `navigation.py` D1 range (that round's
-  `:172-179`; the live citation is `:198-216`) shifted to `166-173`
+  `:172-179`; the live citation is `:204-222`) shifted to `166-173`
   (the round-10 mutant, applied to the prose) and the `sdk.py` range (that round's `:62762-62782`;
   live `:62793-62889`) replaced by `61000-61019` both
   left `97 passed`. `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`

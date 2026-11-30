@@ -692,7 +692,7 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
             (
                 '''      (every edge type; `_relationship` = the traversed edge type; NO direction at
       the head this bundle measured — there the UNION kept `type(r)` only; the
-      range `tortoise/navigation.py:198-216` is THIS tree's, where #14852 has
+      range `tortoise/navigation.py:204-222` is THIS tree's, where #14852 has
       added the traversed edge's endpoints to it).''',
                 '''      (every edge type; `_relationship` = the traversed edge type; NO direction —
       `tortoise/navigation.py:172-179` UNIONs `-[r]->` with `<-r-`).''',
@@ -710,7 +710,7 @@ def test_readback_provenance_binds_to_its_producer_or_the_stated_exception():
             ),
             (
                 '''                "explore_connections": "UNIONs -[r]-> with <-r- and keeps type(r) "
-                                       "only (tortoise/navigation.py:198-216 in "
+                                       "only (tortoise/navigation.py:204-222 in "
                                        "this tree; the UNION this bundle "
                                        "measured kept `type(r)` only, and #14852 "
                                        "has since added the traversed edge's "
@@ -4660,6 +4660,38 @@ def test_the_D4_neighbour_figures_are_the_witnesses():
 _SUP_NORM = None
 
 
+def _hop_query_range() -> tuple[int, int]:
+    """The line range of `_hop_query`'s Cypher literal at THIS head, derived from the code.
+
+    ⛔ #14854 review, P2: `REPORT.md`'s D1 row and §8.18 name this range in prose, and the
+    artifact's own `explore_connections` string carries it — so those two numbers are CLAIMS
+    about `tortoise/navigation.py`, not figures the bundle may invent. They used to be
+    "supported" by accident: `198` and `216` also happen to be integers somewhere in the
+    artifacts, so `test_no_FIGURE_in_the_two_documents_is_free` stayed green while the
+    citation silently drifted six lines off the literal (a sibling lane grew the comment
+    block above `return (`) — the exact free-figure class this section exists to close.
+    Derived here, from the file, so a drifted citation now REDS instead of riding on
+    whatever integer happens to sit in the artifact.
+
+    The convention is the citation's own: from `return (` to the LAST line that emits an
+    `edge_to` — i.e. the whole literal, including the reverse UNION branch's `RETURN`.
+    """
+    lines = (REPO / "tortoise" / "navigation.py").read_text().splitlines()
+    fn_start = next(i for i, ln in enumerate(lines, 1) if "def _hop_query" in ln)
+    start = next(i for i in range(fn_start, len(lines))
+                 if lines[i - 1].strip() == "return (")
+    end = start
+    for i in range(start, len(lines)):
+        if lines[i - 1].strip() == ")":
+            break
+        if "AS edge_to" in lines[i - 1]:
+            end = i
+    assert end > start, (
+        "_hop_query's Cypher literal was not found — the derivation behind the D1 citation "
+        "has stopped working, so this arm is decoration")
+    return start, end
+
+
 def _supported_numbers() -> set[str]:
     """Every number the bundle's artifacts actually carry, normalised.
 
@@ -4693,6 +4725,9 @@ def _supported_numbers() -> set[str]:
         out |= {norm(size), norm(round(size / 1024))}
     acks = [d["ack_seconds"] for d in _receipt()["documents"]]
     out |= {norm(round(a, 1)) for a in acks}
+    # The D1 citation's range is a claim about `tortoise/navigation.py`, so it is DERIVED from
+    # that file rather than picked up from an artifact's integers (#14854 review, P2).
+    out |= {norm(bound) for bound in _hop_query_range()}
     out |= {norm(round(sum(acks) / len(acks), 1)), norm(round(sum(acks) / 60, 1)),
             norm(round(sum(acks), 1))}
     return out

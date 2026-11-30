@@ -209,6 +209,14 @@ class TestTheProfileDoorStatesTheDirection:
         sdk.link_entities("hasPart", account, feature)
         # …and one MORE hop, from `owner`, so a depth-2 node exists at all.
         sdk.link_entities("hasPart", owner, deep)
+        # ⛔ AND ONE *INBOUND* HOP AT DEPTH 2 (#14854 review, P3): `backlink -ownedBy-> owner`
+        # reaches the walk through `_hop_query`'s `<-[r]-` branch, so the row's own pair
+        # (`from=backlink, to=owner`) differs from the FRONTIER-derived one
+        # (`from=owner, to=backlink`). Without it every hop this file walks is forward, on
+        # which those two spellings are identical — a depth-conditional implementation that
+        # stamped the frontier's parent would stay green everywhere.
+        backlink = _object(sdk, "Helio Health archive", "product-strategy:customer")
+        sdk.link_entities("ownedBy", backlink, owner)
 
         reply = ms.tortoise_explore_connections(node_id=account, hops=2)
         nodes = _by_id(reply)
@@ -225,6 +233,13 @@ class TestTheProfileDoorStatesTheDirection:
         assert nodes[deep]["_to"] == deep
         assert nodes[deep]["_relationship"] == "hasPart"
         assert _direction_of(nodes[deep], owner) == "out"
+        # Depth 2, INBOUND: (backlink)-[:ownedBy]->(owner). The pair is in the EDGE's order, so
+        # the anchor-relative direction is "in" — and a frontier-stamped pair would say the
+        # opposite (owner→backlink), which is the mutation this node exists to catch.
+        assert nodes[backlink]["_from"] == backlink
+        assert nodes[backlink]["_to"] == owner
+        assert nodes[backlink]["_relationship"] == "ownedBy"
+        assert _direction_of(nodes[backlink], owner) == "in"
 
     def test_the_retired_traverse_shim_carries_the_same_pair(self, sdk_mcp):
         """`tortoise_traverse` still answers through the #3883 shim — same pair.
