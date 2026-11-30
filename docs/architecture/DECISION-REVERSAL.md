@@ -53,7 +53,8 @@ used it. §8 names the interrupt path as deliberately unbuilt.
    numbers** on each log line (`P(new > old) ≥ 0.90`, `Δmean ≥ 0.05`, `ep_state`+`effective_n` per option),
    not a filter that decides what a customer is told.
 7. **Reversal ≠ annulment ≠ supersession** (§5). Annulment **as a state** is unrepresentable, by ruling —
-   and that is the operation the owner's *"(not annulling the decision)"* names. ⚠️ The record can still be
+   the property this document calls *"not annulling the decision"* (⚠️ its own name for it, not an owner
+   phrase: nothing in the tracker uses the word "annul"; the recorded basis is `#13100`). ⚠️ The record can still be
    **destroyed** (`delete_knowledge` resolves an `:Event` by `eventId` and `_delete_entity` runs
    `DETACH DELETE`), and deletion is not annulment — §5 states the difference rather than claiming the
    decision is undeletable.
@@ -236,9 +237,12 @@ This is the shape the ontology already prescribes for state confidence:
 > **A reversal is `stance_now` differing from the stance at the last observation. The decision's resolution
 > is untouched, so the decision is not annulled — it is simply no longer what the logic supports.**
 
-That is the owner's *"(not annulling the decision)"* falling out of §1(g) rather than being imposed: an
-Event cannot be annulled, so *"the decision was right when it was made and the belief has since moved"* is
-the **only** shape the model can express.
+That the decision is not annulled **falls out of §1(g)** rather than being imposed: an Event cannot be annulled,
+so *"the decision was right when it was made and the belief has since moved"* is the **only** shape the model
+can express. ⚠️ *"Not annulling the decision"* is **this document's** name for that property, not a phrase
+from an owner artifact — no issue in the tracker contains the word "annul" (searched `#14404`'s body and
+comments and the repo); the recorded basis is `#13100`'s ruling that a dated fact is corrected by a later
+fact, never by a status flip.
 
 **⚠️ Which role does `aboutObject` play? Resolved here, because the ontology says two things.** ONTOLOGY §2
 glosses the decision Event's `aboutObject` as *"the object(s) it resolved"*; §3.2's authoritative edge table
@@ -349,8 +353,10 @@ addition would be needed is §3.4 — and this design deliberately does not need
 
 ### 3.4 The gap `IMPL`/`NAND` cannot close — named precisely, **not** adopted
 
-Ruling (c) says *"a 'decision prefers A' must be expressible with what exists, or the gap must be named
-precisely."* Naming it:
+Ruling (c) fixes **how** preference is expressed — `IMPL` ("A supports/implies B") and `NAND` ("A
+contradicts B") — and says nothing about **which option was selected**. ⚠️ No recorded ruling demands that
+this gap be *named*; that discipline is this document's own, and it is followed here because the gap is
+load-bearing for §3.4's routes. Naming it:
 
 **What exists** expresses *the option set* (the decision's `about*` edges, §2.4) and *the competition*
 (`IMPL` supports, `NAND` excludes). **What does not exist** is *which option the decision selected* — the
@@ -500,14 +506,15 @@ approval **before it is made** (rulings (e)/(f)), and explicitly **not** in this
 
 | | a new decision Event? | does the ranking move? | what the decision entity's state is | representable today? |
 |---|---|---|---|---|
-| **Annulment** — *the decision never happened / is void* | no | n/a | **voided** | ⛔ **NOT representable as a state, by ruling** (§1(g): no Event lifecycle; the write door refuses a `status` on an `:Event`). ⚠️ **The record is not undeletable, and the difference matters:** `delete_knowledge` resolves an `:Event` by `eventId` and `_delete_entity` runs `DETACH DELETE` (journaled `op="delete"`) — so the one call that reaches *"the decision never happened"* is **deletion**, not annulment. Nothing in this design guards it, and nothing should pretend to: the count of surviving records is not a state, and the owner's constraint is about not flipping the decision's meaning, not about physical permanence. Naming it here so a follow-up does not read the ⛔ as a guarantee. |
+| **Annulment** — *the decision never happened / is void* | no | n/a | **voided** | ⛔ **NOT representable as a state, by ruling** (§1(g): no Event lifecycle; the write door refuses a `status` on an `:Event`). ⚠️ **The record is not undeletable, and the difference matters:** `delete_knowledge` resolves an `:Event` by `eventId` and `_delete_entity` runs `DETACH DELETE` (journaled `op="delete"`) — so the one call that reaches *"the decision never happened"* is **deletion**, not annulment. Nothing in this design guards it, and nothing should pretend to: the count of surviving records is not a state, and the constraint *"not annulling the decision"* is about not flipping the decision's meaning, not about physical permanence. Naming it here so a follow-up does not read the ⛔ as a guarantee. |
 | **Supersession** — *a later decision replaces it as the operative commitment* | **yes** | n/a | the prior Event **stands**; the **commitment Object** the decision bears on is superseded (`ObjectSuperseded`; commitment-state family `strategy`/`plan`/`goal`/`target` carry the lifecycle) | ✅ the mechanism exists |
 | **Reversal** — *same decision, same option set; the belief now favours a different option* | **no** | **yes** | **unchanged** — the Event is a dated fact and is not touched | ⚠️ only as the **computed** statement (§2.3) + the delta line (§6) |
 
 **So: reversal is the row with no new decision and a moved ranking.** It is the only one of the three that is
-*"reversed by logic, without annulling the decision"* — and the table shows why the owner's constraint is not
-a constraint on our implementation: **annulment is the one thing the model cannot do**, so a reversal can only
-ever be the model's own shape.
+*"reversed by logic, without annulling the decision"* — ⚠️ **this document's phrasing**, not an owner
+quotation (no artifact in the tracker uses "annul"; the recorded basis is `#13100`'s no-lifecycle ruling) —
+and the table shows why it is not a constraint on the implementation: **annulment is the one thing the model
+cannot do**, so a reversal can only ever be the model's own shape.
 
 **⚠️ The `#14592` corpus does NOT exercise supersession, and an earlier draft of this document wrongly said
 it did.** doc-05's *"we revert to NordicFreight"* is **not** a new decision Event: it is a `statement` Point
@@ -616,19 +623,22 @@ Notes that are load-bearing rather than decorative:
   precisely because `effective_n` is `alpha + beta` (`ep.py`): a `Beta(1,1)` node is exactly `2.0`, so an
   inclusive `min: 2` would rank every zero-evidence option — the case §2.2 exists to exclude. The fixture's
   `pt_…_C` row (`effective_n: 2.0`, `rankable: false`) is that boundary shown on one line.
-* **`moved_by` is computed, not asserted — and the journal does not hand it a causal word.** Two sources,
-  in order of preference: (1) **`EdgeMessageChanged`** records between the two sweeps, **when a journal is
-  wired** (`TORTOISE_EVENT_LOG_BASE_DIR`; both it and `ConfidenceChanged` are in
+* **`moved_by` is computed, not asserted — and the journal hands it neither an `operator_id` nor a causal
+  word.** Two sources, in order of preference: (1) **`EdgeMessageChanged`** records between the two sweeps,
+  **when a journal is wired** (`TORTOISE_EVENT_LOG_BASE_DIR`; both it and `ConfidenceChanged` are in
   `_JOURNALED_BELIEF_TYPES`). ⛔ **This type has TWO arms and only one of them names an edge**:
   `op="set"` carries `{op, id: "src->tgt:rel", src, tgt, rel, …slot values}` and so identifies **which
-  operator edge moved** (it supplies `operator_id` and nothing more); `op="clear"` carries
+  edge** moved; `op="clear"` carries
   `{op, id: "edge-messages-clear", scope, point_ids?}` with **no** `src`/`tgt`/`rel`, and it is emitted
   from three ordinary call sites (`scope` = `"all"`, `"touching"`, `"operator-neighbourhood"`) reachable
   from an ordinary write. ⇒ **a `clear` record must be skipped or surfaced as
   `reason: "edge_messages_invalidated"` — never read as one operator edge**, or a bulk invalidation
   attributes an unrelated edge from the same window as this line's cause. ⛔ **And even `op="set"` is
   graph-wide over the sweep window**, not scoped to the decision: it must be intersected with the
-  decision's operator neighbourhood exactly as arm (2) below requires. ⛔ **Neither record carries a
+  decision's operator neighbourhood exactly as arm (2) below requires. ⛔ **And it carries the edge's
+  IDENTITY, not an operator node id** — `ep.py::_emit_edge_message`'s own docstring says the edge *"has no
+  node id of its own"* — so `operator_id` must be **resolved from `(src, tgt, rel)` against the graph**;
+  it is not a field on the journal line, and the fixture shows the resolved form. ⛔ **Neither record carries a
   direction or a `refutes`/`supports` word** (`ConfidenceChanged` is `{id, confidence, posterior_alpha,
   posterior_beta}` from `ep.py`, or `{id, confidence, lastDreamedAt}` from `dream.py`), so `role` cannot be
   read out of the journal: it comes from the operator's **direction policy** — the reading §2.2 already
@@ -813,7 +823,7 @@ ruling — so deleting one here loses nothing and deleting the issue comment los
 > a later fact corrects an earlier one by *existing*, never by flipping a status on it; a reversal is therefore a
 > computed change in the option ranking, never a state transition on the decision.
 
-2. **The departure from this issue's OWN contradiction-test row (a)** — `#14404` says *"a new event kind on the
+1. **The departure from this issue's OWN contradiction-test row (a)** — `#14404` says *"a new event kind on the
    existing stream is not a surface change"*, and the frozenset edit **is** a tenant-visible widening. That line
    is posted on the issue in the **same comment** and mirrored at **§3.3(f)**: a lane must not read row (a) as
    pre-authorising the edit. This one needs a marker because it departs from a **recorded ruling on this very
