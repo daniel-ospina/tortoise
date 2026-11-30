@@ -3465,13 +3465,21 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # `56721`-`56723` (the non-scalar refusal), `56873`-`56882` (the arm, its `continue` at `56882`),
     # `23149`-`23324` (`update_knowledge`, span still 176) and `57388` (the per-label
     # `SET n += $props`), with the arm's second start-text occurrence at `56912`. Spans still
-    # 3/10/176/1. `git diff --numstat origin/main -- tortoise/sdk.py` is STILL `182  12` — the
-    # branch's own contribution is unchanged, only the offsets are: the three hunks at `:52989`
-    # (+16), `:53040` (+8) and `:63902` (+146) net **+24** above these rows and **+146** below, so
-    # the NET consistency check above still measures THIS diff. Each row was re-found by its own
-    # first-line text on this tree (and, for the arm, by the `continue` that closes it — the start
-    # text alone still occurs twice). Every earlier figure above is that earlier head's measurement
-    # and is kept as history.
+    # 3/10/176/1. ⛔ THE NUMSTAT IS `198  12`, NOT `182  12`, and the reason is worth keeping: the
+    # docstring rewrite inside `_registry_revoke_key_descendants` (it lands in that THIRD hunk)
+    # shipped AFTER the paragraph above was written, so the branch's own contribution GREW by its
+    # +16 and "unchanged" is no longer a true statement about it. Only the offsets are stable: the
+    # three hunks at `:52989` (+16), `:53040` (+8) and `:63902` (+162) net **+24** above these rows
+    # and **+162** below — 198 − 12 = **+186**, the net the consistency check above measures.
+    # ⛔ QUOTE THE THREE-DOT FORM (`origin/main...sdk.py`, i.e. merge-base..HEAD) — the PR's OWN
+    # diff, which a forward merge of a moved `main` cannot change. The two-dot form above rots every
+    # time `main` advances and the branch folds it: the same command read `182  12` when written,
+    # `198  12` after the `#8694` docstring landed, and `209  23` after the `1d1debcf7a` fold added
+    # main's four hunks above `:16k` — three values for one unchanged contribution, which is how the
+    # sentence this replaces went stale without anyone touching the branch. Each row was re-found by
+    # its own first-line text on this tree (and, for the arm, by the `continue` that closes it — the
+    # start text alone still occurs twice). Every earlier figure above is that earlier head's
+    # measurement and is kept as history.
     ("sdk.py", 56721, 56723): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
     ("sdk.py", 56873, 56882): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
