@@ -882,6 +882,65 @@ def test_the_served_note_claims_nothing_exclusive_and_no_surface_that_cannot_rep
         "self-host deployment")
 
 
+def test_a_suppressor_keeps_the_state_route_and_its_report_off(monkeypatch):
+    """A call carrying the door's own suppressor ROUTES NOTHING and REPORTS nothing.
+
+    ⛔ THIS CLAIM HAD NO CATCHER (#14780 review, P2): deleting `not include_terminal`
+    from the router's predicate in `sdk.py`'s state block left the WHOLE suite green
+    (measured, 201 pure + 25 docker), so the served sentences that promise it — the
+    routing note's "or `include_retracted=True` keeps the read it asked for, un-routed
+    and un-reported" and the manifest's `state_question` row — were pinned by nothing.
+    A served claim with no catcher is the class this PR exists to close, so the guard
+    is pinned here against the REAL method, not against a fake.
+
+    Hermetic: `_get_proj` is the first thing the read touches after the routing
+    decision (`self.` is not referenced anywhere earlier in `_tortoise_fts_query`),
+    so raising there stops the call immediately AFTER the decision under test — with
+    no store, no docker and no graph. The un-suppressed arm is the POSITIVE CONTROL:
+    if the router stops writing the sink at all, that arm reds rather than the
+    suppression arm passing vacuously.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    def _no_store(self):
+        raise RuntimeError("hermetic: this arm pins the ROUTER, not the read")
+
+    monkeypatch.setattr(TortoiseSDK, "_get_proj", _no_store)
+    sdk = object.__new__(TortoiseSDK)
+
+    # ── the suppressor arm: `include_terminal=True` is what the door's
+    # `include_retracted=True` becomes, so this IS the served sentence's predicate.
+    suppressed: dict = {}
+    with pytest.raises(RuntimeError):
+        sdk._tortoise_fts_query(
+            "what ended", _state_question_out=suppressed, include_terminal=True)
+    assert suppressed == {}, (
+        "a call carrying `include_terminal=True` wrote a state-question report "
+        f"({suppressed!r}) — the router must keep BOTH the route and the report off "
+        "for any call that supplied a knob, and `include_terminal` is the door's own "
+        "`include_retracted`")
+
+    # ── the POSITIVE CONTROL: the same question, no suppressor, reaches the router.
+    reported: dict = {}
+    with pytest.raises(RuntimeError):
+        sdk._tortoise_fts_query("what ended", _state_question_out=reported)
+    payload = reported.get("state_question") or {}
+    assert payload.get("routed") is True and payload.get("population") == "ended", (
+        "the control did not route, so the arm above proves nothing about the "
+        f"suppressor: {reported!r}")
+
+    # …and a REUSED sink is cleared at entry, so an earlier call's report cannot
+    # ride a later call's verdict (`routed` is the key the note says to branch on).
+    reused = {"state_question": {"routed": True, "population": "ended",
+                                 "shape": "wh_whole_question", "cue": "what ended"}}
+    with pytest.raises(RuntimeError):
+        sdk._tortoise_fts_query(
+            "what ended", _state_question_out=reused, include_terminal=True)
+    assert reused == {}, (
+        f"a stale report survived a suppressed call: {reused!r} — a caller-owned "
+        "sink may be reused, so an old `routed: True` would read as this call's")
+
+
 def test_the_adverb_tail_stays_out_until_the_docstring_moves_with_it():
     """`what has ended recently` is DEFERRED, not forgotten, and this is the pin.
 

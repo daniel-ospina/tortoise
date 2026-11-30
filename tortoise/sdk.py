@@ -46609,8 +46609,8 @@ class TortoiseSDK:
             """The retrieval keywords THIS call supplied — the ONE closed list.
 
             Two readers, one list (#13557/#13558): the ended-scope arm REFUSES
-            these beside a state enumeration, and the state-question router
-            serves a population only for a call that supplied NONE of them. A
+            these beside an enumeration, and the router serves a population only
+            for a call supplying `query`, EXEMPT as its SELECTOR, and NO OTHERS. A
             second, hand-written list at the router would be the #2901 defect
             (a call-site subset silently omitting a knob) one level up — a knob
             added here is therefore classified for both readers at once.

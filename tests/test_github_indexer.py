@@ -3383,12 +3383,22 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # would admit either occurrence. Re-measured with `grep -n` on this tree; the
     # `56723`/`56716`/`56732` triple this sentence carried until now is NO reading's — it is
     # not the THIRD reading's (`56571`/`56723`/`57238`, continue `56732`), which it overlaps in
-    # `56723` and the `continue` alone, and `56716` is in neither: at `a7c5b34cef` AND at this
-    # head it names a COMMENT — so the triple is re-derived here rather than bumped by the
-    # delta.
-    # ⛔ `origin/main`'s own three figures for this sentence (`56598`/`56637`/`56607`, on its
-    # side of the merge) describe ITS tree, which does not carry this branch's +25 below
-    # `update_knowledge`; they are not a competing measurement of this one.
+    # `56723` and the `continue` alone, and `56716` is a row start in NEITHER: at `a7c5b34cef`
+    # it names a COMMENT (`# coherence condition — see the block comment above. The status`)
+    # and at this head it names a CODE line — `and str.__eq__(s, _np_status) is True`, the
+    # exact-`str` conjunct of the dead-set comparison — so the triple is re-derived here
+    # rather than bumped by the delta. ⛔ It was stated the other way round until a review
+    # measured it (this text said a COMMENT at BOTH heads), which is why the two heads are
+    # quoted separately: a claim about two trees is two measurements, not one.
+    # ⛔ `origin/main`'s own reading of this sentence is the SIXTH block's — `56543`/`56695`/
+    # `57210`, the arm's `continue` at `56704`, at `f8c750259c` (`fix(14721)`, `#14737`),
+    # re-derived THERE by content (`git show f8c750259c:tortoise/sdk.py | grep -n` on each
+    # row's own first-line text) — and it describes ITS tree, which does not carry this
+    # branch's insertions below `update_knowledge`, so it is not a competing measurement of
+    # this one. ⛔ The `56598`/`56637`/`56607` triple that stood here is DELETED rather than
+    # re-pointed: at that head all three name COMMENT lines inside the `str.__eq__` block
+    # (the `#12896` note and its continuation), so it was no reading's at all — the same
+    # class as the triple above, applied to the line that described it.
     # ⛔ THIS IS THE RE-DERIVATION `#13937` ASKS FOR (its own "suggested scope" item 1:
     # re-derive every address at the current tree), so the note that "no landing re-derived
     # these four rows" no longer holds. Its figures are above and were re-measured here, not

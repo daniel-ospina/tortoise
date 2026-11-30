@@ -394,21 +394,35 @@ response_fields:
     are byte-identical to their pre-#8447 form
 - response: tortoise_search
   field: state_question
-  emitted_when: 'the hosted GET /v1/search response, ALWAYS when the ROUTE published one on a call that supplied
-    no retrieval knob and no `include_retracted=True` — not flag-gated, for the same reason #8447''s truncation marker is not: a declined state question is otherwise
-    indistinguishable from an honest empty (the caller reads rows and cannot tell "the route did not engage" from
-    "nothing has ended"), and gating the marker off is that silent-subset defect itself (precedent: #8487). Present
-    whenever the ROUTE published one — `{routed, population, cue}` on every payload, plus `shape` on a ROUTED
-    read or `reason` + `hint` on a DECLINED one (`reason` is a closed token: `shape` when no shape applied, `family`
-    when a shape fired but this read has no arm for that population; `hint` is the remedy). ABSENT if no shape and no cue seen. `cue` is the wording that was SEEN — the matched question on a routed read and on a `reason:
-    family` decline, the ending word only on a `reason: shape` decline — so its presence is NOT proof the route
-    fired: branch on `routed`. NO report on a call that supplied any retrieval knob (`min_confidence`, `threshold`, `order_by`,
+  emitted_when: 'the hosted GET /v1/search response, whenever the read PUBLISHED a state-question report into the
+    call''s sink — not flag-gated, for the same reason #8447''s truncation marker is not: a declined state question
+    is otherwise indistinguishable from an honest empty (the caller reads rows and cannot tell "the route did not
+    engage" from "nothing has ended"), and gating the marker off is that silent-subset defect itself (precedent:
+    #8487). ⛔ ITS TRIGGER IS THE ROUTE, NOT A CUE: a report is published on every arm that RECOGNISED the question,
+    and the COMMITMENTS shapes fire with `state_cue()` returning None (`current commitments`, `what are we currently
+    committed to`) — so "the read saw a state cue" is FALSE as a condition, and the arms are stated one by one.
+    ROUTED `ended` — a shape fired and the read''s `entity_type` is in `ended.FAMILIES` (the hosted route passes none,
+    so its default `point` is what a customer gets): `routed: true`, `population: ended`, `cue` = the matched question,
+    plus `shape`. ROUTED `commitments` — a shape fired, `entity_type` is `object`, and the caller''s `kind` (if any)
+    leaves at least one commitment kind after expansion: `routed: true`, `population: commitments`, same keys. DECLINED
+    by FAMILY (`reason: family`) — a shape fired that this read has no arm for, on TWO axes that share the token: an
+    ending shape on a family with no lifecycle, or a commitments shape on any `entity_type` but `object`. DECLINED by
+    KIND (`reason: family`, `hint` carries the KIND remedy) — a commitments shape on `object` whose `kind=` filter
+    excludes every commitment kind, so the relevance answer is kept and REPORTED rather than silently abandoned.
+    DECLINED by SHAPE (`reason: shape`) — no shape applied but `state_cue(query)` saw an ENDING cue, and the cue is
+    that ending word. `{routed, population, cue}` on every payload, plus `shape` on a ROUTED read or `reason` + `hint`
+    on a DECLINED one (`reason` is a closed token: `shape` when no shape applied, `family` when a shape fired but this
+    read has no arm for that population; `hint` is the remedy). `cue` is the wording that was SEEN — the matched
+    question on a routed read and on a `reason: family` decline, the ending word only on a `reason: shape` decline —
+    so its presence is NOT proof the route fired: branch on `routed`. ABSENT entirely where neither a shape nor a cue
+    was seen, and on every call the router does not run for: no `query`, an explicit `ended_scope` or `include_terminal`,
+    or any other retrieval knob. NO report on a call that supplied any retrieval knob (`min_confidence`, `threshold`, `order_by`,
     `relationship_filter`, `traversal_path`) at a value other than its default, or the door''s own `include_retracted=True` (which the SDK
     forwards as `include_terminal`): those keep the relevance read the caller asked for, un-routed and un-reported (the router runs only
     for a plain question). The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and
     `ended_scope=` / `include_terminal=` are parameters of the SDK''s own read, NOT of this tool, which declares and forwards neither
     (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
-  unchanged_when_off: yes — no flag; the key is absent with no shape and no cue (and on any knob-bearing call), so `results`,
+  unchanged_when_off: yes — no flag; the key is absent where neither a state shape nor an ending cue was seen (and for any knob-bearing call), so `results`,
     `count` and every other field stay byte-identical and the parameter set is unchanged
 - response: tortoise_search
   field: provenance.source
