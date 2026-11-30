@@ -11175,7 +11175,8 @@ def _bind_record_tenant(sdk: TortoiseSDK, org: dict) -> None:
     Fail-soft and DELIBERATELY so: a record-binding fault must not fail the
     request (#5148's rule — the record is a derived, replayable store, and this
     runs before any write). A refusal to name a tenant is not an error either:
-    the seam counts ``no_tenant`` and a replay heals the gap, which is the
+    the seam counts ``no_tenant`` — in the LOST class when the graph is cut over
+    (#14860: no journal line exists, so nothing replays it) — which is the
     documented fail-closed direction (#9192), not a regression.
     """
     tenant = _resolve_record_tenant(org)

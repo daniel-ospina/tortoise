@@ -133,10 +133,16 @@ def _non_zero(mapping: dict) -> dict:
 # ── 1. LOST vs LAGGING, one refusal, two consequences ──────────────────────
 
 @pytest.mark.parametrize(
-    "journal_skipped, bucket",
-    [(True, "lost"), (False, "lagging")])
+    "seq, journal_skipped, bucket",
+    # ⛔ BOTH ARMS MUST REACH THE SEAM (#14860 round-4 review P3). A
+    # `journal_skipped=False` write with `seq=None` is refused EARLIER, by
+    # `position_unverifiable` — so an earlier cut of this leg injected its
+    # failure into a seam that was never called (measured: `seam_calls=0`), and
+    # its docstring claimed a comparison it did not make. The journaled arm
+    # therefore carries the ordinal the append would have reported.
+    [(None, True, "lost"), (7, False, "lagging")])
 def test_a_refusal_is_LOST_with_no_journal_line_and_LAGGING_with_one(
-        armed, counts, journal_skipped, bucket):
+        armed, counts, seq, journal_skipped, bucket):
     """The SAME failure, counted in the class its write can be healed in.
 
     ``journal_skipped`` is the door's own fact that the caller did not append —
@@ -144,14 +150,20 @@ def test_a_refusal_is_LOST_with_no_journal_line_and_LAGGING_with_one(
     owns this row" and "nothing will ever write it". One token carried both
     before this leg, which is why 23 lost records read like 23 slow ones.
     """
+    seam_calls: list[int] = []
+
     def _refuse(*_a, **_kw):
+        seam_calls.append(1)
         raise _Boom("23514: new row for relation \"point\" violates a CHECK")
 
     armed.setattr(rw, "write_records", _refuse)
 
-    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=seq,
                                   allocate=True, journal_skipped=journal_skipped)
 
+    assert seam_calls == [1], (
+        "the injected failure never reached the seam, so this leg would be "
+        "asserting a counter written by a DIFFERENT arm than the one it names")
     assert result is not None and result.refusal == "write_failed", result
     delta = counts()
     assert _non_zero(delta["failures"]) == {"write_failed": 1}, delta
