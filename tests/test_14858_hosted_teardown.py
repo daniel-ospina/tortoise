@@ -212,48 +212,58 @@ def test_every_ORG_MINTING_DOOR_IS_EITHER_LEASED_OR_NAMED():
     adds an unledgered org and the inventory still passes. A new or grown call
     site fails here; fixing one means deleting its row.
     """
-    import re
 
     root = REPO_ROOT / "tests" / "e2e" / "hosted"
-    # A DOOR CALL, in ANY spelling: `.post(` / `_post(` with the path literal,
-    # matched on whitespace-flattened source so a multi-line call is counted too
-    # (a per-line regex silently missed `test_03`/`test_09`'s wrapped calls).
-    door_call = re.compile(
-        r'(?:\.post|_post)\([^)]*?["\']'
-        r'(/(?:v1/register|internal/provision|v1/organizations|v1/agent/signup))'
-        r'["\']')
-    # file -> (allowed door calls, {helper: allowed occurrences}|None, why)
+    doors = ("/v1/register", "/internal/provision", "/v1/organizations",
+             "/v1/agent/signup")
+    # file -> (allowed MENTIONS of the door paths, {helper: allowed}|None, why)
+    #
+    # ⛔ COUNT MENTIONS, NOT ONE CALL SPELLING. Two earlier versions of this pin
+    # were fooled by spelling: `api.post("/v1/register"` missed `test_03`/
+    # `test_09`, which POST `/v1/register` through
+    # `urllib.request.Request(f"{base_url}/v1/register")` (the path sits after a
+    # `{`, so the regex never matched) — two live doors counted as ZERO
+    # (#14858 review 11). Counting the path text anywhere makes the counter a
+    # SUPERSET of every spelling, including a helper and an f-string, at the
+    # cost of also counting docstring mentions: the cap is today's number, so
+    # any new door, in any spelling, trips it.
     KNOWN_UNLEASED = {
-        "test_01_signup_provision.py": (5, None, "#14896"),
+        "test_01_signup_provision.py": (8, None, "#14896"),
+        "test_03_billing_upgrade.py": (1, None, "#14896 — urllib POST"),
         # Provisions one owner tenant and deletes it in the test body.
-        "test_06_export_delete.py": (1, None, "#14896"),
+        "test_06_export_delete.py": (9, None, "#14896"),
         # NEGATIVE auth legs: missing/wrong internal key, both assert 401.
-        "test_07_security_baseline.py": (2, None, "negative 401 legs, creates nothing"),
-        # ONE path literal, FOUR mints (3 tests + the helper's def line) — the
-        # helper count is what makes growth visible.
-        "test_08_multi_team.py": (1, {"_create_team(": 5}, "#14896"),
-        "test_12_selfhost_migration.py": (1, None,
+        "test_07_security_baseline.py": (3, None, "negative 401 legs"),
+        # FIVE `_create_team(` occurrences = ONE `def` (line 23) + FOUR call
+        # sites (37, 39, 54, 84) — four mints per run through one path literal,
+        # which is why the helper count, not the literal count, is the cap that
+        # makes growth visible.
+        "test_08_multi_team.py": (6, {"_create_team(": 5}, "#14896"),
+        "test_09_github_integration.py": (1, None, "#14896 — urllib POST"),
+        "test_12_selfhost_migration.py": (6, None,
                                           "duplicate-email 409, leased address"),
         # Agent signup mints an org + key; the file blanks TORTOISE_DB_URI and
         # boots its own server, so nothing outlives the run today.
-        "test_13_claim.py": (1, None, "#14896"),
+        "test_13_claim.py": (7, None, "#14896"),
+        # Fully leased — the single mention is prose.
+        "test_14_onboarding_journey.py": (1, None, "leased_org throughout"),
     }
 
     findings: list[str] = []
     for path in sorted(root.glob("test_*.py")):
-        flat = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
-        count = len(door_call.findall(flat))
+        src = path.read_text(encoding="utf-8")
+        count = sum(src.count(d) for d in doors)
         allowed, helpers, why = KNOWN_UNLEASED.get(path.name, (0, None, ""))
         if count > allowed:
-            findings.append(f"{path.name}: {count} org-door call(s) "
+            findings.append(f"{path.name}: {count} org-door mention(s) "
                             f"(allowed {allowed} {why})")
         for helper, cap in (helpers or {}).items():
-            got = flat.count(helper)
+            got = src.count(helper)
             if got > cap:
                 findings.append(f"{path.name}: {got}x `{helper}` (allowed {cap}) "
                                 f"— each call mints an unledgered org")
         if path.name == "test_12_selfhost_migration.py":
-            assert 'leased_org.last["email"]' in path.read_text(encoding="utf-8"), (
+            assert 'leased_org.last["email"]' in src, (
                 "the duplicate-email leg no longer re-uses a LEASED address")
     assert not findings, (
         "org-minting doors with no teardown (#14896 inventory): "
@@ -296,6 +306,111 @@ def test_every_ORG_MINTING_DOOR_IS_EITHER_LEASED_OR_NAMED():
     assert "_teardown_tenants(api, hosted_env, created)" in tf, (
         "tenant_factory no longer calls its teardown after the yield — that is "
         "the original #14858 defect (a hosted run leaking every org it signs up)")
+
+
+def test_an_UNANSWERED_register_is_RECONCILED_and_deleted(monkeypatch):
+    """A withheld 504 response must not hide a committed org (#14858 r9/r11).
+
+    `WaitBoundMiddleware` keeps the handler running when the response is
+    withheld, so the org can exist while the fixture never saw its id. The
+    ledger records the EMAIL before the call; the teardown mints the register
+    anchor's session and deletes the org the listing names.
+
+    ⛔ THIS IS THE PIN FOR THE WHOLE RECONCILIATION PATH. It was lost once
+    already (a later rewrite of the door pin swallowed it) and nothing noticed —
+    replacing `_reconcile_unanswered`'s body with `return None, False` left the
+    suite green over a green-but-leaking run (#14858 review 11).
+    """
+    mod = _hosted_conftest()
+    email = "e2e-suite-signup-dead1f@e2e.premise-labs.dev"
+    wanted = email.split("@", 1)[0]
+    api = _Api(orgs=[{"org_id": "org-committed", "org_name": wanted,
+                      "tier": "free", "role": "owner"}])
+    env = _env()
+
+    mod._teardown_tenants(api, env, [{"email": email, "api_key": None,
+                                      "org_id": None, "graph_name": None}])
+
+    assert [p for p, _ in api.deletes] == ["/v1/organizations/org-committed"], (
+        "the org committed by the unanswered register was never deleted")
+    from tests._org_teardown import register_identity
+    assert env["jwks"].minted and env["jwks"].minted[0][1] == register_identity(email), (
+        "the reconciliation listed a principal other than the register anchor")
+
+
+def test_the_reconciliation_mirrors_the_PRODUCTS_name_derivation():
+    """`register_user` sanitises and truncates; the matcher must do the same.
+
+    The stored name is `re.sub(r'[^a-zA-Z0-9_-]','-', local)[:48]`. A local part
+    over 48 characters was therefore mis-classified as "never landed" — and
+    "absence is success" — so the org survived, green (#14858 review 10).
+    """
+    mod = _hosted_conftest()
+    long_local = "e2e-" + "x" * 60
+    email = f"{long_local}@e2e.premise-labs.dev"
+    stored = long_local[:48]  # what register_user actually writes
+    api = _Api(orgs=[{"org_id": "org-long", "org_name": stored}])
+
+    mod._teardown_tenants(api, _env(), [{"email": email, "api_key": None,
+                                        "org_id": None, "graph_name": None}])
+
+    assert [p for p, _ in api.deletes] == ["/v1/organizations/org-long"], (
+        "a truncated org name was not matched, so the org was treated as never "
+        "created and left behind")
+
+
+def test_an_UNANSWERED_register_that_NEVER_LANDED_deletes_nothing():
+    """Absence is success: a listing with no match means nothing was created."""
+    mod = _hosted_conftest()
+    api = _Api(orgs=[{"org_id": "someone-else", "org_name": "other"}])
+
+    mod._teardown_tenants(api, _env(), [{"email": "e2e-x@e2e.premise-labs.dev",
+                                        "api_key": None, "org_id": None,
+                                        "graph_name": None}])
+
+    assert api.deletes == [], "an org that was never created was 'deleted'"
+    assert api.lists, "the reconciliation never asked"
+
+
+def test_an_UNANSWERED_register_with_NO_SIGNER_is_DECLARED(monkeypatch):
+    """An acknowledged-leak run must declare an org it cannot even name."""
+    mod = _hosted_conftest()
+    api = _Api()
+    declared: list[str] = []
+    real_live = mod._live
+    monkeypatch.setenv("E2E_REMOTE_LEAK_ACK", "1")
+    mod._live = declared.append
+    try:
+        mod._teardown_tenants(api, _env(remote=True, jwks=False),
+                              [{"email": "e2e-y@e2e.premise-labs.dev",
+                                "api_key": None, "org_id": None,
+                                "graph_name": None}])
+    finally:
+        mod._live = real_live
+
+    assert any("UNRESOLVED" in m for m in declared), (
+        f"an unresolvable lease was neither deleted nor declared: {declared}")
+
+
+def test_a_PROVISIONED_org_is_deleted_as_its_OWNER(monkeypatch):
+    """`/internal/provision` makes `created_by` the owner; the delete must be them.
+
+    Pinned BEHAVIOURALLY: the ledger entry carries `owner_user_id`, and the
+    session the teardown mints is that user's — not the register anchor's. A
+    source-substring assertion cannot see a ledger that stops recording the id
+    (#14858 review 11).
+    """
+    mod = _hosted_conftest()
+    api = _Api()
+    env = _env()
+
+    mod._teardown_tenants(api, env, [{"email": None, "api_key": None,
+                                      "org_id": "org-prov", "graph_name": None,
+                                      "owner_user_id": "user-owner-1"}])
+
+    assert [p for p, _ in api.deletes] == ["/v1/organizations/org-prov"]
+    assert [uid for _, uid, _ in env["jwks"].minted] == ["user-owner-1"], (
+        "the provisioned org's delete was not authenticated as its owner")
 
 
 def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):

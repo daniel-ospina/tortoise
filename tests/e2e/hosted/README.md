@@ -121,8 +121,11 @@ tracked as #1231.
 
 - **Org teardown (#14858):** every org `tenant_factory` registers is DELETED in
 that fixture's finalisation (so it runs on failed tests too) via the product's
-own door, `DELETE /v1/organizations/{org_id}` — owner-session-only, and the
-one door that cascades to **all** the org's graphs (#13218). The owner
+own door, `DELETE /v1/organizations/{org_id}` — owner-session-only. ⛔ That door
+is a **soft** delete: it revokes keys, removes memberships and stamps
+`deleted_at`; the org's graphs are dropped later by the retention sweep
+(`_purge_deleted_orgs`, boot + hourly, after the grace) — it does not make them
+gone now, and nothing here claims it does. The owner
 credential is the deterministic `reg-<sha256(email.lower())[:12]>` identity the
 product seeds the membership with; the harness mints that session from its own
 JWKS in local mode. A run's log carries one `teardown: org <id> delete
@@ -152,14 +155,16 @@ and declares the leak in the log.
 
 ⛔ **Every org-minting call goes through a fixture.** `tenant_factory` for the
 shared tenants, and `leased_org` (plus its `.provision(user_id)`) for legs that
-must register inside a test body. Three doors create an org —
-`POST /v1/register`, `POST /internal/provision` and `POST /v1/organizations` —
-and all three are scanned: `tests/test_14858_hosted_teardown.py` walks the
-whole directory and fails on any call site that is not leased and not named in
-its `KNOWN_UNLEASED` inventory. That inventory is not zero — `test_01`,
-`test_06`, `test_08` and the duplicate-email leg of `test_12` still mint orgs
-with no fixture teardown, tracked in **#14896**; the pin fails if a *new* one
-appears or an inventoried one grows.
+must register inside a test body. FOUR doors create an org —
+`POST /v1/register`, `POST /internal/provision`, `POST /v1/organizations` and
+`POST /v1/agent/signup` — and the pin in `tests/test_14858_hosted_teardown.py`
+counts the path TEXT across the whole directory (a superset of every spelling,
+including a `urllib.request.Request(f"{base_url}/v1/register")`), failing when a
+file exceeds its `KNOWN_UNLEASED` allowance. That inventory is not zero —
+`test_01`, `test_03`, `test_06`, `test_08`, `test_09`, `test_13` and the
+duplicate-email leg of `test_12` still mint orgs with no fixture teardown,
+tracked in **#14896**; the pin fails if a *new* one appears or an inventoried one
+grows.
 
 The ledger also records the **intent before the call**: `/v1/register` sits
 inside `WaitBoundMiddleware`, whose handler keeps running when the response is

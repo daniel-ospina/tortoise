@@ -604,13 +604,28 @@ def test_the_registry_cascade_covers_the_products_node_set():
     helper_body = helper[helper.index("def _purge_registry_org_nodes"):
                          helper.index("def org_nodes_present")]
 
-    labels = re.findall(r"MATCH \((?:m|k|i|t):(\w+)", product_body)
+    # ⛔ MATCH THE LABEL, NOT THE PRODUCT'S VARIABLE NAME. Keying the pattern on
+    # `(?:m|k|i|t)` made a statement spelled `MATCH (g:Graph …)` invisible, and
+    # left the helper's own `:Graph` step unpinned — delete that step from
+    # `_purge_registry_org_nodes` and this pin stayed green (#14858 review 11).
+    labels = re.findall(r"MATCH \((\w+):(\w+)", product_body)
+    # NOTE: the product's cascade does NOT include `:Graph` (its `_Graph` rows
+    # are removed elsewhere); the helper deliberately deletes them too, because
+    # they are the only rows that name a custom graph. That extra step is pinned
+    # by name below — a label-set comparison cannot see it.
+    labels = [lbl for _, lbl in labels]
     assert labels, "could not read the product cascade's labels — fix this pin"
     for label in sorted(set(labels)):
-        assert label in helper_body, (
+        assert f":{label}" in helper_body, (
             f"the product's org cascade deletes :{label} nodes but "
             f"tests/_org_teardown._purge_registry_org_nodes does not — "
             f"a torn-down org would leave them behind (#14858)")
+    # The `:Graph` step is the one whose absence is INVISIBLE at runtime when the
+    # row is gone: `org_nodes_present` reports `graph: 0` either way, and the
+    # custom graph's only name is the row. Pin it by name.
+    assert "MATCH (g:Graph {org_id:$tid}) DETACH DELETE g" in helper_body, (
+        "the helper no longer deletes the org's :Graph rows — every custom "
+        "graph becomes unnameable")
 
 
 def test_both_fixtures_still_call_their_teardown():
@@ -622,9 +637,15 @@ def test_both_fixtures_still_call_their_teardown():
     """
     hosted = (REPO_ROOT / "tests" / "e2e" / "hosted" / "conftest.py").read_text(
         encoding="utf-8")
-    assert "yield _register" in hosted, (
+    # ⛔ SCOPE IT TO `tenant_factory`'S OWN BODY. `leased_org` contributes the
+    # byte-identical `_teardown_tenants(...)` line and `yield _register` also
+    # appears in tenant_factory's docstring, so the file-wide form of this
+    # assertion stayed GREEN with tenant_factory's finalisation deleted — the
+    # original #14858 defect, graded as fixed (#14858 review 11).
+    tf = hosted[hosted.index("def tenant_factory("):hosted.index("def leased_org(")]
+    assert "yield _register" in tf, (
         "tenant_factory's yield moved — re-check its finalisation")
-    assert "    _teardown_tenants(api, hosted_env, created)" in hosted, (
+    assert "_teardown_tenants(api, hosted_env, created)" in tf, (
         "tenant_factory no longer calls _teardown_tenants after its yield: a "
         "hosted-e2e run would leak every org it registers (#14858)")
 
