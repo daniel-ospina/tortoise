@@ -659,7 +659,13 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     failures: list[str] = []
     for t in created:
         org_id = t["org_id"]
-        if hosted_env["remote"] or hosted_env.get("jwks") is None:
+        # ⛔ ONE PREDICATE, THE SAME ONE THE GUARD USES. `_can_tear_down` decides
+        # whether an org may be created at all; if THIS check used a different
+        # rule (`remote` hard-overriding it, say), an environment with a remote
+        # target AND a signer — exactly the "owner-credential seam" the skip
+        # text tells operators to add — would create orgs and then take the
+        # LEAK branch, green. Capability is the signer, and nothing else.
+        if not _can_tear_down(hosted_env):
             # Reachable only under E2E_REMOTE_LEAK_ACK=1 (the fixture refuses to
             # create otherwise) — so this is a DECLARED leak, logged loudly and
             # counted, not a silent one. It is not a failure: the run's opt-in
@@ -688,10 +694,21 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
             # accepted. A deleted org's export answers 410 (test_06 precedent);
             # 403 also means "not resolvable" on the owner path.
             r2 = api.get(f"/v1/organizations/{org_id}/export", headers=h)
-            if r2.status not in (410, 403, 404):
+            # ⛔ NOT 404. `410` is the product's answer for a deleted org and
+            # `403` is what the owner path returns once the cascade removed our
+            # membership (we proved ownership on the DELETE a moment ago, so a
+            # 403 afterwards can only be the cascade's doing). A `404` is
+            # ambiguous in the one direction that matters: a renamed/unmounted
+            # export route ALSO returns it, and accepting it would make the
+            # post-condition verify nothing — a false PASS on the only evidence
+            # this teardown produces. Fail closed instead: the message names the
+            # ambiguity so a route rename is diagnosed, not absorbed.
+            if r2.status not in (410, 403):
                 failures.append(
                     f"{org_id}: delete accepted ({r.status}) but the export "
-                    f"still answers {r2.status} — org is still live")
+                    f"answers {r2.status} — either the org is still live, or "
+                    f"the export route moved (a 404 here is ambiguous and is "
+                    f"NOT accepted as proof); the delete cannot be verified")
                 continue
             # POSITIVE EVIDENCE, so a run's log can be read for "the teardown
             # actually ran" rather than only for the absence of a failure. The

@@ -189,6 +189,48 @@ def test_the_capability_check_blocks_remote_and_allows_the_harness(monkeypatch):
         "any truthy value opts in — the acknowledgement must be exact")
 
 
+def test_a_remote_target_WITH_a_signer_actually_deletes(monkeypatch):
+    """One predicate, or the seam leaks (round 4).
+
+    `_can_tear_down` says the capability is the JWKS key. If the teardown's own
+    branch instead hard-tested `hosted_env["remote"]`, then a remote environment
+    that DOES carry a signer — the "owner-credential seam" the skip text tells
+    operators to add — would create orgs and then take the leak branch, green:
+    exactly the state #14858 exists to prevent. The two must agree, and the way
+    to prove it is the row where they used to disagree.
+    """
+    mod = _hosted_conftest()
+    api = _Api()
+    monkeypatch.delenv("E2E_REMOTE_LEAK_ACK", raising=False)
+
+    env = _env(remote=True, jwks=True)  # remote, but we CAN authenticate
+    assert mod._can_tear_down(env) is True
+    mod._teardown_tenants(api, env, _tenant())
+
+    assert [p for p, _ in api.deletes] == ["/v1/organizations/org-1"], (
+        "a remote target WITH a signer did not delete its org — the two "
+        "capability predicates disagree, so the org leaks on a green run")
+    assert [p for p, _ in api.exports] == ["/v1/organizations/org-1/export"], (
+        "the delete was not verified on a remote target with a signer")
+
+
+def test_a_404_export_is_NOT_accepted_as_proof():
+    """A moved/unmounted export route returns 404 too (round 4).
+
+    Accepting it would make the post-condition verify nothing — a false PASS on
+    the only evidence the hosted teardown produces. `410` (deleted) and `403`
+    (cascade removed our membership) are the two real answers.
+    """
+    mod = _hosted_conftest()
+    api = _Api(delete_status=202, export_status=404)
+
+    with pytest.raises(pytest.fail.Exception) as exc:
+        mod._teardown_tenants(api, _env(), _tenant())
+
+    assert "cannot be verified" in str(exc.value), (
+        f"a 404 export was accepted as proof the org is gone: {exc.value!r}")
+
+
 def test_remote_target_is_never_signed_up():
     """#14858: do not create what you cannot destroy.
 
