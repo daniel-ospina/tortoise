@@ -19910,7 +19910,7 @@ async def register_user(request: Request, response: Response):
             # `_membership_create` writes `joinedAt` (sdk.py), while
             # `_org_members_sync` SELECTS `joined_at` and `/internal/provision`
             # writes `joined_at` (hosted_api.py:7727-7729), and `_org_members_sync` returns it
-            # from `:37344-37347`. Writing only `joinedAt`
+            # from `:37358-37361`. Writing only `joinedAt`
             # exported an owner entry with `joined_at: null` for exactly the
             # principal this change introduces (#14858 review 9).
             import hashlib as _hl_owner

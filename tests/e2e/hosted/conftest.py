@@ -720,7 +720,7 @@ def _reconcile_unanswered(api, hosted_env: dict, t: dict) -> tuple[str | None, b
 
     ⛔ THE ROW KEY IS `org_name`, NOT `name`/`email`. `list_my_orgs` returns
     `{org_id, org_name, tier, role, subscription_status, graph_count,
-    default_graph_id, suspended_at}` (hosted_api.py:31427-31439, the `out.append` row) — a matcher
+    default_graph_id, suspended_at}` (hosted_api.py:31440-31452, the `out.append` row) — a matcher
     written against `name`/`email` is False for every row and the function can
     only ever return None, which re-opens the silent-no-op this helper exists to
     close (measured in review 9). The name is the email's local part, sanitised
