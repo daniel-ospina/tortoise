@@ -4374,12 +4374,13 @@ def test_an_unresolvable_layer_rank_is_not_a_prediction_of_eager(tmp_path,
     from `<anc>/work` → `DRY refusals: []` and "eager (planned)", `REAL refusals:
     ['… inherited from <anc>/.mcp.json']`.
 
-    REDS ON REVERT: rank `their_rank` through `_layer_rank` instead of
-    `_layer_index_of` in the dry-run precedence test — that is the mutant that
-    reproduces the measured hazard (`_layer_index_of` resolves the ancestor by the
-    READ walk, so the rank is no longer `None` and the `their_rank is None` guard is
-    a belt rather than the fix; a mutant of the guard alone stays green, which is
-    why it is not claimed as the pin).
+    REDS ON REVERT: it takes BOTH halves — rank `their_rank` through `_layer_rank`
+    instead of `_layer_index_of` AND drop the `their_rank is not None` guard in the
+    same step. Measured: the ranking change ALONE leaves this pin GREEN (it reds
+    `test_a_no_git_ancestor_layer_is_ranked_the_way_it_was_READ` instead — the two
+    tests pin the two faces of one pair), and the guard alone stays green as well. So
+    this pin guards the PAIR, not one line, and a `REDS ON REVERT` naming either half
+    by itself would be a claim this test does not support.
     """
     ancestor = tmp_path / "anc"
     work = ancestor / "work"

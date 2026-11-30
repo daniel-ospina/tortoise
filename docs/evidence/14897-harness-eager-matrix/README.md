@@ -169,7 +169,9 @@ All in the same PR as this doc:
    the effective entry is `lazy` a sentence naming the layer that supplied it — a
    **refusal** (install exits non-zero) when the lazy tier is THIS install's own
    harness's, and a reported `action` when it belongs to a DIFFERENT harness that
-   merely shares the written file (`harness_onboard.py:1026-1029`). ⛔ THE ASYMMETRY
+   merely shares the written file (`_report_tier`'s
+   `tiered != canonical_harness(harness)` branch — cited by NAME, not by line: a line
+   number inside a file this PR edits moves, and did). ⛔ THE ASYMMETRY
    IS DELIBERATE, not an oversight: a `claude` install cannot fix a machine-level
    `pi` setting, so failing it would red a legitimate configuration — the same
    objection that rejected "make a lazy verdict exit non-zero" on the issue, one
