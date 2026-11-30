@@ -587,14 +587,20 @@ def test_a_superseded_pair_never_names_the_claim_as_its_own_counterargument():
 
         [contested — read the counterargument] … NAND ← "<its own text>"
 
-    — a flag promising a counterargument that names the claim. The fix drops the
-    self-peer at the producer (`why._assemble_conflicts`), which means the
-    successor has NO distinct opponent left and stays silent at every floor.
+    — a flag promising a counterargument that names the claim. The guard is now
+    in `_CONFLICTS_CYPHER` on internal node ids (`AND (id(src) IS NULL OR
+    id(src) <> id(n))`, the form `ranking.resolve_contested_relevance` already
+    uses): a comparison on the coalesced DISPLAY identity would drop a genuine
+    counter-claim whenever two nodes collide on that value (`live.EPISTEMIC_ID_KEYS`).
+    With the self-peer gone the successor has no distinct opponent left, so it is
+    silent at every floor ABOVE ITS OWN POSTERIOR (.375) — which is the shipped
+    default.
 
-    That silence is #14857's authored fallback ("or the reason it cannot is
-    recorded as the intended behaviour with the consequence stated"); making the
-    opposition survive supersession is #14894. What must never come back is the
-    LYING FLAG, so that is what this arm pins.
+    At or below .375 the PLAIN floor still admits it and the mark prints with no
+    counterargument to read: that is the #14893 residual (variance-only, NAND-less
+    contested claim), unchanged by this branch. #14857's authored fallback covers
+    the default-threshold outcome; making the opposition survive supersession is
+    #14894. What must never come back is the LYING FLAG at the shipped default.
     """
     from tortoise.why import assemble_why_blocks
 

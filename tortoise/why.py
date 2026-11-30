@@ -402,20 +402,15 @@ def _assemble_conflicts(rows: list, by_id: dict[str, dict]) -> None:
             continue
         pid = row[0]
         nid = row[1]
-        # ⛔ #14857 review: a claim is never its OWN counterargument. The
-        # producer query's self-edge guard compares the NANDER's node id
-        # (`id(c) <> id(n)`), which does NOT catch an operator-NAND whose INPUT
-        # source resolves to the target itself. That shape is real: when
-        # `_supersede_point` re-points the incident NAND rows onto the successor,
-        # the successor ends up with BOTH operator edges on it, so
-        # `coalesce(src, c)` returns the successor's own identity and the block
-        # rendered `[contested — read the counterargument] · relations: NAND ←
-        # "<its own text>"`. Dropping the row here fixes it for EVERY consumer
-        # (the volunteer gate's admission, `recall_neighborhood`'s relation lines,
-        # `ranking`'s contested relevance), and it is the definition of the
-        # dimension: a conflict needs two sides.
-        if nid == pid:
-            continue
+        # #14857 review (round 4): the self-peer filter is NOT here. `nid` and
+        # `pid` are coalesced DISPLAY identities, and ``live.EPISTEMIC_ID_KEYS``
+        # states they are not unique and must never carry a COMPARISON — two
+        # distinct Events can coalesce to one value (#8879's ``:Event {id:'X'}``
+        # beside ``:Event {eventId:'X'}``, and ``_event_guarded_merge``'s suffix
+        # branch), and a value collision would silently drop a GENUINE
+        # counter-claim. The guard is in ``_CONFLICTS_CYPHER`` on ``id(n)`` /
+        # ``id(src)`` instead — the same form ``ranking.resolve_contested_relevance``
+        # already uses. See the comment there.
         # #11928 review F1: the dedupe key is the INTERNAL node id (the last
         # column), never the display id — two distinct Events can share one.
         nkey = row[13]
@@ -933,12 +928,24 @@ _CONFLICTS_CYPHER = (
     # (#7813 admits all four labels as operator endpoints).
     f"WHERE (src IS NULL OR {epistemic_disjunction('src')}) "
     f"AND {epistemic_disjunction('c')} "
-    "AND id(c) <> id(n) AND ("
-    "  (c.is_operator = true AND r.idx > 0 AND ri.idx = 0) OR "
+    # ⛔ #14857 review (round 4): the SELF-PEER guard, and it MUST be on the
+    # internal node id. `id(c) <> id(n)` alone compares the NANDER's node id,
+    # which does not catch an operator-NAND whose INPUT source resolves to the
+    # target itself — the shape `_supersede_point` creates when it re-points the
+    # incident NAND rows onto the successor (both operator edges then land on the
+    # successor). With no guard the block's only "counterargument" is the claim,
+    # so the pointer renders `[contested — read the counterargument]` and names
+    # ITSELF on the relations line (measured at mean .375). The comparison is on
+    # `id(n)`/`id(src)`, never on the coalesced identity we RETURN: those are not
+    # unique (`live.EPISTEMIC_ID_KEYS` — two distinct Events can coalesce to one
+    # value), and a display-id comparison would silently DROP a genuine
+    # counter-claim. Same form, same reasoning as
+    # `ranking.resolve_contested_relevance` (#14894 is the producer-side defect).
+    "AND id(c) <> id(n) "
+    "AND (id(src) IS NULL OR id(src) <> id(n)) AND ("    "  (c.is_operator = true AND r.idx > 0 AND ri.idx = 0) OR "
     "  (c.is_operator = false OR c.is_operator IS NULL)) "
     f"AND {_exclude_status_clause('c')} "
-    f"RETURN n.id, coalesce({epistemic_identity('src')}, {epistemic_identity('c')}), "
-    # The counter-claim TEXT comes from the node that actually carries it. A
+    f"RETURN n.id, coalesce({epistemic_identity('src')}, {epistemic_identity('c')}), "    # The counter-claim TEXT comes from the node that actually carries it. A
     # src that did not match is NULL, so the chain must fall THROUGH to the
     # NANDer (`c.label` first — that is the operator's Layer-3 name, and the
     # counterargument is its INPUT source), never stop at a ``''`` that would

@@ -528,34 +528,35 @@ def _admitted_dispute(block: dict, *, mean: float | None,
     3. the block is CONTESTED (``ep.contested``, the persisted-variance test) —
        a settled claim carrying a NAND is decided by ``min_confidence`` alone,
        exactly as before #14857;
-    4. there is an ACTIVE counterargument (``conflicts.nands``) that is NOT the
-       claim itself — the flag this admission makes REACHABLE says "read the
-       counterargument", so one must exist and it must be an OTHER claim.
+    4. there is an ACTIVE counterargument (``conflicts.nands``) — the flag this
+       admission makes REACHABLE says "read the counterargument", so one must
+       exist.
 
-    ⛔ Condition 4 reads `point_id`, not just non-emptiness, because a
-    self-peer is a real shape: `_supersede_point` re-points the incident NAND
-    rows onto the successor, so an operator NAND can resolve its INPUT source to
-    the target itself and `conflicts.nands` then carries the claim's own id and
-    its own text. `why._assemble_conflicts` now drops that row at the producer
-    (which also fixes the `relations:` line every consumer renders); this check
-    is the second layer, so a producer regression cannot re-open a flag that
-    promises a counterargument the block does not have.
+    ⛔ Condition 4 tests only that the row EXISTS — deliberately. A claim is
+    never its own counterargument, but that is the PRODUCER's guarantee, not
+    this gate's: the shape is real (``_supersede_point`` re-points the incident
+    NAND rows onto the successor, so an operator-NAND can resolve its INPUT
+    source to the target itself, measured at mean .375), and
+    ``_CONFLICTS_CYPHER`` refuses it with ``AND (id(src) IS NULL OR
+    id(src) <> id(n))`` — compared on INTERNAL node ids, because the coalesced
+    display identity is not unique (``live.EPISTEMIC_ID_KEYS``) and comparing on
+    it would drop a genuine counter-claim. A display-id check here would repeat
+    that mistake, so the guard lives in exactly one place.
 
     Consequence, recorded rather than papered over: in that SUPERSEDED-pair
-    shape the successor now has no distinct opponent left, so it stays silent at
-    every floor. That is the intended reading of the flag — and it is #14857's
-    own sanctioned outcome ("or the reason it cannot is recorded as the intended
-    behaviour with the consequence stated"). The silent superseded pair is a
-    defect of the supersession re-pointing, not of this gate: see #14894.
+    shape the successor has no distinct opponent left, so it is silent at every
+    floor ABOVE ITS OWN POSTERIOR (.375) — which is the shipped default. At or
+    below that posterior the PLAIN floor admits it and the mark prints with no
+    counterargument to read; that is the #14893 residual (a variance-only,
+    NAND-less contested claim), unchanged by this branch and left standing on
+    purpose rather than closed by conditioning the mark on a NAND. Making the
+    opposition survive supersession is #14894.
     """
     if mean is None or not conflict_relevant:
         return False
     if not ((block or {}).get("ep") or {}).get("contested"):
         return False
-    own = (block or {}).get("point_id")
-    nands = ((block or {}).get("conflicts") or {}).get("nands") or []
-    return any(isinstance(n, dict) and (n.get("point_id") or "") != own
-               for n in nands)
+    return bool(((block or {}).get("conflicts") or {}).get("nands"))
 
 
 # Pointer-id / label helpers (deterministic, content-derived).
