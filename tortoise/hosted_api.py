@@ -1857,13 +1857,13 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
 # staged bodies (which is what makes a graph REBUILD non-lossy, and closes
 # `#14712`). State this rather than imply a global worker that does not exist.
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_INTAKE_REARM_AFTER_S as _CAPTURE_INTAKE_REARM_AFTER_S,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     CaptureIntake as _CaptureIntakeQueue,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     GraphIntakeStore as _GraphIntakeStore,
-)
-from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
-    CAPTURE_INTAKE_REARM_AFTER_S as _CAPTURE_INTAKE_REARM_AFTER_S,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     IntakeCounters as _IntakeCounters,
@@ -56993,7 +56993,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 212 tracked files (494 distinct
+# ABSOLUTE line number from 213 tracked files (498 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

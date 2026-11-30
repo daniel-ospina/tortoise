@@ -454,7 +454,58 @@ a restatement. ⚠️ So do NOT read `grep 'The cut this PR ('` as the populatio
 missing from that list may be stated, re-derived, one paragraph over. A cut that moves any OTHER
 pin, or any `file:line` row's payload, keeps its own heading.
 
-**The cut this PR (#13094, `fix/13094-graphevent-record-home`) makes — ONE scanned product file that carries NO Cypher and SEVEN non-Cypher door calls, so no statement pin moves — re-cut by RUNNING `tools/cypher_inventory.py` on this tree, never by arithmetic on the markers.** `tortoise/event_record.py` is the change feed's record home (`#13094` steps 1–2): the mirror's one `INSERT`, the three record reads (`record_rows`, and the two aggregates inside `record_span`) and the three savepoint statements that scope those reads (`SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `RELEASE SAVEPOINT` — the review's P1: the read must not end the CALLER's transaction) are all Postgres `execute` calls, which the census folds to `non_cypher_door_calls` — so `files_scanned` 322→**323**, `non_cypher_door_calls` 269→**276** and `ast_door_calls` 1603→**1610** (= the unchanged 1334 + 276), while `sites` **1334**, `files` **103**, `candidates` **594**, `unresolved` **105** and every shape pin are UNCHANGED, because nothing here issues Cypher: the module never touches the graph, and the graph write it shadows stays where it was. ⛔ `partial` reads **327** at this merged tree and does NOT move from this file, and saying it did would be wrong twice: `partial` counts classified CYPHER sites (`tools/cypher_inventory.py`'s `"partial": sum(1 for s in sites if s.partial)`), and this module contributes none — the 321→324 movement this document already records at the `#14592` row belongs to main's `entity_reads.py`, and the 324→327 movement between that cut and this merge of `origin/main` belongs to `main`'s `#14943` (`#13450`'s `tortoise/sdk.py` arms, three sites that now take their currency predicate from `f"WHERE {_terminal_excluded('n.status')} …"` instead of spelling the terminal vocabulary inline, so the `{}` folding marker enters their digest — the same class, not a re-classification). The pin is re-derived by RUNNING the tool at this head rather than carried from either parent: `main` read 327 and this branch's own base read 324, so a resolution that picked either side would be right by luck and wrong in the record. §1's `rg` reconciliation moves by exactly those seven door calls and one file: door **1,665 / 114** (was 1,658 / 113), `− 55` unchanged, `= 1,610` on door-call lines, closing at `1334 + 276`; the verb predicate reads **2,420 / 154** and is untouched by this cut in substance (the module carries no `MATCH`/`MERGE`). ⛔ THE FIGURES ABOVE ARE `--json`'s own output at this head and `--check` prints `25 pinned counts match` on it; Appendix A gains NO row for `tortoise/event_record.py` (it lists SITES, and this file contributes none), but every `tortoise/event_store.py` and `tortoise/record_projection.py` row is re-derived rather than carried, because this PR edits both files above their sites.
+**The cut this rework (#14707, `#14342` D1) makes — ONE scanned product file that carries NO Cypher
+site and ELEVEN statements the census does NOT enumerate.** `tortoise/capture_intake.py` (the intake
+queue: the accepted-turn index, the staging seam and the re-arm/reclaim statements) sits under
+`tortoise/`, so the census SCANS it: `files_scanned` 327→**328**, the same class of move `#5058`'s
+`token_rates.py` and `#14011`'s `usage_signal.py` made. Every other pin is unchanged and `--check`
+reads green (**25 pinned counts match**): `files` **103**, `sites` **1334**, `unresolved` **105**,
+`candidates` **594**, `partial` **327**, `non_cypher_door_calls` **276**, `ast_door_calls` **1610**
+(= 1334 + 276), and every shape and shape-role pin.
+
+⛔ **AND THAT BLIND SPOT IS WHAT THIS NOTE EXISTS FOR: the eleven statements are invisible to `sites`
+AND to the door predicate, and an earlier revision of this paragraph got every figure in that sentence
+wrong.** The module defines
+
+    _CLAIM_CYPHER  _PUT_CYPHER  _COMPLETE_CYPHER  _RELEASE_CYPHER  _DEPTH_CYPHER
+    _OLDEST_CYPHER  _ROWS_CYPHER  _RECLAIM_STALE_CYPHER  _REARM_CYPHER
+    _SESSION_CYPHER  _PARKED_SESSION_CYPHER                    (eleven)
+
+as module-level strings, and hands every one of them to an INJECTED callable — `GraphIntakeStore._run`
+→ `self._query(cypher, params=…)`, wired to `_graph_query_seam(proj)` in `hosted_api.py`. ⛔ That call
+site is `._query(`, not `.query(`/`.execute(`, so §1's door predicate matches **nothing** in this
+module (`grep -cE '\.(ro_)?(query|execute)\s*\(' tortoise/capture_intake.py` reads **0**) — and it
+therefore contributes **0** to `non_cypher_door_calls` as well. An earlier revision of this paragraph
+said its one door call was "already counted" there; that is false at this tree, measured rather than
+argued.
+
+⛔ **Read the true figure off the module, never off a regex that only matches the first N:**
+
+```bash
+grep -cE '^_[A-Z_]+_CYPHER = ' tortoise/capture_intake.py    # 11
+grep -oE '^_[A-Z_]+_CYPHER' tortoise/capture_intake.py | tr '\n' ' '
+```
+
+⚠️ `grep -c '^_[A-Z]*_CYPHER = '` reads **9** and silently drops the TWO names carrying a second
+underscore (`_RECLAIM_STALE_CYPHER`, `_PARKED_SESSION_CYPHER`) — which is how the count came out as
+"6", then "8", then "9", then "10" in four successive revisions. **A count a regex cannot reproduce is
+not a count.** `tests/test_capture_intake.py` is the surface that actually grades these statements: it
+asserts the label in every one of the eleven, that no statement names a payload/text property, and it
+round-trips the whole lifecycle against a real engine.
+
+⛔ **The UNPINNED verb face moves, by `+11` occurrences across `+1` file, and it is this cut's —
+ATTRIBUTED rather than assumed:** the eleven constants above are Cypher TEXT, so §1's verb predicate
+(`\b(MATCH|MERGE)\s*\(`) sees them even though its DOOR predicate does not, which is the concrete
+reason §1 says a verb is not a statement. Measured the same way at both trees: `rg -io` over the
+population reads `2,450 / 155` here against `2,439 / 154` at `origin/main`, and the tool's whole-text
+total reads `2,464 / 156` against `2,453 / 155` there — `14` cross-line occurrences in `1` file at
+BOTH trees, so the gap identity §1 states is unchanged and the move is exactly this module's eleven.
+⚠️ **§1's deck was ALSO `18` occurrences short of `main`'s own tree before this cut** (it published
+`2,421 / 154` and `2,435 / 155`), which is `main`'s unpinned-face rot and NOT this cut's; both halves
+are re-cut in §1 above together, so that row now reads the merged tree rather than either parent. The
+verb-at-end-of-line scan is UNCHANGED at `192` (`14` cross-line + `178` plain), which is the check that
+the re-cut was MEASURED rather than re-worded.
+
 
 ⛔ **RE-CUT AT THE MERGE with `origin/main` `75bcb97b1a` — the pins are the tool's readings at the MERGED tree, never arithmetic across the two parents.** `--json` at the merged tree reads `files_scanned` **324** (`git ls-tree -r --name-only HEAD tortoise | grep '\.py$' | grep -v '^tortoise/test_' | wc -l` reads **324** and the tool's `py_files` AGREES, so the figure is not an enumeration artefact), and `--check` prints **25 pinned counts match** over the resolved index — `sites` **1334**, `files` **103**, `unresolved` **105**, `candidates` **594**, `partial` **327**, `non_cypher_door_calls` **273**, `ast_door_calls` **1607** and every shape and shape-role pin hold, so the ONLY pin this merge moves is `files_scanned`. The `+1` is ATTRIBUTED, not assumed: 322 at the merge base plus ONE scanned product module on each side — `tortoise/confidence_comparison.py` (`main`'s `#14925`, whose other added `.py` paths live outside `tortoise/`) and `tortoise/event_record.py` (this branch) — is 324, which is why neither parent's 323 could be picked. §1's deck is re-measured at the same tree rather than carried: door **1,662 / 114** whole-text (bare `rg` over `tortoise/` **1,668 / 115**, the same **6**-occurrence one-test-module gap), verb **2,420 / 154** against `rg -io`'s line-based **2,406 / 153**, the **14**-occurrence cross-line gap UNCHANGED (re-enumerated by keeping only whole-text matches whose span contains a newline), the verb-at-end-of-line scan **190** with its other **176**, the case-sensitive pair **2,127** / **2,130** and the `-t py` pair **2,129** / **2,409** — so `main`'s own re-cut of the verb row (`2,421`→`2,420`, its `188`/`174`→`190`/`176` and its case-sensitive/by-file halves) is RE-VERIFIED here rather than re-worded. ⚠️ Neither side of the conflict could state the merged reading: `main` carried door **1,658 / 113** over **323** files and this branch carried **1,662 / 114** over **323**, while the merged tree reads **1,662 / 114** over **324** — this branch's four door calls on `main`'s population, plus `main`'s one added scanned file.
 ⛔ **A LATER RE-CUT AT THIS BRANCH'S OWN HEAD MOVES TWO PINS, and it is the review's P1 that moves them** (this paragraph supersedes the `non_cypher_door_calls` **273** / `ast_door_calls` **1607** pair in the merge paragraph above — those remain the reading at THAT merge, which is what it was written about). `record_rows`/`record_span` no longer END the caller's transaction with a bare `conn.rollback()`; they scope the tenant GUC inside `SAVEPOINT tortoise_graph_event_read` and close it with `ROLLBACK TO SAVEPOINT` + `RELEASE SAVEPOINT`, so the three statements are three more Postgres `execute` calls and the census folds them into the same population as the reads: `non_cypher_door_calls` 273→**276**, `ast_door_calls` 1607→**1610** (= the unchanged 1334 + 276), door occurrences 1,662→**1,665** across the SAME **114** files, `−55` unchanged, `= 1,610` on door-call lines. `sites` **1334**, `files` **103**, `partial` **327**, `files_scanned` **324** and every shape pin are UNCHANGED — the three statements are not Cypher. Re-derived by RUNNING `tools/cypher_inventory.py` at this head (`--check`: `25 pinned counts match`), never by arithmetic on the markers; the delta is ATTRIBUTED rather than assumed: `grep -cE '\.(ro_)?(query|execute)\s*\(' tortoise/event_record.py` reads **7** here and **4** at `459b06d97c`, and the three new matches are the savepoint prologue, the rollback-to and the release.

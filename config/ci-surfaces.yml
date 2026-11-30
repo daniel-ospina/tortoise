@@ -201,6 +201,31 @@ version: 1
 # and not a figure any branch state produced — a carried number under an attribution that does not
 # hold, which is the decay this paragraph is about. A row landing moves the bins, so two parents' re-derivations
 # must never be spliced into one sentence — that splice is what this re-derivation replaces.
+# ⛔ THAT IS A PER-TREE MEASUREMENT, not a constant — re-derived with `--emit-push-matrix` on the
+# tree this block MERGES INTO, never carried from the branch that first wrote it, and never spliced
+# from BOTH parents: a fold that keeps two re-derivations makes the guard read the clause twice,
+# which is a red no reader of the prose can see (#5373). On THIS tree — `origin/main` folded in —
+# the verb packs ten shards at 789.6 s (a, d, e, f, g, h, i, j, k, l) and two at 789.7 s (b, c), so
+# `ceil(789.7/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) — and
+# the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
+# (1620 / 789.7 = 2.0514) on every one of the twelve shards, so the two agree by construction rather
+# than by a hand re-read. ⛔ The previous spellings of this sentence were this branch's
+# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, and a post-#14860 cut's
+# `ten at 789.3 / two at 789.2` — NONE of which describes the merged tree, and a carried figure is
+# the class `test_the_fast_shards_header_block_states_the_measured_emission` exists to red.
+# ⛔ THE POOL DELTA IS A SET DIFFERENCE AND NOT A PAIR OF COUNTS: a pool size is a live census with
+# several independent reasons to move, so the durable form is
+# `set(fast_pool(this tree)) - set(fast_pool(origin/main))`, measured by loading each tree's OWN
+# manifest through `fast_pool()`. It is exactly this PR's two intake suites
+# (`tests/test_14342_capture_intake_door.py`, `tests/test_capture_intake.py`), and the reverse
+# difference is EMPTY — `main` carries nothing this tree lacks.
+# ⛔ THE ROWS NAMED BELOW ARE THE FOLDS' AND `main`'s, NOT THIS LANE'S, and each landed BEFORE this
+# fold: #14723's `tests/test_14691_structure_evidence.py`, #14790's
+# `tests/test_relation_orientation_14304.py`, #14721's `tests/test_14721_superseded_never_outranks.py`,
+# #14855's `tests/test_5058_provider_silent_cost.py`, and the #14691 noise bundle's
+# `tests/test_14691_noise_evidence.py`. Counting any of them as this PR's delta would contradict the
+# set difference above, and the name lists are what the emission guard COMPARES against the live
+# emission, so they are a graded claim about THIS head rather than a carried one.
 # ⛔ #14723 RE-DERIVED THIS SENTENCE ON `main` ITSELF, and the attribution is corrected here rather
 # than carried (#14587 review cycle 10, P2, MEASURED): `tests/test_14691_structure_evidence.py` is
 # `main`'s row — it is already in `git show 344a1c086e06:config/ci-surfaces.yml` — so it is NOT this
@@ -14573,6 +14598,8 @@ durations:
   # floor at that head.
   test_14232_ingest_ack_split.py: 61.6  # new in #14232; The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because that ENTRY-RULE pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local timing and no case count are quoted beside it on purpose — a seconds figure next to a shard-layout input re-stales against the run it came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is the authority); Hermetic: the in-process handler over the embedded graph and a mock extractor — no DB, no docker, no network, no model call — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_14219_batch_ingest.py: 2.0  # new in #14415. Same #3400/#4348 trap as the row above: a file a PR ADDS cannot carry a CI junit reading yet, so this is the flat `DEFAULT_FAST_WEIGHT` and NOT a local reading. The row must EXIST, not merely default: the `api` + `core` registrations put the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Hermetic and cheap by construction: no DB, no docker, no network — the layer is exercised through `InMemoryBatchStore` and a stubbed runner, with the graph store reached only through a fake `query` callable.
+  test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door). Same #3400/#4348 trap as the rows above: a file a PR ADDS cannot carry a CI junit reading yet, so this is the flat `DEFAULT_FAST_WEIGHT` and NOT a local reading. The row must EXIST, not merely default: the `core` registration puts the file in `fast_pool()` and `--integrity` is a 0.90 RATIO check that stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. Hermetic and cheap by construction: the capture path is stubbed at `_capture_session_impl`, the door/drain run through the in-memory intake store over a `tmp_path` staging root, and the one test that drives the REAL gate stack stubs the recording gate — no docker, no network, no model call, and no DB OUTSIDE this file's own process (the in-memory store is the substrate under test here).
+  test_capture_intake.py: 2.0  # new in #14342 (the queue's four invariants). The queue half of the same registration (see the row above for why the row must exist). ⛔ ONE test here is NOT graph-free and this row said the opposite until #14707's review cited it as measured-false: `test_the_graph_store_round_trips_put_claim_defer_reclaim_park_complete` drives the PRODUCTION substrate (`GraphIntakeStore` over a real projection, through `hosted_api._graph_query_seam`) on a live engine — deliberately, because that is the only test that executes the eleven statements on the substrate production wires (it found a `TypeError` on every one of them). Every OTHER test uses `MemoryIntakeStore` with an injected clock and a real `tmp_path` staging root, so the file is one engine round trip plus pure queue arithmetic: budget accordingly, and do not read this row's weight as a hermetic file's.
   test_14219_batches_api.py: 16.2  # new in #14415. The wire half of the same registration (see the row above for why the row must exist). FastAPI `TestClient` over the real handlers with the tenant store replaced by the in-memory one and the batch worker's `submit` stubbed, so acceptance is measured without touching a graph: no DB, no docker, no network, no model call. — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_7927_epistemic_read_surfaces.py: 5.8  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 11.8
   test_session_capture_status.py: 3.6  # #3520: same #3400 flat default; Required for the durations half as well as the surface half (#4348 trap): an unregistered new test file reds `integrity_problems`. Refresh from the first post-merge main run that includes it — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 7.3

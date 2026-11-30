@@ -989,8 +989,29 @@ The body carries
 ```json
 "capture": {"in_flight": 0, "max_in_flight": 16, "workers": 4, "capacity_refused_total": 0,
             "last_refused_at": null, "refusing": false, "refusal_window_s": 300.0,
-            "code": "capture_capacity_saturated", "retry_after": 30, "error": null}
+            "code": "capture_capacity_saturated", "retry_after": 30,
+            "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
+                       "rearmed": 0, "deferred": 0, "enrolled": 0,
+                       "last_failure_at": null, "last_failure_reason": null},
+            "error": null}
 ```
+
+⛔ **`capacity_refused_total` counts ANSWERED refusals only, and that distinction is #14707's.**
+Since #14342 a capacity refusal over the ceiling is CONVERTED into a `202 accepted` — the turn is
+taken and queued, so no client retried. The counter and `refusing` are therefore incremented by the
+DOORS, at the point the `429` is actually answered, not by `_reserve_capture_slot`'s raise arm: a
+saturated box that is accepting turns into the intake reads `refusing: false`, which is the truth.
+`refusing: true` now means captures are being turned away.
+
+⛔ **The `intake` block is the other half of the same read.** `accepted`/`completed`/`failed` are
+counters since process start. `failed` carries `last_failure_reason` and `last_failure_at` because a
+count alone never said WHY a turn was parked, and `rearmed` beside it is what proves parking is not
+terminal — a row parked on an org condition (quota, recording off) is put back in the queue after
+`CAPTURE_INTAKE_REARM_AFTER_S` (30 min, doubling to 6 h after three re-arms). `deferred` counts
+conditions requeued WITHOUT spending an attempt (a busy box, not a broken item) and `enrolled` counts
+accepted turns recovered from the staging volume by the recovery pass — a non-zero `enrolled` means a
+queue index was lost (a rebuild, a restart) and the bodies rebuilt it. A parked turn is also answerable
+per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with the reason).
 
 ⛔ **It is REPORTED, never folded into `status`** — the same rule as `wait_bound_breaches`. A full
 gate refuses `POST /v1/sessions` while every other route (including `/health`) is healthy; restarting

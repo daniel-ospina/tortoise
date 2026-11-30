@@ -143,14 +143,26 @@ def test_the_duplicate_in_flight_refusal_is_UNCHANGED(
         "window, and this arm must not move it")
 
 
-def test_a_refusal_is_counted_and_surfaces_on_health(
+def test_an_ANSWERED_refusal_is_counted_and_surfaces_on_health(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`/health` answers "is the gate refusing NOW" — the datum the brief lacked.
 
-    MUTATION THAT REDS THIS: drop the `_CAPTURE_CAPACITY_REFUSED_TOTAL += 1` /
-    `_CAPTURE_LAST_REFUSED_AT = ...` pair from the raise site -> the counter does
-    not move and the refusal is invisible again, which is defect #3 of the issue.
+    ⛔ COUNTED AT THE ANSWER, NOT AT THE RAISE (#14707 review P2). This test used
+    to fill the gate and assert the counter moved — which pinned the increment
+    inside `_reserve_capture_slot`'s raise arm, and that is the defect: the #14342
+    intake CONVERTS that same raise into a `202 accepted`, so on the default path
+    every saturated-but-healthy second lit `/health.capture.refusing`. Both halves
+    are asserted here, because both are the fix:
+
+    * the GATE raising alone moves NOTHING (it did not answer);
+    * the DOOR's `_count_capacity_refusal` — the one seam both answering doors
+      call — moves the counter, the windowed reading and the clock.
+
+    MUTATION THAT REDS THIS: put the increment back in the raise arm and the first
+    half fails (it deadlocks on the non-reentrant in-flight lock, which is itself
+    proof the count cannot live there); drop it from `_count_capacity_refusal`
+    and the second half fails.
     """
     monkeypatch.setattr(ha, "_CAPTURE_CAPACITY_REFUSED_TOTAL", 0)
     monkeypatch.setattr(ha, "_CAPTURE_LAST_REFUSED_AT", None)
@@ -161,6 +173,13 @@ def test_a_refusal_is_counted_and_surfaces_on_health(
     assert before["error"] is None
 
     _reserve_with_ceiling(monkeypatch, 1)
+    assert ha._CAPTURE_CAPACITY_REFUSED_TOTAL == 0, (
+        "the GATE counted its own raise — the intake converts that raise into a "
+        "202, so `/health.capture.refusing` would report a saturated consumer "
+        "while the service is doing exactly what it is designed to do")
+    assert ha._CAPTURE_LAST_REFUSED_AT is None
+
+    ha._count_capacity_refusal()   # what every ANSWERING door does
 
     after = ha._capture_health()
     assert after["capacity_refused_total"] == 1

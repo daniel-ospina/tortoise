@@ -127,22 +127,52 @@ being accepted.**
 
 ### D1 — Where accepted-but-unprocessed work lives
 
-**Chosen:** a **graph-backed intake row** — `:CaptureIntake` in the record, holding the exact
-`SessionRequest` payload, `state`, `enqueued_at`, `attempts`, `item_id` — written at the door, drained
-by a worker, deleted only after the item reaches a terminal state.
+**Chosen:** the turned turn's TEXT is **staged outside every graph**, and the queue row is an
+**INDEX** over it — a pointer plus a fingerprint, nothing more.
 
-**Why:** the record is the system of record (STORAGE-ARCHITECTURE §2.0). ⛔ **CORRECTION (#14707 review P1): the row as built does NOT land
-in the record.** It lands in the tenant's GRAPH — the derived hot cache — through the projection's handle,
-which is the same substrate `batch_ingest.GraphBatchStore` uses. So it survives the ACCEPTING PROCESS (a
-restart, a deploy, a dead drain task: the failure the client's in-line retry could not survive) and it does
-**not** survive a graph rebuild/re-provision, which drops every queued row while the client has already
-pruned its spool copy on our 2xx. This D1's original sentence — "durable by the same rule that makes a
-capture durable" — was FALSE: a capture is durable because the RECORD holds it. Record-backing the row
-(declared record type + `supabase/migrations/` + journal append) is **`#14712`**, and until it lands the
-guarantee above is the one the code actually provides. The row costs disk, not RAM (the payload is up to ~2.5 MB —
-500 turns × 5 000 chars — which is precisely why the current code refuses rather than queues: *"every
-later capture then waits forever while holding its stored-window transcript (~2 MBs) on a 4 GB VM"*,
-`hosted_api.py:420`). Same shape as `batch_ingest.GraphBatchStore`, deliberately.
+| what | where | why |
+|---|---|---|
+| the conversation body | `<stage root>/<org dir>/<item_id>.body` on the tenant's storage volume | §2.0/§9.1: raw turn text lives in the record, never in the graph |
+| the queue row | `:CaptureIntake` in the tenant's graph: `item_id`, `org_id`, `graph`, `session_id`, `staged_path`, `content_sha256`, `enqueued_at`, `attempts`, `state`, `last_error`, `failed_at`, `rearms` | a queue row IS derived state (work to do), so the cache may hold it; it carries no text |
+
+The staging shape is **`batch_ingest.stage_text`'s** (`tortoise/batch_ingest.py`, `stage_text`): atomic
+tmp + `os.replace`, both path components PROVEN to resolve inside the base by
+`tortoise.security.resolve_under_base`, one file per item. `content_sha256` covers the whole file, so a
+truncated or replaced body is REFUSED at read time rather than captured as if it were the turn.
+
+**Why this and not the record.** §2.0/§9.1 already decide that the TEXT does not belong in FalkorDB, and
+the owner named both homes (Postgres, or "on disk staged the way `batch_ingest.stage_text` already does
+it"). Disk staging is the one that ships in both tiers: on **self-hosted** the customer's volume is the
+store we can actually write to, and the rule is enforced in CODE (`stage_body`; `accept()` refuses when
+there is nothing to stage into) rather than in this document, because a rule enforced only on hosted
+would ship the defect into the customer's own deployment.
+
+⛔ **CORRECTION — the earlier revision of D1 put the text in the graph and said it was the record.** It
+stored `payload = body.model_dump(mode="json")` — every `conversation[].content` — as `i.payload` on the
+node, and justified it with `batch_ingest`'s shape. Both halves were wrong: `batch_ingest` stages to disk
+and keeps a path on the row (citing §2.0 for keeping the text **out**), and a node is the cache, not the
+record. The cost was not theoretical: the payload is up to ~2.5 MB (500 turns × 5 000 chars), and
+FalkorDB is **RAM-resident**, so the measured 908-row backlog was up to **~2.3 GB of raw transcript in
+the hot cache** — the exact hazard the capacity comment at `hosted_api.py`'s `_CAPTURE_MAX_IN_FLIGHT`
+names (*"every later capture then waits forever while holding its stored-window transcript (~2 MBs) on a
+4 GB VM"*). ⚠️ **The earlier sentence here — "it costs disk, not RAM" — was the opposite of the truth**,
+and is deleted with the placement it described.
+
+**What makes the row survivable, since it is not the record.** The DURABLE copy is the staged body: a
+graph rebuild replays the journal, lands no `:CaptureIntake` node, and touches nothing under the stage
+root — so the index is REBUILT from the bodies (`capture_intake.enrol_staged_bodies`, run by the sweep).
+That is what closes **`#14712`** rather than tracking it, and it also closes the "a tenant with no traffic
+after a restart is never resumed" residual: the enrol pass needs no request. A body re-enrolled after a
+crash window can only re-enter the capture path, which is idempotent by `capture_key` (D5, falsifier 3).
+
+**Rejected:** (a) *reuse #14261's in-process task registry* — not durable, lost on restart, and
+downstream of admission so it cannot absorb a refusal; (b) *an in-memory `asyncio.Queue`* — the same
+loss, plus the OOM risk the capacity comment is right about; (c) *a local disk spool on the API HOST* —
+durable across a process restart but **not** across a machine replacement, and the client has already
+dropped its copy by the time it sees a 2xx. ⚠️ (c) is not this design: the staged body lives under the
+tenant's storage root (the volume `fly.toml` mounts at `/data`), not in a process-local spool, and a
+machine that cannot read a body PARKS it visibly instead of losing it; (d) *the body in the row* — the
+placement this document used to specify, and §9.1 forbids it.
 
 **Rejected:** (a) *reuse #14261's in-process task registry* — not durable, lost on restart, and
 downstream of admission so it cannot absorb a refusal; (b) *an in-memory `asyncio.Queue`* — the same
@@ -172,10 +202,13 @@ captured more than once.
 (default 512) is a **PUBLISHING** threshold: below it the drain runs at `_CAPTURE_MAX_IN_FLIGHT`; at or above
 it the drain keeps running (nothing is dropped) and the condition is **published** on the 202's `intake`
 block (`depth`, `over_depth`, `position`) so the shape is visible instead of turning into a 429 the agent
-cannot act on. ⛔ **NOT on `/health`** (#14707 review P3): `_capture_health` publishes the counters only, and
-§6 records why that promise is withdrawn — a deploy-wide depth would scan every tenant's graph on a health
-path that collects no I/O. An earlier revision of this D3 named `/health`'s `intake` block as a second
-publisher, which §6 had already withdrawn; the two disagreed until this line was corrected.
+cannot act on. ⛔ **DEPTH is not on `/health`** (#14707 review P3): a deploy-wide depth would scan every
+tenant's graph on a health path that collects no I/O, so §6 records the withdrawal of that promise. What
+`/health` DOES publish is the counters — `accepted`, `completed`, `failed` **with
+`last_failure_reason`/`last_failure_at`**, `rearmed`, `deferred`, `enrolled` — because those are process
+memory and answer "is intake working, and what just parked". An earlier revision of this D3 named
+`/health`'s block as a DEPTH publisher, which §6 had withdrawn; the two disagreed until this line was
+corrected.
 ⛔ **What bounds intake GROWTH is the door's per-org ingest window** (`commit_ingest_admit`, charged in
 the entry-gate preflight BEFORE the accept is written — see §4), not this number: an earlier revision of this
 D3 called the threshold "pacing" while nothing read it except an `over_depth` flag, i.e. no bound of any kind
@@ -219,7 +252,10 @@ extraction tokens).
 | ⛔ no replay of the parked pile until #14691 passes | #14342 comment | D4 ordering; nothing here drains `session-events/` |
 | ⛔ graph storage and token allowance are separate budgets | owner, #14219 (e) | the intake row is graph storage; it never trades against tokens |
 | ⛔ no MCP/SDK surface change without Daniel's approval | AGENTS.md | **no** new MCP tool and **no** new public SDK method — the surface is unchanged (`POST /v1/sessions` keeps its body; 202 is an additive status) |
-| ⛔ never print or copy a credential | AGENTS.md | the intake row stores a **whitelist** of org fields (`org_id`, `graph_id`); no key, no token, no hash |
+| ⛔ **raw turn text does not live in FalkorDB** | `STORAGE-ARCHITECTURE.md` **§9.1** (owner, 2026-09-23: *"the narrative is not something we're suggesting to store in the graph (same as raw) but store in supabase"*; shipped state of #10000/#10017: *"0 turn nodes and no node carrying a turn's text"*) | the body is a STAGED FILE (`stage_body`); the row carries a pointer + `content_sha256` and no text. Asserted on a real engine (`tests/test_capture_intake.py` reads the node's own properties back and the turn's text must appear in none of them) and statically (`_ROW_COLUMNS`/the statement set name no payload) |
+| ⛔ **Postgres is the record, FalkorDB a derived hot cache; every departure needs the owner** | `STORAGE-ARCHITECTURE.md` **§2.0** (owner, 2026-10-08) | the row is derived queue state (work to do), which the cache may hold; the turn's TEXT is not, and the durable copy is the staged body. No §2.0 departure is taken, so no `OVERRIDES:` line is written |
+| ⛔ a captured turn is never lost — **including by parking** | #10479 | the queue ACCEPTS; the only refusal is "the body could not be stored", and then the client keeps its entry. A `failed` row is RE-ARMED after a backoff (`rearm_failed`), because the parked classes are org CONDITIONS that change — the client has already pruned its copy, so a terminal park is a lost conversation |
+| ⛔ never print or copy a credential | AGENTS.md | the intake row stores a **whitelist** of org fields (`org_id`, `graph_id`); no key, no token, no hash — and the staged body carries the same whitelist plus the payload |
 | extraction is the only producer of the logical model | EXTRACTOR-V4-ARCHITECTURE | the drain **re-enters `_capture_session_impl`**; it contains no extraction logic of its own |
 
 ---
@@ -235,18 +271,23 @@ POST /v1/sessions
         ├─ RUN THE ENTRY GATES FIRST (`_capture_session_impl(gate_only=True)`, same impl,
         │  stops at the first-write boundary): a 402/409/400/429 the caller must act on keeps
         │  its refusal — it is NOT converted into an acceptance
-        ├─ write :CaptureIntake row (payload, state=queued)   ← survives the process, NOT a rebuild (#14712)
+        ├─ STAGE the body on the tenant's volume (batch_ingest.stage_text's shape)
+        ├─ write :CaptureIntake row (staged_path + content_sha256, state=queued)
         └─ 202 accepted + status_url + intake{item_id, position, depth}
 
-intake worker (asyncio task; kicked by an accept, and by a 60 s sweep over tenants this
-               process has served)
+intake worker (asyncio task; kicked by an accept, and by a 60 s sweep that ALSO re-enrols
+               staged bodies into the index — so a rebuild or a restart resumes with no traffic)
+  ├─ reclaim a dead drain's lease, and RE-ARM parked rows whose backoff has elapsed
   ├─ claim oldest queued row (state → extracting, attempts+1)
   ├─ acquire a capture slot WITH THE SESSION KEY (#3129's duplicate-session guard), bounded wait
+  ├─ load the body from `staged_path`, VERIFY `content_sha256`
   ├─ re-enter _capture_session_impl(..., deferred_resume=True, ingest_charged=True)
   │     └─ the same record/extract/report path; no second extraction implementation
-  └─ terminal → delete the row; TRANSIENT fault (capacity, same-session in flight, store 503)
-     → requeue with NO attempt charged; VERDICT (402/409/400/422) → park `failed` at once,
-     visible; unclassifiable → requeue with backoff up to the attempt bound
+  └─ terminal → delete the row, then unlink the body
+     CONDITION (capacity, same-session in flight, our store 503, ingest window) → requeue with
+       NO attempt charged; VERDICT (402/409/400/422) → park `failed` at once, visible and
+       RE-ARMED after CAPTURE_INTAKE_REARM_AFTER_S; FAULT (5xx, unreadable/ mismatched body) →
+       charge an attempt and reach the bound, which parks the same way
 ```
 
 `deferred_resume=True` exists for exactly one hazard: a capture that was **recorded** and then abandoned
@@ -269,6 +310,11 @@ already makes for a cancelled request, extended to a queued one.
    where the work actually waits.
 5. **`session-events/` grows while intake is live** → the second producer is still writing (PR #14695 /
    `agent-infra#1671` not in effect on this box).
+6. **Any node property contains a turn's text** → the placement regressed to the pre-rework design and
+   FalkorDB is paying RAM for a transcript (§9.1). The engine-level test fails on this, which is why it
+   reads the row's own properties back rather than trusting the statement set.
+7. **A `failed` row is still `failed` after `CAPTURE_INTAKE_REARM_AFTER_S`** → parking became terminal
+   again, and an accepted turn is lost with the client's copy already pruned (#10479).
 
 ## 6. Evidence this plan owes, and where it lands
 
@@ -278,8 +324,10 @@ already makes for a cancelled request, extended to a queued one.
 | every accepted turn is eventually processed | the same test: N in, N out, count published |
 | nothing is lost on a mid-flight kill | a test that kills the drain between accept and process, then drains again: N in, N out |
 | per-item status is answerable | `GET /v1/sessions/{id}` returns phase `queued` while the item waits — **delivered**: the route consults the tenant's queue when no `:Session` exists yet, so the 202's `status_url` does not 404 for the whole queued period |
-| the queue is bounded by depth, published | `/health` publishes `intake: {enabled, accepted, completed, failed}` — **counters only, and restated here** (#14707 review P3): a deploy-wide DEPTH would have to scan every tenant's graph on a health path that collects no I/O, and rows are tenant-scoped, so the depth an operator can read for free is the 202's `intake.depth`/`over_depth` and the tenant's own status address. This table previously promised `intake_depth`/`intake_oldest_age_s` on `/health`; that promise is withdrawn, not quietly dropped |
-| the intake survives a rebuild | **NOT DELIVERED — `#14712`.** The row lives in the graph (the derived cache), so a rebuild drops it while the client has pruned its copy |
+| the queue is bounded by depth, published | `/health` publishes `intake: {enabled, accepted, completed, failed, rearmed, deferred, enrolled, last_failure_at, last_failure_reason}` — **counters only, and restated here** (#14707 review P3): a deploy-wide DEPTH would have to scan every tenant's graph on a health path that collects no I/O, and rows are tenant-scoped, so the depth an operator can read for free is the 202's `intake.depth`/`over_depth` and the tenant's own status address. This table previously promised `intake_depth`/`intake_oldest_age_s` on `/health`; that promise is withdrawn, not quietly dropped. ⛔ And `failed` is not a bare count: the reason and the time travel with it, and `rearmed` beside it is what proves parking is not terminal |
+| the intake survives a rebuild | **DELIVERED, and it is why `#14712` is folded rather than tracked.** The row still lives in the graph (the derived cache), so a rebuild drops it — but the turn does not: the BODY is a staged file the rebuild never touches, and `enrol_staged_bodies` rebuilds the index from it. `tests/test_capture_intake.py::test_enrolment_rebuilds_the_index_from_staged_bodies` drives the pass over real staged bodies, including the insert-if-absent arm that must not reset a live row |
+| no turn's text reaches the graph | `tests/test_capture_intake.py::test_the_graph_store_round_trips_put_claim_defer_reclaim_park_complete` reads the accepted row's OWN PROPERTIES back off a real engine and requires the turn's text to appear in none of them; `::test_no_intake_statement_carries_a_payload_property` pins the statement set statically |
+| a parked turn is not lost | `tests/test_14342_capture_intake_door.py::test_a_parked_capture_is_re_armed_and_then_processed` — a 402 parks the row (visible in `/health` with its reason), and the same turn lands after `CAPTURE_INTAKE_REARM_AFTER_S`; before the backoff it is NOT retried |
 | a failed accept does not spend the org's ingest window | **NOT DELIVERED — accepted residual, stated (#14707 review P3).** The entry-gate preflight takes `commit_ingest_admit` BEFORE the intake row is written (it must: the drain re-enters the capture path with `ingest_charged=True`, so a charge taken later would either be missed or double-charged). So a store failure at `accept()` answers 503 with the window already spent, and every client retry spends it again — which under a sustained store outage can surface as `ingest_rate_limited` rather than the 503. The safe order is not available without a refundable charge (`quota.commit_ingest_admit` has no refund and a negative charge would let an org overspend) or an accepted-row-then-charge walk that would queue work the caller was refused. **No turn is lost by this**: a 503 is retryable and both client legs keep their spool entry; the cost is DELAY under an already-degraded condition, which is why it is recorded here rather than fixed by a fallback |
 
 ## 7. What this plan explicitly does NOT do
