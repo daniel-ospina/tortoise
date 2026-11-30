@@ -3404,9 +3404,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # NEITHER `+23` (this branch's reading at `92758323d5dc`) NOR `+41` (main's, at an earlier head
     # of this branch) is this merge result, because both were measurements of other trees. Measured
     # on the tree that carries this table (`5a83f07b10fbe`): `git diff --numstat origin/main --
-    # tortoise/sdk.py` reads **`182  12`**, of which **+24** (the hunks at `:52838`, `:52841`,
-    # `:52844` and `:52905`) sits above those three rows, and **+146** (the single hunk at `:63675`)
-    # below them. ⚠️ The `168  12` / `+10` reading this paragraph used to carry is SUPERSEDED, not
+    # tortoise/sdk.py` reads **`182  12`**, of which **+36** sits above those three rows (the hunks
+    # at `:52838` +2, `:52841` +1, `:52844` +25, `:52905` +8 — measured per hunk, not carried) and
+    # **+146** below them (the single hunk at `:63675`, itself `146` additions). ⚠️ The `168  12` / `+10` reading this paragraph used to carry is SUPERSEDED, not
     # wrong when written: it predates `59ba43b` (`fix(8694): the registry revoke door answers 500
     # too…`), THIS branch's own commit, whose `16  2` at `:52850`/`:52854` is the net **+14** that
     # moved this group — so that reading described an older tree of the same branch and the rows
@@ -3415,7 +3415,8 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # `56567`/`56719`/`23117`/`57234`, the `continue` at `56728`, and every SPAN unchanged (3, 10,
     # 176 and 1 lines) — so the addresses moved WITH the statements rather than being re-pointed
     # at neighbouring code. `update_knowledge` is the row that did NOT move: both trees leave it at
-    # `23117`/`23292`. The `+24` above those rows against `update_knowledge`'s `0` is the
+    # `23117`/`23292`. That `+36` (the four hunks' own additions, measured not carried) above those rows against
+    # `update_knowledge`'s `0` is the
     # CONSISTENCY CHECK on that measurement, never its input — a single offset applied to the block
     # would have re-pinned `update_knowledge` to the
     # wrong function, which is why each row is measured and none is carried. The prose citations in
