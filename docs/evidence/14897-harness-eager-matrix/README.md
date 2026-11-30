@@ -227,8 +227,14 @@ tier AFTER  install: ('eager', '<repo>/.mcp.json')
      budget is there, and its
      trailing sentence no longer claims the tierless block is what `--harness pi`
      installs.
-   - **STILL OPEN:** `__main__._harness_mcp_config` (mirrored in
-     `website/.../welcome.html`), and the **Claude Code** `.mcp.json` recipe in
+   - **STILL OPEN:** `__main__._harness_mcp_config` — the print-only `pi`/`cursor`
+     shapes live in `website/apps/dashboard/src/harnesses.js`
+     (`PI_MCP_CONFIG_ENV:211`, `CURSOR_MCP_CONFIG_ENV:200`, rendered copy in
+     `src/wizardRenderedCopy.snapshot.json`), not in
+     `website/apps/dashboard/public/welcome.html`, which carries no MCP config at all
+     (measured: `grep -ci mcp` → `0`; the stale `welcome.html` pointer is copied from
+     `tortoise/__main__.py`'s own comment, same gap) — and the **Claude Code**
+     `.mcp.json` recipe in
      `docs/quickstart-cloud.md` — the same project file `pi`'s extension reads, so
      pasting it over a lazy machine base reproduces #14897 for `pi` (that recipe
      carries a one-line warning; the block itself is unchanged, because what the
