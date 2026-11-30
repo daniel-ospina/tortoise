@@ -1341,8 +1341,8 @@ job 140392397172  test (b)  pi-runner-cell3-x64-1  conclusion: failure
   runner class 'self-hosted' (pi-runner-cell3-x64-1/Linux-X64)
 ```
 
-28 m is that shard's committed budget — `WATCHDOG_HEADROOM` 2.0x its ~14 m estimate, above the 19 m
-floor — and every one of the 11 fast rows currently derives **28 m**. The same shard finished in
+28 m was that shard's committed budget — `WATCHDOG_HEADROOM` 2.0x its estimate, above the 19 m
+floor — and every one of the twelve fast rows currently derives **27 m** (11 rows at 28 m when that kill was recorded). The same shard finished in
 **16 m 05 s of pytest** on `pi-runner-x64-6`, so this is not the class: it is ONE box taking about
 twice as long under load, killed at 88% of its population.
 

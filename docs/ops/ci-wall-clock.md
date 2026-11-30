@@ -900,7 +900,7 @@ reading `ceil(9/3)` an earlier 9-shard shape gave), slow `2 × 8.5933 m ≈ 17.1
 above is that per-leg figure — `6.5933 m` plus the `2.0 m` setup allowance, printed as `8.59`,
 so take the product on the HIGHER-PRECISION leg, not the 2-dp one: `2 × 8.59` reads 17.18 and is
 the same ROUNDED-SUM trap the
-`59.64 m` trio clause above forbids; the pin
+trio clause above forbids; the pin
 recomputes both halves from the map, and both moved on
 the 2026-11-23 sweep, which re-packed the slow pool — they read `8.18 m`/`16.36 m` at the
 2026-11-16 head), carve-out `1 × 9.54 m ≈ 9.54 m`) and compare each against that same
