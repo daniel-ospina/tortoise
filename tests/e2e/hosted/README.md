@@ -129,8 +129,16 @@ JWKS in local mode. A run's log carries one `teardown: org <id> delete
 scheduled (202); export -> 410` line per tenant as positive evidence, and any
 refused delete or still-live org FAILS the test — a teardown that silently does
 nothing is the defect this closes. On a REMOTE target the harness cannot sign
-that session, so the teardown fails loudly rather than leaking into a live
-deployment.
+that session, so `tenant_factory` **refuses to create the org at all**
+(`pytest.skip`) rather than sign one up and leak it: red *and* leaking is worse
+than skipping. `E2E_REMOTE_LEAK_ACK=1` is the explicit opt-in that runs anyway
+and declares the leak in the log.
+
+> That positive evidence goes through `_live()` to **fd 2**, which reaches the
+> job log only under CI's `--capture=sys` pairing (#2108). A locally captured
+> passing run therefore shows no `teardown:` line — absence there is capture,
+> not a skipped teardown; `tests/test_14858_hosted_teardown.py` is what proves
+> the body runs.
 
   ⛔ **That door is a SOFT delete** — it revokes keys, removes memberships and
   stamps `deleted_at`; the org's rows and graphs are hard-deleted by the

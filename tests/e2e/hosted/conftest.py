@@ -553,6 +553,27 @@ def tenant_factory(api, hosted_env):
     pool: list[dict] = []
     pool_idx = {"i": 0}
 
+    # ⛔ DO NOT CREATE WHAT YOU CANNOT DESTROY (#14858). This fixture signs up a
+    # REAL org, and its only possible owner is the `reg-<sha256(email)>`
+    # identity — a session that requires THIS deployment's JWKS signing key. On
+    # a REMOTE target (`E2E_BASE_URL`) that key is not ours, so the finalisation
+    # could not delete the org it just created: the run would report "red" on
+    # every tenant-using module AND leave the orgs behind — red *and* leaking,
+    # the worse of the two outcomes. Refusing to create is the only honest
+    # option, and it matches the suite's own idiom for local-only seams
+    # (`session_jwt`, the backup/selfhost legs, the `skipif(remote)` marks).
+    # Set E2E_REMOTE_LEAK_ACK=1 to run anyway with the leak declared out loud.
+    if not _can_tear_down(hosted_env):
+        pytest.skip(
+            f"remote target ({hosted_env['base_url']}): this suite cannot "
+            f"authenticate `DELETE /v1/organizations/{{id}}` there (a "
+            f"register-created org's owner is `reg-<sha256(email)>`, whose "
+            f"session needs the target's JWKS signing key), so signing up a "
+            f"real org would leave it — and its graph — behind forever "
+            f"(#14858). Refusing to create what cannot be torn down. Run the "
+            f"suite against a harness-booted target, or add an owner-credential "
+            f"seam; set E2E_REMOTE_LEAK_ACK=1 to accept the leak deliberately.")
+
     def _register(label: str) -> dict:
         # Remote mode: server-side register limit is 3/hr/IP — rotate a pool
         # of 3 shared tenants (pairwise-isolation tests skip in remote mode).
@@ -573,6 +594,22 @@ def tenant_factory(api, hosted_env):
 
     yield _register
     _teardown_tenants(api, hosted_env, created)
+
+
+def _can_tear_down(hosted_env: dict) -> bool:
+    """Can this run authenticate the org-delete door at all? (#14858)
+
+    The door (`DELETE /v1/organizations/{id}`) is owner-session-only, and a
+    register-created org's owner is the deterministic per-email anchor
+    ``reg-<sha256(email.lower())[:12]>``. That session is mintable only by
+    whoever holds the target's JWKS signing key — the harness, in
+    ``hosted_env``. A REMOTE target's key is not ours, so its orgs cannot be
+    deleted from here; ``E2E_REMOTE_LEAK_ACK=1`` is the explicit opt-in that
+    accepts the leak instead of skipping the whole run.
+    """
+    if hosted_env.get("jwks") is not None:
+        return True
+    return os.environ.get("E2E_REMOTE_LEAK_ACK") == "1"
 
 
 def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
@@ -623,16 +660,15 @@ def _teardown_tenants(api, hosted_env: dict, created: list[dict]) -> None:
     for t in created:
         org_id = t["org_id"]
         if hosted_env["remote"] or hosted_env.get("jwks") is None:
-            failures.append(
-                f"{org_id}: cannot authenticate the delete door on a REMOTE "
-                f"target ({hosted_env['base_url']}). A register-created org's "
-                f"only owner is the `reg-<sha256(email)>` identity, whose "
-                f"session requires THIS deployment's JWKS signing key — the "
-                f"harness cannot mint it, so this suite would leave the org "
-                f"(and its graph) behind on a live instance (#14858). Refusing "
-                f"to run silently dirty: point E2E_BASE_URL at a local/staging "
-                f"target the harness boots, or add an owner credential seam. "
-                f"The drift reaper is NOT this test's teardown.")
+            # Reachable only under E2E_REMOTE_LEAK_ACK=1 (the fixture refuses to
+            # create otherwise) — so this is a DECLARED leak, logged loudly and
+            # counted, not a silent one. It is not a failure: the run's opt-in
+            # said to accept it, and reddening every module would add noise to a
+            # leak the operator already acknowledged.
+            _live(f"teardown: LEAKING org {org_id} — remote target, no owner "
+                  f"credential (E2E_REMOTE_LEAK_ACK=1 accepted this); the "
+                  f"harness cannot sign the `reg-<sha256(email)>` session whose "
+                  f"JWT the delete door requires (#14858)")
             continue
         try:
             # `_JWKSKeys.mint(url, user_id, email=…)` returns the TOKEN string —
