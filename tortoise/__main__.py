@@ -7455,7 +7455,12 @@ def _cmd_record(args) -> int:
         # generation), so removing the seam removes that too — `tortoise install
         # <harness>` is what puts both halves back. Saying "still reaches Tortoise
         # memory" there was true of the MCP connection and false of the harness.
-        seam_has_injection = harness in ("claude", "cursor")
+        # ⛔ GATED ON THIS RUN'S WRITE (#14907 stage 5 review round 3, P1): the
+        # clause is true only of a run that removed something. Ungated it printed
+        # "the seam's session-start memory INJECTION went with the recorder" after
+        # "nothing to stop here" — announcing the loss of an injection that was
+        # never installed, with an instruction to restore it.
+        seam_has_injection = harness in ("claude", "cursor") and result.changed
         print(f"The MCP connection is untouched — {harness} still reaches "
               "Tortoise memory through Tortoise's own tools."
               + (" The seam's session-start memory INJECTION went with the "

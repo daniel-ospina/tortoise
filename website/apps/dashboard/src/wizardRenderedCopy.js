@@ -130,8 +130,9 @@ export const IMPORTED_NAMES = Object.freeze([
   // whose population is "the prose written IN main.jsx" — no longer sees it, and
   // `importsFromMain` correctly refuses to certify a name main.jsx does not
   // import. That node's rendered copy is pinned instead by the DOM lane
-  // (`harnessDisclosureDom.test.jsx`), which is the stronger observation: it
-  // renders the shipped component and reads the text out of a real document.
+  // (`captureRowsDom.test.jsx`, added by #14907), which is the stronger
+  // observation: it renders the shipped component and reads the text out of a
+  // real document.
 ])
 
 // Module-scope literals main.jsx declares. Not imported, so the probe cannot
