@@ -10516,11 +10516,16 @@ function claimIntentInFlight() {
                                   ⛔ DELIBERATE DEPARTURE (recorded in PR #14918's
                                   OVERRIDES): the OTHER two connect-step navs —
                                   the build fork below and the mint-cap remedy
-                                  after it — KEEP their skip, because in both the
-                                  skip is the ONLY forward control (neither arm
-                                  offers an advance button). Deleting it there
-                                  would strand a build-fork user and a capped
-                                  owner/admin with nothing but "← Back". */}
+                                  after it — KEEP their skip, because with no key
+                                  in hand the skip is the ONLY forward control:
+                                  the build fork renders no advance button at
+                                  all, and the cap arm renders
+                                  `Continue to dashboard` only once
+                                  `wizardDurableKey` exists (i.e. after the user
+                                  pastes one). Deleting the skip there would
+                                  strand a build-fork user and a capped
+                                  owner/admin who cannot mint a key with nothing
+                                  but "← Back". */}
                             </div>
                           </div>
                         </div>

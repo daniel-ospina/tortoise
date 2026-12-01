@@ -461,12 +461,19 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
 // assertions are the ones the mutants redden.
 test('#14907: nothing is picked on load, and nothing renders below the picker until it is', () => {
   const owner = ownerBranch()
+  // Strip comments on BOTH assertions below. The file's own header (:41-42) records
+  // this exact defect class: `stripBlockAndWholeLineComments` is not quote-aware and
+  // leaves INLINE/trailing `//` in place, so a decoy comment carrying the pinned
+  // text satisfied a `match` and a trailing comment merely MENTIONING the banned
+  // call reddened a `doesNotMatch` on correct code. Measured both ways in review
+  // cycle 1 of PR #14918; the shared quote-aware stripper closes both.
+  const src = stripComments(mainJsx)
   // The initializer. A mount effect that re-seats a leaf is the same defect
   // wearing a different hat (it is how the old 'pi' re-seat worked), so it is
   // banned by name too.
-  assert.match(mainJsx, /const \[wizardHarness, setWizardHarness\] = React\.useState\(null\)/,
+  assert.match(src, /const \[wizardHarness, setWizardHarness\] = React\.useState\(null\)/,
     'the harness state starts NULL — a default leaf is what rendered the whole page at once')
-  assert.doesNotMatch(stripBlockAndWholeLineComments(mainJsx), /setWizardHarness\('pi'\)/,
+  assert.doesNotMatch(src, /setWizardHarness\('pi'\)/,
     "the deleted mount effect forced a leaf (setWizardHarness('pi')); it must not come back")
   // The wrapper: every per-harness surface (the numbered blocks) sits inside a
   // `wizardHarness &&` guard, so on load the picker is the whole page.
