@@ -78,11 +78,27 @@ export const WORLD = Object.freeze({
   team: ['null', '{ max_api_keys: 1 }'],
   keys: ['[]', "[{ id: 'a' }]"],
   // The capture row's loop variable and the wizard's live harness selection.
-  // Every harness the app offers is an arm: the copy is harness-specific, so a
-  // single harness would leave the others unobserved (the wizard's default is
-  // 'claude', not 'pi').
+  // Every harness the app offers is an arm — the copy is harness-specific, so a
+  // single harness would leave the others unobserved.
   h: HARNESS_ORDER.map(jsSource),
-  wizardHarness: HARNESS_ORDER.map(jsSource),
+  // ⛔ #14918 review cycle 6: `null` is an arm because #14907 made it the state
+  // the wizard STARTS in (`useState(null)`), and this world used to enumerate
+  // only real leaves — so the payload the default state actually renders was
+  // observed by no rendered pin at all (which is how the archived block could
+  // emit `--harness null` with a green snapshot). The parenthetical that used to
+  // justify the enumeration — "the wizard's default is 'claude', not 'pi'" — was
+  // no longer true: nothing is selected until the user picks. The invariant is
+  // that the unpicked arm renders IDENTICALLY to the `claude` arm (the archived
+  // block's leaf fallback), pinned in wizardArchived.test.js.
+  wizardHarness: [...HARNESS_ORDER.map(jsSource), 'null'],
+  // #14907/#14918: `doneHarnessName`'s two readers are the done step's body
+  // (`Head back to {doneHarnessName}.` and `We haven't seen {doneHarnessName} call
+  // Tortoise yet`), both `<p className="dim">` — NOT one of the anchored prose
+  // families this gate enumerates, so no arm selection here reads it. The entry
+  // is kept as the world's documentation of the derivation and is DECLARED as
+  // read-outside-the-population by the projection census in
+  // `wizardRenderedCopy.test.js`, which reds on a world entry nothing reads.
+  doneHarnessName: [jsSource('Claude Code'), jsSource('your agent')],
   harnessKey: [jsSource('tk_snapshot')],
   welcomeKey: [jsSource('tk_snapshot')],
   snippetKey: [jsSource('tk_snapshot')],
@@ -329,6 +345,26 @@ export function pinnable(rendered) {
 }
 
 /**
+ * The identifiers a NODE reads: those in its JSX expressions, plus the
+ * dependencies of any module-scope literal it interpolates (`firstDataSnippet`
+ * reads `snippetKey`). ONE derivation, because two consumers sit on it —
+ * `renderNodes` selects arms from it, and the projection census in the test
+ * asserts every world entry is read by some node. A second copy could drift and
+ * certify a projection the renderer does not actually make.
+ */
+export function nodeIdentifiersRead(node, localSources) {
+  const codes = node.node.children
+    .filter((c) => c.type === 'JSXExpressionContainer')
+    .map((c) => c.expression)
+  const read = new Set()
+  for (const code of codes) for (const name of readIdentifiers(code)) read.add(name)
+  for (const name of LOCAL_LITERAL_NAMES.filter((n) => read.has(n))) {
+    for (const dep of readIdentifiers(parseExpression(localSources[name]))) read.add(dep)
+  }
+  return read
+}
+
+/**
  * Render every node. Imports come from main.jsx's OWN import map (so a shadowing
  * local fails instead of being certified); module-scope literals are extracted
  * from their declarator; each node × arm is compiled and RUN in ONE probe module,
@@ -344,17 +380,8 @@ export async function renderNodes(source, nodes, { probe, ast = parseModule(sour
   const expressions = []
   const plan = []
   for (const node of list) {
-    const codes = node.node.children
-      .filter((c) => c.type === 'JSXExpressionContainer')
-      .map((c) => c.expression)
-    const read = new Set()
-    for (const code of codes) for (const name of readIdentifiers(code)) read.add(name)
+    const read = nodeIdentifiersRead(node, localSources)
     const localNames = LOCAL_LITERAL_NAMES.filter((name) => read.has(name))
-    // A local literal's own dependencies (`snippetKey` inside `firstDataSnippet`)
-    // are part of what the node renders, so they select arms too.
-    for (const name of localNames) {
-      for (const dep of readIdentifiers(parseExpression(localSources[name]))) read.add(dep)
-    }
     const arms = armsFor(read)
     const locals = localNames.map((name) => `const ${name} = ${localSources[name]};`)
     const start = expressions.length

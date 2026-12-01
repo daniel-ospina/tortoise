@@ -62,3 +62,37 @@ connectors:
     config:
       supabase_url: ""   # SUPABASE_URL_ORG_DATA env var
       supabase_key: ""   # Set SUPABASE_SERVICE_KEY env var (#324)
+
+  # ── #14907: tiles the dashboard grid was missing ──────────────────────────
+  # These three have NO connector module yet: they are the dashboard's
+  # "coming soon" tiles, and their entry HERE is what makes a "Register
+  # interest" click recordable at all — `tortoise.demand.demand_tile_inventory()`
+  # is DEMAND_DECLARED_TILES plus every key in this file, and a key that is in
+  # neither is silently dropped by the write path (the shape
+  # tests/test_integrations_grid_inventory.py exists to catch).
+  #
+  # `active: false` is load-bearing: `tortoise.connector_loader` skips an
+  # inactive entry BEFORE importing it, so naming a module that does not exist
+  # is inert. Flipping one of these to `active: true` while shipping only a TILE
+  # (no module) would fail loudly at load, which is the right failure — the
+  # entry records demand, it does not claim a connector.
+  asana:
+    name: "Asana Tasks & Projects"
+    module: ""
+    class: ""
+    active: false
+    config: {}
+
+  google_drive:
+    name: "Google Drive Documents"
+    module: ""
+    class: ""
+    active: false
+    config: {}
+
+  notion:
+    name: "Notion Pages & Databases"
+    module: ""
+    class: ""
+    active: false
+    config: {}

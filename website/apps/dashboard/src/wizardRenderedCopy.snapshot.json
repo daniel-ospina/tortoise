@@ -36,7 +36,12 @@
       "\"codex\"",
       "\"cursor\"",
       "\"pi\"",
-      "\"chatgpt\""
+      "\"chatgpt\"",
+      "null"
+    ],
+    "doneHarnessName": [
+      "\"Claude Code\"",
+      "\"your agent\""
     ],
     "harnessKey": [
       "\"tk_snapshot\""
@@ -206,17 +211,6 @@
       ]
     },
     {
-      "family": "wizard-caption",
-      "kind": "inline",
-      "renders": [
-        {
-          "label": "",
-          "text": "Two minutes, all inside ChatGPT — no API key and nothing to install on this machine.",
-          "tags": []
-        }
-      ]
-    },
-    {
       "family": "wizard-note",
       "kind": "inline",
       "renders": [
@@ -364,6 +358,17 @@
       ]
     },
     {
+      "family": "wizard-caption",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Success. Your agent called Tortoise.",
+          "tags": []
+        }
+      ]
+    },
+    {
       "family": "snippet",
       "kind": "inline",
       "renders": [
@@ -400,6 +405,11 @@
         {
           "label": "wizardHarness=\"chatgpt\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
           "text": "You have Tortoise connected (the 'tortoise' MCP tools). Follow these workflows — the Tortoise skills, served as documents:\n\n- Using Tortoise (read this one first): https://app.premiselabs.co/skills/how-to-use-tortoise/SKILL.md\n- Running a decision: https://app.premiselabs.co/skills/tortoise-decide/SKILL.md\n- Filing a research finding: https://app.premiselabs.co/skills/tortoise-file-finding/SKILL.md\n\nOpen and follow each one before you use the tools. They are the source of truth for how to write to the graph, run a decision, and file a research finding — do not improvise those workflows from the tool names. If you cannot open a link, say so and I will paste the document instead.",
+          "tags": []
+        },
+        {
+          "label": "wizardHarness=null,harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
+          "text": "claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ --header \"Authorization: Bearer tk_snapshot\"\n\n# Session capture (#1727 T1)\n# Filing is OFF until this machine opts in — `export TORTOISE_CAPTURE=1`\n# (truthy: 1/true/yes/on), and a credential alone never enables capture.\n# Without that opt-in these hooks file no session to Tortoise Cloud.\n# Transcripts stay on this machine (spooled under ~/.tortoise/capture-spool/).\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The SessionStart hook separately sends an install probe — harness + timestamp\n# only, no content. It is NOT consent-gated (it is install telemetry, not a\n# session), so \"no session\" above is exact and this line is the disclosure.\n# Install from your\n# Tortoise checkout (github.com/daniel-ospina/tortoise):\nmkdir -p .claude/hooks\ncp <path-to-tortoise>/tortoise/claude-hooks/session-start.sh .claude/hooks/session-start.sh\ncp <path-to-tortoise>/tortoise/claude-hooks/session-end.sh .claude/hooks/session-end.sh\ncp <path-to-tortoise>/tortoise/claude-hooks/session-turn.sh .claude/hooks/session-turn.sh\nchmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hooks/session-turn.sh\n# then merge into .claude/settings.json:\n# #3754: the explicit timeout is load-bearing — Claude Code cancels a SessionEnd\n# hook at its 1.5s default; the budget rises to the highest per-hook timeout (60\n# is the documented ceiling). session-end.sh measured 9.26s on a real run.\n# { \"hooks\": { \"SessionStart\": [{ \"matcher\": \"\", \"hooks\": [{ \"type\": \"command\", \"command\": \".claude/hooks/session-start.sh\", \"timeout\": 60 }] }], \"SessionEnd\": [{ \"matcher\": \"\", \"hooks\": [{ \"type\": \"command\", \"command\": \".claude/hooks/session-end.sh\", \"timeout\": 60 }] }], \"UserPromptSubmit\": [{ \"matcher\": \"\", \"hooks\": [{ \"type\": \"command\", \"command\": \".claude/hooks/session-turn.sh\", \"timeout\": 30 }] }] } }\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
           "tags": []
         }
       ]

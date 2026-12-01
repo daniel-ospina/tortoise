@@ -416,6 +416,58 @@ def _walk_to_connect(page: Page) -> None:
     # #3218: the self-fork option is first-person now.
     page.get_by_role("button", name="For my internal setup").click()
     expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
+    # #14907: NOTHING is pre-selected any more (the state starts `null`), so the
+    # connect page renders the picker and NO per-harness surface until a leaf is
+    # picked — `wizardHarness && (…)` wraps every numbered block and the advance
+    # button is `disabled` while the pick is empty. Every downstream journey in
+    # this module was written against the old `useState('claude')` default, so the
+    # shared walk now MAKES that pick explicitly instead of inheriting it. Two
+    # clicks, deliberately: a family click only REVEALS its surfaces (#14907), it
+    # does not select one.
+    page.get_by_role("button", name="Claude", exact=True).click()
+    page.get_by_role("button", name="Claude Code").click()
+    # ⛔ #14907: the picker arm offers NO "Skip for now" — the advance is its only
+    # forward control. Asserted from the BROWSER because the helpers themselves
+    # take the advance when it exists, so a resurrected skip would be silently
+    # ignored by every journey rather than caught.
+    assert page.get_by_role("button", name="Skip for now").count() == 0, \
+        "the connect step's picker arm must offer no 'Skip for now' (#14907)"
+
+
+def _advance_connect_to_data_sources(page: Page) -> None:
+    """Take the connect step's ONLY forward control (#14907).
+
+    "Skip for now" is deleted from the picker arm — the advance is the only way
+    forward and Back the only way out — so every journey that used to skip past
+    connect takes the advance instead. It lands on the SAME step (the
+    data-sources grid, index 3); the one difference is that the advance clears
+    `wizardPaused` where the old skip set it, and #14907's done heading no longer
+    distinguishes the two.
+
+    The label is the advance's, and it is one of two literals: a keyed leaf reads
+    "Done — continue to data sources" (the destination it actually goes to), a
+    key-less OAuth leaf reads its own `HARNESS_CONTINUE_LABEL` ("I've connected it
+    — Continue →"). Both are matched here so callers do not care which.
+    """
+    advance = page.get_by_role(
+        "button",
+        name=re.compile(
+            r"Done — continue to data sources"          # keyed leaves (#14907)
+            r"|I've connected it — Continue"             # key-less OAuth leaves
+        ),
+    )
+    if advance.count():
+        advance.first.click()
+    else:
+        # ⛔ #14907 scoped "the advance is the only forward control" to the arm it
+        # describes. The BUILD fork and the mint-cap remedy render NO advance
+        # button at all — measured: the build fork's connect step offers exactly
+        # ['← Back', 'Skip for now'] — so its skip is the only way forward and
+        # reading the spec bullet literally here would strand the user with just
+        # "← Back" (recorded as an OVERRIDES on PR #14918).
+        page.get_by_role("button", name="Skip for now").click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Additional data sources", timeout=10_000)
 
 
 def _measure_key_row(page: Page) -> dict:
@@ -575,11 +627,14 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # renders its setup prompt (procedure step 2) and the wizard can advance.
     expect(page.locator(".wizard-prompt-card").first).to_be_visible(timeout=5_000)
     # #3232: the default Claude Code leaf now renders the restart/verify block, so
-    # its advance reads "Done — Continue to dashboard" (the same group as
+    # its advance reads "Done — continue to data sources" (the same group as
     # Pi/Cursor); the single-block "I've set it up" label is for leaves with no
     # second part.
-    expect(page.get_by_role("button", name="Done — Continue to dashboard")).to_be_visible(timeout=5_000)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: the wizard's forward control changed twice — "Skip for now" is
+    # deleted from the picker arm (the advance is the ONLY forward control) and
+    # the advance's label now names the step it actually goes to.
+    expect(page.get_by_role("button", name="Done — continue to data sources")).to_be_visible(timeout=5_000)
+    _advance_connect_to_data_sources(page)
     # #3513: the connect step's Skip now lands on the DATA-SOURCES step (index
     # 3) — the integrations grid — not on done. It is the single source-list
     # presentation in the product. The GRID itself is asserted in the dedicated
@@ -587,26 +642,37 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # (GRID_PROJECTION), while this journey deliberately keeps `_wire`'s default
     # 401 so the walk still exercises the step-0 read-only org summary shape.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Choose your memory sources", timeout=10_000)
-    # Skip does NOT block on an incomplete connection and advances to done.
-    page.get_by_role("button", name="Skip", exact=True).click()
+        "Additional data sources", timeout=10_000)
+    # #14918 review cycle 6: the data-sources step now carries ONE forward
+    # control. Its old `Skip` set `wizardPaused` and advanced to the SAME index
+    # as `Continue`, and `wizardStageLabel` no longer selects on `paused`, so the
+    # two were identical in outcome. Continue does NOT block on an incomplete
+    # connection (blocking an opt-in wizard is worse than a partial state), so
+    # it is the control that advances here.
+    page.get_by_role("button", name="Continue →", exact=True).click()
     # STEP 4: done — the wizard REPORTS what the server observed; NO
     # `harness-connected` write and NO onboarding_complete PATCH (the node's
     # gate owns completion; accept-and-drop).
-    # #2912 (PR-gate UX): skipping = the PAUSED state, so the <h1> names that
-    # state. It used to read "You're all set" — the opposite — directly above
-    # the not-connected body. review cycle 6 (item 2): the paused wording is the
-    # OBSERVATION phrasing on both forks — the categorical "your agent is not
-    # connected yet" is false for a captured session.
+    # #2912 (PR-gate UX): the <h1> names the state, never "You're all set" —
+    # the opposite — directly above the not-connected body. #14907: BOTH
+    # observation strings are deleted; the heading states the outstanding ACTION
+    # and (this fork) the harness it is outstanding IN.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Setup paused — no connection observed yet", timeout=10_000)
+        "Finish connecting in Claude Code", timeout=10_000)
     # #3428/#2937 (lane B3, review cycle 1 P1-2): the old paused body
     # ("…your agent isn't connected yet") was deleted with the human writer;
     # retarget the surviving copy on the VISIBLE final screen.
     # #3428 (lane B3, review cycle 2 P0-1): scope to `div.done` — the wizard
     # progress crumbs render `<span class="wizard-step done">` per completed
     # step, so the bare `.done` selector is ambiguous (strict-mode violation).
-    expect(page.locator("div.done")).to_contain_text("We haven't seen your agent's first write through its Tortoise tools yet", timeout=10_000)
+    # #14907: the not-observed body was reworded with the rest of the negative
+    # vocabulary — it names what is outstanding instead of the internal fact.
+    # #14907: the not-observed sentence NAMES the established pick, so a walk
+    # that chose Claude Code reads "We haven't seen Claude Code call Tortoise
+    # yet" (the neutral "your agent" is the no-picker arm — see the unsure-fork
+    # test). One regex pins the sentence on both arms without re-deriving it.
+    expect(page.locator("div.done")).to_contain_text(
+        re.compile(r"We haven't seen .+ call Tortoise yet"), timeout=10_000)
     # the done step's exit (wizardComplete) — scoped: the header carries its own
     # exit ("Open my dashboard →"). No longer a same-named twin — review cycle 1
     # (P2-6): the done button was renamed to "Go to dashboard".
@@ -653,7 +719,9 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     _seed_cookie(page, "u-onb")
     _wire(page, key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION)
     _walk_to_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: "Skip for now" is deleted from the connect step; the advance is the
+    # only forward control and lands on the same data-sources step.
+    _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
     # the sr-only step count reads "of 5" (the literal regression this pins).
     # #3513 review P1: the wizard renders TWO span.sr-only[role='status'] nodes
@@ -665,8 +733,15 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     # sessions → issues → docs, then the coming-soon group.
     keys = page.locator(".integration-tile").evaluate_all(
         "els => els.map(e => e.dataset.integrationKey)")
-    assert keys[:3] == ["agent_sessions", "github_issues", "github_documents"], keys
-    assert {"slack", "linear", "supabase_org"}.issubset(set(keys[3:])), keys
+    # #14907: the wizard mount EXCLUDES the recording tile — recording is decided
+    # on the harness step (block 4) — so `agent_sessions` must not lead the grid
+    # here at all. That exclusion is the user-visible fix; asserting the new first
+    # two keys AND the tile's absence is what makes a revert red.
+    assert keys[:2] == ["github_issues", "github_documents"], keys
+    assert "agent_sessions" not in keys, \
+        f"the wizard mount must not present the recording tile: {keys}"
+    assert {"slack", "linear", "supabase_org", "asana", "google_drive",
+            "notion"}.issubset(set(keys[2:])), keys
     # a coming-soon tile: badge, full contrast, still clickable (never disabled)
     coming = page.locator(".integration-tile.coming-soon").first
     expect(coming.locator(".integration-badge")).to_have_text("Coming soon")
@@ -684,13 +759,17 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
         return page.locator(".integration-panel").evaluate_all(
             "els => els.filter(e => getComputedStyle(e).display !== 'none').length")
 
-    expect(page.locator("#integration-panel-sessions")).to_be_visible()
+    # ⛔ #14907: the sessions panel is SETTINGS ONLY. Recording is decided on the
+    # harness step (block 4), and the recording TILE is excluded from the wizard
+    # mount, so this page must render NO sessions panel at all — the old
+    # "default-open tile shows two panels" premise is gone with the tile.
+    assert page.locator("#integration-panel-sessions").count() == 0, \
+        "the wizard mount must render no sessions panel (#14907: settings only)"
     expect(page.locator("#integration-panel-issues")).to_be_hidden()
-    assert _visible_panel_count() == 2, \
-        "only the default-open tile's panels (sessions + extract) may be in flow at entry"
+    assert _visible_panel_count() == 0, \
+        "no panel is open at entry — the wizard grid presents SOURCES, not recording"
     page.locator('.integration-tile[data-integration-key="github_issues"]').click()
     expect(page.locator("#integration-panel-issues")).to_be_visible()
-    expect(page.locator("#integration-panel-sessions")).to_be_hidden()
     assert _visible_panel_count() == 1, \
         "expanding one tile must collapse the other — never all four panels at once"
     # Continue does not block on an incomplete connection and reaches done.
@@ -709,7 +788,9 @@ def test_coming_soon_modal_dialog_contract_and_skip_reaches_done(page: Page) -> 
     _seed_cookie(page, "u-onb")
     _wire(page, key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION)
     _walk_to_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: "Skip for now" is deleted from the connect step; the advance is the
+    # only forward control and lands on the same data-sources step.
+    _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
 
     dialog = page.locator("[role='dialog']")
@@ -736,8 +817,9 @@ def test_coming_soon_modal_dialog_contract_and_skip_reaches_done(page: Page) -> 
         "() => document.activeElement && document.activeElement.dataset.integrationKey") is not None,
         page=page,
         message="focus returned to the tile that opened the dialog, never <body>")
-    # Skip reaches done
-    page.get_by_role("button", name="Skip", exact=True).click()
+    # The single forward control reaches done (#14918 review cycle 6: the
+    # redundant same-destination Skip is gone).
+    page.get_by_role("button", name="Continue →", exact=True).click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
 
 
@@ -764,7 +846,9 @@ def _open_grid(page: Page, **wire_kwargs) -> dict:
     cap = _wire(page, key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION,
                 **wire_kwargs)
     _walk_to_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: "Skip for now" is deleted from the connect step; the advance is the
+    # only forward control and lands on the same data-sources step.
+    _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
     return cap
 
@@ -1138,14 +1222,26 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     # so the setup prompt is never offered before a key exists. With no key the
     # procedure block is NOT rendered at all (a "2 Copy the setup prompt"
     # heading promised a prompt that did not exist — the reported defect 2).
-    expect(page.locator(".wizard-block-title")).to_have_count(1)
-    assert page.locator(".wizard-block-title").all_inner_texts()[0].endswith("Get your API key")
-    assert "Copy the setup prompt" not in page.locator(".wizard-block-title").all_inner_texts()[0]
-    assert page.locator(".wizard-prompt-card").count() == 0, \
-        "no prompt card may render before a key exists"
+    # ⛔ #14907 REVERSED the rule this block used to pin. The spec's first defect
+    # was that blocks 2 and 3 were wrapped in `{harnessKey && (…)}`, so a user in
+    # a private window saw "Use an existing key →" and NO instructions. The
+    # instructions are deliberately NOT key-gated now: the key block stays step 1,
+    # the procedure follows it, and with no key in hand the prompts render their
+    # KEY-LESS variant — which must carry no `tt_` token (a prompt that embeds a
+    # key the browser does not hold would be the old defect wearing a new label).
+    block_titles = page.locator(".wizard-block-title").all_inner_texts()
+    assert block_titles[0].endswith("Get your API key"), block_titles
+    assert block_titles[1].endswith("Set up Claude Code"), block_titles
+    assert page.locator(".wizard-prompt-card").count() >= 1, \
+        "the instructions must render without a key (#14907's first defect)"
+    cards_text = " ".join(page.locator(".wizard-prompt-card").all_inner_texts())
+    assert "tt_" not in cards_text, \
+        f"a key-less prompt must not embed a key: {cards_text!r}"
 
     # The promised path exists: the sentence AND its affordance.
-    expect(page.locator("body")).to_contain_text("Create an API key to see the setup prompt.")
+    # #14907: the prompt renders WITHOUT a key now, so the sentence states what a
+    # key actually adds (inclusion) instead of promising to reveal what is on screen.
+    expect(page.locator("body")).to_contain_text("Create an API key to include it in the setup prompt.")
     expect(page.get_by_role("button", name="Create an API key")).to_be_visible()
 
     _mint_from_connect(page)
@@ -1184,17 +1280,26 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     # what used to make this pass as a false positive, so this control is the
     # direct test of the fix.
     # #3232: Claude Code is a two-block leaf now — its advance reads "Done …".
-    page.get_by_role("button", name="Done — Continue to dashboard").click()
-    # #3513: the connect advance lands on the Data-sources step; take its Skip.
+    # #14907: and that advance is the connect step's ONLY forward control
+    # ("Skip for now" is deleted), so it names the step it actually goes to.
+    page.get_by_role("button", name="Done — continue to data sources").click()
+    # #3513: the connect advance lands on the Data-sources step (index 3), so the
+    # journey must take THAT step's advance before `div.done` exists at all
+    # (`wizardStep === 4`). Dropping this line left the test red on the WALK, not
+    # only on the copy — the retargeted assertions below would never be reached.
     _skip_data_sources_to_done(page)
-    # #3428 (lane B3, review cycle 1 P1-3): scope the exit evidence to the
-    # VISIBLE final screen. review cycle 6 (item 2): "No connection observed
-    # yet" is also text inside the sr-only step announcement (clipped, not
+    # VISIBLE final screen. review cycle 6 (item 2): the deleted observation
+    # phrase was also text inside the sr-only step announcement (clipped, not
     # display:none), so an unscoped `body` assertion would still pass if only the
     # `.done` body reverted to the deleted "Your agent is connected — it files
     # your decisions and findings…" claim.
-    expect(page.locator(".welcome-title")).to_have_text("No connection observed yet", timeout=10_000)
-    expect(page.locator("div.done")).to_contain_text("We haven't seen your agent's first write through its Tortoise tools yet")
+    # #14907: both observation phrases are deleted; the heading names the
+    # outstanding ACTION and the harness it happens in (`_walk_to_connect` picks
+    # Claude Code, so this is the self fork with an established pick).
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Finish connecting in Claude Code", timeout=10_000)
+    expect(page.locator("div.done")).to_contain_text(
+        re.compile(r"We haven't seen .+ call Tortoise yet"))
     assert "Your agent is connected" not in page.locator("div.done").inner_text(), \
         "#3428: the final screen rendered the connection claim with nothing connected"
     assert not any(c.get("step") == "harness-connected" for c in cap["checkpoint"]), \
@@ -1227,13 +1332,14 @@ def test_owner_wizard_complete_exit_after_mint_is_modal_free(page: Page) -> None
     _wire(page, role="owner")
     _walk_to_connect(page)
     _mint_from_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    _advance_connect_to_data_sources(page)
     # #3513: the connect skip lands on the Data-sources step; take its Skip.
     _skip_data_sources_to_done(page)
-    # #2912 (PR-gate UX): skipped → paused, and the heading says so (cycle 6
-    # item 2: the observation phrasing, both forks).
+    # #2912 (PR-gate UX): the advance clears `wizardPaused`, and #14907 gives the
+    # heading ONE arm for both — it states the outstanding ACTION, never an
+    # observation about the server, so the old paused wording is gone.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Setup paused — no connection observed yet", timeout=10_000)
+        "Finish connecting in Claude Code", timeout=10_000)
     page.locator(".wizard-actions").get_by_role("button", name="Go to dashboard").click(timeout=15_000)
     _expect_left_wizard(page)
     assert page.locator("[role=dialog]").count() == 0, \
@@ -1286,12 +1392,20 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     page.get_by_role("button", name="I already have a key — paste it instead").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
     page.get_by_role("button", name="Use this key").click()
-    alert_el = page.locator("[role=alert]")
+    # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
+    # Organization's capture settings could not be read (an unknown state must not
+    # be rendered as "off"), so an unscoped `[role=alert]` is ambiguous here. Scope
+    # to the alert that carries the refusal copy this assertion is about.
+    alert_el = page.locator("[role=alert]", has_text=alert)
     expect(alert_el).to_be_visible(timeout=5_000)
     assert alert in alert_el.inner_text(), \
         f"the {refusal} refusal must explain itself: {alert_el.inner_text()!r}"
-    assert page.locator(".wizard-prompt-card").count() == 0, \
-        f"a {refusal} key must not render a setup prompt"
+    # #14907 un-gated the instructions, so "no prompt card" is no longer the
+    # signal — what a refusal must guarantee is that the REFUSED key is never
+    # embedded in one (that would hand the user a prompt that cannot work).
+    refused_cards = " ".join(page.locator(".wizard-prompt-card").all_inner_texts())
+    assert PASTED_KEY_2 not in refused_cards, \
+        f"a {refusal} key must never be embedded in a setup prompt: {refused_cards!r}"
     assert cap["mint"] == [], f"a refused paste must not mint: {cap['mint']}"
 
 
@@ -1306,10 +1420,17 @@ def test_owner_connect_paste_rejects_malformed_input(page: Page) -> None:
     assert use.is_disabled(), "an empty paste box must not be submittable"
     page.get_by_label("Paste an API key").fill("not-a-tortoise-key")
     use.click()
-    alert_el = page.locator("[role=alert]")
+    # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
+    # Organization's capture settings could not be read (an unknown state must not
+    # be rendered as "off"), so an unscoped `[role=alert]` is ambiguous here. Scope
+    # to the alert that carries the refusal copy this assertion is about.
+    alert_el = page.locator("[role=alert]", has_text="does not look like a Tortoise API key")
     expect(alert_el).to_be_visible(timeout=5_000)
     assert "does not look like a Tortoise API key" in alert_el.inner_text()
-    assert page.locator(".wizard-prompt-card").count() == 0
+    # #14907: the instructions render regardless of a key; the malformed value
+    # must not be embedded in one.
+    assert "not-a-tortoise-key" not in " ".join(
+        page.locator(".wizard-prompt-card").all_inner_texts())
 
 
 def test_owner_connect_mint_cap_keeps_the_paste_escape(page: Page) -> None:
@@ -1321,14 +1442,18 @@ def test_owner_connect_mint_cap_keeps_the_paste_escape(page: Page) -> None:
     cap = _wire(page, role="owner", mint_status=402)
     _walk_to_connect(page)
     page.get_by_role("button", name="Create an API key").click()
-    alert_el = page.locator("[role=alert]")
+    # scoped: block 4 has its own alert when the capture settings were not served
+    alert_el = page.locator("[role=alert]", has_text="limit of API keys")
     expect(alert_el).to_be_visible(timeout=10_000)
     assert "limit of API keys" in alert_el.inner_text(), \
         f"the cap must be explained as a limit, not an error: {alert_el.inner_text()!r}"
     assert len(cap["mint"]) == 1, f"the cap still means exactly one attempted mint: {cap['mint']}"
     expect(page.locator("#wizard-paste-row")).to_be_visible(timeout=5_000)
-    assert page.locator(".wizard-prompt-card").count() == 0, \
-        "a capped mint must not render a setup prompt"
+    # #14907 un-gated the instructions; what a capped mint must not do is
+    # produce a prompt that names a key the account does not hold.
+    capped_cards = " ".join(page.locator(".wizard-prompt-card").all_inner_texts())
+    assert "tt_" not in capped_cards, \
+        f"a capped mint must not embed a key in a setup prompt: {capped_cards!r}"
 
 
 @pytest.mark.parametrize("width", [320, 360, 390, 414])
@@ -1449,7 +1574,7 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
                 mint_error_detail="MINT-FAILURE-SENTINEL")
     _walk_to_connect(page)
     page.get_by_role("button", name="Create an API key").click()
-    alert_el = page.locator("[role=alert]")
+    alert_el = page.locator("[role=alert]", has_text="MINT-FAILURE-SENTINEL")
     expect(alert_el).to_contain_text("MINT-FAILURE-SENTINEL", timeout=10_000)
     assert len(cap["mint"]) == 1, f"exactly one attempted mint: {cap['mint']}"
     # the disclosure stays CLOSED (the 402 path is the only one that opens it) …
@@ -1457,7 +1582,9 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
     # … so the alert must be visible OUTSIDE it, and the user can retry or paste.
     expect(page.get_by_role("button", name="Create an API key")).to_be_enabled()
     expect(page.get_by_role("button", name="I already have a key — paste it instead")).to_be_visible()
-    assert page.locator(".wizard-prompt-card").count() == 0
+    # #14907 un-gated the instructions; the failed mint must not leave a key in one.
+    assert "tt_" not in " ".join(
+        page.locator(".wizard-prompt-card").all_inner_texts())
 
 
 @pytest.mark.parametrize("surface,sync_text", [
@@ -1591,14 +1718,18 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     # it lands on the honest not-connected done step and the exit is still
     # reachable (the user is never trapped).
     expect(page.locator(".harness-families")).to_have_count(0, timeout=10_000)
-    # #3513: the keyless advance lands on the Data-sources step; take its Skip.
+    # #3513: the keyless advance lands on the Data-sources step; take its Continue.
     _skip_data_sources_to_done(page)
     # #3428 (review cycle 1 P1-3): assert the VISIBLE final screen, not the
     # unscoped body — the step label also lives in the sr-only step
     # announcement, so a body-wide assertion cannot falsify a `.done`-body
-    # regression. (cycle 6 item 2: the label is now "No connection observed yet".)
-    expect(page.locator(".welcome-title")).to_have_text("No connection observed yet", timeout=10_000)
-    expect(page.locator("div.done")).to_contain_text("We haven't seen your agent's first write through its Tortoise tools yet")
+    # regression.
+    # #14907: both observation phrases are deleted; the heading names the
+    # outstanding ACTION and the harness it happens in (this walk picked `surface`).
+    expect(page.locator(".welcome-title")).to_have_text(
+        f"Finish connecting in {surface}", timeout=10_000)
+    expect(page.locator("div.done")).to_contain_text(
+        re.compile(r"We haven't seen .+ call Tortoise yet"))
     assert not any(c.get("step") == "harness-connected" for c in cap["checkpoint"]), \
         f"#2937/#3428: a key-less advance must NOT write the checkpoint: {cap['checkpoint']}"
     expect(page.locator(".wizard-actions").get_by_role(
@@ -1618,6 +1749,10 @@ def test_codex_desktop_hides_the_key_mode_pills(page: Page) -> None:
     group = page.get_by_role("group", name="Codex surface")
     page.get_by_role("button", name="Codex", exact=True).click()
     expect(group).to_be_visible(timeout=10_000)  # sync: the Codex surface row rendered
+    # ⛔ #14907: a family click only REVEALS its surfaces — it selects nothing, and
+    # a leaf from another family is dropped (wizardHarness -> null). The CLI
+    # surface is therefore an explicit pick now, not a default we can inherit.
+    group.get_by_role("button", name="Codex CLI").click()
     expect(pills).to_have_count(2, timeout=5_000)
     # "separate" on the CLI surface shows the separate key row and keeps the key
     # OUT of the prompt card.
@@ -1654,7 +1789,9 @@ def test_codex_desktop_surface_reaches_config_toml_instructions(page: Page) -> N
     group = page.get_by_role("group", name="Codex surface")
     expect(group).to_be_visible(timeout=5_000)
     assert group.locator(".harness-surface").all_inner_texts()[0].startswith("Codex CLI"), \
-        "Codex CLI is the default surface (terminal path)"
+        "Codex CLI leads the surface row (terminal path)"
+    # ⛔ #14907: the family click selects NOTHING, so the leaf is an explicit pick.
+    group.get_by_role("button", name="Codex CLI").click()
     # CLI (default) is the terminal path — no config.toml, no TOML stanza.
     cli_text = page.locator(".wizard-prompt-card").first.inner_text()
     assert "config.toml" not in cli_text, \
@@ -1668,6 +1805,15 @@ def test_codex_desktop_surface_reaches_config_toml_instructions(page: Page) -> N
         "the Desktop variant must render CODEX_DESKTOP_COMMAND (the TOML block)"
     # The Desktop copy control uses the harness's own label (HARNESS_COPY_LABEL).
     expect(card.get_by_role("button", name="Copy instructions")).to_be_visible()
+    # #14907 review finding (P1): Codex Desktop is the ONE leaf whose install IS
+    # the codex recorder (it shares $CODEX_HOME, its hooks and its session store
+    # with the CLI), so block 4 — the recording switch — must render here. Before
+    # the fix it was reachable only from the final `else` arm of the branch chain,
+    # so this leaf had no recording control anywhere in onboarding.
+    desktop_titles = page.locator(".wizard-block-title").all_inner_texts()
+    assert len(desktop_titles) == 2, \
+        f"Codex Desktop must render its TOML block plus block 4, got {desktop_titles}"
+    assert desktop_titles[1].endswith("Extract agent sessions into memory"), desktop_titles
     # The surface choice is reversible and scoped to the Codex family.
     group.get_by_role("button", name="Codex CLI").click()
     assert "config.toml" not in page.locator(".wizard-prompt-card").first.inner_text(), \
@@ -1697,10 +1843,16 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
     # Pi: 1 key → 2 Set up Pi → 3 Restart Pi and verify
     page.get_by_role("button", name="Pi", exact=True).click()
     titles = page.locator(".wizard-block-title").all_inner_texts()
-    assert len(titles) == 3, f"Pi must render three numbered blocks, got {titles}"
+    # #14907 appends block 4 — the ONE recording control ("Extract agent sessions
+    # into memory") — to every leaf that can record, which is HARNESS_RECORDER
+    # (claude, codex, cursor, pi, plus codexDesktop — the Codex CLI recorder files
+    # Desktop sessions too). Pi is one of them, so its census is now four, not
+    # three.
+    assert len(titles) == 4, f"Pi must render four numbered blocks, got {titles}"
     assert titles[0].endswith("Get your API key"), titles
     assert titles[1].endswith("Set up Pi"), titles
     assert titles[2].endswith("Restart Pi and verify"), titles
+    assert titles[3].endswith("Extract agent sessions into memory"), titles
 
     # Claude Web: #2865 made this leaf key-less OAuth, so there is no key
     # block — 1 Add the Claude Web connector → 2 the workflows prompt.
@@ -1719,8 +1871,12 @@ def test_3218_multi_part_procedures_render_a_numbered_step_three(page: Page) -> 
     # the server, so the verify could not succeed.
     page.get_by_role("button", name="Claude Code").click()
     titles = page.locator(".wizard-block-title").all_inner_texts()
-    assert len(titles) == 3, f"Claude Code must render three numbered blocks, got {titles}"
+    # #14907 appends block 4 (the ONE recording control) to every leaf that can
+    # record — HARNESS_RECORDER = claude, codex, cursor, pi, codexDesktop — so
+    # Claude Code is four blocks now, not three.
+    assert len(titles) == 4, f"Claude Code must render four numbered blocks, got {titles}"
     assert titles[2].endswith("Restart Claude Code and verify"), titles
+    assert titles[3].endswith("Extract agent sessions into memory"), titles
 
 
 def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
@@ -1947,18 +2103,24 @@ def _skip_data_sources_to_done(page: Page) -> None:
     title to the paused wording. Wait on the step TITLE, never on the grid:
     `MemorySources` renders its error card when the onboarding projection is
     unserved (see GRID_PROJECTION), and the step is real either way."""
-    expect(page.locator(".welcome-title")).to_have_text("Choose your memory sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
 
 
 def _advance_to_done(page: Page) -> None:
-    """Land on the done step from the connect step's skip escape (the done
+    """Land on the done step from the connect step's advance button (the done
     step's body is gated on the SERVER projection, so how we advanced does not
     matter — this keeps the capture-tense tests focused on the projection).
-    #3513: the connect skip lands on the Data-sources step (index 3), so take
-    the grid step's own skip to reach done (index 4)."""
-    page.get_by_role("button", name="Skip for now").click()
+    #3513: the connect advance lands on the Data-sources step (index 3), so take
+    the grid step's own skip to reach done (index 4).
+
+    ⛔ #14907 — "Skip for now" is DELETED from the connect step (the advance is
+    the only forward control), so the escape this helper used to take no longer
+    exists. The advance lands on the SAME step; the one behavioural difference is
+    `wizardPaused`, which #14907 also stops distinguishing (the done heading
+    states the outstanding ACTION on both arms), so no caller's reading changes."""
+    _advance_connect_to_data_sources(page)
     _skip_data_sources_to_done(page)
 
 
@@ -2085,8 +2247,10 @@ def test_build_fork_done_step_never_claims_a_harness_or_filing(page: Page) -> No
     # <h1> assertion is what keeps the ordering from silently regressing.
     # review cycle 6 (item 2): the observation phrasing is now the ONLY paused
     # string (the self fork prints it too), so this pins the shared wording.
+    # #14907: BOTH observation strings are deleted; the build fork's own arm is
+    # `Finish connecting in your app` (wizardFlow.FINISH_CONNECTING_IN_APP).
     expect(page.locator(".welcome-title")).to_have_text(
-        "Setup paused — no connection observed yet", timeout=10_000)
+        "Finish connecting in your app", timeout=10_000)
     text = page.locator("div.done").inner_text()
     assert "we can't tell it's connected yet" in text, \
         f"the build body must state the honest not-observed case: {text!r}"
@@ -2129,7 +2293,10 @@ def test_unsure_fork_done_step_names_no_harness(page: Page) -> None:
     # through its Tortoise tools yet", so the old assertion could not fail. MUTATION: if `doneHarnessName`
     # leaked a real harness on the no-picker fork (e.g. 'Cursor'), this clause
     # disappears while the adjacent 'Claude' check would still pass.
-    assert "head back to your agent" in text, \
+    # #14907: the neutral clause is the reworded not-observed sentence ("call
+    # Tortoise yet", never "first write through its Tortoise tools") — it still
+    # names no harness, which is what this pair exists to prove.
+    assert "We haven't seen your agent call Tortoise yet" in text, \
         f"#3428 P1-A: with no picker the harness degrades to the neutral phrase: {text!r}"
     assert "Claude" not in text, \
         f"#3428 P1-A: the unsure fork never offered Claude: {text!r}"

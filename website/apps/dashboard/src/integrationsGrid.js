@@ -3,7 +3,7 @@
 //
 // WHY THIS MODULE EXISTS. The epic's R1 pins the Data-sources screen to the
 // STANDARD INTEGRATIONS PATTERN — a grid of tiles, each a logo/monogram slot +
-// name + one-line description + state, the whole tile a button, unbuilt tiles
+// name + state, the whole tile a button, unbuilt tiles
 // lower in the SAME grid at full contrast with a "Coming soon" badge and still
 // clickable (the click IS the demand signal). The pattern did NOT exist in this
 // repo (verified 2026-09-15): `website/apps/dashboard/src/` had no grid, no
@@ -50,38 +50,57 @@ export const DATA_SOURCES_ORDER = Object.freeze([
 // enforced by `visibleComingSoon`, never by trimming the inventory).
 export const COMING_SOON_VISIBLE_LIMIT = 6
 
-// The single inventory declaration. `mark` is the monogram fallback: no
-// integration logo assets exist in this repo (verified, and deliberate — a
-// third-party mark is the risky form of nominative fair use, so marks are
-// requested from the partner's brand kit before use; see #3513's research
-// comment). A tile with no `logo` renders `mark`, never a broken image.
+// The single inventory declaration. `logo` is the tile's brand mark, vendored
+// as a local file under `public/marks/` (sourced from simple-icons, which ships
+// the marks as monochrome 24×24 SVGs) — never a hotlinked CDN URL, so the tile
+// cannot break on someone else's outage and no user's browser is sent to a
+// third party by opening Settings.
+//
+// ⛔ #14907 OVERRIDES the monogram-only rationale that used to sit here
+// ("third-party marks … requested from the partner's brand kit before use").
+// The owner directed real marks: a grid of single letters is indistinguishable
+// from a placeholder, and every one of these integrations is named in text
+// beside its mark anyway (nominative use).
+//
+// `mark` stays as the FALLBACK: a tile with no `logo` renders it, never a broken
+// image. `agent_sessions` has no third-party brand (it is Tortoise's own
+// recorder), so it keeps its letter — reported rather than invented.
 //
 // `source` links a shipped tile to its MemorySources row body (the sibling
 // detail panel). Coming-soon tiles have no source and open no panel — their
 // activation is the demand signal (#3514).
+//
+// ⛔ #14918 review cycle 11: there is NO `description` field. #14907 removed the
+// tile subtitle (it restated the name, doubled every tile's height, and the
+// state badge carries the only thing a user acts on), and the field then
+// survived only on a comment claiming two readers that never existed — the
+// coming-soon dialog renders `name` + `COMING_SOON_DIALOG_BODY`, and
+// `demandPayload` sends `{integration_key, action, surface}`. Dead data that a
+// prose note calls live is how a field gets "restored" later; it is deleted.
 export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'agent_sessions',
     name: 'Agent session recording',
-    description: 'Sessions from your agent are filed to your Organization as memory sources.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'sessions',
     mark: 'S',
+    // No brand mark: this is Tortoise's own recorder, not a third-party
+    // integration. A vendor mark would be a lie; the letter is honest.
   },
   {
     key: 'github_issues',
     name: 'GitHub issues',
-    description: 'Issues become work items with a lifecycle record.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'issues',
+    logo: '/marks/github.svg',
     mark: 'Gi',
   },
   {
     key: 'github_documents',
     name: 'GitHub documents',
-    description: "Your repos' docs/ folders are indexed as Sources.",
     state: INTEGRATION_STATE.SHIPPED,
     source: 'docs',
+    logo: '/marks/github.svg',
     mark: 'Gd',
   },
   // Coming-soon: every remaining key of the demand inventory that has no
@@ -92,23 +111,49 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'supabase_org',
     name: 'Supabase',
-    description: 'Bring Supabase org data in as a memory source.',
     state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/supabase.svg',
     mark: 'S',
   },
   {
     key: 'slack',
     name: 'Slack',
-    description: 'Messages and threads become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/slack.svg',
     mark: 'Sl',
   },
   {
     key: 'linear',
     name: 'Linear',
-    description: 'Issues and cycles become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/linear.svg',
     mark: 'Li',
+  },
+  // #14907: three keys the grid was missing. Each is registered in
+  // config/connector_manifest.yaml as an INACTIVE connector, which is what makes
+  // "Register interest" record instead of being silently dropped
+  // (tortoise/demand.py's inventory) — the manifest entry is the declaration,
+  // the tile is the presentation.
+  {
+    key: 'asana',
+    name: 'Asana',
+    state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/asana.svg',
+    mark: 'A',
+  },
+  {
+    key: 'google_drive',
+    name: 'Google Drive',
+    state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/googledrive.svg',
+    mark: 'Gd',
+  },
+  {
+    key: 'notion',
+    name: 'Notion',
+    state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/notion.svg',
+    mark: 'N',
   },
 ])
 
@@ -141,24 +186,46 @@ export function comingSoonTiles() {
 // an incomplete `order` degrades to a superset, never to a hidden tile. The
 // coming-soon group always follows the shipped group (pinned: lower in the
 // SAME grid).
-export function orderedTiles(order = []) {
+//
+// ⛔ #14907 OVERRIDES the "never hide a shipped tile" contract FOR THE WIZARD
+// MOUNT ONLY (`exclude`): the onboarding wizard's Additional-data-sources step
+// must not show `agent_sessions` any more, because recording is decided one page
+// earlier, on the harness step — showing it in both places is the second, dead
+// harness list this issue exists to delete. The tile STAYS for the Settings
+// mount (where it is the only way to change recording) and for the
+// cross-surface demand-inventory assertion, which reads the declaration, not a
+// render. `exclude` is a per-call argument rather than a second tile list
+// precisely so there is still ONE declaration.
+export function orderedTiles(order = [], { exclude = [] } = {}) {
   const wanted = Array.isArray(order) ? order : []
-  const shipped = shippedTiles()
+  const skip = new Set(Array.isArray(exclude) ? exclude : [])
+  const shipped = shippedTiles().filter((t) => !skip.has(t.key))
   const head = []
   for (const key of wanted) {
     const tile = shipped.find((t) => t.key === key)
     if (tile && !head.includes(tile)) head.push(tile)
   }
   const tail = shipped.filter((t) => !head.includes(t))
-  return [...head, ...tail, ...comingSoonTiles()]
+  // ⛔ review cycle 3: `exclude` filtered the SHIPPED arm only, so it was a
+  // silent no-op for every coming-soon key — a mechanism advertised as the one
+  // general exclusion ("a per-call argument rather than a second tile list")
+  // that did nothing on half the grid. The same `skip` now applies to both arms.
+  const comingSoon = comingSoonTiles().filter((t) => !skip.has(t.key))
+  return [...head, ...tail, ...comingSoon]
 }
 
 // The coming-soon group's visible slice. Collapsed (the default) it shows at
 // most `limit`; expanded it shows all. Returns the slice plus whether a "Show
 // more" control is needed at all — a control that reveals nothing must never
 // render (an inert control is worse than an absent one).
-export function visibleComingSoon({ expanded = false, limit = COMING_SOON_VISIBLE_LIMIT } = {}) {
-  const all = comingSoonTiles()
+export function visibleComingSoon({ expanded = false, limit = COMING_SOON_VISIBLE_LIMIT,
+  exclude = [] } = {}) {
+  // ⛔ review cycle 4: this group is what the wizard mount ACTUALLY renders, and
+  // it took no `exclude` — so threading the list through `orderedTiles`, whose
+  // coming-soon arm the page discards, excluded nothing visible. Both groups
+  // now read the same per-call exclusion.
+  const skip = new Set(Array.isArray(exclude) ? exclude : [])
+  const all = comingSoonTiles().filter((t) => !skip.has(t.key))
   const shown = expanded ? all : all.slice(0, Math.max(0, limit))
   return { shown, hidden: all.length - shown.length, overBound: all.length > Math.max(0, limit) }
 }
