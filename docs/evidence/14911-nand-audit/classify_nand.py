@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -293,8 +293,6 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
         ("BREAKAGE", "SUPPORT_UNEVEN"): (
             C, "agreement", "'known source of customer-visible breakage' is consistent with "
                             "'not spread evenly'"),
-        ("COMPACTION_CAUSES_LOAD", "BREAKAGE"): (
-            C, "agreement", "the same finding, one side elaborated"),
         ("COMPACTION_EMBEDDING", "SUPPORT_UNEVEN"): (
             C, "unrelated", "a dropped embedding and the shape of the load are independent"),
     },
@@ -559,12 +557,8 @@ def main(argv: list[str]) -> int:
               sorted({r["run"] for r in rows})}
     by_source = {source: tally(lambda r, source=source: r["source"] == source)
                  for source in sorted({r["source"] for r in rows})}
-    by_tier: dict = {}
-    for row in rows:
-        key = f"{row['run']}|{row['tier']}|{row['profile']}"
-        by_tier.setdefault(key, set()).add(row["class"])
     per_tier = []
-    for key, classes in sorted(by_tier.items()):
+    for key in sorted({f"{r['run']}|{r['tier']}|{r['profile']}" for r in rows}):
         run, tier, profile = key.split("|")
         per_tier.append({"run": run, "tier": tier, "profile": profile,
                          **tally(lambda r, run=run, tier=tier, profile=profile:
