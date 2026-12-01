@@ -10005,10 +10005,13 @@ function claimIntentInFlight() {
                           ("This Organization is set to …") read as a ruling, and the
                           card's buttons were disabled with it — so the only way to
                           correct a misclick was to be refused. `onboarding_complete
-                          === true` is the ONLY state that claims permanence; when
-                          the projection cannot say (graph down → 'unavailable') the
-                          copy states no bound, and the server remains the authority
-                          (a refused change lands in the 409 arm below).
+                          === true` is the ONLY state that claims permanence: the
+                          note is dropped there, so the card never claims a
+                          changeability the server would refuse. An `'unavailable'`
+                          read cannot PROVE completion, so it KEEPS the bound (see
+                          `forkChangeabilityNote`, which returns it for everything but
+                          `=== true`) and the server stays the authority — a refused
+                          change lands in the 503/409 arms below.
 
                           ⛔ BOTH sides of this card read the HOISTED `wizardFork`
                           (`wizardForkChosen || onboarding.fork`), never

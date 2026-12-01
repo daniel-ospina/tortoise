@@ -197,11 +197,15 @@ export function captureRecordSentenceForHarness(state, harness) {
 //               install signal arrived, not which harness sent it.
 //   'install-pending' — recording is on and the server has observed NOTHING for
 //               this harness: no probe, no receipt (#3782). The screen must
-//               render the honest nothing-observed state — the SAME
-//               "not yet observed" string Settings prints for this state —
-//               never a promise. Collapsing this into 'future' is the #3782
-//               defect: the success screen promised a capture the server never
-//               saw while the same deployment's Settings contradicted it.
+//               render the honest nothing-observed state — never a promise.
+//               Collapsing this into 'future' is the #3782 defect: the success
+//               screen promised a capture the server never saw while the same
+//               deployment's Settings contradicted it. ⚠️ Since #14907 the
+//               Settings ROW words this same fact as `No sessions yet`
+//               (`CAPTURE_ROW_STATE_WORD`); this table's sentence keeps its own
+//               grammatical shape ("Session capture is <label>") for the done
+//               screen, so the two surfaces agree on the FACT and deliberately
+//               not on the phrasing.
 //   'none'    — print no capture sentence at all: the harness has no capture
 //               install path, or the resolved status is `off` (the team's
 //               recording off-switch, or no projection loaded yet).

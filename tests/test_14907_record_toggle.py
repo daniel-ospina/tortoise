@@ -652,3 +652,49 @@ def test_openclaw_off_refuses_a_symlinked_extensions_ancestor(home, tmp_path):
     assert entry.is_file(), "nothing may be deleted through the link"
     assert (state / "openclaw.json").read_text() == before, (
         "the enablement must not be rewritten when the removal refuses")
+
+
+# ── the tool's own `.bak` is inert, so `off` stays idempotent ───────────
+
+
+def test_openclaw_off_keeps_its_own_bak_and_the_next_off_is_a_no_op(home):
+    """A locally edited plugin file is preserved as `<name>.bak` INSIDE the
+    plugin directory, and the directory is deliberately left standing while
+    that backup lives there. The SECOND `record off` therefore meets a file the
+    tool itself wrote — and must SKIP it, not refuse it.
+
+    Before this fix pass 1 refused any name it did not ship, so the second run
+    exited non-zero and told the user to "move that file out and re-run" — a
+    file the tool had just created — breaking the verb's declarative/idempotent
+    contract on the one path where a backup exists.
+
+    Mutation: `_is_own_backup_name` returns False for `<shipped>.bak` (the
+    second run refuses), or the `.bak` is deleted (the user's only copy of the
+    edit goes).
+    """
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(json.dumps(
+        {"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    entry = plugin_dir / capture_install.OPENCLAW_ENTRY_NAME
+    entry.write_text(entry.read_text(encoding="utf-8") + "// local tweak\n",
+                     encoding="utf-8")
+
+    first = remove_capture("openclaw", home=home)
+    assert first.ok, first.error
+    left = sorted(p.name for p in plugin_dir.iterdir())
+    assert left == [f"{capture_install.OPENCLAW_ENTRY_NAME}.bak"], (
+        f"the edited artifact must survive as exactly one .bak, got {left}")
+    backup = plugin_dir / left[0]
+    backup_bytes = backup.read_bytes()
+
+    second = remove_capture("openclaw", home=home)
+    assert second.ok, (
+        "the second `off` must be a no-op, not a refusal about the tool's own "
+        f"backup — got: {second.error}")
+    assert second.changed is False
+    assert backup.read_bytes() == backup_bytes, (
+        "the backup is the user's only copy of the edit and must survive a "
+        "second removal")
