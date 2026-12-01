@@ -338,6 +338,18 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
             if candidate.exists():
                 return True
+    # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
+    # may point at a path outside its two extension roots; deciding "not installed"
+    # from the directory listing alone would then write the BUILT-IN's file while the
+    # extension is also running and reading `.mcp.json`. The setting is the authority
+    # on what loads, so an entry whose basename is the extension counts.
+    for entry in _pi_extension_entries(project_dir):
+        if entry.startswith("-"):
+            continue
+        # Any path COMPONENT naming it: `.../mcp-client/index.ts` and
+        # `.../mcp-client.ts` are both the extension, and neither is the basename.
+        if _PI_MCP_CLIENT in Path(entry).parts or Path(entry).name == f"{_PI_MCP_CLIENT}.ts":
+            return True
     return False
 
 
@@ -355,7 +367,7 @@ def active_loaders(harness: str, project_dir: Path | None = None) -> tuple[Loade
     loaders = HARNESS_LOADERS.get(harness)
     if not loaders:
         return ()
-    if harness not in ("pi",) and canonical_layer_harness(harness) != "pi":
+    if canonical_layer_harness(harness) != "pi":
         return loaders
     enabled: list[Loader] = []
     for loader in loaders:
@@ -1336,8 +1348,8 @@ def classify(harness: str, *, project_dir: Path | None = None
     return _with_tier(verdict, harness, project_dir)
 
 
-def _entry_in_inactive_layer(harness: str, project_dir: Path | None,
-                             already_read: list[str]) -> tuple[Path, Loader] | None:
+def _entry_in_inactive_layer(harness: str, project_dir: Path | None
+                             ) -> tuple[Path, Loader] | None:
     """A layer that DECLARES the server and that NO enabled loader reads.
 
     Returns the file and the loader it belongs to, or ``None``. This is what turns
@@ -1444,7 +1456,7 @@ def _classify(harness: str, *, project_dir: Path | None = None
                      f"enabled, or install the `mcp-client` extension), then "
                      f"re-run `tortoise onboard --harness {harness}`"),
                 configs_read=read)
-        ignored = _entry_in_inactive_layer(harness, project_dir, read)
+        ignored = _entry_in_inactive_layer(harness, project_dir)
         if ignored is not None:
             # ⛔ THE #14904 CLASS. The entry is fine and the ENDPOINT answers, and
             # the agent still has no tools, because the file is one no ENABLED

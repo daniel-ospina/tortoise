@@ -85,6 +85,17 @@ def test_a_DISABLED_extension_is_not_installed(project, tmp_path, monkeypatch):
     assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == ["pi-builtin"]
 
 
+def test_an_extension_enabled_from_outside_pis_roots_counts_as_installed(
+        tmp_path, monkeypatch):
+    """The `extensions` setting is the authority on what loads, not the directory."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["/opt/pi-ext/mcp-client/index.ts"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed() is True
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == [
+        "mcp-client", "pi-builtin"]
+
+
 def test_the_builtin_loader_can_be_disabled_by_name(tmp_path, monkeypatch):
     home = _home_without_extension(tmp_path, monkeypatch)
     (home / ".pi" / "agent" / "settings.json").write_text(

@@ -94,13 +94,22 @@ END_MARK = "<!-- tortoise:mcp-first:end -->"
 #: every lookup.
 HARNESS_ALIASES: dict[str, str] = {"claude-code": "claude"}
 
-#: The harnesses whose MCP LOADER has a lifecycle tier — a server is either
+#: The harnesses with a loader that has a lifecycle tier — a server is either
 #: connected at SESSION START or held behind a manual load call. Exactly one of the
 #: five has one: `pi`'s `mcp-client` extension (`classifyServers` reads `cfg.lazy`,
-#: `~/.pi/agent/extensions/mcp-client/index.ts`), because pi disabled its built-in
-#: loader in favour of that extension (`mcp_selfcheck.HARNESS_LOADER_NOTES`). For
-#: the other four an unknown `lazy` key would be noise in a file we do not own, so
-#: the field is written ONLY here.
+#: `~/.pi/agent/extensions/mcp-client/index.ts`).
+#:
+#: ⛔ **pi DID NOT DISABLE ITS BUILT-IN LOADER** — this comment said it did, and that
+#: sentence was the bug (#14904). The built-in ships ON and the extension does not
+#: register `/mcp`, the only thing that would replace it (`docs/mcp.md` §"Other MCP
+#: extensions"), so BOTH run and each reads its own pair. Consequence for this table:
+#: `pi` is "tiered" only through ONE of its two loaders — the built-in has no `lazy`
+#: at all (`exposure`/`timeout` instead), so a tier field written into the built-in's
+#: file is a key its reader ignores. `_tier_layers` encodes exactly that.
+#:
+#: For the other four an unknown `lazy` key would be noise in a file we do not own, so
+#: the field is written ONLY where `mcp_selfcheck.HARNESS_LOADERS` declares a
+#: `tier_field`.
 TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
 
 #: The connect budget an EAGER entry needs on the hosted endpoint, in ms.
