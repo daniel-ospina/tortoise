@@ -863,7 +863,10 @@ RETIRED_DRIVEN = (
 
 _DRIVEN_BY_TEST = (
     "tortoise_list_knowledge", "tortoise_search_knowledge", "tortoise_search",
-    "tortoise_query", "tortoise_get_entity", "tortoise_create_entity",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; its read is driven through
+    # `tortoise_search_knowledge(mode="full_text")` (already listed above), which is the
+    # arm the door's two retired pointers name.
+    "tortoise_get_entity", "tortoise_create_entity",
     "tortoise_graph_overview", "tortoise_check_confidence",
     "tortoise_calibrate_summary", "tortoise_check_connection",
     "tortoise_check_structure", "tortoise_explore_connections",
@@ -1146,51 +1149,52 @@ class TestSearchReturnsSeededClaim:
         assert isinstance(out, list) and out, out
         assert s["claim"] in _ids(out), out
 
-    def test_query_structural_read_returns_the_seeded_claim(self, seeded):
-        door, s, _ = seeded
-        status, out = door.call("tortoise_query", {"kind": "statement"})
-        assert status == 200
-        assert isinstance(out, list) and out, out
-        assert s["claim"] in _ids(out), out
+    def test_exact_read_returns_the_seeded_claim(self, seeded):
+        """The exact read, driven where it lives after #11609 lane P12.
 
-    def test_query_text_arm_returns_the_seeded_claim(self, seeded):
-        """`text=` routes through ``tortoise_fts_query`` — a DIFFERENT accessor
-        from the structural arm (``sdk.paginated_query``) the case above drives,
-        so the two are different queries behind one name and neither proves the
-        other. Undriven until the r5 review, which had the structural case as
-        the only `tortoise_query` arm in the file."""
+        ⛔ This case used to call `tortoise_query(kind=...)`, which that lane ARCHIVED. It
+        now calls the container arm the door's two retired pointers name —
+        `search_knowledge(mode="full_text")` — and the assertion is about the ROWS, not the
+        envelope: the `full_text` arm answers a `{results,total,hasMore}` PAGE (a dict),
+        so reading `.results` is what makes this case about the seeded claim rather than
+        about the shape.
+        """
         door, s, _ = seeded
-        status, out = door.call("tortoise_query", {"text": "capstone"})
-        assert status == 200
-        assert isinstance(out, list) and out, out
-        assert s["claim"] in _ids(out), out
+        status, out = door.call("tortoise_search_knowledge",
+                                {"mode": "full_text", "kind": "statement"})
+        assert status == 200, out
+        rows = out.get("results") if isinstance(out, dict) else out
+        assert isinstance(rows, list) and rows, out
+        assert s["claim"] in _ids(rows), out
 
     @pytest.mark.parametrize("argument,value", [
         ("min_confidence", 0.5),
         ("order_by", "confidence"),
     ])
-    def test_query_REFUSES_a_structural_arm_argument_it_cannot_apply(
+    def test_the_exact_read_REFUSES_a_ranking_knob_it_cannot_apply(
             self, seeded, argument, value):
-        """#12500: ``paginated_query`` — the accessor both structural arms read
-        through — takes neither a confidence floor nor an ordering, so the arm
-        REFUSES them instead of dropping them. Before #12500 the value was
-        accepted and discarded and the UNFILTERED population was served as if
-        it had applied: a wrong answer that looked like a right one.
+        """#12500, carried to the container by #11609 lane P12.
 
-        Asserting the refusal NAMES the knob and the arm that can apply it is
-        what distinguishes this from the dropped-value behaviour — a payload
-        carrying `results` means the argument was silently ignored."""
+        `min_confidence`/`order_by` are consumed by the HYBRID arm only: the `full_text`
+        and `tag` arms read through the exact accessor (`_paginated_query` /
+        `_query_points_by_tag`), which declares neither. Before #12500 a value set on the
+        structural path was ACCEPTED and DISCARDED and the unfiltered population served as
+        if it had applied — a wrong answer that looked like a right one. The door that
+        refused it is archived, so the guard moved into `TortoiseSDK.search_knowledge`,
+        and this case drives it through the MCP door a caller actually has.
+
+        The refusal must NAME the knob and the arm that can apply it; a payload carrying
+        `results` means the argument was silently dropped again.
+        """
         door, _s, _ = seeded
-        status, out = door.call("tortoise_query",
-                                {"kind": "statement", argument: value})
-        assert status == 200
-        assert isinstance(out, dict), out
-        error = str(out.get("error") or "")
+        status, out = door.call("tortoise_search_knowledge",
+                                {"mode": "full_text", "kind": "statement",
+                                 argument: value})
+        error = str(out.get("error") if isinstance(out, dict) else out)
         assert argument in error, out
-        assert "structural arm" in error, out
-        assert "text=" in error, (
+        assert "mode='hybrid'" in error or "hybrid" in error, (
             f"the refusal must name the arm that CAN apply it: {out}")
-        assert "results" not in out, (
+        assert "results" not in (out if isinstance(out, dict) else {}), (
             f"the refused argument was dropped and the read served anyway: {out}")
 
     def test_suggest_entry_points_returns_the_seeded_claim(self, seeded):

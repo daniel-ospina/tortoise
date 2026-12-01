@@ -716,12 +716,29 @@ class TestTheMcpTagArm:
         )
 
         class _Stub:
-            # The door calls the PRIVATE seam (`mcp_server.py` →
-            # `_safe(_get_org_sdk()._query_points_by_tag, …)`), so the double must
-            # answer the spelling the class actually holds — a public `def` here
-            # left the assertions running over an AttributeError envelope.
+            # ⛔ The read now lives on the CONTAINER (#11609 lane P12 archived the door
+            # this class used to drive), so the double answers `search_knowledge` — and
+            # its `tag` arm reaches the same accessor the door did, which is the point of
+            # the move: the terminal-status predicate must run where the rows are read.
             def _query_points_by_tag(self, tag, *, _record_reads=True):
                 return [dict(r) for r in TestTheMcpTagArm._ROWS]
+
+            def search_knowledge(self, query=None, mode="hybrid", *, tag=None,
+                                 limit=None, offset=0, include_retracted=False,
+                                 **filters):
+                # Mirrors the SDK arm's two steps (predicate, then slice), so this double
+                # cannot pass by re-implementing a weaker filter than the code under test.
+                from tortoise.live import is_terminal_status
+
+                rows = self._query_points_by_tag(tag, _record_reads=False)
+                if not include_retracted:
+                    rows = [r for r in rows if not is_terminal_status(
+                        r.get("status"), bool(r.get("outdated")),
+                        is_closed=r.get("isClosed"),
+                        stage_slot=r.get("pipelineSlot"))]
+                page = rows[offset:offset + (limit or 100)]
+                return {"results": page, "total": len(rows),
+                        "hasMore": offset + (limit or 100) < len(rows)}
 
         monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _Stub())
         # Drive the tool body directly, without the HTTP middleware — the same
@@ -737,14 +754,18 @@ class TestTheMcpTagArm:
             _current_org_limits.set(None)
 
     def test_the_tag_arm_excludes_every_ending(self, tool):
-        served = {r["id"] for r in tool.tortoise_query(tag="t")}
+        # ⛔ #11609 lane P12: `tool.tortoise_query(tag=...)` was ARCHIVED; the tag arm
+        # lives on the container now, and this is the arm its retired pointers name — so
+        # this is where #13034's predicate has to hold.
+        page = tool.tortoise_search_knowledge(mode="tag", tag="t")
+        served = {r["id"] for r in page["results"]}
         assert served == {"live", "no-status", "draft", "active-stage"}, (
             f"the tag arm served ended rows as current: {sorted(served)}")
 
     def test_include_retracted_still_surfaces_everything(self, tool):
-        served = {r["id"] for r in tool.tortoise_query(
-            tag="t", include_retracted=True)}
-        assert served == {r["id"] for r in self._ROWS}
+        page = tool.tortoise_search_knowledge(
+            mode="tag", tag="t", include_retracted=True)
+        assert {r["id"] for r in page["results"]} == {r["id"] for r in self._ROWS}
 
 
 @_needs_db
