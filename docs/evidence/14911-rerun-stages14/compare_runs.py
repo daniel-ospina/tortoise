@@ -103,10 +103,13 @@ def metrics_of(bundle: dict) -> "OrderedDict[tuple, dict]":
 def stability_table(names: list, bundles: dict, arm: str) -> list[str]:
     """Rows where the SAMPLES OF ONE ARM disagree — the noise band this comparison lives in."""
     if len(names) < 2:
-        return ["(a single sample — no noise band can be estimated)"]
+        return [f"(a single sample on the {arm} — no noise band can be estimated)"]
     keys = list(rows_of(bundles[names[0]]))
-    lines = ["| ref | tier | profile | metric | " + " | ".join(names) + " |",
-             "|---|---|---|---|" + "---|" * len(names)]
+    header = [f"**{arm}** — rows whose VALUE or VERDICT differs between two runs of the same code.",
+              "",
+              "| ref | tier | profile | metric | " + " | ".join(names) + " |",
+              "|---|---|---|---|" + "---|" * len(names)]
+    rows_out = []
     flips = 0
     for key in keys:
         samples = [rows_of(bundles[n]).get(key, {}) for n in names]
@@ -116,10 +119,11 @@ def stability_table(names: list, bundles: dict, arm: str) -> list[str]:
             if len({v for v in verdicts}) > 1:
                 flips += 1
             ref, tier, profile, metric = key
-            lines.append(f"| {ref} | {tier} | {profile or 'all'} | `{metric}` | "
-                         + " | ".join(fmt(v) for v in values) + " |")
-    lines.insert(2, f"\n**{flips} of {len(keys)} rows flip their VERDICT between two runs of the "
-                    f"same code ({arm}).**\n")
+            rows_out.append(f"| {ref} | {tier} | {profile or 'all'} | `{metric}` | "
+                            + " | ".join(fmt(v) for v in values) + " |")
+    return (header + rows_out
+            + ["", f"**{flips} of {len(keys)} rows flip their VERDICT.**"])
+    lines.insert(2, f"\n**{flips} of {len(keys)} rows flip their VERDICT.**\n")
     return lines
 
 
@@ -173,7 +177,7 @@ def metric_table(before_names: list, after_names: list, bundles: dict) -> list[s
 
 
 def tier_table(before_names: list, after_names: list, bundles: dict) -> list[str]:
-    """One line per tier: its pre-registered rows' verdicts, per sample, profiles side by side."""
+    """One line per tier: PASS/FAIL/UNMEASURED counts over its pre-registered rows, per sample."""
     keys = list(rows_of(bundles[before_names[0]]))
     for name in before_names + after_names:
         for key in rows_of(bundles[name]):
@@ -185,22 +189,18 @@ def tier_table(before_names: list, after_names: list, bundles: dict) -> list[str
         if key[1] not in tiers:
             tiers.append(key[1])
 
-    header = ("| tier | " + " | ".join(f"{n} (core · ps)" for n in before_names + after_names) + " |")
-    lines = [header, "|---|" + "---|" * (len(before_names) + len(after_names))]
+    names = before_names + after_names
+    lines = ["| tier | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
     for tier in tiers:
         cells = []
-        for name in before_names + after_names:
+        for name in names:
             rows = rows_of(bundles[name])
-            per_profile = {}
-            for key in [k for k in keys if k[1] == tier]:
-                row = rows.get(key, {})
-                profile = key[2] or "all"
-                per_profile.setdefault(profile, []).append(
-                    f"{fmt(row.get('value'))} {row.get('verdict') or 'ABSENT'}")
-            joined = " · ".join(", ".join(per_profile.get(p, [])) for p in
-                                ("core", "product-strategy", "all") if p in per_profile)
-            cells.append(joined or "—")
+            counts = Counter(row.get("verdict") for key, row in rows.items() if key[1] == tier)
+            cells.append(", ".join(f"{counts.get(v, 0)}{v[0]}" for v in
+                                   ("PASS", "FAIL", "UNMEASURED")) or "—")
         lines.append(f"| **{tier}** | " + " | ".join(cells) + " |")
+    lines.append("\n`P` PASS · `F` FAIL · `U` UNMEASURED, over that tier's pre-registered rows "
+                 "(18 rows over 13 tiers × 2 profiles; see the table above for the rows).")
     return lines
 
 
@@ -228,6 +228,7 @@ def main(argv=None) -> int:
     parser.add_argument("--after", nargs="+", default=[str(HERE / "after-run1"),
                                                        str(HERE / "after-run2")])
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--out", help="write the markdown here instead of stdout")
     args = parser.parse_args(argv)
 
     before_names = ["before:" + Path(p).name for p in args.before]
@@ -244,29 +245,37 @@ def main(argv=None) -> int:
             for name, b in bundles.items()}, indent=1))
         return 0
 
-    print("## Tallies\n")
+    out_lines = []
+    out_lines.append("## Tallies\n")
     for name in before_names + after_names:
         counts = tally(bundles[name])
         total = sum(counts.values())
-        print(f"- **{name}:** " + ", ".join(f"{v} {counts.get(v, 0)}" for v in
-                                            ("PASS", "FAIL", "UNMEASURED")) + f" (of {total})")
+        out_lines.append(f"- **{name}:** " + ", ".join(f"{v} {counts.get(v, 0)}" for v in
+                                                      ("PASS", "FAIL", "UNMEASURED")) + f" (of {total})")
 
-    print("\n## Stability — the same code, run twice\n")
-    print("\n".join(stability_table(before_names, bundles, "BEFORE arm")))
-    print("\n" + "\n".join(stability_table(after_names, bundles, "AFTER arm")))
+    out_lines.append("\n## Stability — the same code, run twice\n")
+    out_lines.append("\n".join(stability_table(before_names, bundles, "BEFORE arm")))
+    out_lines.append("\n" + "\n".join(stability_table(after_names, bundles, "AFTER arm")))
 
-    print("\n## The 42 pre-registered rows (the bar did not move)\n")
-    print("`moved` = the AFTER samples are disjoint from the BEFORE samples.\n")
-    print("\n".join(threshold_table(before_names, after_names, bundles)))
+    out_lines.append("\n## The 42 pre-registered rows (the bar did not move)\n")
+    out_lines.append("`moved` = the AFTER samples are disjoint from the BEFORE samples.\n")
+    out_lines.append("\n".join(threshold_table(before_names, after_names, bundles)))
 
-    print("\n## Per tier (core · product-strategy, every pre-registered row)\n")
-    print("\n".join(tier_table(before_names, after_names, bundles)))
+    out_lines.append("\n## Per tier (PASS / FAIL / UNMEASURED over that tier's rows)\n")
+    out_lines.append("\n".join(tier_table(before_names, after_names, bundles)))
 
-    print("\n## Every measured metric\n")
-    print("\n".join(metric_table(before_names, after_names, bundles)))
+    out_lines.append("\n## Every measured metric\n")
+    out_lines.append("\n".join(metric_table(before_names, after_names, bundles)))
 
-    print("\n## Cost\n")
-    print("\n".join(cost_lines(before_names + after_names, bundles)))
+    out_lines.append("\n## Cost\n")
+    out_lines.append("\n".join(cost_lines(before_names + after_names, bundles)))
+
+    rendered = "\n".join(out_lines) + "\n"
+    if args.out:
+        Path(args.out).write_text(rendered)
+        print(f"wrote {args.out}")
+    else:
+        print(rendered, end="")
     return 0
 
 
