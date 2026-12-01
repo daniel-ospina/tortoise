@@ -344,6 +344,18 @@ _NO_JOURNAL = {
     "_reapply_operator_promotion",
     "_record_embedding_marker",
     "_retry_cap_verdict",
+    # #8694: the shared registry `revoked_at` stamp. It writes ONE property on an
+    # ``APIKey`` node — the credential plane, which grows no graph journal record
+    # at all — so there is no append to declare and neither lane applies. Its
+    # peers on the same plane (``_apikey_revoke``, ``_claim_key_revocation``,
+    # ``_apikey_verify``) reach no handle write the enumerator attributes to them,
+    # which is why this is the only #8694 row: it is the one that carries the
+    # statement, on purpose — ONE PLACE for the write (the shared helper) rather
+    # than one spelling of it, so a child is stamped by exactly the function that
+    # stamps its parent and a later change cannot be made in one branch of a
+    # revoke path and forgotten in another. Two statement literals live in it
+    # because the compensation lane adds the org predicate; both are mutations.
+    "_registry_stamp_revoked",
     "_stamp_authored_word",
     "_sweep_dirty_roots",
     "_touch_inherited_at",

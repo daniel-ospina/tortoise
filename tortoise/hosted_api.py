@@ -10280,6 +10280,18 @@ async def get_current_org(request: Request) -> dict:
         if org_id is None:
             await _audit_auth_failure(request, "invalid_key")
             raise HTTPException(status_code=401, detail="Invalid API key")
+        # #8694: a DELEGATED (deleg=0) key holds INHERITED authority, so it is
+        # only as live as the key it was minted from — a revoked parent takes
+        # the child down with it, AT RESOLUTION (never merely out of a list).
+        # The Supabase twin lives in ``resolve_api_key`` and the MCP/selfhost
+        # twin in ``TortoiseSDK._apikey_verify``; this is the REST/selfhost
+        # door, and leaving it out would make selfhost the fail-open lane.
+        # A directly-minted key carries a NULL lineage and is unaffected.
+        from tortoise.sdk import _registry_key_lineage_live
+        if created_by_key_id is not None and not _registry_key_lineage_live(
+                sdk._get_registry(), created_by_key_id):
+            await _audit_auth_failure(request, "parent_key_revoked")
+            raise HTTPException(status_code=401, detail="Invalid API key")
         # #685: track last_used_at for key hygiene/rotation — write-through on
         # every successful auth. The registry graph is small (orgs × keys) and
         # a single indexed SET on an already-fetched node adds negligible overhead.
@@ -21386,6 +21398,27 @@ async def _key_created_analytics(org: dict, kid: str, key_prefix: str) -> None:
     )
 
 
+def _key_lineage_live(parent_key_id: str) -> bool:
+    """#8694: does ``parent_key_id``'s ANCESTRY still authorize at resolution?
+
+    The lane-agnostic seam for the two twins the resolve doors already read —
+    ``supabase_control.key_lineage_live`` (REST ``resolve_api_key``) and
+    ``sdk._registry_key_lineage_live`` (the registry/selfhost door). Exists so
+    the rotate endpoint can ask the SAME question its own mint's consumer will
+    ask, instead of minting a replacement and discovering the answer as a 401.
+    """
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+        key_lineage_live,
+    )
+    if is_supabase_enabled():
+        return key_lineage_live(get_control_plane(), parent_key_id)
+    from tortoise.sdk import _registry_key_lineage_live
+    return _registry_key_lineage_live(
+        _make_sdk(namespace="registry")._get_registry(), parent_key_id)
+
+
 def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     """#4355: read the displaceable row's CLASS + label (both auth lanes).
 
@@ -21433,6 +21466,11 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
     nothing. Registry: the Cypher twin, whose own matched-row count is the
     claim (the existing CAS idiom, cf. the accept-rotate lane). A False result
     is NOT an error — the caller compensates and refuses.
+
+    ⛔ The CLAIM itself is one statement, and that is what makes the verdict
+    trustworthy. #8694's descendant sweep follows it and is deliberately
+    BEST-EFFORT (see the two arms): it is inventory truth, not authority, so
+    its failure must never be reported as a lost claim.
     """
     from tortoise.supabase_control import (
         claim_api_key_revocation,
@@ -21447,6 +21485,26 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
         "SET k.revoked_at = $now RETURN k.id",
         params={"tid": org_id, "id": key_id, "now": now},
     ).result_set
+    if rows:
+        # #8694: the claimant's victory cascades — a rotate destroys a
+        # credential, so whatever that credential delegated dies with it. The
+        # loser stamps nothing it did not release (this is inside the claim).
+        #
+        # ⛔ BEST-EFFORT, twin of the Supabase arm's note: the claim is
+        # already won by the SET above (its matched-row count IS the claim), and
+        # the sweep only keeps the INVENTORY truthful — resolution is the
+        # load-bearing half. A raise escaping here would report a LOST claim for
+        # a row this call just revoked, and the endpoint would roll back its
+        # replacement and 409, leaving the caller with no usable key.
+        from tortoise.sdk import _registry_revoke_key_descendants
+        try:
+            _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+        except Exception:
+            _logger.exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "claim — the row is revoked and the claim stands; the "
+                "descendants' stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(rows)
 
 
@@ -21468,10 +21526,11 @@ def _force_revoke_key_row(org_id: str, key_id: str, now: str) -> None:
         _sb_revoke(get_control_plane(), key_id, now)
         return
     sdk = _make_sdk(namespace="registry")
-    sdk._get_registry().query(
-        "MATCH (k:APIKey {org_id: $tid, id: $id}) SET k.revoked_at = $now",
-        params={"tid": org_id, "id": key_id, "now": now},
-    )
+    # #8694: SHARED with the revoke primitive and the cascade — the org
+    # predicate this lane carries was the only difference between three
+    # spellings of the same write.
+    from tortoise.sdk import _registry_stamp_revoked
+    _registry_stamp_revoked(sdk._get_registry(), key_id, now, org_id=org_id)
 
 
 @app.post("/v1/team/keys")
@@ -21979,7 +22038,46 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         final_scopes = [s for s in target_scopes
                         if s in _MINTABLE_SCOPES] or ["graphs:read"]
         delegation_depth = 0
-        caller_key_id = org.get("key_id")
+        # #8694 (revoke cascade) — a SELF-rotate must NOT hang the replacement
+        # off the credential it replaces. `org["key_id"]` is the caller's own
+        # key, so when the caller rotates ITSELF the replacement would be a
+        # live descendant of the displaced row and #8694 would kill it twice
+        # over, one line after this mint decides the replacement is good:
+        # (a) the destructive leg's cascade stamps every live descendant of
+        # `key_id`, and (b) even unstamped, RESOLUTION walks
+        # `created_by_key_id` upward and fails closed on a revoked ancestor
+        # (`key_lineage_live`), so the revealed plaintext would 401 forever.
+        # A rotate INHERITS the displaced key's authority, so the replacement
+        # takes that key's own ancestry — exactly like the owner branch above:
+        # a SIBLING of the row being replaced, never its child. When the caller
+        # rotates a DIFFERENT key (one it minted), the lineage stays the
+        # caller, and the replacement is that victim's sibling — the cascade
+        # never reaches it either way.
+        caller_key_id = (row.get("created_by_key_id")
+                         if key_id == org.get("key_id")
+                         else org.get("key_id"))
+    # ── #8694: never INHERIT a dead chain ──
+    # Resolution makes inherited authority load-bearing (`key_lineage_live`
+    # walks `created_by_key_id` and fails closed), so a replacement parented
+    # onto a revoked-or-absent ancestor is minted DEAD: a 200 whose revealed
+    # plaintext 401s forever — the same failure the SELF-rotate re-parenting
+    # above closes, one branch over. The shape is real data, not a contrivance:
+    # `revoke_api_key`'s own note names it (a parent revoked before this rule
+    # existed, or revoked out of band), and an owner rotating such a child is
+    # exactly who needs it repaired. A dead chain grants nothing to inherit, so
+    # the replacement is minted with NO lineage: its class is unchanged (the
+    # delegated depth and scopes are still the target's, so it is not laundered
+    # into an owner-class key), it simply stops pointing at a credential that
+    # no longer authorizes anything.
+    inherited_lineage_dropped = False
+    if caller_key_id is not None and not await asyncio.to_thread(
+            _key_lineage_live, caller_key_id):
+        inherited_lineage_dropped = True
+        _logger.info(
+            "rotate: dropping the dead inherited lineage %s of %s (org %s) — "
+            "inheriting it would mint a replacement resolution rejects",
+            caller_key_id, key_id, org["org_id"])
+        caller_key_id = None
     if target_graph is not None:
         _ensure_graph_exists(org["org_id"], target_graph)
     # Inherited metadata — a body-omitted value must never WIDEN the replacement
@@ -22100,7 +22198,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     await _async_audit(
         request, org["org_id"], "api_key_rotate",
         resource_type="api_key", resource_id=kid,
-        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked},
+        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked,
+                "inherited_lineage_dropped": inherited_lineage_dropped},
     )
     # #308 (R2): a rotate is a mint — the velocity evaluation must run here
     # exactly as it does on the mint path (its own comment names rotation).
@@ -22289,11 +22388,21 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     org from the key itself and ignore the query (byte-compatible by
     design).
     #2297 POLICY A: the SESSION lane is owner/admin-gated (a member must not
-    revoke keys it cannot toggle — #1148 parity); KEY-auth unchanged."""
+    revoke keys it cannot toggle — #1148 parity); KEY-auth unchanged.
+
+    #8694: revocation CASCADES. Revoking a key also revokes every key DELEGATED
+    from it (its ``created_by_key_id`` descendants, walked by
+    ``revoke_key_descendants`` / ``_registry_revoke_key_descendants``), and one
+    ``api_key_revoke`` audit event names the cascade. The load-bearing half is
+    NOT here: the delegated-lineage gate at RESOLUTION (``key_lineage_live`` /
+    ``_registry_key_lineage_live``) is what makes a revoked ancestor take its
+    children down on every revoke path, including the ones that grow no stamp.
+    The response shape is unchanged (``revoked``/``already``/``revoked_at``)."""
     from tortoise.supabase_control import (
         api_key_by_id,
         get_control_plane,
         is_supabase_enabled,
+        revoke_key_descendants,
     )
     from tortoise.supabase_control import (
         revoke_api_key as _sb_revoke,
@@ -22337,48 +22446,126 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
             # must own the key unconditionally — a None org fails closed
             # (the old strict `!=` behavior), never a silent revoke widen.
             _ensure_key_in_pinned_org(org["org_id"], row.get("org_id"), required=True)
-            if row.get("revoked_at") is not None:
-                return {"revoked": True, "already": True, "key_id": key_id}
             from datetime import datetime
             now = datetime.now(UTC).isoformat()
-            await _cp_offload(
+            if row.get("revoked_at") is not None:
+                # #8694: the parent is already dead, but its delegated children
+                # may still be LIVE (a parent revoked before this rule existed,
+                # or one revoked out of band). Re-revoking is idempotent in the
+                # parent and converges the INVENTORY here — the resolve gate
+                # already made the children unusable, this makes the listing
+                # say so. Response shape is unchanged (byte-identical).
+                # #8694: BEST-EFFORT, like the registry arm below and like the
+                # sweep inside `revoke_api_key` itself. This arm IS the retry
+                # path, so an escape here is STABLE: every retry re-enters it and
+                # 500s about a key that is already revoked.
+                try:
+                    await _cp_offload(
+                        lambda: revoke_key_descendants(get_control_plane(),
+                                                      key_id, now),
+                        op="revoke_key_descendants")
+                except Exception:
+                    logging.getLogger("tortoise.api").exception(
+                        "#8694: the already-revoked convergence sweep for %s "
+                        "failed — the key IS revoked and the revoke stands; "
+                        "descendant stamps may be stale (resolution still "
+                        "refuses them)", key_id)
+                return {"revoked": True, "already": True, "key_id": key_id}
+            cascaded = await _cp_offload(
                 lambda: _sb_revoke(get_control_plane(), key_id, now),
                 op="revoke_api_key")
         except HTTPException:
             raise
         except Exception:
-            import logging
+            # ⛔ NO function-local `import logging` (see the registry branch): it
+            # makes `logging` LOCAL for the whole function and every best-effort
+            # handler above raises UnboundLocalError instead of logging.
             logging.getLogger("tortoise.api").exception("revoke_api_key failed")
             raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+        # #8694: one audit event naming the CASCADE (the rows this revoke
+        # stamped), so a parent revocation's blast radius is legible from the
+        # trail instead of only from the child rows' timestamps.
+        await _async_audit(
+            request, org["org_id"], "api_key_revoke",
+            resource_type="api_key", resource_id=key_id,
+            # #8694: `cascaded: None` = the sweep FAILED and the blast radius is
+            # UNKNOWN. Recording `[]`/0 there would assert "nothing was
+            # delegated", which is a different (and possibly false) fact.
+            detail={"cascaded_key_ids": None if cascaded is None else list(cascaded),
+                    "cascaded": None if cascaded is None else len(cascaded),
+                    "cascade_failed": cascaded is None},
+        )
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
     sdk = _make_sdk(namespace="registry")
     try:
-        rows = sdk._get_registry().query(
-            "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.revoked_at",
-            params={"id": key_id},
-        ).result_set
-        if not rows:
+        # #8694: read the row through the SDK's own by-id reader — the SAME one
+        # `_apikey_revoke` and the lineage gate read, so the three cannot drift
+        # on which columns mean "live" (`_rotatable_key_row` is the OTHER
+        # reader here: it projects the tenancy props a rotate needs, and adding
+        # liveness to a projection nobody asked for is how a cheap revoke read
+        # becomes an expensive one).
+        from tortoise.sdk import (
+            _registry_api_key_row,
+            _registry_revoke_key_descendants,
+            _registry_stamp_revoked,
+        )
+        row = _registry_api_key_row(sdk._get_registry(), key_id)
+        if row is None:
             raise HTTPException(status_code=404, detail="API key not found")
         # #2299: same consolidated fail-closed (registry lane — the resolved
         # org is the authority; keys are org-scoped by the key there).
         # required=True, same as the supabase lane: the resolved org must
         # own the key unconditionally (a None org fails closed, matching
         # the old strict `!=`).
-        _ensure_key_in_pinned_org(org["org_id"], rows[0][0], required=True)
-        if rows[0][1] is not None:
-            return {"revoked": True, "already": True, "key_id": key_id}
+        _ensure_key_in_pinned_org(org["org_id"], row["org_id"], required=True)
         from datetime import datetime
         now = datetime.now(UTC).isoformat()
-        sdk._get_registry().query(
-            "MATCH (k:APIKey {id: $id}) SET k.revoked_at = $now",
-            params={"id": key_id, "now": now},
-        )
+        if row["revoked_at"] is not None:
+            # #8694: same inventory convergence as the Supabase lane above —
+            # BEST-EFFORT, same reason (the row is already revoked, so there is
+            # nothing left to fail: a stale child stamp must not become a 500).
+            try:
+                _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+            except Exception:
+                logging.getLogger("tortoise.api").exception(
+                    "#8694: registry inventory convergence for %s failed — the "
+                    "row is ALREADY revoked; descendant stamps may be stale "
+                    "(resolution still refuses them)", key_id)
+            return {"revoked": True, "already": True, "key_id": key_id}
+        _registry_stamp_revoked(sdk._get_registry(), key_id, now)
+        # #8694: revocation CASCADES to the delegated descendants (the same
+        # stamp the Supabase lane performs inside `revoke_api_key`).
+        # ⛔ BEST-EFFORT, mirroring that function: the stamp above IS the revoke,
+        # the sweep only keeps the inventory truthful, and `cascaded = None`
+        # records "unknown" rather than falsely asserting "nothing delegated".
+        try:
+            cascaded = _registry_revoke_key_descendants(sdk._get_registry(),
+                                                        key_id, now)
+        except Exception:
+            logging.getLogger("tortoise.api").exception(
+                "#8694: the REGISTRY revoke cascade for %s failed AFTER the "
+                "stamp — the row is revoked and the revoke stands; the "
+                "descendants' inventory stamp is stale (resolution still "
+                "refuses them)", key_id)
+            cascaded = None
     except HTTPException:
         raise
     except Exception:
-        import logging
+        # ⛔ NO `import logging` HERE: a function-local import makes `logging` a
+        # LOCAL name for the WHOLE function, so the best-effort handlers above
+        # would hit UnboundLocalError and turn the swallowed sweep back into a
+        # 500 — the exact defect they exist to prevent. Module-level import only.
         logging.getLogger("tortoise.api").exception("revoke_api_key failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+    await _async_audit(
+        request, org["org_id"], "api_key_revoke",
+        resource_type="api_key", resource_id=key_id,
+        # #8694: `None` = the sweep FAILED, blast radius UNKNOWN (see the
+        # Supabase lane's note: `[]`/0 asserts "nothing was delegated").
+        detail={"cascaded_key_ids": None if cascaded is None else list(cascaded),
+                "cascaded": None if cascaded is None else len(cascaded),
+                "cascade_failed": cascaded is None},
+    )
     return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
 
@@ -55576,7 +55763,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 210 tracked files (492 distinct
+# ABSOLUTE line number from 210 tracked files (491 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

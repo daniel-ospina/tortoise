@@ -98,6 +98,18 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (a)`
     # shard at lines 41/50/249/258, which is how it was found.
     "test_10015_organisation_account.py": {"registry": "prod-coupled"},
+    # #8694: the cascade file builds a REAL embedded registry
+    # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour under
+    # test IS the delegated-key lineage: it mints a parent, mints a child of it,
+    # revokes the parent and then drives the registry door (`_apikey_verify` /
+    # `get_current_org` / `DELETE /v1/team/keys`) to measure what the child can still
+    # reach. The chain lives in `created_by_key_id`, so the keys must sit in the SAME
+    # namespace the registry lane resolves in production — `hosted_api._make_sdk(
+    # namespace="registry")` — or the test seeds a graph nothing reads and passes over
+    # nothing. The `prod-coupled` class, same shape as the #10180 row above; the org and
+    # key ids are run-unique and the DB is `tmp_path`-bound, so the shared-graph hazard
+    # is closed by the redirect's per-path derivation rather than by a rename.
+    "test_key_revocation_cascade_8694.py": {"registry": "prod-coupled"},
     # #12943: the MCP-door test provisions the `:Team` node the MCP lane's quota
     # resolution reads. It MUST be the `registry` namespace: the tool refuses
     # `Team '<id>' not found in registry` before any SDK is built, and the graph
