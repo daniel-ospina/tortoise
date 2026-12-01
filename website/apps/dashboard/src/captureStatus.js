@@ -87,9 +87,14 @@ export function captureCopySentence(harness, mode) {
 //: in the interface), and it says who runs it. The placeholder is spelled
 //: `<harness>` rather than the spec's `<h>`: on screen the one-letter form reads
 //: as a truncation, while every COPIED sentence names the real id.
+//: ⛔ "STARTS THE RECORDER", NOT "STARTS RECORDING" (#14907 stage 5 review
+//: round 6, P2): on the three consent-gated seams the CLI refuses to claim
+//: recording starts until the machine opts in (`TORTOISE_CAPTURE`), so a legend
+//: that promised the outcome for all four rows would contradict the verb it is
+//: describing — for claude, codex and cursor.
 export const CAPTURE_RECORD_LEGEND =
   'Copy hands your agent the command: tortoise record on --harness <harness> '
-  + 'starts recording on this machine, tortoise record off --harness <harness> '
+  + 'starts the recorder on this machine, tortoise record off --harness <harness> '
   + 'stops it.'
 
 //: Copy control labels. Three states, so a refused clipboard write can never

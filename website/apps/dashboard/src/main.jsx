@@ -388,8 +388,8 @@ function SetupGuideCard({ state, loading, onResume }) {
       </ul>
       {/* #2000 (W4): mid-flight resume affordance — Settings owns the Setup
           guide home (DE2E-6); the resume button re-opens the wizard
-          (idempotent-safe re-entry: org-create 409-advance + fork replay is
-          a set-once 'same' 200). W9 owns the fork-aware step-MAPPED resume;
+          (idempotent-safe re-entry: org-create 409-advance + a fork replay is
+          a 'same' 200). W9 owns the fork-aware step-MAPPED resume;
           W4 names the seam. */}
       {onResume && g.status === 'active' && (
         <div className="setup-guide-resume" style={{ marginTop: 10 }}>
@@ -6484,7 +6484,9 @@ function claimIntentInFlight() {
     }
   }
 
-  // #1997 (W1): fork-card step handler — checkpoint fork (set-once). #3913
+  // #1997 (W1): fork-card step handler — checkpoint fork (changeable while
+  // setup is open — #14907 stage 6 **OVERRIDES** the original set-once rule).
+  // #3913
   // (owner ruling 2026-09-20): a BUILD pick records the fork and NOTHING else —
   // the build gate completes on the two acts the server OBSERVES
   // (harness-connected + first-points-filed), so no client step write is a
@@ -6497,7 +6499,7 @@ function claimIntentInFlight() {
     try {
       // #2407: 'unsure' ("Not sure yet — decide later") is a fork-card ANSWER,
       // never a fork VALUE — the checkpoint op {fork_unsure_at: true} records
-      // a server-stamped deferral WITHOUT consuming the set-once fork (fork
+      // a server-stamped deferral WITHOUT consuming the fork value (fork
       // stays None → the card keeps asking + the completion gate refuses to
       // auto-close the org as 'self'). Repeat unsure picks re-stamp (200,
       // never a 409); a later explicit self/build pick is a fresh fork write.

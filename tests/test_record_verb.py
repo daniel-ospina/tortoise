@@ -374,6 +374,63 @@ def test_cli_no_op_does_not_claim_a_live_mcp_connection(cli):
         "an absence of a recorder says nothing about the MCP config")
 
 
+def test_removal_names_only_the_events_it_actually_removed(home):
+    """Mutation: join EVERY event in the layout into the action line — a Cursor
+    install predating the injection half is then told its sessionStart
+    registration was removed too (review round 6, P2)."""
+    hooks = home / ".cursor" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "tortoise-session-end.sh").write_bytes(
+        (_REPO_ROOT / "tortoise" / "cursor-hooks" / "session-end.sh").read_bytes())
+    reg = home / ".cursor" / "hooks.json"
+    reg.write_text(json.dumps({
+        "version": 1,
+        "hooks": {"sessionEnd": [{"command": str(hooks / "tortoise-session-end.sh")}]},
+    }))
+
+    res = remove_capture("cursor", home=home)
+    assert res.ok, res.error
+    names = [a for a in res.actions if "hook registrations from" in a]
+    assert names, res.actions
+    assert "sessionEnd" in names[0]
+    assert "sessionStart" not in names[0], (
+        "no sessionStart registration existed on this box")
+
+
+def test_an_unreadable_settings_shape_is_refused_before_any_script_is_deleted(root):
+    """Mutation: skip an unreadable `hooks` shape silently and delete the scripts
+    anyway — the registration then points at a deleted file on every session
+    (review round 6, P2). The installer refuses the same document loudly."""
+    assert install_capture("claude", root=root).ok
+    settings = root / ".claude" / "settings.json"
+    doc = json.loads(settings.read_text())
+    doc["hooks"]["SessionEnd"] = {"type": "command", "command": ".claude/hooks/session-end.sh"}
+    settings.write_text(json.dumps(doc))
+    before = settings.read_bytes()
+
+    res = remove_capture("claude", root=root)
+    assert not res.ok, "an unreadable event shape must be refused"
+    assert "Refusing" in res.error
+    assert "Merge manually" in res.error
+    assert settings.read_bytes() == before, "nothing written"
+    assert (root / ".claude" / "hooks" / "session-end.sh").exists(), (
+        "no script deleted behind a registration this verb could not remove")
+
+
+def test_pi_removal_reports_the_artifact_it_removed(home):
+    """Mutation: leave `changed_artifacts` empty for the artifact seam — a caller
+    asking "did THIS artifact go?" (the field's own purpose, #11584) gets the
+    wrong answer for the one seam with two artifacts (review round 6, P2)."""
+    assert install_capture("pi", home=home).ok
+    res = remove_capture("pi", home=home)
+    assert res.ok, res.error
+    assert res.changed_artifacts == (capture_install.PI_EXTENSION_NAME,), res.changed_artifacts
+    # …and a dry run reports nothing, by the same contract as the install side.
+    assert install_capture("pi", home=home).ok
+    dry = remove_capture("pi", home=home, dry_run=True)
+    assert dry.changed_artifacts == ()
+
+
 # ── HOME-scoped seams (codex / cursor) ─────────────────────────────────
 
 
@@ -511,7 +568,9 @@ def test_cli_off_is_a_no_op_the_second_time(cli, root):
     # project-scoped, so another checkout may hold one).
     assert str(root.resolve()) in second.stdout, (
         "the no-op sentence must name the root it inspected")
-    assert "this machine has no" not in second.stdout
+    # (A negative assertion on "this machine has no" lived here and was DELETED:
+    # that string exists nowhere in the codebase, so it could never fail — the
+    # vacuity this PR's own e2e diff calls out.)
 
 
 def test_cli_on_claims_recording_only_when_the_opt_in_is_present(cli):

@@ -181,6 +181,16 @@ test('#14907: the Copy control carries the COMMAND — the same sentence the spe
   assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL,
     'its resting label is the copy module\'s value, never a literal re-typed here')
 
+  // ⛔ AND THE LABEL MUST COME FROM THE COPY MODULE, not a literal re-typed in
+  // the component (review round 6, P2): the render assertion below cannot tell
+  // the difference when the two strings are equal, so the discriminating pin is
+  // a source check — the same construct used for the state words above.
+  const labelSrc = readFileSync(join(here, 'harnessStatusCard.jsx'), 'utf8')
+  assert.ok(/CAPTURE_COPY_LABEL/.test(labelSrc),
+    'the resting label must be READ from the copy module')
+  assert.ok(!/'Copy'|'Copied'|'Copy failed'/.test(labelSrc),
+    'the copy labels must not be literals in the component')
+
   button.click()
   // The click's handler is async (it awaits the clipboard); let it settle.
   await new Promise((resolve) => setTimeout(resolve, 0))
