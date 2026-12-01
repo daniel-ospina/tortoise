@@ -3453,6 +3453,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   definition changing).
 
 ### 10.44 — `#14910`'s stage-3 dispatch inserts seven hunks in `extractor_v2.py` and eleven in `sdk.py`, and moves every cite below them (2026-12-01, `#14910`)
+
 > ⛔ **Superseded for the merged tree by §10.45.** §10.44 measured the tree before stage 4 owed
 > Layer-1 its second half; that repair inserts `+79` lines at `:16019`, so every `extractor_v2.py`
 > cite at or above it moved again and the pairs below are frozen history with no live reader.
