@@ -28,12 +28,12 @@ the corrected reading:
    ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15168``) calls
    ``_edus_from_conversation`` (S0, ``:15296``) and then ``_arm_extract`` — the
    S1→S2→S2.2 prefix, which it calls twice since `#11002`: the first arm and the
-   retry — and that one function drives ``run_s1`` (S1, ``:18919``), ``run_s2``
-   (S2.1, ``:18951``) and ``_run_vet_pass`` (S2.2, ``:19005``).
+   retry — and that one function drives ``run_s1`` (S1, ``:19017``), ``run_s2``
+   (S2.1, ``:19049``) and ``_run_vet_pass`` (S2.2, ``:19103``).
    ``extract_session_v2`` itself calls ``kind_classifier.classify_items`` (S2.3,
    ``:15750``), ``_apply_classify_kinds`` (S2.3, ``:15751``), ``search_graph``
    (S3, ``:15767``), ``run_s4`` (the gap filler, ``:15788``), and
-   ``execute_embed`` (S5+S6, ``:16374``). ONE cite per symbol, on the line that symbol is on:
+   ``execute_embed`` (S5+S6, ``:16472``). ONE cite per symbol, on the line that symbol is on:
    S2.3 makes TWO calls two lines apart, and the single ``:NNNN`` a
    ``a``/``b`` pair cite could carry is only ever checkable for one of them —
    that pair form is how ONE number came to stand for BOTH of S2.3's calls, two lines apart,
