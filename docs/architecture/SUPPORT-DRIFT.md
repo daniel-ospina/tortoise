@@ -141,7 +141,7 @@ the principle is **two-sided**, and this design only claims one side: Rule 1 req
 (*"re-spelling the same value"*, e.g. `2024-3-1` → `2024-03-01`) to be **silent**, and requires
 *meaning-supplying* changes to be echoed. So AX does not say "never silent" — it says do not report an
 **unknown as a known**. That is the half the design leans on: a first sighting must not read as a change
-(§6's `baseline: true`), and an observation must be declared as one (§4.2). ⚠️ The **silent** class is
+(§6's `baseline: true`), and an observation must be declared as one (§6). ⚠️ The **silent** class is
 thereby a constraint on the design too, not just context: a detector that emitted a line because an option was
 re-spelled would put a receipt on something Rule 1 says to absorb silently — which is why §4.2's trigger is a
 changed **value**, not a changed write.
@@ -183,7 +183,7 @@ name.
 
 ### 2.1 The three-layer decomposition, spelled out
 
-A commitment in this model is **three things stored in three different places**, and only one can move:
+A decision-shaped commitment in this model is **three things stored in three different places**, and only one can move:
 
 | # | What | Where it lives | Mutable? |
 |---|---|---|---|
@@ -314,7 +314,7 @@ general statement, and the one that carries the product's value:
 > A **commitment** is something the business has already acted on. It rests on a **chain of beliefs**. The beliefs
 > move. The commitment does not. Nobody looks.
 
-The owner's own example, and it is a better statement of what Tortoise is for than "option A vs option B":
+The owner's own example (`#14404`, comment 7320432203), and it is a better statement of what Tortoise is for than "option A vs option B":
 
 ```text
 customer segment loses confidence      (new interviews: the segment is smaller than we thought)
@@ -628,7 +628,8 @@ important.
 
 #### 4.5.1 Primary: the field on the read
 
-Every read of a commitment — a feature, a plan, a goal, a vendor, a decision — carries its support:
+Every read of a commitment — a feature, a plan, a goal, a vendor, a decision — carries its support (as proposed
+here; whether it arrives automatically on every read or only on request is §4.5.6 item 3, the owner's choice):
 
 ```jsonc
 "support": {
@@ -661,8 +662,8 @@ reads as *"support is fine"*, which is the one inference this must never license
 
 #### 4.5.2 Secondary: the log
 
-*"What has moved?"*, consulted on demand — §4.1–§4.4. This is the owner's *"low-risk half that needs no relevance
-judgement"*, and it is where a human answers *"what changed since I last looked?"*.
+*"What has moved?"*, consulted on demand — §4.1–§4.4. This is the owner's *"low-risk half"* — it *"needs no
+relevance judgement"* — and it is where a human answers *"what changed since I last looked?"*.
 
 #### 4.5.3 Tertiary, and deliberately not built: the interrupt
 
@@ -791,7 +792,7 @@ and §4.2 records that too, because the log is inclusive).
     //    vendor — an :Object — and has no eventId to put here. `label` ranges over the epistemic four.
     "commitment_id":   "<the commitment's id — `eventId` for an :Event, `id` for :Point/:Object/:Subject>",
     "commitment_node": {"label": "Object", "objectKind": "product-strategy:feature"},   // or {"label":"Event","eventKind":"decision"}
-    "commitment_form": "both",    // one of: chain | options | both (§6: one type, three topologies).
+    "commitment_form": "both",    // one of: chain | options | both (§6: one type, two topologies).
                                   //   "both" here: the fixture carries a `chain[]` AND a real flip.
     "since":           "2026-03-14",
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
@@ -921,7 +922,7 @@ Notes that are load-bearing rather than decorative:
 
 ---
 
-## §7 — Q4 continued / Q5: the smallest end-to-end demonstration (the plan, not the run)
+## §7 — Q5: how is the general case demonstrated end to end? (the plan, not the run)
 
 **Corpus:** `docs/evidence/14592-operating-model-validation/corpus/corpus.json` — five documents containing
 exactly the shape required: doc-01 (`2026-02-03`) decides **ColdPath** over NordicFreight and own-van; doc-02
@@ -1006,7 +1007,7 @@ the split ended. (A decision that is not an `:Event` cannot supply `commitment_i
     frozenset edit as mechanical housekeeping. ⛔ **`#14404` row (a)'s *"a new event kind on the existing
     stream is not a surface change"* does NOT authorise it** — §3.3(f) carries the `OVERRIDES` line that
     settles which of the two recorded positions governs the frozenset.
-12. **No Object-level or Subject-level *option-set* delta, and no Object-level log line.** The owner's scope ruling names the
+12. **No Object-level or Subject-level *option-set* delta.** The owner's scope ruling names the
     *"decision-level/**Object-level** delta computation"* as the foundation, and his comment says objects
     *"matter more for notifications"* than Points (the owner's scope ruling, quoted verbatim at the head of
     this document). ⛔ **This document designs the
@@ -1024,7 +1025,7 @@ the split ended. (A decision that is not an `:Event` cannot supply `commitment_i
 
 | claim | falsifier |
 |---|---|
-| A commitment has no representable support state, so support drift must be computed | A stored field on a decision node that (a) survives `rebuild_all` and (b) is not a second belief mechanism — none exists today |
+| A commitment has no representable support state, so support drift must be computed | A stored field on a commitment node (a decision `:Event`, or an `:Object` such as a feature or plan) that (a) survives `rebuild_all` and (b) is not a second belief mechanism — none exists today |
 | The delta must attach to an event | A delivery path that can subscribe to a *node* — `webhook_delivery._validated_types` filters by event **type** |
 | A type registered but absent from `_GRAPH_EVENT_TYPES` still reaches the store | `sdk._emit_event`'s own gate: it appends only inside `if type_ in _GRAPH_EVENT_TYPES or (type_ == "PointRevised" and _change_feed_enabled())` |
 | `ep_state` + `effective_n` are needed to read a mean | a measured case where two options with `mean ≈ 0.5` — one at `effective_n ≈ 2` (`Beta(1,1)`) and one carrying real evidence (this corpus's `pt_f0a2b965…`: mean 0.5000, variance 0.04895, six `IMPL` inputs) — produced a ranking a human judged correct when read on the mean alone |
