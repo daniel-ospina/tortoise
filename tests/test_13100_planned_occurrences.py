@@ -1413,6 +1413,140 @@ class TestThePromotionSuppressionIsRehomed:
             "a stored legacy draft on an :Event endpoint no longer suppresses")
 
 
+class TestTheNonPlanHalfOfThePromotionGateIsPinned:
+    """#14796 — the marker arm's OTHER half had no pin at all.
+
+    ``is_closed=(bool(closed) if not is_plan_kind(kind) else None)`` has two
+    halves. The PLAN half is pinned by the four ``is_plan_kind`` consequences in
+    the class above: pass the marker for a plan endpoint and it pre-empts
+    ``plan_state``, so a settled plan refuses promotion for ever and those tests
+    red. The NON-PLAN half had NO pin — deleting the argument entirely redded
+    nothing — so the exact pollution this change exists to stop (a draft
+    operator flipped ``live`` over an endpoint EP has already dropped, the same
+    shape #10828 closed for the ``outdated`` flag, one axis over) could return
+    unnoticed. Three tests: the marker arm, the word axis as its control, and a
+    DIRECT assertion that the plan-kind exclusion still routes the plan's axis
+    through ``plan_state`` instead of the marker.
+    """
+
+    def test_a_marker_closed_POINT_endpoint_blocks_promotion(self, sdk):
+        """The ordinary door: ``isClosed`` and a status the word arm calls LIVE.
+
+        ``pipeline.stage_move_props`` writes ``isClosed=target.is_terminal`` on
+        any Object moved to a terminal stage and leaves ``status`` untouched, and
+        the props passthrough stores the marker verbatim — so ``status`` alone is
+        live here and the marker is the ONLY axis that ended this endpoint.
+        """
+        point = sdk._create_point("statement", "a live point")["id"]
+        op = "op-marker-closed-point"
+        _operator_over(sdk, (point,), op)
+        sdk.update_knowledge(point, isClosed=True)
+        row = sdk._get_proj().g.query(
+            "MATCH (s:Point {id:$s}) "
+            "RETURN s.status, coalesce(s.isClosed, false), "
+            "       coalesce(s.outdated, false)",
+            params={"s": point}).result_set
+        assert row == [["live", True, False]], (
+            "fixture drifted — the endpoint must be ended on the POSITION axis "
+            f"alone, not the word: {row}")
+
+        assert op not in _promote(sdk, point), (
+            "a draft operator over a marker-closed :Point was promoted — the "
+            "pollution the non-plan marker arm exists to stop")
+        assert sdk._get_proj().g.query(
+            "MATCH (o:Point {id:$o}) RETURN o.status",
+            params={"o": op}).result_set[0][0] == "draft"
+
+    def test_the_word_axis_controls_promote_and_suppress(self, sdk):
+        """Controls, so the pin above cannot pass on a gate that never promotes.
+
+        ONE axis at a time: a live, marker-free endpoint admits promotion, and an
+        endpoint ended by the WORD alone still suppresses — so a change that
+        broke the gate wholesale would red here instead of looking like success.
+        """
+        live_point = sdk._create_point("statement", "a live point")["id"]
+        live_op = "op-word-live"
+        _operator_over(sdk, (live_point,), live_op)
+        assert live_op in _promote(sdk, live_point), (
+            "a draft operator over a live endpoint must promote — otherwise the "
+            "marker pin above passes vacuously")
+
+        ended_point = sdk._create_point("statement", "an ended point")["id"]
+        ended_op = "op-word-ended"
+        _operator_over(sdk, (ended_point,), ended_op)
+        # The word axis, written raw because every lifecycle door refuses a
+        # Point to a terminal status (the shape a pre-axis graph holds).
+        sdk._get_proj().g.query(
+            "MATCH (s:Point {id:$s}) SET s.status = 'retracted'",
+            params={"s": ended_point})
+        assert ended_op not in _promote(sdk, ended_point), (
+            "an endpoint ended by the WORD alone must still suppress")
+
+    def test_the_PLAN_kind_keeps_answering_through_plan_state(
+            self, sdk, monkeypatch):
+        """The plan exclusion, asserted DIRECTLY and not only by its effects.
+
+        The four consequences above are indirect: they red only because
+        ``plan_state`` gets pre-empted. This asserts the routing itself — a
+        plan-kind endpoint is asked with ``plan_state`` and WITHOUT the marker, a
+        live non-plan endpoint is asked with the marker and no ``plan_state``, and
+        a marker-ended one is asked with the marker set. Deleting the
+        ``else None`` reds the first; deleting the marker arm reds the last two.
+
+        ⛔ Two promotions, not one per assertion: the gate is an ``all(...)`` over
+        a generator, so a CLOSED endpoint short-circuits the rows after it and a
+        single call would silently stop asking about the plan endpoint.
+        """
+        import tortoise.sdk as sdk_module
+
+        seen: list[dict] = []
+        real = sdk_module.endpoint_permits_operator_promotion
+
+        def _spy(status, outdated=False, **kwargs):
+            seen.append(dict(kwargs))
+            return real(status, outdated, **kwargs)
+
+        monkeypatch.setattr(sdk_module,
+                            "endpoint_permits_operator_promotion", _spy)
+        point = sdk._create_point("statement", "a live point")["id"]
+        plan = PO.create_plan(sdk, "Happened")
+        PO.record_occurrence(sdk, plan["id"], name="it happened")
+        settled_op = f"op-routing-plan-{plan['id']}"
+        _operator_over(sdk, (point, plan["id"]), settled_op)
+
+        # 1. The settled-plan pair: the plan's axis is `plan_state`'s answer, and
+        #    the marker is withheld from it — but still passed for the :Point.
+        assert settled_op in _promote(sdk, point), (
+            "a settled plan must not suppress promotion")
+        plan_rows = [kw for kw in seen if kw.get("plan_state") is not None]
+        plain_rows = [kw for kw in seen if kw.get("plan_state") is None
+                      and kw.get("is_closed") is False]
+        assert plan_rows, (
+            "the plan endpoint was never asked with `plan_state` — the plan "
+            "arm is gone: " + repr(seen))
+        assert all(kw["is_closed"] is None for kw in plan_rows), (
+            "a plan endpoint was handed the marker, which pre-empts "
+            "`plan_state` and refuses promotion over a settled plan for ever: "
+            + repr(plan_rows))
+        assert plain_rows, (
+            "the live :Point endpoint was not asked with its (unset) marker: "
+            + repr(seen))
+
+        # 2. A marker-ended :Point through the SAME gate: `is_closed=True` only
+        #    arrives if the non-plan arm passes it — the argument whose silent
+        #    deletion redded nothing before #14796.
+        seen.clear()
+        closed = sdk._create_point("statement", "an ended point")["id"]
+        sdk.update_knowledge(closed, isClosed=True)
+        closed_op = "op-routing-closed"
+        _operator_over(sdk, (closed,), closed_op)
+        assert closed_op not in _promote(sdk, closed), (
+            "a draft operator over a marker-closed :Point was promoted")
+        assert [kw["is_closed"] for kw in seen] == [True], (
+            "the marker-closed endpoint's marker never reached the gate: "
+            + repr(seen))
+
+
 # ── acceptance 4: planned-but-never-happened, with no status read ───────────
 
 

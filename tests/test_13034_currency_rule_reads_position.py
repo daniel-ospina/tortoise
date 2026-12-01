@@ -2971,10 +2971,11 @@ class TestEveryCurrencyCallHandsItBothAxes:
             "the reason the ROW cannot carry it:\n" + "\n".join(offenders))
         # ⛔ NON-VACUITY: a census that scanned nothing would also report no
         # offenders, which is the fail-open shape this class exists to prevent.
-        # The floor is the measured population at this head (32 calls across 16
-        # modules, 25 of them carrying the axis, 7 exempted — re-measured by the
-        # #14796 reviews after `ending_axes` joined the census and `live.py`
-        # entered the population), stated as a FLOOR rather
+        # The floor is the measured population at this head (37 calls across 15
+        # modules, 30 of them carrying the axis, 7 exempted — re-measured on the
+        # rebase over `origin/main` after `ending_axes` joined the census and
+        # `live.py` entered the population; the pre-rebase note said 32/16/25 and
+        # every one of those three had moved), stated as a FLOOR rather
         # than an equality so a conversion that REMOVES a call (by deleting the
         # read) is still allowed while a scan that silently stopped seeing the
         # tree reds.
