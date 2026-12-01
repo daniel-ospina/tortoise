@@ -304,6 +304,32 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
     'the procedure body renders unconditionally inside its block')
   assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
     'with no key the prompt uses the existing KEYLESS variant ("I\'ll give you the API key when you need it")')
+  // ⛔ #14918 review cycle 6: pinning the DECLARATION alone let a revert at the
+  // two CALL SITES survive. Measured: restoring `wizardKeyMode` at both
+  // `wizardPromptText(…)` calls keeps every relevant test green, and
+  // `wizardKeyMode` defaults to 'included' (main.jsx) — so the bare `Key: `
+  // line this PR exists to remove renders again, with nothing red. The
+  // declaration is inert unless the call sites take it, so the pin must reach
+  // them: that is where the defect actually renders.
+  assert.equal((owner.match(/wizardPromptText\(wizardHarness, \d, harnessKey, promptKeyMode\)/g) || []).length, 2,
+    'BOTH prompt call sites must take the derived `promptKeyMode` — a revert to the raw '
+    + '`wizardKeyMode` there renders a bare `Key: ` line whenever no key is in hand (#14907)')
+  assert.doesNotMatch(owner, /wizardPromptText\(wizardHarness, \d, harnessKey, wizardKeyMode\)/,
+    'no prompt call site may take the raw `wizardKeyMode` — it defaults to \'included\', which '
+    + 'is the exact defect `promptKeyMode` exists to close (#14907)')
+  // ⛔ #14918 review cycle 6: every pin above asserts the CALL SHAPE
+  // (`step={nextBlockStep()}`), never the numbers the derivation PRODUCES.
+  // Measured: `let blockStep = 1` numbers the rendered blocks 2,3,4,5 and
+  // `blockStep += 0` numbers every one of them 1 — both pass every relevant
+  // test, because the ordinal is a visible badge and an accessible name
+  // (`Step ${step}: ${title}`) that no assertion reads. The seed and the step
+  // are the only two ways the sequence can move, so pin those.
+  assert.match(owner, /let blockStep = 0\b/,
+    'the derived block ordinal must SEED at 0 — a non-zero seed shifts every rendered '
+    + 'badge and every `Step N:` accessible name (#14907, the #3218 class)')
+  assert.match(owner, /const nextBlockStep = \(\) => \{ blockStep \+= 1; return blockStep \}/,
+    'the ordinal must advance by exactly 1 per RENDERED block — `+= 0` numbers every block '
+    + '1 and `+= 2` skips every other one (#14907)')
   assert.doesNotMatch(owner, /'Copy the setup prompt'/,
     'no heading may promise a setup prompt that has not been minted yet')
 })
