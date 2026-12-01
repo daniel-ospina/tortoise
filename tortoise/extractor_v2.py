@@ -16017,6 +16017,85 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # key keeps the merged list ITSELF the value that reaches
                 # `result["embed_list"]`.
                 complete_list["entities"] = list(_adm["entities"])
+                # ⛔ AND THE OTHER HALF OF THAT HOLD — stage 4 is a WITHHOLDER
+                # and owes both Layer-1 reference sets. `_strip_reference_sets`
+                # states the rule for every withholder, in its own words: Layer-1
+                # resolves `about_entities` AND the typed `subject`/`object`
+                # slots against the emitted `entities[]`, so "a hold that strips
+                # neither does not remove one node, it removes the session: the
+                # SDK drops the payload without POSTing it and the hosted door
+                # answers 422".
+                #
+                # Measured before this arm existed (the `#5005` corpus): `the
+                # plan doc` demoted, the point `the plan doc is stale` kept, and
+                # `commit_schema.validate_payload_dict` over the S5 payload
+                # answered `ok=False` with
+                # `{'points[0].about_entities': ["about_entities reference
+                # unknown entities: ['the plan doc']"]}` — ONE demoted mention
+                # cost the WHOLE capture. The count is REPORTED (#11021's own
+                # measurement, a warning and a stat) rather than inferred, so the
+                # record says which claims lost a reference and why.
+                _demoted_names = {str(e.get("name") or "").strip()
+                                  for e in (_adm.get("evidence") or [])
+                                  if isinstance(e, dict)}
+                _demoted_names = {n for n in _demoted_names if n}
+                # ⛔ A name can be BOTH admitted and demoted. Admission keys a
+                # row on (name, kind) — the same identity `_merge_key` uses — so
+                # a batch naming `Tortoise` once as a layer label and once as a
+                # declared kind yields ONE node and ONE evidence row. Stripping
+                # the ADMITTED spelling severs the claim's tie to the node that
+                # WAS written: measured on such a batch, `about_entities` came
+                # out `[]` while `Tortoise` sat in `entities[]`, so the claim
+                # ended up attached to nothing at all. The evidence row for the
+                # demoted spelling stays; only the reference to a MATERIALISED
+                # name is protected.
+                _demoted_names -= {str(e.get("name") or "").strip()
+                                   for e in (_adm.get("entities") or [])
+                                   if isinstance(e, dict)}
+                if _demoted_names:
+                    # ⛔ BOTH halves, and all-or-nothing: `_strip_carriers` and
+                    # `_prune_held_operators` are the two helpers EVERY hold in
+                    # this module uses (#11021 `route_mentions`, #11653
+                    # `execute_embed`), and both are non-mutating — so the three
+                    # results are computed BEFORE any is written and a raise
+                    # leaves `complete_list` exactly as admission left it (the
+                    # handler below then truthfully reports the stage as not run).
+                    _kept_pts, _n_pts = _strip_carriers(
+                        complete_list.get("points"), _demoted_names)
+                    _kept_evs, _n_evs = _strip_carriers(
+                        complete_list.get("events"), _demoted_names)
+                    _kept_ops, _n_ops = _prune_held_operators(
+                        complete_list.get("operators"), _demoted_names)
+                    # ⛔ THE OPERATOR HALF IS NOT OPTIONAL. `execute_embed`'s
+                    # mint-before-wire pass (#2552) materialises an unresolvable
+                    # operator endpoint as a fabricated statement Point, and its
+                    # entity guard reads `emitted_entity_names` — built from the
+                    # ADMITTED payload entities. Demoting a mention therefore
+                    # DISARMS the guard that refused to mint it, and an operator
+                    # naming that mention comes back as a claim node: the stage
+                    # whose whole purpose is "this mention never becomes a node"
+                    # would manufacture one out of it (measured: a demoted
+                    # `build #812` operator endpoint minted as a statement Point
+                    # under a resolved lookup; the embedded backend's #10997 S3
+                    # hold masks it, which is why no test reds).
+                    for _sec, _kept in (("points", _kept_pts),
+                                        ("events", _kept_evs),
+                                        ("operators", _kept_ops)):
+                        if isinstance(complete_list.get(_sec), list):
+                            complete_list[_sec] = _kept
+                    _adm_stats = admission.setdefault("stats", {})
+                    _adm_stats["points_refs_stripped"] = _n_pts
+                    _adm_stats["events_refs_stripped"] = _n_evs
+                    _adm_stats["operators_dropped"] = _n_ops
+                    if _n_pts or _n_evs or _n_ops:
+                        admission.setdefault("warnings", []).append(
+                            "admission test: the demotion owes both Layer-1 "
+                            "reference sets and the operator mint guard "
+                            f"(`about_entities ⊆ entities`) — stripped {_n_pts} "
+                            f"point(s) / {_n_evs} event(s) and dropped {_n_ops} "
+                            "operator(s) that named a demoted mention; each "
+                            "mention is in `evidence` with the quote it came "
+                            "from")
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             errors.append(
                 f"admission test failed: {type(e).__name__}: {e} — every "
