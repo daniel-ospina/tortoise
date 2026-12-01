@@ -1407,9 +1407,9 @@ class _Model:
         if "GAP REVIEWER" in system:
             return ('{"entities": [], "events": [], "operators": [], '
                     '"points": []}')
-        ents = [{"name": "the plan doc", "kind": "core:document"},
+        ents = [{"name": "the plan doc", "kind": "core:plandoc"},
                 {"name": "pytest", "kind": "core:tool"}]
-        ents += [{"name": n, "kind": "core:other"} for n in self.extra_entities]
+        ents += [{"name": n, "kind": "core:issue"} for n in self.extra_entities]
         import json as _json
         return _json.dumps({
             "entities": ents,

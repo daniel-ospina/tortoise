@@ -20565,6 +20565,19 @@ class TortoiseSDK:
         # confuse "nothing was stated" with "nothing was written".
         if isinstance(meta.get("relation_write"), dict):
             resp["relation_write"] = meta["relation_write"]
+        # #14910 stage 2: how many SURVIVING claims gained a source link from
+        # this capture (0 when no fold attached one). ALWAYS present, because
+        # "no fold attached a source" and "the stage-2 leg never ran" are
+        # different facts and only a number separates them.
+        resp["sources_attached"] = int(meta.get("sources_attached") or 0)
+        # #14910 stages 3+4: the ADMISSION record (what stayed evidence instead
+        # of becoming a node, with quote + source + what it supports) and the
+        # CONNECTION record (each connection's band and rung, and the NAND
+        # triage beside its cosine baseline). ALWAYS present, so "the mechanism
+        # acted" is a receipt field rather than an inference — and so the eval's
+        # per-decision reliability row has one place to read.
+        resp["admission"] = meta.get("admission") or {}
+        resp["connection_dispatch"] = meta.get("connection_dispatch") or {}
         # W5 Phase C (#2104, indicator 3): EP-on-ingest — at the END of the
         # capture write path (after provenance stamp + operators wired) the
         # extracted claims are promoted draft→live and the BOUNDED ingest EP
@@ -21926,10 +21939,22 @@ class TortoiseSDK:
         # extractor-side with an additive warning: never a fabricated
         # verdict, never a phantom id, never an unprovenanced memory join.
         noops = out.get("noops") or []
+        #: #14910 stage 2 — source links written onto SURVIVING nodes by this
+        #: capture. A fold that attaches a second source mints NO node: the
+        #: canonical already exists, and the only thing the plain fold dropped
+        #: was the new document's provenance. Counted, not just warned, so
+        #: "node count unchanged, +1 source" is a number the receipt carries.
+        sources_attached = 0
         if noops:
             nop_ids = [str(n.get("point_id") or "") for n in noops
                        if n.get("point_id")]
             canonical_rows: dict[str, tuple[str, str]] = {}
+            #: #14910 stage 2: the canonical's EXISTING sources, read once for the
+            #: whole fold population. This is what makes NOOP (same fact + same
+            #: source) and ATTACH_SOURCE (same fact, new source) two different
+            #: outcomes rather than a guess: the question "is this source already
+            #: on the claim?" is answerable from the graph and nowhere else.
+            canonical_sources: dict[str, set[str]] = {}
             if nop_ids:
                 try:
                     rows = proj.g.query(
@@ -21942,7 +21967,42 @@ class TortoiseSDK:
                 except Exception as e:  # noqa: BLE001, RUF100 — additive
                     warnings.append(
                         f"{type(e).__name__}: noop content read failed")
+                try:
+                    # ⛔ `ro_query` (GRAPH.RO_QUERY), never `query`: this is a
+                    # READ, and `query` is GRAPH.QUERY — which CREATES the graph
+                    # when the key is absent (the rule `entity_reads.py` states
+                    # for every read).
+                    # ⛔ `WITH n` between the predicate and the NEXT `MATCH`
+                    # is load-bearing (#6976): on the canonical 6.0.1 instance
+                    # a filter followed by a re-binding clause DROPS the
+                    # predicate, so without the barrier this read returns
+                    # every point's sources, not this fold population's — and
+                    # a wrong answer here licenses an attach_source against a
+                    # claim the capture never touched.
+                    srows = proj.g.ro_query(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "WITH n "
+                        "MATCH (n)-[:extractedFrom]->(s:Source) "
+                        "RETURN n.id, s.url",
+                        params={"ids": nop_ids},
+                    ).result_set
+                    for _pid, _url in srows:
+                        if _pid and _url:
+                            canonical_sources.setdefault(
+                                str(_pid), set()).add(str(_url))
+                except Exception as e:  # noqa: BLE001, RUF100 — additive
+                    # An unreadable source set degrades to NOOP-with-unknown,
+                    # never to a fabricated ATTACH_SOURCE (the ladder's rule).
+                    warnings.append(
+                        f"{type(e).__name__}: noop source read failed — "
+                        "source attach skipped for this capture")
             skipped_noops = 0
+            same_source_noops = 0
+            from tortoise.batch_normalise import (
+                ATTACH_SOURCE,
+                NOOP,
+                identity_outcome,
+            )
             for nop in noops:
                 nid = str(nop.get("point_id") or "")
                 if not nid:
@@ -21960,24 +22020,71 @@ class TortoiseSDK:
                     "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
                     "MERGE (s)-[:CONTAINS]->(p)",
                     params={"sid": session_id, "pid": nid})
+                # #14910 stage 2 — the SOURCE axis. The ordinary fold links the
+                # claim to THIS session and nothing else, so the new document's
+                # provenance never reaches the surviving claim: the fact gains a
+                # witness and the graph cannot say so. `identity_outcome` decides
+                # NOOP vs ATTACH_SOURCE from what the graph actually holds (the
+                # source set read above); on ATTACH_SOURCE the edge is written to
+                # the surviving claim's source — no new Point.
+                _stage2 = identity_outcome(
+                    {"content": content_txt}, [],
+                    decision={"decision": "NOOP", "prior_id": nid},
+                    prior_sources=canonical_sources,
+                    source=f"session:{session_id}")
+                if _stage2["outcome"] == ATTACH_SOURCE:
+                    try:
+                        # ⛔ The ONE source-link writer, not a hand-rolled
+                        # `MERGE` here: `_link_source` is idempotent, mints the
+                        # Source stub ONLY when it is genuinely absent (every
+                        # capture path already writes `session:{id}`), and
+                        # stamps the session-source properties a raw MERGE would
+                        # miss — and it is the same writer live wiring and
+                        # rebuild replay share, so the two cannot diverge.
+                        proj._link_source(nid, f"session:{session_id}")
+                        sources_attached += 1
+                    except Exception as e:  # noqa: BLE001, RUF100 — additive
+                        warnings.append(
+                            f"{type(e).__name__}: source attach failed for "
+                            f"{nid}: {e}")
+                elif _stage2["outcome"] == NOOP and \
+                        _stage2.get("source_state") == "present":
+                    # BOUNDED, never one line per folded claim (#5654's rule):
+                    # a re-ingest folds every claim it re-reads, so a per-claim
+                    # warning would make the receipt a function of the corpus.
+                    same_source_noops += 1
                 # #2949 (review F3): a consolidation fold is a dedup HIT — the
                 # same lane class as the points-loop resolution above — so it
                 # reports the canonical's STORED passthrough props too, not a
                 # hardcoded {}. Emitting {} here for the SAME canonical that
                 # the points loop describes with its whitelisted passthrough
                 # fields was the
-                # exact asymmetry this PR set out to remove (a consumer saw
+                # exact asymmetry that PR set out to remove (a consumer saw
                 # the fields on one lane and an empty dict on the other).
                 extracted.append({
                     "id": nid, "kind": "statement",
                     "text": content_txt[:200],
                     "props": self._read_capture_passthrough_props(proj, nid),
-                    "dedup": DEDUP_CONTENT_HASH_HIT})
+                    "dedup": DEDUP_CONTENT_HASH_HIT,
+                    # #14910 stage 2: the outcome and the STATE it was decided
+                    # from, so a reader can tell an attached source from a
+                    # same-source no-op without reading the graph.
+                    "identity_outcome": _stage2})
             if skipped_noops:
                 warnings.append(
                     f"{skipped_noops} consolidation fold(s) not surfaced "
                     "(non-capture canonical / paraphrase fold / missing "
                     "node — deferred surface)")
+            if same_source_noops:
+                warnings.append(
+                    f"{same_source_noops} folded claim(s) already carried this "
+                    "capture's source — nothing written for them (no new point, "
+                    "no new source link)")
+            if sources_attached:
+                warnings.append(
+                    f"{sources_attached} folded claim(s) gained a NEW source "
+                    f"— source(s) attached to the surviving node, 0 new points "
+                    "(#14910 stage 2)")
 
         # #5006 (D12/O4): execute the near-duplicate FUSIONs the extractor's S3
         # decided. Unlike the noop surface above this is NOT a display path —
@@ -22240,6 +22347,11 @@ class TortoiseSDK:
             # #5516: this capture's write-time source-change notices — the
             # capture RECEIPT is the write result its caller sees.
             "source_change_notices": source_change_notices,
+            # #14910 stage 2: how many SURVIVING claims gained a source link from
+            # this capture. Additive and always present (a count, because "no
+            # fold attached a source" and "the leg never ran" are different
+            # facts and only a number separates them).
+            "sources_attached": sources_attached,
             # #11237: what the S5 Job 1 write leg did with the narrative's
             # relations — the per-edge record plus the counts, so the E4/E6
             # readings and the eval receipt read a WRITTEN number instead of
@@ -22248,6 +22360,14 @@ class TortoiseSDK:
             # "nothing was stated" with "nothing was written".
             **({"relation_write": relation_write}
                if relation_write is not None else {}),
+            # #14910 stages 3+4: the two integration mechanisms' decision
+            # surfaces. Additive and ALWAYS present when the extractor produced
+            # either (the empty/short-circuit returns carry them too), because a
+            # reader must be able to tell "the mechanism decided nothing" from
+            # "the mechanism never ran" — and `#14911`'s per-decision reliability
+            # row reads the band/rung out of `connection_dispatch`.
+            "admission": out.get("admission") or {},
+            "connection_dispatch": out.get("connection_dispatch") or {},
         }
         return extracted, meta
 

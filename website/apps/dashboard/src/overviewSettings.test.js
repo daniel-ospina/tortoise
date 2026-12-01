@@ -314,7 +314,10 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // review cycle 5 (item 6): the not-connected body states only the MISSING
   // OBSERVATION (a captured session can already have written points to the
   // graph while `harness-connected` is absent), never the graph fact.
-  assert.ok(src.includes("We haven't seen your agent's first write through its Tortoise tools yet"), 'wizard done copy (not-connected screen)')
+  // #14907 slimmed that body to one line and added the way back; the words
+  // "Tortoise ORG-name" rule this sweep enforces is unchanged.
+  assert.ok(src.includes("We haven't seen {doneHarnessName} call Tortoise yet"), 'wizard done copy (not-connected screen)')
+  assert.ok(src.includes('← Go back to the setup steps'), 'wizard done copy offers the way back to the harness step')
   assert.ok(src.includes('Settings → Setup guide'), 'wizard done copy points at Settings')
   // #4637: this assertion is the DE2E-2 COPY sweep (vocabulary on the touched
   // surfaces), not the wiring pin — the literal moved into the note module when

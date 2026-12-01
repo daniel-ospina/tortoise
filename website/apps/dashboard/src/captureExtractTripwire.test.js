@@ -74,3 +74,253 @@ test('#4258: the LIVE Settings surface passes the handler (archived wizard stays
   assert.match(mainJsx, /onToggleCaptureExtract\(!extractOn\)/,
     'the defaulted prop must be the one the row invokes')
 })
+
+// ── #14907: the harness step's ONE recording control ────────────────────────
+// The spec's block 4 is "one switch … writing `session_recording` **and**
+// `capture_extract` in one request". That is this PR's only new WRITE path, and
+// a review finding measured that it was pinned by nothing: dropping
+// `capture_extract` from the body, or dropping the `capture_extract !== false`
+// conjunct from the ON-state derivation, left the whole JS suite green (166/0
+// on the affected files), and no e2e touches the switch either. These three
+// assertions are the ones those mutants redden.
+test('#14907: the harness step writes session_recording AND capture_extract in ONE PATCH', () => {
+  const body = slice(
+    'async function toggleSessionRecordingAndExtract(next)',
+    'async function toggleSessionRecording(next)',
+    'toggleSessionRecordingAndExtract',
+  )
+  assert.match(body, /api\(`\/v1\/onboarding\/state\$\{onboardingTeamQ\(\)\}`/,
+    'the control must PATCH the EXISTING /v1/onboarding/state endpoint (no new surface)')
+  // ONE request, BOTH keys. Two requests would let a network error leave the
+  // page half-applied — the reason the spec collapsed two switches into one.
+  const writes = body.match(/JSON\.stringify\(\{[^}]*\}\)/g) || []
+  assert.deepEqual(writes, ['JSON.stringify({ session_recording: next, capture_extract: next })'],
+    'exactly one body, carrying BOTH keys — a body with one key is the mutant')
+  assert.equal((body.match(/method: 'PATCH'/g) || []).length, 1,
+    'exactly one PATCH in the handler')
+  // Review cycle 2, mutant M5: the PATCH lands but the switch never re-reads
+  // `onboarding`, so the control is stuck on its old value and nothing reddened.
+  assert.equal((body.match(/await refreshOnboarding\(\)/g) || []).length, 1,
+    'the handler must re-read the projection, or the switch is stuck on a stale value')
+  // ⛔ review cycle 3: a COUNT alone is satisfied by any position, so hoisting the
+  // re-read ABOVE the PATCH — the same user-visible bug (the switch renders the
+  // pre-write value, so a click looks like it did nothing) — survived. Pin the
+  // ORDER: the write first, then the read that makes the switch show it.
+  const patchAt = body.indexOf("method: 'PATCH'")
+  const refreshAt = body.indexOf('await refreshOnboarding()')
+  assert.ok(patchAt > -1 && refreshAt > -1 && patchAt < refreshAt,
+    'the re-read must land AFTER the write (a re-read before it renders the old value)')
+})
+
+test('#14907: the recording switch reads BOTH halves, so it is OFF when either is off', () => {
+  const read = slice('const wizardRecordingOn =', 'const promptKeyMode =', 'wizardRecordingOn')
+  // ⛔ The COMBINATOR is the whole assertion. Matching the two operands as
+  // substrings let `&&` -> `||` survive (review cycle 2, mutant M4): `||` makes
+  // the right operand's "absence = ON" (`!== false`) TRUE for every
+  // Organization, so a recording-OFF org renders an ON switch whose off click
+  // writes `session_recording:false, capture_extract:false` — silently turning
+  // extraction off. Pin the literal expression, not its pieces.
+  // ⛔ review cycle 8 added a THIRD conjunct (`recordingStateKnown`): the switch
+  // must not render a state it never loaded. The combinator is still what this
+  // asserts — every conjunct ANDed — because `||` anywhere still reads ON for
+  // every Organization.
+  assert.match(read,
+    /const wizardRecordingOn = recordingStateKnown\s*\n\s*&& !!onboarding\.session_recording\s*\n\s*&& \(onboarding\.capture_extract !== false\)/,
+    'every conjunct is ANDed: OFF when the state is unknown or either half is off')
+  // declared ABOVE the slice start, so read it from the whole file
+  assert.match(mainJsx,
+    /const recordingStateKnown = Boolean\(onboarding\)/,
+    'the derivation must expose whether the projection was READ at all (unknown is not off)')
+  // Each conjunct, removed, must leave a DANGLING operator rather than a
+  // complete expression (the original mutant dropped a whole half and left a
+  // valid `&&` chain). The dangle is spelled differently per half, so assert the
+  // accidental VALIDITY instead of one regex: parse it and require a SyntaxError.
+  const halves = {
+    'onboarding.session_recording': /&&\s*!!\s*\n\s*&&/,
+    'onboarding.capture_extract !== false': /&&\s*\(\s*\)/,
+    recordingStateKnown: /= \s*\n\s*&&/,
+  }
+  for (const [half, dangle] of Object.entries(halves)) {
+    assert.ok(read.includes(half), `${half} must be one of the conjuncts`)
+    assert.match(read.replace(half, ''), dangle,
+      `dropping ${half} must leave a dangling conjunction, never a complete expression`)
+  }
+})
+
+// ⛔ #14918 review cycles 9-10: the harness page's success line must NOT name a
+// harness. Its predicate is Organization-wide, so a name there credits a harness
+// that never ran — measured twice: (a) the name was re-derived from the live pick,
+// so clicking another surface after the edge landed rewrote the sentence;
+// (b) the "observed this visit" snapshot froze at app boot, so an edge that
+// landed between boot and this page read as a flip. Both were the same mistake,
+// so the fix removes the CLAIM rather than guarding it: the page states what the
+// Organization observed. The harness name stays on the done step's heading, where
+// a pick is actually established.
+test('#14918: the connect page states the ORG-scope observation, never a harness name', () => {
+  const caption = mainJsx.slice(
+    mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1),
+    mainJsx.indexOf('</div>', mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1)),
+  )
+  assert.match(caption, /Success\. Your agent called Tortoise\./,
+    'the success line is the org-scope sentence')
+  assert.doesNotMatch(caption, /doneHarnessSentenceName|doneHarnessName/,
+    'no per-harness subject may appear on a page whose fact is Organization-wide')
+  // the guards that "rescued" the name are gone with it — a reinstated ref would
+  // be a reinstated falsehood
+  assert.doesNotMatch(mainJsx, /connectionObtainedThisVisit/,
+    'the visit-flip gate existed only to license the name; with the name gone it must not return')
+})
+
+test('#14907: block 4 renders ONE switch wired to the combined handler', () => {
+  // ⛔ review cycle 8: block 4 now has TWO mutually-exclusive arms (state known →
+  // the switch; state unknown → an honest error line). The invariant is still
+  // exactly one SWITCH, and the ordinal must not skip between the arms.
+  const block = slice('{recordingCapable && !recordingStateKnown', '</WizardBlock>', 'recording block (unknown arm)')
+    + slice('{recordingCapable && recordingStateKnown && (', '</WizardBlock>', 'recording block (known arm)')
+  assert.equal((block.match(/role="switch"/g) || []).length, 1,
+    'block 4 is ONE switch (two would ask the same question twice)')
+  assert.match(block, /aria-checked=\{wizardRecordingOn\}/,
+    'the switch renders the combined state, never a local boolean')
+  assert.match(block, /onClick=\{\(\) => toggleSessionRecordingAndExtract\(!wizardRecordingOn\)\}/,
+    'the switch calls the COMBINED handler — the per-half handler is the mutant')
+})
+
+test('#14918 c11: block 4 does not call "not yet loaded" a LOAD FAILURE', () => {
+  // ⛔ A load FAILURE and "the mount GET has not resolved yet" are DIFFERENT
+  // states, and the unknown arm used to collapse them: `recordingStateKnown`
+  // is `Boolean(onboarding)`, which is false in both. The failure path is the
+  // one where `onboardingLoading` has already gone false, so the loading
+  // window must be excluded or a healthy resume-on-connect shows a red
+  // "Couldn't load … refresh to try again".
+  //
+  // Falsifiable on purpose: `gate` is the text between the arm's condition and
+  // its block, so deleting the `!onboardingLoading` conjunct shortens `gate`
+  // and reddens here. (Do NOT assert against a slice that BEGINS with the
+  // conjunct — that matches itself and can never fail.)
+  const gateAt = mainJsx.indexOf('{recordingCapable && !recordingStateKnown')
+  assert.notEqual(gateAt, -1, 'block 4\'s unknown arm moved — re-derive this pin')
+  const gate = mainJsx.slice(gateAt, mainJsx.indexOf('<WizardBlock', gateAt))
+  assert.match(gate, /!onboardingLoading/,
+    'the error line must be gated on the load having FINISHED — otherwise the ' +
+    'first paint of a healthy page reports a failure (#14918 review cycle 11)')
+  assert.match(gate, /\{recordingCapable && !recordingStateKnown && !onboardingLoading && \(\s*$/,
+    'the loading conjunct is the LAST term of the arm condition, before the block')
+  assert.doesNotMatch(
+    slice('{recordingCapable && recordingStateKnown && (', '</WizardBlock>', 'recording block (known arm)'),
+    /onboardingLoading/,
+    'the KNOWN arm needs no loading gate: a known projection is already loaded')
+})
+
+test('#14907 open P1 (applied at #14918 c16): block 4 describes the SETTING, never filing as a fact', () => {
+  // ⛔ The block-4 paragraph asserted filing as a PRESENT FACT ("Tortoise files
+  // the sessions … records on this machine …"), which the SAME page contradicts:
+  // for claude/codex/cursor the setup prompt says filing is OFF until
+  // `export TORTOISE_CAPTURE=1` (`HARNESS_CAPTURE_REQUIRES_OPT_IN`), and nothing
+  // is filed for ANY leaf until the recorder in blocks 2/3 is installed — yet
+  // block 4 renders where neither has happened. A stale Organization is also
+  // told this on a page it reached without connecting anything.
+  //
+  // Falsifiable three ways: restore the present-fact sentence, drop the `When on`
+  // conditional, or drop the per-leaf opt-in clause.
+  // TWO arms carry this title (the unknown/error arm and the known arm). The COPY
+  // lives in the known arm, so take the SECOND occurrence — slicing from the first
+  // silently tested the error line and would assert against the wrong block.
+  const firstTitle = mainJsx.indexOf('title="Extract agent sessions into memory"')
+  assert.notEqual(firstTitle, -1, 'block 4 moved — re-derive this pin')
+  const at = mainJsx.indexOf('title="Extract agent sessions into memory"', firstTitle + 1)
+  assert.notEqual(at, -1, 'block 4 no longer has two arms — re-derive this pin')
+  const block4 = mainJsx.slice(at, mainJsx.indexOf('</WizardBlock>', at))
+  assert.match(block4, /When on, sessions this machine records are filed/,
+    'block 4 must describe the SETTING ("When on …"), not assert an observed filing')
+  assert.doesNotMatch(block4, /Tortoise files the sessions/,
+    'the present-fact sentence claimed filing that has not happened — it must not return')
+  // ⛔ The map is keyed by capture SEAM; `wizardConnectHarness` is a chooser LEAF.
+  // Asserting the LEAF form (as this pin first did) certified the wrong keying:
+  // `HARNESS_CAPTURE_REQUIRES_OPT_IN['codexDesktop']` is `undefined` while
+  // `HARNESS_RECORDER['codexDesktop'] === 'codex'`, so the clause silently
+  // disappeared on the one leaf whose recorder is gated by the opt-in. The pin
+  // now requires the indirection, which is what makes it follow the recorder.
+  assert.match(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[HARNESS_RECORDER\[wizardConnectHarness\]\]/,
+    'the opt-in clause must index the SEAM-keyed map through HARNESS_RECORDER — a leaf '
+    + 'lookup is undefined for codexDesktop and drops the clause on the leaf whose '
+    + 'recorder (codex) is the one TORTOISE_CAPTURE gates')
+  assert.doesNotMatch(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[wizardConnectHarness\]/,
+    'a bare LEAF index must not return — it is the bug, not the fix')
+  assert.match(block4, /TORTOISE_CAPTURE=1/,
+    'the per-leaf clause names the actual opt-in — a vague "opt in" is not the instruction')
+})
+
+test('#14907 open P1 (applied at #14918 c16): the success line claims no recency and sits inside the picker gate', () => {
+  // (a) "just called" asserted recency the standing Organization-wide edge cannot
+  //     support: resume → done → Back → Back renders it with nothing having called.
+  // (b) the region sat AFTER the picker gate's `</>)}` , so that same path printed
+  //     it with `wizardHarness === null` — against "nothing below the picker until
+  //     a harness is picked".
+  assert.doesNotMatch(mainJsx, /Success\. Your agent just called Tortoise\./,
+    'the recency word is unsupportable by a standing edge — it must not return')
+  assert.match(mainJsx, /Success\. Your agent called Tortoise\./,
+    'the neutral, non-recency sentence is the shipped one')
+  const gateOpen = mainJsx.indexOf("{wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (")
+  assert.notEqual(gateOpen, -1, 'the picker gate moved — re-derive this pin')
+  const statusAt = mainJsx.indexOf('<div role="status">', gateOpen)
+  assert.notEqual(statusAt, -1, 'the status region vanished — re-derive this pin')
+  // The gate's close is the fragment terminator that immediately precedes its next
+  // sibling (`<div className="wizard-nav">`) — NOT the first `</>)}` after the gate,
+  // which is matched inside prose/comment text and would make this pin lie.
+  const navAt = mainJsx.indexOf('<div className="wizard-nav">', statusAt)
+  assert.notEqual(navAt, -1, 'the connect nav moved — re-derive this pin')
+  const gateClose = mainJsx.lastIndexOf('</>)}', navAt)
+  assert.ok(gateClose > gateOpen, 'the picker gate close must follow its open')
+  assert.ok(statusAt < gateClose,
+    'the live connection line must render INSIDE the picker gate — outside it, it '
+    + 'prints on a page where no harness has been picked (#14907 P1)')
+})
+
+test('#14907 P2-6 (applied at #14918 c18): the capture disclosure survives on the Settings mount', () => {
+  // ⛔ Moving the disclosure to the harness step made it WIZARD-ONLY. Settings →
+  // Memory sources — which #14907 keeps as "the only way to change recording
+  // later" — then rendered the promise NOWHERE, and the three teach-human leaves
+  // (claude-desktop, claude-web, chatgpt) render it nowhere either, because block
+  // 4 requires a recorder.
+  //
+  // Counted, not sliced: there must be exactly TWO render sites — block 4 (the
+  // wizard, where recording is decided) and MemorySources (Settings, and the only
+  // one the teach-human leaves reach) — and the MemorySources one must be guarded
+  // off the wizard mount so each surface shows at most one. Falsifiable: delete the
+  // restored paragraph and the count drops to 1.
+  const sites = mainJsx.match(/className="dim small integration-disclosure"/g) || []
+  assert.equal(sites.length, 2,
+    'exactly two disclosure render sites: block 4 (harness step) and MemorySources '
+    + '(Settings + the teach-human leaves). Got ' + sites.length)
+  const guardAt = mainJsx.indexOf('{surface !== DEMAND_SURFACE_WIZARD && (')
+  assert.notEqual(guardAt, -1, 'the MemorySources disclosure must be guarded off the wizard mount')
+  const afterGuard = mainJsx.slice(guardAt, guardAt + 400)
+  assert.match(afterGuard, /className="dim small integration-disclosure"/,
+    'the guarded arm must be the disclosure itself')
+  assert.match(afterGuard, /Captured sessions are filed to your Organization/,
+    'the disclosure TEXT must be present, not just its class name')
+})
+
+test('#14918 c20: the capture claim is asked for the RECORDER seam, never the chooser leaf', () => {
+  // ⛔ The call-site half of the leaf-vs-seam fix, and the half that a
+  // derivation-only pin cannot see: `captureStatusForHarness` builds
+  // `session_capture_receipt_${harness}` from whatever it is handed, and the
+  // server writes those keys only for its registered capture values (no
+  // `codexDesktop`). Calling it with `wizardHarness` therefore read a key nothing
+  // writes and froze the done screen at "Session capture is not yet observed."
+  // forever, on the one leaf whose recorder files under `codex`.
+  //
+  // Falsifiable: passing `wizardHarness` straight in reds this (it reds on the
+  // bare-leaf call), and dropping the `|| wizardHarness` fallback reds the first
+  // assertion.
+  assert.match(mainJsx, /const captureHarness = HARNESS_RECORDER\[wizardHarness\] \|\| wizardHarness/,
+    'the claim must be resolved through the recorder map, with the leaf as fallback '
+    + 'so every leaf that IS its own seam is unchanged')
+  assert.match(mainJsx, /captureClaimForHarness\(onboarding, captureHarness\)/,
+    'captureClaimForHarness must receive the resolved seam, not the leaf')
+  assert.doesNotMatch(mainJsx, /captureClaimForHarness\(onboarding, wizardHarness\)/,
+    'a bare-leaf claim is the bug: the leaf is not a state key the server writes')
+  assert.match(mainJsx, /captureStatusLabelForHarness\(onboarding, captureHarness\)/,
+    'the status label must be resolved the same way — two derivations of one fact '
+    + 'must not disagree about which key they read')
+})

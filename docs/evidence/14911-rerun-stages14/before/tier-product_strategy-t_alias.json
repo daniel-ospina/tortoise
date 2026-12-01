@@ -1,0 +1,5853 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-alias",
+ "isolates": "in-batch clustering: two surface forms of one organisation, inside one document and across two",
+ "graph": "t14911_product_strategy_t_alias",
+ "docs": [
+  "alias-01",
+  "alias-02"
+ ],
+ "started_at": 1796131671.522733,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-12-01T13:27:51.728084+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "alias-01",
+   "title": "Launch customer \u2014 notes",
+   "turns": 2,
+   "chars": 178,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131671.7490993,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "alias-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+      "kind": "statement",
+      "text": "The launch path was believed to be a standard rollout",
+      "props": {
+       "quote": "We believed the launch path was a standard rollout.",
+       "search_keys": [
+        "standard rollout",
+        "launch path assumption",
+        "ordinary launch"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+      "kind": "statement",
+      "text": "Acme is the launch customer",
+      "props": {
+       "quote": "Acme is our launch customer.",
+       "search_keys": [
+        "launch customer",
+        "Acme",
+        "first customer"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+      "kind": "statement",
+      "text": "Acme requires a private deployment in their own region",
+      "props": {
+       "quote": "Acme asked for a private deployment in their own region",
+       "search_keys": [
+        "private deployment",
+        "own region",
+        "regional deployment",
+        "data residency"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+      "kind": "statement",
+      "text": "Acme requires the schema to be frozen for a year",
+      "props": {
+       "quote": "they want the schema frozen for a year",
+       "search_keys": [
+        "schema freeze",
+        "frozen for a year",
+        "one-year schema freeze",
+        "no schema changes"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+      "kind": "statement",
+      "text": "The private regional deployment fixes where the product must run for launch",
+      "props": {
+       "quote": "the private regional deployment fixes where the product must run for launch",
+       "search_keys": [
+        "where the product runs",
+        "launch region",
+        "deployment location"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+      "kind": "statement",
+      "text": "The one-year schema freeze fixes how much the data model can change after launch",
+      "props": {
+       "quote": "the one-year schema freeze fixes how much the data model can change after launch",
+       "search_keys": [
+        "data model change",
+        "schema stability",
+        "post-launch schema"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+      "kind": "statement",
+      "text": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+      "props": {
+       "quote": "Both are now the chosen targets the launch must be built around.",
+       "search_keys": [
+        "chosen targets",
+        "launch constraints",
+        "build around"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "alias-01",
+    "turns": 2,
+    "extracted": 7,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The launch path was believed to be a sta' has no resolvable source turn (no quote match)",
+     "point 'The private regional deployment fixes wh' has no resolvable source turn (no quote match)",
+     "point 'The one-year schema freeze fixes how muc' has no resolvable source turn (no quote match)",
+     "point 'The private regional deployment and the ' has no resolvable source turn (no quote match)",
+     "S3 identity partial: part of the lookup did not run or did not complete, but every candidate's own query ran \u2014 no candidate was left unchecked"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 4,
+     "events": 1,
+     "points": 7,
+     "operators": 4,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 15,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 2,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 11.0,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22763,
+      "completion_tokens": 2112,
+      "prompt_cache_hit_tokens": 16640,
+      "prompt_cache_miss_tokens": 6123,
+      "cost_usd": 0.001495,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1644,
+          "completion_tokens": 107,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 236,
+          "cost_usd": 6.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9725,
+          "completion_tokens": 1965,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 253,
+          "cost_usd": 0.000612,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11394,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5760,
+          "prompt_cache_miss_tokens": 5634,
+          "cost_usd": 0.000816,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1965,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 566
+      },
+      "map": {
+       "items": {
+        "entities": 4,
+        "events": 1,
+        "points": 7,
+        "operators": 4
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 12,
+        "by_outcome": {
+         "KEEP": 12
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 12,
+        "by_outcome": {
+         "KEEP": 12
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 15,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 4,
+       "events": 1,
+       "points": 7,
+       "operators": 4,
+       "committed": 7
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231ca7a13-bac709cd4b77",
+       "dst_id": "1a231ca7a32-66b21e987541",
+       "predicate": "dependsOn",
+       "write_path": "structural",
+       "stated_predicate": "dependsOn",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      },
+      {
+       "src_id": "1a231ca7a13-bac709cd4b77",
+       "dst_id": "1a231ca7a44-a65e67d75fc7",
+       "predicate": "dependsOn",
+       "write_path": "structural",
+       "stated_predicate": "dependsOn",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 2,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "structural": 2
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+      "label": "The launch path was believed to"
+     },
+     {
+      "point_id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+      "label": "Acme is the launch customer"
+     },
+     {
+      "point_id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+      "label": "Acme requires a private deployment in"
+     },
+     {
+      "point_id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+      "label": "Acme requires the schema to be"
+     },
+     {
+      "point_id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+      "label": "The private regional deployment fixes where"
+     },
+     {
+      "point_id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+      "label": "The one-year schema freeze fixes how"
+     },
+     {
+      "point_id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+      "label": "The private regional deployment and the"
+     }
+    ],
+    "graph_ops": {
+     "total": 695,
+     "read": 606,
+     "write": 89,
+     "by_phase": {
+      "session_store": {
+       "read": 21,
+       "write": 10,
+       "total": 31
+      },
+      "extraction": {
+       "read": 418,
+       "write": 0,
+       "total": 418
+      },
+      "commit": {
+       "read": 0,
+       "write": 56,
+       "total": 56
+      },
+      "belief": {
+       "read": 167,
+       "write": 23,
+       "total": 190
+      }
+     }
+    }
+   },
+   "wall_s": 12.19,
+   "taxonomy_after": {
+    "Point": 13,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 1
+   }
+  },
+  {
+   "doc_id": "alias-02",
+   "title": "Renewal \u2014 March",
+   "turns": 2,
+   "chars": 149,
+   "taxonomy_before": {
+    "Point": 13,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 1
+   },
+   "started_at": 1796131683.9475465,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "alias-02",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:28:03.947665+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+      "kind": "statement",
+      "text": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+      "props": {
+       "quote": "The renewal with Acme Corp landed: they signed in March at the same seat count as before.",
+       "search_keys": [
+        "renewal landed",
+        "Acme Corp renewal",
+        "signed in March",
+        "same seat count"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+      "kind": "statement",
+      "text": "The Acme Corp contract is registered under Acme Corp, not the trading name",
+      "props": {
+       "quote": "The contract is registered under Acme Corp, not the trading name",
+       "search_keys": [
+        "contract registered under legal name",
+        "not the trading name",
+        "account held under Acme Corp",
+        "contracting entity"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+      "kind": "statement",
+      "text": "The contract registration name is a durable fact about how the account is held, relevant to future billing, contracting, or account-matching work",
+      "props": {
+       "quote": "a durable fact about how the account is held, relevant to any future billing, contracting, or account-matching work",
+       "search_keys": [
+        "account held",
+        "billing",
+        "contracting",
+        "account matching"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "alias-02",
+    "turns": 2,
+    "extracted": 3,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The renewal with Acme Corp landed: they ' has no resolvable source turn (no quote match)",
+     "point 'The contract registration name is a dura' has no resolvable source turn (no quote match)",
+     "S3 identity partial: the existing-item lookup did not run for 1 of 5 candidate(s)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 1,
+     "events": 1,
+     "points": 3,
+     "operators": 0,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 7,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 0,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 7.4,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {
+      "s2_items": 5,
+      "s4_items": 0,
+      "merged_items": 5,
+      "corrected_by_s4": 0,
+      "verbatim_reemissions": 0,
+      "kept_from_s2": 5,
+      "added_by_s4": 0
+     },
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "llm": {
+      "calls": 4,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 21920,
+      "completion_tokens": 880,
+      "prompt_cache_hit_tokens": 16512,
+      "prompt_cache_miss_tokens": 5408,
+      "cost_usd": 0.001049,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 4,
+      "calls_metered": 4,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1638,
+          "completion_tokens": 58,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 230,
+          "cost_usd": 5.2e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9668,
+          "completion_tokens": 679,
+          "prompt_cache_hit_tokens": 9344,
+          "prompt_cache_miss_tokens": 324,
+          "cost_usd": 0.000262,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9909,
+          "completion_tokens": 103,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 4277,
+          "cost_usd": 0.000643,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "resolve": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 705,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 128,
+          "prompt_cache_miss_tokens": 577,
+          "cost_usd": 9.2e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 679,
+      "s4_out_tokens": 103
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 274
+      },
+      "map": {
+       "items": {
+        "entities": 1,
+        "events": 1,
+        "points": 3,
+        "operators": 0
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 5,
+        "by_outcome": {
+         "KEEP": 5
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 5,
+        "by_outcome": {
+         "KEEP": 5
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 7,
+       "hits": {
+        "entities": 2,
+        "points": 3,
+        "events": 1
+       }
+      },
+      "merge": {
+       "merged_items": 5,
+       "s2_items": 5,
+       "s4_items": 0
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 1,
+       "events": 1,
+       "points": 3,
+       "operators": 0,
+       "committed": 3
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "surfaced": [
+     {
+      "point_id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+      "label": "The renewal with Acme Corp landed"
+     },
+     {
+      "point_id": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+      "label": "The Acme Corp contract is registered"
+     },
+     {
+      "point_id": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+      "label": "The contract registration name is a"
+     }
+    ],
+    "graph_ops": {
+     "total": 237,
+     "read": 205,
+     "write": 32,
+     "by_phase": {
+      "session_store": {
+       "read": 18,
+       "write": 8,
+       "total": 26
+      },
+      "extraction": {
+       "read": 143,
+       "write": 0,
+       "total": 143
+      },
+      "commit": {
+       "read": 0,
+       "write": 17,
+       "total": 17
+      },
+      "belief": {
+       "read": 44,
+       "write": 7,
+       "total": 51
+      }
+     }
+    }
+   },
+   "wall_s": 7.66,
+   "taxonomy_after": {
+    "Point": 18,
+    "Event": 4,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 2
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 13,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 1
+  },
+  {
+   "Point": 18,
+   "Event": 4,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 2
+  }
+ ],
+ "probes": {
+  "Launch customer \u2014 notes": [
+   {
+    "id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+    "content": "Acme is the launch customer",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "Acme is the launch customer",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Acme is our launch customer.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "alias-01_t0",
+    "content": "[user] Who is the launch customer and what do they want?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "[user] Who is the launch customer and what do they want?",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "alias-01_t1",
+    "content": "[assistant] Acme is our launch customer. Acme asked for a private deployment in their own region, and they want the schema frozen for a year.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "[assistant] Acme is our launch customer. Acme asked for a private deployment in their own region, and they want the schema frozen for a year.",
+    "scores": {
+     "fts": 1.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 1.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+    "content": "The launch path was believed to be a standard rollout",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231ca7bd1-8feff1d7bb0e",
+      "related_id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:02.983551+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231ca7bf5-0350a707aa90",
+      "related_id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:03.039365+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The launch path was believed to be a standard rollout",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1941,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.039968,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the launch path was a standard rollout."
+   },
+   {
+    "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+    "content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231ca7c14-a1449e35b430",
+      "related_id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:03.091530+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231ca7c33-e0de793d789e",
+      "related_id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:03.142494+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Both are now the chosen targets the launch must be built around."
+   },
+   {
+    "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+    "content": "The private regional deployment fixes where the product must run for launch",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231ca7c14-a1449e35b430",
+      "related_id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:03.193440+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The private regional deployment fixes where the product must run for launch",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.07091,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the private regional deployment fixes where the product must run for launch"
+   },
+   {
+    "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+    "content": "The one-year schema freeze fixes how much the data model can change after launch",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231ca7c33-e0de793d789e",
+      "related_id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:03.193440+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The one-year schema freeze fixes how much the data model can change after launch",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.07091,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the one-year schema freeze fixes how much the data model can change after launch"
+   }
+  ],
+  "Renewal \u2014 March": [
+   {
+    "id": "alias-02_t0",
+    "content": "[user] Did the renewal land?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "[user] Did the renewal land?",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+    "content": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.916666666666667,
+    "snippet": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+    "scores": {
+     "fts": 0.916666666666667,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.916666666666667
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "The renewal with Acme Corp landed: they signed in March at the same seat count as before."
+   },
+   {
+    "id": "alias-02_t1",
+    "content": "[assistant] Acme Corp signed the renewal in March for the same seat count. The contract is registered to Acme Corp, not to the trading name.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "alias-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.375,
+    "snippet": "[assistant] Acme Corp signed the renewal in March for the same seat count. The contract is registered to Acme Corp, not to the trading name.",
+    "scores": {
+     "fts": 0.375,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.375
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 18,
+   "Event": 4,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 2
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 14,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 10,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:alias-01",
+    "sourceKind": "agentSession",
+    "points": 7
+   },
+   {
+    "url": "session:alias-02",
+    "sourceKind": "agentSession",
+    "points": 3
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 18,
+    "Event": 4,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 2
+   },
+   "total_entities": 28
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 18,
+   "edge_count": 8,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 6,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The launch path was believed to be a standard rollout') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'Acme requires a private deployment in their own region') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'Acme requires the schema to be frozen for a year') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The private regional deployment fixes where the product must run for launch') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The one-year schema freeze fixes how much the data model can change after launch') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 6,
+    "high": 0,
+    "medium": 6,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:28:11.608622+00:00",
+   "last_pass_output": 3,
+   "last_belief_write_count": 0,
+   "no_op_reason": "no_ep_factors",
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {
+    "local": 2
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 10,
+    "ep_reachable_claims": 6,
+    "belief_present": 6,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 10,
+    "operator_less_claims": 4,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 3,
+     "window_reachable": 3,
+     "graph_ep_reachable": 6
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:alias-01",
+    "sourceKind": "agentSession",
+    "points": 7
+   },
+   {
+    "url": "session:alias-02",
+    "sourceKind": "agentSession",
+    "points": 3
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 18,
+   "edge_count": 8,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 6,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The launch path was believed to be a standard rollout') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'Acme requires a private deployment in their own region') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'Acme requires the schema to be frozen for a year') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The private regional deployment fixes where the product must run for launch') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The one-year schema freeze fixes how much the data model can change after launch') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:alias-01",
+       "detail": "Source 'session:alias-01' (backing evidence 'The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:alias-01', tier='T0'..'T4') or tortoise_register_source('session:alias-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 6,
+    "high": 0,
+    "medium": 6,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 18,
+   "Event": 4,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 2
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 10,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 14,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 18,
+    "Event": 4,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 2
+   },
+   "total_entities": 28
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231ca7a28-03918b51cf4d",
+     "content": "the launch",
+     "point_kind": "core:target",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "the launch",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231ca7a13-bac709cd4b77",
+     "content": "Acme",
+     "point_kind": "product-strategy:customer",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Acme",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 2,
+   "rows": [
+    {
+     "id": "1a231ca7a44-a65e67d75fc7",
+     "content": "one-year schema freeze",
+     "point_kind": "product-strategy:requirement",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "one-year schema freeze",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    },
+    {
+     "id": "1a231ca7a32-66b21e987541",
+     "content": "private deployment in Acme's own region",
+     "point_kind": "product-strategy:requirement",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "private deployment in Acme's own region",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231ca7a28-03918b51cf4d",
+   "kind": "core:target",
+   "layer": "object",
+   "name": "the launch",
+   "row": {
+    "id": "1a231ca7a28-03918b51cf4d",
+    "content": "the launch",
+    "point_kind": "core:target",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "the launch",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231ca7a13-bac709cd4b77",
+   "kind": "product-strategy:customer",
+   "layer": "object",
+   "name": "Acme",
+   "row": {
+    "id": "1a231ca7a13-bac709cd4b77",
+    "content": "Acme",
+    "point_kind": "product-strategy:customer",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Acme",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231ca7a44-a65e67d75fc7",
+   "kind": "product-strategy:requirement",
+   "layer": "object",
+   "name": "one-year schema freeze",
+   "row": {
+    "id": "1a231ca7a44-a65e67d75fc7",
+    "content": "one-year schema freeze",
+    "point_kind": "product-strategy:requirement",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "one-year schema freeze",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231ca7a32-66b21e987541",
+   "kind": "product-strategy:requirement",
+   "layer": "object",
+   "name": "private deployment in Acme's own region",
+   "row": {
+    "id": "1a231ca7a32-66b21e987541",
+    "content": "private deployment in Acme's own region",
+    "point_kind": "product-strategy:requirement",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "private deployment in Acme's own region",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231ca7a28-03918b51cf4d": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "launch",
+     "createdAt": "2026-12-01T13:28:02.856552+00:00",
+     "id": "1a231ca7a28-03918b51cf4d",
+     "is_episodic": false,
+     "name": "the launch",
+     "objectKind": "core:target",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "launch",
+      "createdAt": "2026-12-01T13:28:02.856552+00:00",
+      "id": "1a231ca7a28-03918b51cf4d",
+      "is_episodic": false,
+      "name": "the launch",
+      "objectKind": "core:target",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+        "content": "The launch path was believed to be a standard rollout",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:02.900954+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 2.34815420146267,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "We believed the launch path was a standard rollout.",
+        "search_keys": "standard rollout launch path assumption ordinary launch",
+        "is_episodic": false,
+        "content_hash": "ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72fc",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.194092761994314,
+        "posterior_alpha": 0.565523813482896,
+        "posterior_beta": 2.34815420146267,
+        "ep_alpha": 0.565523813482896,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "content": "Acme is the launch customer",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:02.936372+00:00",
+        "updatedAt": "2026-12-01T13:28:03.880106+00:00",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:03.880106+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Acme is our launch customer.",
+        "search_keys": "launch customer Acme first customer",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c42",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "content": "The private regional deployment fixes where the product must run for launch",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.091530+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.262801747486,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "the private regional deployment fixes where the product must run for launch",
+        "search_keys": "where the product runs launch region deployment location",
+        "is_episodic": false,
+        "content_hash": "1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93fe",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.262801747486,
+        "posterior_beta": 1.262801747486,
+        "ep_alpha": 1.262801747486,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "content": "The one-year schema freeze fixes how much the data model can change after launch",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.142494+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.262801747486,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "the one-year schema freeze fixes how much the data model can change after launch",
+        "search_keys": "data model change schema stability post-launch schema",
+        "is_episodic": false,
+        "content_hash": "0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a47799",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.262801747486,
+        "posterior_beta": 1.262801747486,
+        "ep_alpha": 1.262801747486,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.193440+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Both are now the chosen targets the launch must be built around.",
+        "search_keys": "chosen targets launch constraints build around",
+        "is_episodic": false,
+        "content_hash": "53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601aa5",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a231ca7a13-bac709cd4b77": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "acme",
+     "createdAt": "2026-12-01T13:28:02.844901+00:00",
+     "id": "1a231ca7a13-bac709cd4b77",
+     "is_episodic": false,
+     "name": "Acme",
+     "objectKind": "product-strategy:customer",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "acme",
+      "createdAt": "2026-12-01T13:28:02.844901+00:00",
+      "id": "1a231ca7a13-bac709cd4b77",
+      "is_episodic": false,
+      "name": "Acme",
+      "objectKind": "product-strategy:customer",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "content": "Acme is the launch customer",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:02.936372+00:00",
+        "updatedAt": "2026-12-01T13:28:03.880106+00:00",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:03.880106+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Acme is our launch customer.",
+        "search_keys": "launch customer Acme first customer",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c42",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "content": "Acme requires a private deployment in their own region",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:02.983551+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Acme asked for a private deployment in their own region",
+        "search_keys": "private deployment own region regional deployment data residency",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f2400697",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "content": "Acme requires the schema to be frozen for a year",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.039365+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "they want the schema frozen for a year",
+        "search_keys": "schema freeze frozen for a year one-year schema freeze no schema changes",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e80",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+        "content": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:11.361918+00:00",
+        "updatedAt": "2026-12-01T13:28:11.538366+00:00",
+        "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-02",
+          "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+         ]
+        ],
+        "session_id": "alias-02",
+        "extractedFrom": "session:alias-02",
+        "quote": "The renewal with Acme Corp landed: they signed in March at the same seat count as before.",
+        "search_keys": "renewal landed Acme Corp renewal signed in March same seat count",
+        "is_episodic": false,
+        "content_hash": "db751cf67b036b93d776768522270fde78984b15e7d25805cdf476078421101f",
+        "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+        "source_session": "alias-02",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+        "content": "The Acme Corp contract is registered under Acme Corp, not the trading name",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:11.396723+00:00",
+        "updatedAt": "2026-12-01T13:28:11.538366+00:00",
+        "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-02",
+          "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+         ]
+        ],
+        "session_id": "alias-02",
+        "extractedFrom": "session:alias-02",
+        "quote": "The contract is registered under Acme Corp, not the trading name",
+        "search_keys": "contract registered under legal name not the trading name account held under Acme Corp contracting entity",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b126f",
+        "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+        "source_session": "alias-02",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+        "content": "The contract registration name is a durable fact about how the account is held, relevant to future billing, contracting, or account-matching work",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:11.425134+00:00",
+        "updatedAt": "2026-12-01T13:28:11.538366+00:00",
+        "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-02",
+          "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+         ]
+        ],
+        "session_id": "alias-02",
+        "extractedFrom": "session:alias-02",
+        "quote": "a durable fact about how the account is held, relevant to any future billing, contracting, or account-matching work",
+        "search_keys": "account held billing contracting account matching",
+        "is_episodic": false,
+        "content_hash": "91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9ea",
+        "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+        "source_session": "alias-02",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a32-66b21e987541",
+        "name": "private deployment in Acme's own region",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.874347+00:00",
+        "title": "",
+        "canonical_name": "private deployment in acme s own region",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "dependsOn",
+        "_idx": null,
+        "_from": "1a231ca7a13-bac709cd4b77",
+        "_to": "1a231ca7a32-66b21e987541"
+       },
+       {
+        "id": "1a231ca7a44-a65e67d75fc7",
+        "name": "one-year schema freeze",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.891599+00:00",
+        "title": "",
+        "canonical_name": "one year schema freeze",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "dependsOn",
+        "_idx": null,
+        "_from": "1a231ca7a13-bac709cd4b77",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231ca7a44-a65e67d75fc7": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "one year schema freeze",
+     "createdAt": "2026-12-01T13:28:02.891599+00:00",
+     "id": "1a231ca7a44-a65e67d75fc7",
+     "is_episodic": false,
+     "name": "one-year schema freeze",
+     "objectKind": "product-strategy:requirement",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "one year schema freeze",
+      "createdAt": "2026-12-01T13:28:02.891599+00:00",
+      "id": "1a231ca7a44-a65e67d75fc7",
+      "is_episodic": false,
+      "name": "one-year schema freeze",
+      "objectKind": "product-strategy:requirement",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "content": "Acme requires the schema to be frozen for a year",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.039365+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "they want the schema frozen for a year",
+        "search_keys": "schema freeze frozen for a year one-year schema freeze no schema changes",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e80",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       },
+       {
+        "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "content": "The one-year schema freeze fixes how much the data model can change after launch",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.142494+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.262801747486,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "the one-year schema freeze fixes how much the data model can change after launch",
+        "search_keys": "data model change schema stability post-launch schema",
+        "is_episodic": false,
+        "content_hash": "0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a47799",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.262801747486,
+        "posterior_beta": 1.262801747486,
+        "ep_alpha": 1.262801747486,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       },
+       {
+        "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.193440+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Both are now the chosen targets the launch must be built around.",
+        "search_keys": "chosen targets launch constraints build around",
+        "is_episodic": false,
+        "content_hash": "53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601aa5",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "dependsOn",
+        "_idx": null,
+        "_from": "1a231ca7a13-bac709cd4b77",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231ca7a32-66b21e987541": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "private deployment in acme s own region",
+     "createdAt": "2026-12-01T13:28:02.874347+00:00",
+     "id": "1a231ca7a32-66b21e987541",
+     "is_episodic": false,
+     "name": "private deployment in Acme's own region",
+     "objectKind": "product-strategy:requirement",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "private deployment in acme s own region",
+      "createdAt": "2026-12-01T13:28:02.874347+00:00",
+      "id": "1a231ca7a32-66b21e987541",
+      "is_episodic": false,
+      "name": "private deployment in Acme's own region",
+      "objectKind": "product-strategy:requirement",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "content": "Acme requires a private deployment in their own region",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:02.983551+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Acme asked for a private deployment in their own region",
+        "search_keys": "private deployment own region regional deployment data residency",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f2400697",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "_to": "1a231ca7a32-66b21e987541"
+       },
+       {
+        "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "content": "The private regional deployment fixes where the product must run for launch",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.091530+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.262801747486,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "the private regional deployment fixes where the product must run for launch",
+        "search_keys": "where the product runs launch region deployment location",
+        "is_episodic": false,
+        "content_hash": "1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93fe",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.262801747486,
+        "posterior_beta": 1.262801747486,
+        "ep_alpha": 1.262801747486,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "_to": "1a231ca7a32-66b21e987541"
+       },
+       {
+        "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:03.193440+00:00",
+        "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:alias-01",
+          "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+         ]
+        ],
+        "session_id": "alias-01",
+        "extractedFrom": "session:alias-01",
+        "quote": "Both are now the chosen targets the launch must be built around.",
+        "search_keys": "chosen targets launch constraints build around",
+        "is_episodic": false,
+        "content_hash": "53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601aa5",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7a32-66b21e987541"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "dependsOn",
+        "_idx": null,
+        "_from": "1a231ca7a13-bac709cd4b77",
+        "_to": "1a231ca7a32-66b21e987541"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.194092761994314,
+     "content": "The launch path was believed to be a standard rollout",
+     "content_hash": "ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72fc",
+     "createdAt": "2026-12-01T13:28:02.900954+00:00",
+     "ep_alpha": 0.565523813482896,
+     "ep_beta": 2.34815420146267,
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.565523813482896,
+     "posterior_beta": 2.34815420146267,
+     "quote": "We believed the launch path was a standard rollout.",
+     "search_keys": "standard rollout launch path assumption ordinary launch",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.863952+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.194092761994314,
+      "content": "The launch path was believed to be a standard rollout",
+      "content_hash": "ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72fc",
+      "createdAt": "2026-12-01T13:28:02.900954+00:00",
+      "ep_alpha": 0.565523813482896,
+      "ep_beta": 2.34815420146267,
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.565523813482896,
+      "posterior_beta": 2.34815420146267,
+      "quote": "We believed the launch path was a standard rollout.",
+      "search_keys": "standard rollout launch path assumption ordinary launch",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "1a231ca7bd1-8feff1d7bb0e",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+        "_to": "1a231ca7bd1-8feff1d7bb0e"
+       },
+       {
+        "id": "1a231ca7bf5-0350a707aa90",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+        "_to": "1a231ca7bf5-0350a707aa90"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a28-03918b51cf4d",
+        "name": "the launch",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:28:02.856552+00:00",
+        "title": "",
+        "canonical_name": "launch",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Acme is the launch customer",
+     "content_hash": "91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c42",
+     "createdAt": "2026-12-01T13:28:02.936372+00:00",
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.880106+00:00",
+     "pointKind": "statement",
+     "quote": "Acme is our launch customer.",
+     "search_keys": "launch customer Acme first customer",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.880106+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Acme is the launch customer",
+      "content_hash": "91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c42",
+      "createdAt": "2026-12-01T13:28:02.936372+00:00",
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.880106+00:00",
+      "pointKind": "statement",
+      "quote": "Acme is our launch customer.",
+      "search_keys": "launch customer Acme first customer",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.880106+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "1a231ca7a28-03918b51cf4d",
+        "name": "the launch",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:28:02.856552+00:00",
+        "title": "",
+        "canonical_name": "launch",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Acme requires a private deployment in their own region",
+     "content_hash": "5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f2400697",
+     "createdAt": "2026-12-01T13:28:02.983551+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Acme asked for a private deployment in their own region",
+     "search_keys": "private deployment own region regional deployment data residency",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.863952+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Acme requires a private deployment in their own region",
+      "content_hash": "5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f2400697",
+      "createdAt": "2026-12-01T13:28:02.983551+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Acme asked for a private deployment in their own region",
+      "search_keys": "private deployment own region regional deployment data residency",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "1a231ca7bd1-8feff1d7bb0e",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "_to": "1a231ca7bd1-8feff1d7bb0e"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "1a231ca7a32-66b21e987541",
+        "name": "private deployment in Acme's own region",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.874347+00:00",
+        "title": "",
+        "canonical_name": "private deployment in acme s own region",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+        "_to": "1a231ca7a32-66b21e987541"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Acme requires the schema to be frozen for a year",
+     "content_hash": "6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e80",
+     "createdAt": "2026-12-01T13:28:03.039365+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "they want the schema frozen for a year",
+     "search_keys": "schema freeze frozen for a year one-year schema freeze no schema changes",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.863952+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Acme requires the schema to be frozen for a year",
+      "content_hash": "6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e80",
+      "createdAt": "2026-12-01T13:28:03.039365+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "they want the schema frozen for a year",
+      "search_keys": "schema freeze frozen for a year one-year schema freeze no schema changes",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "1a231ca7bf5-0350a707aa90",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "_to": "1a231ca7bf5-0350a707aa90"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       },
+       {
+        "id": "1a231ca7a44-a65e67d75fc7",
+        "name": "one-year schema freeze",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.891599+00:00",
+        "title": "",
+        "canonical_name": "one year schema freeze",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The private regional deployment fixes where the product must run for launch",
+     "content_hash": "1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93fe",
+     "createdAt": "2026-12-01T13:28:03.091530+00:00",
+     "ep_alpha": 1.262801747486,
+     "ep_beta": 1.262801747486,
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.262801747486,
+     "posterior_beta": 1.262801747486,
+     "quote": "the private regional deployment fixes where the product must run for launch",
+     "search_keys": "where the product runs launch region deployment location",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.863952+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The private regional deployment fixes where the product must run for launch",
+      "content_hash": "1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93fe",
+      "createdAt": "2026-12-01T13:28:03.091530+00:00",
+      "ep_alpha": 1.262801747486,
+      "ep_beta": 1.262801747486,
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.262801747486,
+      "posterior_beta": 1.262801747486,
+      "quote": "the private regional deployment fixes where the product must run for launch",
+      "search_keys": "where the product runs launch region deployment location",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "1a231ca7c14-a1449e35b430",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "_to": "1a231ca7c14-a1449e35b430"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a28-03918b51cf4d",
+        "name": "the launch",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:28:02.856552+00:00",
+        "title": "",
+        "canonical_name": "launch",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "1a231ca7a32-66b21e987541",
+        "name": "private deployment in Acme's own region",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.874347+00:00",
+        "title": "",
+        "canonical_name": "private deployment in acme s own region",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+        "_to": "1a231ca7a32-66b21e987541"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The one-year schema freeze fixes how much the data model can change after launch",
+     "content_hash": "0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a47799",
+     "createdAt": "2026-12-01T13:28:03.142494+00:00",
+     "ep_alpha": 1.262801747486,
+     "ep_beta": 1.262801747486,
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.262801747486,
+     "posterior_beta": 1.262801747486,
+     "quote": "the one-year schema freeze fixes how much the data model can change after launch",
+     "search_keys": "data model change schema stability post-launch schema",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.863952+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The one-year schema freeze fixes how much the data model can change after launch",
+      "content_hash": "0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a47799",
+      "createdAt": "2026-12-01T13:28:03.142494+00:00",
+      "ep_alpha": 1.262801747486,
+      "ep_beta": 1.262801747486,
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.262801747486,
+      "posterior_beta": 1.262801747486,
+      "quote": "the one-year schema freeze fixes how much the data model can change after launch",
+      "search_keys": "data model change schema stability post-launch schema",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "1a231ca7c33-e0de793d789e",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "_to": "1a231ca7c33-e0de793d789e"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a28-03918b51cf4d",
+        "name": "the launch",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:28:02.856552+00:00",
+        "title": "",
+        "canonical_name": "launch",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "1a231ca7a44-a65e67d75fc7",
+        "name": "one-year schema freeze",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.891599+00:00",
+        "title": "",
+        "canonical_name": "one year schema freeze",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+     "content_hash": "53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601aa5",
+     "createdAt": "2026-12-01T13:28:03.193440+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+     "extractedFrom": "session:alias-01",
+     "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+     "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Both are now the chosen targets the launch must be built around.",
+     "search_keys": "chosen targets launch constraints build around",
+     "session_id": "alias-01",
+     "sourceVersionTransit": [
+      [
+       "session:alias-01",
+       "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:03.863952+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+      "content_hash": "53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601aa5",
+      "createdAt": "2026-12-01T13:28:03.193440+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+      "extractedFrom": "session:alias-01",
+      "id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+      "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:03.863952+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Both are now the chosen targets the launch must be built around.",
+      "search_keys": "chosen targets launch constraints build around",
+      "session_id": "alias-01",
+      "sourceVersionTransit": [
+       [
+        "session:alias-01",
+        "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:03.863952+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-01",
+        "sourceKind": "agentSession",
+        "title": "session:alias-01",
+        "canonicalUrl": "session:alias-01",
+        "urlAliases": [
+         "session:alias-01"
+        ],
+        "contentHash": "7f56830c06c774c67572913ce26c3f5c9089fb37f862bfe9b3907d84b4e5c4f2",
+        "ingestedAt": "2026-12-01T13:27:51.749295+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-01",
+        "capturedAt": "2026-12-01T13:27:51.749295+00:00",
+        "updatedAt": "2026-12-01T13:27:51.749295+00:00",
+        "summary": "session capture topics: acme, customer, launch, asked, deployment, frozen",
+        "topics": [
+         "acme",
+         "customer",
+         "launch",
+         "asked",
+         "deployment",
+         "frozen"
+        ],
+        "_searchText": "acme, customer, launch, asked, deployment, frozen",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "id": "session:alias-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "session:alias-01"
+       },
+       {
+        "id": "1a231ca7c14-a1449e35b430",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7c14-a1449e35b430"
+       },
+       {
+        "id": "1a231ca7c33-e0de793d789e",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cfd792c56eacf3e32697f843546c7ed50a0490553022d19e360d9ee8bddf21",
+        "source_session": "alias-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:51.749295+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7c33-e0de793d789e"
+       },
+       {
+        "id": "alias-01",
+        "created_at": "2026-12-01T13:27:51.749295+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-01",
+        "_to": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a28-03918b51cf4d",
+        "name": "the launch",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:28:02.856552+00:00",
+        "title": "",
+        "canonical_name": "launch",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7a28-03918b51cf4d"
+       },
+       {
+        "id": "1a231ca7a32-66b21e987541",
+        "name": "private deployment in Acme's own region",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.874347+00:00",
+        "title": "",
+        "canonical_name": "private deployment in acme s own region",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7a32-66b21e987541"
+       },
+       {
+        "id": "1a231ca7a44-a65e67d75fc7",
+        "name": "one-year schema freeze",
+        "objectKind": "product-strategy:requirement",
+        "createdAt": "2026-12-01T13:28:02.891599+00:00",
+        "title": "",
+        "canonical_name": "one year schema freeze",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+        "_to": "1a231ca7a44-a65e67d75fc7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+     "content_hash": "db751cf67b036b93d776768522270fde78984b15e7d25805cdf476078421101f",
+     "createdAt": "2026-12-01T13:28:11.361918+00:00",
+     "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+     "extractedFrom": "session:alias-02",
+     "id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+     "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+     "pointKind": "statement",
+     "quote": "The renewal with Acme Corp landed: they signed in March at the same seat count as before.",
+     "search_keys": "renewal landed Acme Corp renewal signed in March same seat count",
+     "session_id": "alias-02",
+     "sourceVersionTransit": [
+      [
+       "session:alias-02",
+       "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-02",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:11.538366+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+      "content_hash": "db751cf67b036b93d776768522270fde78984b15e7d25805cdf476078421101f",
+      "createdAt": "2026-12-01T13:28:11.361918+00:00",
+      "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+      "extractedFrom": "session:alias-02",
+      "id": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+      "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+      "pointKind": "statement",
+      "quote": "The renewal with Acme Corp landed: they signed in March at the same seat count as before.",
+      "search_keys": "renewal landed Acme Corp renewal signed in March same seat count",
+      "session_id": "alias-02",
+      "sourceVersionTransit": [
+       [
+        "session:alias-02",
+        "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-02",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:11.538366+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-02",
+        "sourceKind": "agentSession",
+        "title": "session:alias-02",
+        "canonicalUrl": "session:alias-02",
+        "urlAliases": [
+         "session:alias-02"
+        ],
+        "contentHash": "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5",
+        "ingestedAt": "2026-12-01T13:28:03.947665+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-02",
+        "capturedAt": "2026-12-01T13:28:03.947665+00:00",
+        "updatedAt": "2026-12-01T13:28:03.947665+00:00",
+        "summary": "session capture topics: acme, corp, renewal, contract, count, land",
+        "topics": [
+         "acme",
+         "corp",
+         "renewal",
+         "contract",
+         "count",
+         "land"
+        ],
+        "_searchText": "acme, corp, renewal, contract, count, land",
+        "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+        "id": "session:alias-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+        "_to": "session:alias-02"
+       },
+       {
+        "id": "alias-02",
+        "created_at": "2026-12-01T13:28:03.947665+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-02",
+        "_to": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The Acme Corp contract is registered under Acme Corp, not the trading name",
+     "content_hash": "6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b126f",
+     "createdAt": "2026-12-01T13:28:11.396723+00:00",
+     "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+     "extractedFrom": "session:alias-02",
+     "id": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+     "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+     "pointKind": "statement",
+     "quote": "The contract is registered under Acme Corp, not the trading name",
+     "search_keys": "contract registered under legal name not the trading name account held under Acme Corp contracting entity",
+     "session_id": "alias-02",
+     "sourceVersionTransit": [
+      [
+       "session:alias-02",
+       "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-02",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:11.538366+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The Acme Corp contract is registered under Acme Corp, not the trading name",
+      "content_hash": "6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b126f",
+      "createdAt": "2026-12-01T13:28:11.396723+00:00",
+      "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+      "extractedFrom": "session:alias-02",
+      "id": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+      "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+      "pointKind": "statement",
+      "quote": "The contract is registered under Acme Corp, not the trading name",
+      "search_keys": "contract registered under legal name not the trading name account held under Acme Corp contracting entity",
+      "session_id": "alias-02",
+      "sourceVersionTransit": [
+       [
+        "session:alias-02",
+        "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-02",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:11.538366+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-02",
+        "sourceKind": "agentSession",
+        "title": "session:alias-02",
+        "canonicalUrl": "session:alias-02",
+        "urlAliases": [
+         "session:alias-02"
+        ],
+        "contentHash": "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5",
+        "ingestedAt": "2026-12-01T13:28:03.947665+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-02",
+        "capturedAt": "2026-12-01T13:28:03.947665+00:00",
+        "updatedAt": "2026-12-01T13:28:03.947665+00:00",
+        "summary": "session capture topics: acme, corp, renewal, contract, count, land",
+        "topics": [
+         "acme",
+         "corp",
+         "renewal",
+         "contract",
+         "count",
+         "land"
+        ],
+        "_searchText": "acme, corp, renewal, contract, count, land",
+        "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+        "id": "session:alias-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+        "_to": "session:alias-02"
+       },
+       {
+        "id": "alias-02",
+        "created_at": "2026-12-01T13:28:03.947665+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-02",
+        "_to": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The contract registration name is a durable fact about how the account is held, relevant to future billing, contracting, or account-matching work",
+     "content_hash": "91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9ea",
+     "createdAt": "2026-12-01T13:28:11.425134+00:00",
+     "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+     "extractedFrom": "session:alias-02",
+     "id": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+     "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+     "pointKind": "statement",
+     "quote": "a durable fact about how the account is held, relevant to any future billing, contracting, or account-matching work",
+     "search_keys": "account held billing contracting account matching",
+     "session_id": "alias-02",
+     "sourceVersionTransit": [
+      [
+       "session:alias-02",
+       "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "alias-02",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:11.538366+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The contract registration name is a durable fact about how the account is held, relevant to future billing, contracting, or account-matching work",
+      "content_hash": "91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9ea",
+      "createdAt": "2026-12-01T13:28:11.425134+00:00",
+      "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+      "extractedFrom": "session:alias-02",
+      "id": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+      "ingested_at": "2026-12-01T13:28:03.947665+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:11.538366+00:00",
+      "pointKind": "statement",
+      "quote": "a durable fact about how the account is held, relevant to any future billing, contracting, or account-matching work",
+      "search_keys": "account held billing contracting account matching",
+      "session_id": "alias-02",
+      "sourceVersionTransit": [
+       [
+        "session:alias-02",
+        "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "alias-02",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:11.538366+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:alias-02",
+        "sourceKind": "agentSession",
+        "title": "session:alias-02",
+        "canonicalUrl": "session:alias-02",
+        "urlAliases": [
+         "session:alias-02"
+        ],
+        "contentHash": "8606458736975fd60298c150d3eb9acdfc8ec2f1d5dc4ef673efde1e6cf99ff5",
+        "ingestedAt": "2026-12-01T13:28:03.947665+00:00",
+        "is_episodic": true,
+        "sessionId": "alias-02",
+        "capturedAt": "2026-12-01T13:28:03.947665+00:00",
+        "updatedAt": "2026-12-01T13:28:03.947665+00:00",
+        "summary": "session capture topics: acme, corp, renewal, contract, count, land",
+        "topics": [
+         "acme",
+         "corp",
+         "renewal",
+         "contract",
+         "count",
+         "land"
+        ],
+        "_searchText": "acme, corp, renewal, contract, count, land",
+        "eventId": "ev_f7de067a30a6238100a548c5fb114474d2f5ea96c7fcd0007a71f290e36b6a",
+        "id": "session:alias-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+        "_to": "session:alias-02"
+       },
+       {
+        "id": "alias-02",
+        "created_at": "2026-12-01T13:28:03.947665+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "alias-02",
+        "_to": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231ca7a13-bac709cd4b77",
+        "name": "Acme",
+        "objectKind": "product-strategy:customer",
+        "createdAt": "2026-12-01T13:28:02.844901+00:00",
+        "title": "",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9",
+        "_to": "1a231ca7a13-bac709cd4b77"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a231ca7a13-bac709cd4b77": [],
+  "1a231ca7a32-66b21e987541": [],
+  "1a231ca7a44-a65e67d75fc7": [],
+  "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006",
+    "related_kind": "statement",
+    "related_content": "Acme requires a private deployment in their own region",
+    "direction": "incoming",
+    "operator_id": "1a231ca7bd1-8feff1d7bb0e",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e",
+    "related_kind": "statement",
+    "related_content": "Acme requires the schema to be frozen for a year",
+    "direction": "incoming",
+    "operator_id": "1a231ca7bf5-0350a707aa90",
+    "related_status": "live"
+   }
+  ],
+  "pt_91f32237fa00c3f64e3f85b429695905c4ad3938b69cab3b47474cf55ccf1c": [],
+  "pt_5fd69f5b87f2c71159b14e2809f89d8e4ed181df8ec96a76056783f6f24006": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+    "related_kind": "statement",
+    "related_content": "The launch path was believed to be a standard rollout",
+    "direction": "outgoing",
+    "operator_id": "1a231ca7bd1-8feff1d7bb0e",
+    "related_status": "live"
+   }
+  ],
+  "pt_6a99ee4b56da02f87dcbb6669516167d4c4da487e89bd77b7e4d203cd8109e": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_ca45046df046d769b905d7d5a4e7b54e357d0157c6fbb12526f4a7ef4cec72",
+    "related_kind": "statement",
+    "related_content": "The launch path was believed to be a standard rollout",
+    "direction": "outgoing",
+    "operator_id": "1a231ca7bf5-0350a707aa90",
+    "related_status": "live"
+   }
+  ],
+  "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+    "related_kind": "statement",
+    "related_content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+    "direction": "incoming",
+    "operator_id": "1a231ca7c14-a1449e35b430",
+    "related_status": "live"
+   }
+  ],
+  "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a",
+    "related_kind": "statement",
+    "related_content": "The private regional deployment and the one-year schema freeze are the chosen targets the launch must be built around",
+    "direction": "incoming",
+    "operator_id": "1a231ca7c33-e0de793d789e",
+    "related_status": "live"
+   }
+  ],
+  "pt_53907c4e205ad9f54ca9f87896d46733d74293826b8c7629595b1bba61601a": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_1598f7c1645129fb0f329c22b030d0c1ed57e225a572b415d9becb8028db93",
+    "related_kind": "statement",
+    "related_content": "The private regional deployment fixes where the product must run for launch",
+    "direction": "outgoing",
+    "operator_id": "1a231ca7c14-a1449e35b430",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_0a5bd091c35dc11527109fa9630d774f65de7c44d661708af1045d7c37a477",
+    "related_kind": "statement",
+    "related_content": "The one-year schema freeze fixes how much the data model can change after launch",
+    "direction": "outgoing",
+    "operator_id": "1a231ca7c33-e0de793d789e",
+    "related_status": "live"
+   }
+  ],
+  "pt_db751cf67b036b93d776768522270fde78984b15e7d25805cdf47607842110": [],
+  "pt_6639ba08cf47094441687d8516b6af0f545a1c2f84494a238253a603a19b12": [],
+  "pt_91e670b9965809b1d35794ffd44a969cc4b6022d2f5bf43eb4226a139ab2d9": [],
+  "1a231ca7a28-03918b51cf4d": []
+ },
+ "sources": [
+  {
+   "url": "session:alias-01",
+   "sourceKind": "agentSession",
+   "points": 7
+  },
+  {
+   "url": "session:alias-02",
+   "sourceKind": "agentSession",
+   "points": 3
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 18,
+  "Event": 4,
+  "Subject": 0,
+  "Object": 4,
+  "Source": 2
+ },
+ "ok": true,
+ "wall_s": 21.53,
+ "usage": {
+  "prompt_tokens": 44683,
+  "completion_tokens": 2992,
+  "calls": 7,
+  "calls_without_cost": 0,
+  "cost_usd": 0.0025440000000000003
+ }
+}

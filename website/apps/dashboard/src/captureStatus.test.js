@@ -150,8 +150,26 @@ test('#3428: a harness with no capture install path prints NO capture sentence',
       captureClaimForHarness({ session_recording: true, [`session_capture_receipt_${h}`]: 't' }, h),
       'none', `${h} must print no capture sentence`)
   }
-  // 'codexDesktop' is a UI-only leaf with no capability entry — same rule
-  assert.equal(captureClaimForHarness({ session_recording: true }, 'codexDesktop'), 'none')
+  // ⛔ #14918 review cycle 19: 'codexDesktop' LEFT this set, the same way `codex`
+  // (#3818) and `cursor` (#3819) left it above — it is no longer "a UI-only leaf
+  // with no capability entry". This PR's `HARNESS_RECORDER` declares it recordable
+  // (`codexDesktop: 'codex'`), and `captureStatusForHarness` ALREADY returned
+  // `install-pending` for it; only `HARNESS_CAPTURE_SUPPORT` was missing the entry,
+  // so the claim gate returned 'none' in every state and the done screen printed no
+  // capture sentence for a leaf whose product installs a recorder. Support is now
+  // DERIVED from the codex seam, so the sentence is the honest "nothing observed
+  // yet" — the same line every other recorder leaf gets.
+  // ⛔ NEVER call these with a chooser LEAF in production: `harness` is a SEAM and
+  // the state keys are built from it (`session_capture_receipt_${harness}`), while
+  // the server writes only its registered capture values (no `codexDesktop`). This
+  // assertion pins the DERIVATION given a leaf, which is why 'install-pending' is
+  // the right answer here and a permanent false negative if a caller ever does it —
+  // `main.jsx` resolves the leaf through `HARNESS_RECORDER` first, pinned in
+  // `captureExtractTripwire.test.js` (#14918 c20/c21).
+  assert.equal(captureClaimForHarness({ session_recording: true }, 'codexDesktop'),
+    'install-pending',
+    'codexDesktop is recordable (HARNESS_RECORDER) — it gets the honest '
+    + 'install-pending line, not silence')
 })
 
 test('#3818: codex is capture-capable — the tense follows the RECEIPT, never the flag alone', () => {

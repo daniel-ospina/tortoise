@@ -27,10 +27,16 @@
 //   catalog performs NO write — the dashboard records no `catalog-presented`
 //   step edge (the build fork completes on the two acts the server OBSERVES).
 
-// #3724: the not-connected OBSERVATION phrase is ONE source shared with the
-// Overview's connection card (connectionObservation.js) — the two surfaces
-// state the same server fact and used to drift apart as two literals.
-import { NO_CONNECTION_OBSERVED, SETUP_PAUSED_NO_CONNECTION_OBSERVED } from './connectionObservation.js'
+// #14907: the last page's two headings. "You're all set" stays the CONNECTED
+// label (WIZARD_STEPS[4].label); the not-connected arm names the outstanding
+// action and, when the connect step really offered one, the harness it happens
+// in. The build fork never offers a harness — its step 2 is the SDK call — so it
+// gets its own suffix rather than naming an agent it does not have.
+// ⛔ The observation phrases this module used to import ("No connection observed
+// yet" and its paused variant) are DELETED from the product by #14907: they
+// reported an internal fact in internal words and named no action.
+export const FINISH_CONNECTING = 'Finish connecting'
+export const FINISH_CONNECTING_IN_APP = 'Finish connecting in your app'
 
 export const WIZARD_STEPS = Object.freeze([
   {
@@ -49,9 +55,12 @@ export const WIZARD_STEPS = Object.freeze([
   },
   {
     id: 'connect',
-    label: 'Connect your agent',
+    // #14907: "Connect your agent harness" — the step is a harness pick, and
+    // the heading is FIXED: every harness-specific sentence lives in the panel
+    // below it, so choosing a harness must never rewrite this title.
+    label: 'Connect your agent harness',
     // #2912: the old sub ("Connect Tortoise to your Organization.") restated the
-    // label instead of saying what the step ASKS. The step is a harness pick.
+    // label instead of saying what the step ASKS.
     sub: 'Pick which harness to connect.',
   },
   {
@@ -62,7 +71,12 @@ export const WIZARD_STEPS = Object.freeze([
     // ("Choose what Tortoise should remember. Everything here is optional …"),
     // so this header sub DESCRIBES the substrate instead of repeating the
     // instruction — one viewport must not state the guided action twice.
-    label: 'Choose your memory sources',
+    // #14907: "Additional data sources" — the page now holds ONLY the extra
+    // sources. Agent session recording moved to the harness page (block 4),
+    // which is why the old label ("Choose your memory sources") no longer
+    // describes what is on it: the memory source the wizard cares most about is
+    // decided one page earlier.
+    label: 'Additional data sources',
     sub: "Each source below becomes part of your Organization's memory.",
   },
   {
@@ -85,7 +99,7 @@ export const WIZARD_STEPS = Object.freeze([
 //     "You're set up, but your agent isn't connected yet" contradicted itself.
 // Pure + exported so it is unit-tested (wizardFlow.test.js) instead of pinned
 // by a source-text grep.
-export function wizardStageLabel(step, { hasOrg = false, paused = false, connected = false, buildFork = false } = {}) {
+export function wizardStageLabel(step, { hasOrg = false, paused = false, connected = false, buildFork = false, harnessName = null } = {}) {
   if (step === 4) {
     // A real connection OUTRANKS the local skip (#2361 r3): connect → Back →
     // Skip must still read as connected, never as paused. Checked first so the
@@ -113,13 +127,24 @@ export function wizardStageLabel(step, { hasOrg = false, paused = false, connect
     // can be connected-and-capturing under a screen reading "Not connected
     // yet".
     //
-    // Both forks now print the observation phrasing, so the fork no longer
-    // SELECTS a string here. `buildFork` stays in the signature deliberately:
-    // both call sites pass it (that call shape is pinned in
-    // wizardArchived.test.js) and it records the fork input; it is simply no
-    // longer a discriminator.
-    if (paused) return SETUP_PAUSED_NO_CONNECTION_OBSERVED
-    return NO_CONNECTION_OBSERVED
+    // ⛔ #14918 review cycle 4: this paragraph used to say "both forks now print
+    // the observation phrasing", which the paragraphs BELOW falsify — those
+    // phrases are deleted. Nothing here SELECTS on the fork (nor on `paused`,
+    // which is retained only because both call sites pass it — that call shape
+    // is pinned in wizardArchived.test.js — not because it picks a string);
+    // `buildFork` stays in the signature for the same reason.
+    //
+    // ⛔ #14907 (owner direction) — BOTH observation phrases are DELETED:
+    // "No connection observed yet" and "Setup paused — no connection observed
+    // yet" are gone from the product. They reported an internal fact in
+    // internal words and told the user nothing to do. The honest heading on the
+    // last page is the ACTION still outstanding, and — when the connect step
+    // really offered a picker — the harness it is outstanding IN. `harnessName`
+    // is the caller's `harnessPickEstablished`-gated value, so this can never
+    // name a harness the branch never showed: with no established pick it
+    // degrades to the bare prefix rather than guessing.
+    if (buildFork) return FINISH_CONNECTING_IN_APP
+    return harnessName ? `${FINISH_CONNECTING} in ${harnessName}` : FINISH_CONNECTING
   }
   if (step === 0 && hasOrg) return 'Your Organization'
   return WIZARD_STEPS[step]?.label ?? ''
@@ -137,7 +162,13 @@ export function wizardStageLabel(step, { hasOrg = false, paused = false, connect
 //     "You're set up in <org>…";
 //   - the done step (#3513 renumbered it from 3 to 4) without a server-observed
 //     connection: the <h1> already names the state (wizardStageLabel's
-//     not-connected / paused arms) and the body carries the recovery.
+//     not-connected arm — `Finish connecting`, or `Finish connecting in
+//     <harness>` when a pick was established) and the body carries the recovery.
+//     ⛔ #14918 review cycle 15: this said "not-connected / paused arms". There
+//     is NO paused arm — #14907 deleted the "Setup paused — no connection
+//     observed yet" phrase and the `paused` option now selects nothing (pinned
+//     by `wizardFlow.test.js`). Recorded here because this file asserted a paused
+//     arm twenty lines above the paragraph that says `paused` selects nothing.
 // #3725 adds the third: the done step on the BUILD fork WITH a connection. Its
 // body says "Connected" + "Keep calling the SDK from your app." — so the step's
 // own sub ("Your agent takes over from here.") names an agent the build-fork

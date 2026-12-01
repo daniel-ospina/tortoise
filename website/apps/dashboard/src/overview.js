@@ -21,7 +21,8 @@
 // false for a reachable population.
 import {
   HARNESS_CONNECTED_STEP,
-  NO_CONNECTION_OBSERVED,
+  FINISH_SETUP,
+  NOT_YET_CONFIRMED,
   harnessConnectionObserved,
 } from './connectionObservation.js'
 
@@ -80,7 +81,7 @@ export function overviewConnection(state, connectionObserved = harnessConnection
   }
   return {
     kind: 'disconnected',
-    value: NO_CONNECTION_OBSERVED,
+    value: FINISH_SETUP,
     // #3428/#2937: the trailing clause ("and you
     // mark it connected in the wizard") described the DELETED human writer —
     // the connect step's Continue used to checkpoint `harness-connected`. The
@@ -155,12 +156,6 @@ function guideConnectionObserved(g) {
   return !!(row && row.done)
 }
 
-// The ONE observation phrase, lower-cased so it reads mid-sentence — DERIVED
-// from the shared constant (never re-typed), the way connectionObservation.js
-// derives its paused heading.
-const NO_CONNECTION_OBSERVED_SENTENCE =
-  NO_CONNECTION_OBSERVED.charAt(0).toLowerCase() + NO_CONNECTION_OBSERVED.slice(1)
-
 // Next-action element from the Setup-guide derivation (setupGuide.js — the
 // card and this element render the SAME graph-held FLOW state; DE2E-6).
 // loading/degraded/collapsed are honest (never a false checklist);
@@ -200,7 +195,7 @@ export function overviewNextAction(g, connectionObserved = guideConnectionObserv
       // is absent, so "nothing has been filed" would contradict element 2.
       detail: observed
         ? 'Setup complete — your agent is filing to this Organization.'
-        : `Setup complete — ${NO_CONNECTION_OBSERVED_SENTENCE} for this Organization.`,
+        : `Setup complete — ${NOT_YET_CONFIRMED} for this Organization.`,
     }
   }
   const cur = g.currentStep

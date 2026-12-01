@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:56873-56882`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:56993-57002`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:56873-56882`) — so each poll minted another `-reopened`
+    `sdk.py:56993-57002`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:56721-56723`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:56841-56843`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3378,9 +3378,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # merge resolved this file to) and therefore NOT identical at this head. So the reds this
     # table's own guard raised were this BRANCH's shift (`+6` above `update_knowledge`, `+25`
     # below it), not an inherited `main` red. See the re-derivation that follows.
-    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56873`, the admission
-    # arm this row pins, and `56912`, a hint-message expression, which is NOT an arm), so its
-    # row is located by its own `continue` terminator (`56882`) — never by the start text alone, which
+    # ⛔ The un-supersede arm's start text occurs TWICE at this head (`56993`, the admission
+    # arm this row pins, and `57032`, a hint-message expression, which is NOT an arm), so its
+    # row is located by its own `continue` terminator (`57002`) — never by the start text alone, which
     # would admit either occurrence. Re-measured with `grep -n` on this tree; the
     # `56529`/`56568`/`56538` triple this sentence used to carry was the `bbe54363ad65`-era address
     # of the same two occurrences and the same terminator, and it names unrelated lines both here
@@ -3464,9 +3464,9 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # which is why THAT row moves `+19` (`23130` → `23149`) while the eight hunks from `:24248` down
     # sit below it and never reach its address; the three rows at `:56k` take the whole `+52`.) The
     # merge result carries
-    # `56721`-`56723` (the non-scalar refusal), `56873`-`56882` (the arm, its `continue` at `56882`),
-    # `23149`-`23324` (`update_knowledge`, span still 176) and `57388` (the per-label
-    # `SET n += $props`), with the arm's second start-text occurrence at `56912`. Spans still
+    # `56841`-`56843` (the non-scalar refusal), `56993`-`57002` (the arm, its `continue` at `57002`),
+    # `23269`-`23444` (`update_knowledge`, span still 176) and `57508` (the per-label
+    # `SET n += $props`), with the arm's second start-text occurrence at `57032`. Spans still
     # 3/10/176/1. ⛔ THE NUMSTAT IS `210  12` AT THIS HEAD, and the reason is worth keeping: the
     # docstring inside `_registry_revoke_key_descendants` (it lands in that THIRD hunk) shipped
     # AFTER the paragraph above was written, so the branch's own contribution GREW by its +16, and
@@ -3491,12 +3491,12 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # its own first-line text on this tree (and, for the arm, by the `continue` that closes it — the
     # start text alone still occurs twice). Every earlier figure above is that earlier head's
     # measurement and is kept as history.
-    ("sdk.py", 56721, 56723): (
+    ("sdk.py", 56841, 56843): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 56873, 56882): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
-    ("sdk.py", 23149, 23324): (
+    ("sdk.py", 56993, 57002): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 23269, 23444): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57388, 57388): (
+    ("sdk.py", 57508, 57508): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 

@@ -671,12 +671,12 @@ _DECLARING_SITES = {
     # — one write, one published verdict, one consumer.
     ("tortoise_diary_write", "_diary_write"): "True",
     # `sdk._assess_source` creates exactly ONE Point per call through the same
-    # `_create_point` (`sdk.py:62121`) — the door's ONE write, and therefore its
+    # `_create_point` (`sdk.py:62241`) — the door's ONE write, and therefore its
     # ONE consumer. The `outdated` sweep that follows has NO consumer at all
     # (#14891 review rounds 6-7): it is a raw projection `SET p.outdated = true`
-    # (`sdk.py:62136`) plus `_emit_event`/`_mark_dirty`/`_invalidate_*`, never
+    # (`sdk.py:62256`) plus `_emit_event`/`_mark_dirty`/`_invalidate_*`, never
     # `_update_point` — which DOES consume a published verdict at its top
-    # (`sdk.py:23375`, #13835). ⛔ "Update" is not a synonym for "no consumer",
+    # (`sdk.py:23495`, #13835). ⛔ "Update" is not a synonym for "no consumer",
     # and "the sweep would spend the verdict" is not a reason either: one write,
     # one consumer, both inside `_create_point`.
     ("tortoise_assess_source", "_assess_source"): "True",

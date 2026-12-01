@@ -1,0 +1,5010 @@
+{
+ "issue": 14911,
+ "profile": "core",
+ "profile_label": "core vocabulary only \u2014 no business pack installed",
+ "tier": "T-enrich",
+ "isolates": "the same fact PLUS a new source: the number of entities must not change, and a source/evidence link must attach",
+ "graph": "t14911_core_t_enrich",
+ "docs": [
+  "enrich-01",
+  "enrich-02"
+ ],
+ "started_at": 1796131585.1568582,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [],
+  "resolved": {
+   "namespaces": [],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": []
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "enrich-01",
+   "title": "Support target \u2014 stated",
+   "turns": 2,
+   "chars": 105,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131585.344755,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "enrich-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:26:25.344880+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+      "kind": "statement",
+      "text": "The support target for this quarter is a 4-hour first response on every paid seat.",
+      "props": {
+       "quote": "The support target is a 4-hour first response on every paid seat.",
+       "search_keys": [
+        "support target",
+        "first response time",
+        "4-hour first response",
+        "paid seat SLA"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 65
+      },
+      "dedup": "new",
+      "point_id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+      "kind": "statement",
+      "text": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+      "props": {
+       "quote": "The session confirmed this as the standing commitment for the quarter \u2014 no change in state",
+       "search_keys": [
+        "standing commitment",
+        "quarterly support commitment",
+        "no change in state",
+        "support target confirmed"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "enrich-01",
+    "turns": 2,
+    "extracted": 2,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The 4-hour first response on every paid ' has no resolvable source turn (no quote match)",
+     "value-normalizer: 2 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d72 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 1,
+     "events": 0,
+     "points": 2,
+     "operators": 0,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 5,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 0,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 4.6,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {
+      "s2_items": 3,
+      "s4_items": 0,
+      "merged_items": 3,
+      "corrected_by_s4": 0,
+      "verbatim_reemissions": 0,
+      "kept_from_s2": 3,
+      "added_by_s4": 0
+     },
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 20594,
+      "completion_tokens": 529,
+      "prompt_cache_hit_tokens": 16384,
+      "prompt_cache_miss_tokens": 4210,
+      "cost_usd": 0.000783,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1627,
+          "completion_tokens": 61,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 219,
+          "cost_usd": 5.2e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9654,
+          "completion_tokens": 374,
+          "prompt_cache_hit_tokens": 9344,
+          "prompt_cache_miss_tokens": 310,
+          "cost_usd": 0.000174,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9313,
+          "completion_tokens": 94,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 3681,
+          "cost_usd": 0.000557,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 374,
+      "s4_out_tokens": 94
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 299
+      },
+      "map": {
+       "items": {
+        "entities": 1,
+        "events": 0,
+        "points": 2,
+        "operators": 0
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 3,
+        "by_outcome": {
+         "KEEP": 3
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 3,
+        "by_outcome": {
+         "KEEP": 3
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 5,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": 3,
+       "s2_items": 3,
+       "s4_items": 0
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 1,
+       "events": 0,
+       "points": 2,
+       "operators": 0,
+       "committed": 2
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "surfaced": [
+     {
+      "point_id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+      "label": "The support target for this quarter"
+     },
+     {
+      "point_id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+      "label": "The 4-hour first response on every"
+     }
+    ],
+    "graph_ops": {
+     "total": 147,
+     "read": 121,
+     "write": 26,
+     "by_phase": {
+      "session_store": {
+       "read": 19,
+       "write": 10,
+       "total": 29
+      },
+      "extraction": {
+       "read": 60,
+       "write": 0,
+       "total": 60
+      },
+      "commit": {
+       "read": 0,
+       "write": 11,
+       "total": 11
+      },
+      "belief": {
+       "read": 42,
+       "write": 5,
+       "total": 47
+      }
+     }
+    }
+   },
+   "wall_s": 4.88,
+   "taxonomy_after": {
+    "Point": 4,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 1,
+    "Source": 1
+   }
+  },
+  {
+   "doc_id": "enrich-02",
+   "title": "Support target \u2014 confirmed by the buyer",
+   "turns": 2,
+   "chars": 221,
+   "taxonomy_before": {
+    "Point": 4,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 1,
+    "Source": 1
+   },
+   "started_at": 1796131590.2345731,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "enrich-02",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:26:30.234709+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+      "kind": "statement",
+      "text": "The support target is a 4-hour first response on every paid seat",
+      "props": {
+       "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+       "search_keys": [
+        "support target",
+        "4-hour first response",
+        "paid seat SLA",
+        "first response time"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 108
+      },
+      "dedup": "new",
+      "point_id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+      "kind": "statement",
+      "text": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+      "props": {
+       "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+       "search_keys": [
+        "buyer confirmation",
+        "12 March email",
+        "Kimmy sign-off",
+        "support target confirmed"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 108,
+       "when": "2026-03-12"
+      },
+      "dedup": "new",
+      "point_id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "kind": "statement",
+      "text": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+      "props": {
+       "quote": "the substance of the commitment is unchanged, but its standing is strengthened, since it now rests on the buyer's explicit sign-off rather than on our prior understanding alone.",
+       "search_keys": [
+        "standing strengthened",
+        "buyer sign-off",
+        "commitment unchanged",
+        "prior understanding"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+      "kind": "statement",
+      "text": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+      "props": {
+       "quote": "a buyer-confirmed target is the durable anchor for support obligations going forward.",
+       "search_keys": [
+        "durable anchor",
+        "support obligations",
+        "buyer-confirmed target"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "enrich-02",
+    "turns": 2,
+    "extracted": 4,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "entity 'support target' lifecycle='changed' is not expressible in the Layer-1 payload \u2014 changed-ness is attribute/value state and must ride on points/events, not on an Object transition",
+     "point 'The support target's substance is unchan' has no resolvable source turn (no quote match)",
+     "point 'A buyer-confirmed target is the durable ' has no resolvable source turn (no quote match)",
+     "S3 identity partial: the existing-item lookup did not run for 1 of 7 candidate(s)",
+     "boundary vocabulary gap (#5329): this run's folds absorbed 1 unlisted one-sided token(s) no boundary vocabulary names ('assistant' x1) \u2014 each reached NO identity dimension, so a marker among them lost its difference. The fold decision is UNCHANGED \u2014 this is the record, not a gate; the reading is at stats.vocabulary_gap and the cure is curating the vocabulary from it (#5329).",
+     "value-normalizer: 2 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d72 (prose only \u2014 each value is a drop, never a guess)",
+     "entity supersession 'enrich-01_t1' skipped \u2014 successor 'pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897' is not an Object or a Subject in the payload entities or the graph (dangling successor)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 2,
+     "events": 1,
+     "points": 4,
+     "operators": 2,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 11,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 1,
+     "relations": 1,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 8.2,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {
+      "s2_items": 9,
+      "s4_items": 0,
+      "merged_items": 9,
+      "corrected_by_s4": 0,
+      "verbatim_reemissions": 0,
+      "kept_from_s2": 9,
+      "added_by_s4": 0
+     },
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "llm": {
+      "calls": 4,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22560,
+      "completion_tokens": 1394,
+      "prompt_cache_hit_tokens": 16512,
+      "prompt_cache_miss_tokens": 6048,
+      "cost_usd": 0.001283,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 4,
+      "calls_metered": 4,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1653,
+          "completion_tokens": 107,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 245,
+          "cost_usd": 6.8e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9736,
+          "completion_tokens": 1146,
+          "prompt_cache_hit_tokens": 9344,
+          "prompt_cache_miss_tokens": 392,
+          "cost_usd": 0.000402,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10451,
+          "completion_tokens": 128,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 4819,
+          "cost_usd": 0.000726,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "resolve": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 720,
+          "completion_tokens": 13,
+          "prompt_cache_hit_tokens": 128,
+          "prompt_cache_miss_tokens": 592,
+          "cost_usd": 8.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1146,
+      "s4_out_tokens": 128
+     },
+     "vocabulary_gap": {
+      "tokens": {
+       "assistant": 1
+      },
+      "distinct_tokens": 1,
+      "fold_decisions": 1,
+      "one_sided_connective": {},
+      "one_sided_state": {},
+      "pair_read_residual": 0,
+      "truncated_observations": 0,
+      "oversize_observations": 0,
+      "cap": 512,
+      "max_token_chars": 64,
+      "scope": "run"
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 552
+      },
+      "map": {
+       "items": {
+        "entities": 2,
+        "events": 1,
+        "points": 4,
+        "operators": 2
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 11,
+       "hits": {
+        "entities": 1,
+        "points": 3,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": 9,
+       "s2_items": 9,
+       "s4_items": 0
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 2,
+       "events": 1,
+       "points": 4,
+       "operators": 2,
+       "committed": 4
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231c9309f-0e863ed14c8d",
+       "dst_id": "1a231c90f78-0fa1a68d484c",
+       "predicate": "IMPL",
+       "write_path": "direct",
+       "stated_predicate": "supports",
+       "declared_by": null,
+       "mechanism": "IMPL",
+       "label": "supports",
+       "direction": "->",
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 1,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "direct": 1
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+      "label": "The support target is a 4-hour"
+     },
+     {
+      "point_id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+      "label": "Kimmy confirmed the 4-hour first-response suppor"
+     },
+     {
+      "point_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "label": "The support target's substance is unchanged"
+     },
+     {
+      "point_id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+      "label": "A buyer-confirmed target is the durable"
+     }
+    ],
+    "graph_ops": {
+     "total": 548,
+     "read": 495,
+     "write": 53,
+     "by_phase": {
+      "session_store": {
+       "read": 20,
+       "write": 8,
+       "total": 28
+      },
+      "extraction": {
+       "read": 256,
+       "write": 0,
+       "total": 256
+      },
+      "commit": {
+       "read": 0,
+       "write": 32,
+       "total": 32
+      },
+      "belief": {
+       "read": 219,
+       "write": 13,
+       "total": 232
+      }
+     }
+    }
+   },
+   "wall_s": 9.09,
+   "taxonomy_after": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 2
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 4,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 1,
+   "Source": 1
+  },
+  {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 2
+  }
+ ],
+ "probes": {
+  "Support target \u2014 stated": [
+   {
+    "id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+    "content": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.25,
+    "snippet": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+    "scores": {
+     "fts": 0.25,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.25
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "The session confirmed this as the standing commitment for the quarter \u2014 no change in state"
+   },
+   {
+    "id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+    "content": "The support target is a 4-hour first response on every paid seat",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The support target is a 4-hour first response on every paid seat",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 108
+   },
+   {
+    "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+    "content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c9316b-0b797eef31ad",
+      "related_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070912,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.622443+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject": {
+     "id": "1a231c9309f-0e863ed14c8d",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 108
+   },
+   {
+    "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+    "content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c9316b-0b797eef31ad",
+      "related_id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.570977+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c93191-b040e4946c23",
+      "related_id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070621,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.659435+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.070912,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "the substance of the commitment is unchanged, but its standing is strengthened, since it now rests on the buyer's explicit sign-off rather than on our prior understanding alone."
+   },
+   {
+    "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+    "content": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c93191-b040e4946c23",
+      "related_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070912,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.622443+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.070621,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "a buyer-confirmed target is the durable anchor for support obligations going forward."
+   },
+   {
+    "id": "enrich-02_t1",
+    "content": "[assistant] Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat. It is the same target, now with the buyer's own confirmation behind it.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat. It is the same target, now with the buyer's own confirmation behind it.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "enrich-02_t0",
+    "content": "[user] Did the buyer confirm the support target?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] Did the buyer confirm the support target?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+    "content": "The support target for this quarter is a 4-hour first response on every paid seat.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The support target for this quarter is a 4-hour first response on every paid seat.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "The support target is a 4-hour first response on every paid seat.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 65
+   },
+   {
+    "id": "enrich-01_t1",
+    "content": "[assistant] The support target is a 4-hour first response on every paid seat.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The support target is a 4-hour first response on every paid seat.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "enrich-01_t0",
+    "content": "[user] What is our support target this quarter?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What is our support target this quarter?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   }
+  ],
+  "Support target \u2014 confirmed by the buyer": [
+   {
+    "id": "enrich-02_t0",
+    "content": "[user] Did the buyer confirm the support target?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.375,
+    "snippet": "[user] Did the buyer confirm the support target?",
+    "scores": {
+     "fts": 0.375,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.375
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+    "content": "The support target is a 4-hour first response on every paid seat",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The support target is a 4-hour first response on every paid seat",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 108
+   },
+   {
+    "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+    "content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c9316b-0b797eef31ad",
+      "related_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070912,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.622443+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject": {
+     "id": "1a231c9309f-0e863ed14c8d",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 108
+   },
+   {
+    "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+    "content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c9316b-0b797eef31ad",
+      "related_id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.570977+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c93191-b040e4946c23",
+      "related_id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070621,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.659435+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.070912,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "the substance of the commitment is unchanged, but its standing is strengthened, since it now rests on the buyer's explicit sign-off rather than on our prior understanding alone."
+   },
+   {
+    "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+    "content": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c93191-b040e4946c23",
+      "related_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070912,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:38.622443+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.070621,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "a buyer-confirmed target is the durable anchor for support obligations going forward."
+   },
+   {
+    "id": "enrich-02_t1",
+    "content": "[assistant] Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat. It is the same target, now with the buyer's own confirmation behind it.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat. It is the same target, now with the buyer's own confirmation behind it.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+    "content": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "The session confirmed this as the standing commitment for the quarter \u2014 no change in state"
+   },
+   {
+    "id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+    "content": "The support target for this quarter is a 4-hour first response on every paid seat.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The support target for this quarter is a 4-hour first response on every paid seat.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "The support target is a 4-hour first response on every paid seat.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 65
+   },
+   {
+    "id": "enrich-01_t1",
+    "content": "[assistant] The support target is a 4-hour first response on every paid seat.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The support target is a 4-hour first response on every paid seat.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "enrich-01_t0",
+    "content": "[user] What is our support target this quarter?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "enrich-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What is our support target this quarter?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 2
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 10,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:enrich-02",
+    "sourceKind": "agentSession",
+    "points": 4
+   },
+   {
+    "url": "session:enrich-01",
+    "sourceKind": "agentSession",
+    "points": 2
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 2
+   },
+   "total_entities": 19
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 12,
+   "edge_count": 4,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 3,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:enrich-02",
+       "detail": "Source 'session:enrich-02' (backing evidence 'Kimmy confirmed the 4-hour first-response support target in her 12 March email') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:enrich-02', tier='T0'..'T4') or tortoise_register_source('session:enrich-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:enrich-02",
+       "detail": "Source 'session:enrich-02' (backing evidence 'The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:enrich-02', tier='T0'..'T4') or tortoise_register_source('session:enrich-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:enrich-02",
+       "detail": "Source 'session:enrich-02' (backing evidence 'A buyer-confirmed target is the durable anchor for support obligations going forward') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:enrich-02', tier='T0'..'T4') or tortoise_register_source('session:enrich-02', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 3,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:26:39.324112+00:00",
+   "last_pass_output": 6,
+   "last_belief_write_count": 5,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 2,
+   "per_mode_counts": {
+    "local": 2
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 6,
+    "ep_reachable_claims": 3,
+    "belief_present": 3,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 6,
+    "operator_less_claims": 3,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 6,
+     "window_reachable": 6,
+     "graph_ep_reachable": 3
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:enrich-02",
+    "sourceKind": "agentSession",
+    "points": 4
+   },
+   {
+    "url": "session:enrich-01",
+    "sourceKind": "agentSession",
+    "points": 2
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 12,
+   "edge_count": 4,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 3,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:enrich-02",
+       "detail": "Source 'session:enrich-02' (backing evidence 'Kimmy confirmed the 4-hour first-response support target in her 12 March email') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:enrich-02', tier='T0'..'T4') or tortoise_register_source('session:enrich-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:enrich-02",
+       "detail": "Source 'session:enrich-02' (backing evidence 'The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:enrich-02', tier='T0'..'T4') or tortoise_register_source('session:enrich-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:enrich-02",
+       "detail": "Source 'session:enrich-02' (backing evidence 'A buyer-confirmed target is the durable anchor for support obligations going forward') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:enrich-02', tier='T0'..'T4') or tortoise_register_source('session:enrich-02', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 3,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 2
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 10,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 2
+   },
+   "total_entities": 19
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c90f78-0fa1a68d484c",
+     "content": "support target",
+     "point_kind": "core:target",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "support target",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c9309f-0e863ed14c8d",
+     "content": "Kimmy",
+     "point_kind": "core:naturalPerson",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Kimmy",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     }
+    }
+   ]
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231c90f78-0fa1a68d484c",
+   "kind": "core:target",
+   "layer": "object",
+   "name": "support target",
+   "row": {
+    "id": "1a231c90f78-0fa1a68d484c",
+    "content": "support target",
+    "point_kind": "core:target",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "support target",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231c9309f-0e863ed14c8d",
+   "kind": "core:naturalPerson",
+   "layer": "subject",
+   "name": "Kimmy",
+   "row": {
+    "id": "1a231c9309f-0e863ed14c8d",
+    "content": "Kimmy",
+    "point_kind": "core:naturalPerson",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Kimmy",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    }
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231c90f78-0fa1a68d484c": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "support target",
+     "confidence": 0.499999999999998,
+     "createdAt": "2026-12-01T13:26:30.009021+00:00",
+     "ep_alpha": 1.26273808803625,
+     "ep_beta": 1.26273808803626,
+     "id": "1a231c90f78-0fa1a68d484c",
+     "is_episodic": false,
+     "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+     "name": "support target",
+     "objectKind": "core:target",
+     "posterior_alpha": 1.26273808803625,
+     "posterior_beta": 1.26273808803626,
+     "title": "",
+     "updatedAt": "2026-12-01T13:26:39.260877+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "support target",
+      "confidence": 0.499999999999998,
+      "createdAt": "2026-12-01T13:26:30.009021+00:00",
+      "ep_alpha": 1.26273808803625,
+      "ep_beta": 1.26273808803626,
+      "id": "1a231c90f78-0fa1a68d484c",
+      "is_episodic": false,
+      "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+      "name": "support target",
+      "objectKind": "core:target",
+      "posterior_alpha": 1.26273808803625,
+      "posterior_beta": 1.26273808803626,
+      "title": "",
+      "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+        "content": "The support target for this quarter is a 4-hour first response on every paid seat.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.020001+00:00",
+        "updatedAt": "2026-12-01T13:26:30.162998+00:00",
+        "ingested_at": "2026-12-01T13:26:25.344880+00:00",
+        "lastDreamedAt": "2026-12-01T13:26:30.162998+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-01",
+          "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac"
+         ]
+        ],
+        "session_id": "enrich-01",
+        "extractedFrom": "session:enrich-01",
+        "quote": "The support target is a 4-hour first response on every paid seat.",
+        "search_keys": "support target first response time 4-hour first response paid seat SLA",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 65,
+        "is_episodic": false,
+        "content_hash": "6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf515",
+        "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+        "source_session": "enrich-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       },
+       {
+        "id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+        "content": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.054048+00:00",
+        "updatedAt": "2026-12-01T13:26:30.162998+00:00",
+        "ingested_at": "2026-12-01T13:26:25.344880+00:00",
+        "lastDreamedAt": "2026-12-01T13:26:30.162998+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-01",
+          "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac"
+         ]
+        ],
+        "session_id": "enrich-01",
+        "extractedFrom": "session:enrich-01",
+        "quote": "The session confirmed this as the standing commitment for the quarter \u2014 no change in state",
+        "search_keys": "standing commitment quarterly support commitment no change in state support target confirmed",
+        "is_episodic": false,
+        "content_hash": "8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f688",
+        "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+        "source_session": "enrich-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       },
+       {
+        "id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+        "content": "The support target is a 4-hour first response on every paid seat",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:38.524553+00:00",
+        "updatedAt": "2026-12-01T13:26:39.277472+00:00",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "lastDreamedAt": "2026-12-01T13:26:39.277472+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-02",
+          "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+         ]
+        ],
+        "session_id": "enrich-02",
+        "extractedFrom": "session:enrich-02",
+        "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+        "search_keys": "support target 4-hour first response paid seat SLA first response time",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 108,
+        "is_episodic": false,
+        "content_hash": "d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e489779",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       },
+       {
+        "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:38.570977+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-02",
+          "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+         ]
+        ],
+        "session_id": "enrich-02",
+        "extractedFrom": "session:enrich-02",
+        "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+        "search_keys": "buyer confirmation 12 March email Kimmy sign-off support target confirmed",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 108,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a57b",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       },
+       {
+        "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+        "content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:38.622443+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-02",
+          "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+         ]
+        ],
+        "session_id": "enrich-02",
+        "extractedFrom": "session:enrich-02",
+        "quote": "the substance of the commitment is unchanged, but its standing is strengthened, since it now rests on the buyer's explicit sign-off rather than on our prior understanding alone.",
+        "search_keys": "standing strengthened buyer sign-off commitment unchanged prior understanding",
+        "is_episodic": false,
+        "content_hash": "84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578ff",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       },
+       {
+        "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+        "content": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:38.659435+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "ep_beta": 1.27000458961877,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-02",
+          "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+         ]
+        ],
+        "session_id": "enrich-02",
+        "extractedFrom": "session:enrich-02",
+        "quote": "a buyer-confirmed target is the durable anchor for support obligations going forward.",
+        "search_keys": "durable anchor support obligations buyer-confirmed target",
+        "is_episodic": false,
+        "content_hash": "4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b2115",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.27000458961877,
+        "posterior_beta": 1.27000458961877,
+        "ep_alpha": 1.27000458961877,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a231c9309f-0e863ed14c8d",
+        "name": "Kimmy",
+        "subjectKind": "core:naturalPerson",
+        "createdAt": "2026-12-01T13:26:38.495283+00:00",
+        "canonical_name": "kimmy",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Subject",
+        "_relationship": "IMPL",
+        "_idx": null,
+        "_from": "1a231c9309f-0e863ed14c8d",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a231c9309f-0e863ed14c8d": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "kimmy",
+     "confidence": 0.5,
+     "createdAt": "2026-12-01T13:26:38.495283+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "id": "1a231c9309f-0e863ed14c8d",
+     "is_episodic": false,
+     "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+     "name": "Kimmy",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "subjectKind": "core:naturalPerson",
+     "updatedAt": "2026-12-01T13:26:39.260877+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "kimmy",
+      "confidence": 0.5,
+      "createdAt": "2026-12-01T13:26:38.495283+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "id": "1a231c9309f-0e863ed14c8d",
+      "is_episodic": false,
+      "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+      "name": "Kimmy",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "subjectKind": "core:naturalPerson",
+      "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+      "type": "Subject"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:38.570977+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:enrich-02",
+          "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+         ]
+        ],
+        "session_id": "enrich-02",
+        "extractedFrom": "session:enrich-02",
+        "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+        "search_keys": "buyer confirmation 12 March email Kimmy sign-off support target confirmed",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 108,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a57b",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "_to": "1a231c9309f-0e863ed14c8d"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "IMPL",
+        "_idx": null,
+        "_from": "1a231c9309f-0e863ed14c8d",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The support target for this quarter is a 4-hour first response on every paid seat.",
+     "content_hash": "6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf515",
+     "createdAt": "2026-12-01T13:26:30.020001+00:00",
+     "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+     "extractedFrom": "session:enrich-01",
+     "id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+     "ingested_at": "2026-12-01T13:26:25.344880+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.162998+00:00",
+     "pointKind": "statement",
+     "quote": "The support target is a 4-hour first response on every paid seat.",
+     "search_keys": "support target first response time 4-hour first response paid seat SLA",
+     "session_id": "enrich-01",
+     "sourceVersionTransit": [
+      [
+       "session:enrich-01",
+       "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "enrich-01",
+     "source_turn_id": 1,
+     "span_end": 65,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.162998+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The support target for this quarter is a 4-hour first response on every paid seat.",
+      "content_hash": "6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf515",
+      "createdAt": "2026-12-01T13:26:30.020001+00:00",
+      "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+      "extractedFrom": "session:enrich-01",
+      "id": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+      "ingested_at": "2026-12-01T13:26:25.344880+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.162998+00:00",
+      "pointKind": "statement",
+      "quote": "The support target is a 4-hour first response on every paid seat.",
+      "search_keys": "support target first response time 4-hour first response paid seat SLA",
+      "session_id": "enrich-01",
+      "sourceVersionTransit": [
+       [
+        "session:enrich-01",
+        "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "enrich-01",
+      "source_turn_id": 1,
+      "span_end": 65,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.162998+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:enrich-01",
+        "sourceKind": "agentSession",
+        "title": "session:enrich-01",
+        "canonicalUrl": "session:enrich-01",
+        "urlAliases": [
+         "session:enrich-01"
+        ],
+        "contentHash": "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac",
+        "ingestedAt": "2026-12-01T13:26:25.344880+00:00",
+        "is_episodic": true,
+        "sessionId": "enrich-01",
+        "capturedAt": "2026-12-01T13:26:25.344880+00:00",
+        "updatedAt": "2026-12-01T13:26:25.344880+00:00",
+        "summary": "session capture topics: support, target, every, paid, quarter, response",
+        "topics": [
+         "support",
+         "target",
+         "every",
+         "paid",
+         "quarter",
+         "response"
+        ],
+        "_searchText": "support, target, every, paid, quarter, response",
+        "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+        "id": "session:enrich-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+        "_to": "session:enrich-01"
+       },
+       {
+        "id": "enrich-01",
+        "created_at": "2026-12-01T13:26:25.344880+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "enrich-01",
+        "_to": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+     "content_hash": "8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f688",
+     "createdAt": "2026-12-01T13:26:30.054048+00:00",
+     "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+     "extractedFrom": "session:enrich-01",
+     "id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+     "ingested_at": "2026-12-01T13:26:25.344880+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.162998+00:00",
+     "pointKind": "statement",
+     "quote": "The session confirmed this as the standing commitment for the quarter \u2014 no change in state",
+     "search_keys": "standing commitment quarterly support commitment no change in state support target confirmed",
+     "session_id": "enrich-01",
+     "sourceVersionTransit": [
+      [
+       "session:enrich-01",
+       "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "enrich-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.162998+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The 4-hour first response on every paid seat remains the standing commitment for the quarter \u2014 no change in state.",
+      "content_hash": "8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f688",
+      "createdAt": "2026-12-01T13:26:30.054048+00:00",
+      "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+      "extractedFrom": "session:enrich-01",
+      "id": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+      "ingested_at": "2026-12-01T13:26:25.344880+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.162998+00:00",
+      "pointKind": "statement",
+      "quote": "The session confirmed this as the standing commitment for the quarter \u2014 no change in state",
+      "search_keys": "standing commitment quarterly support commitment no change in state support target confirmed",
+      "session_id": "enrich-01",
+      "sourceVersionTransit": [
+       [
+        "session:enrich-01",
+        "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "enrich-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.162998+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:enrich-01",
+        "sourceKind": "agentSession",
+        "title": "session:enrich-01",
+        "canonicalUrl": "session:enrich-01",
+        "urlAliases": [
+         "session:enrich-01"
+        ],
+        "contentHash": "7d3fc4f94c3eb547eeae9941dfe155321d3740caf470e2d2c99cb4dacec89bac",
+        "ingestedAt": "2026-12-01T13:26:25.344880+00:00",
+        "is_episodic": true,
+        "sessionId": "enrich-01",
+        "capturedAt": "2026-12-01T13:26:25.344880+00:00",
+        "updatedAt": "2026-12-01T13:26:25.344880+00:00",
+        "summary": "session capture topics: support, target, every, paid, quarter, response",
+        "topics": [
+         "support",
+         "target",
+         "every",
+         "paid",
+         "quarter",
+         "response"
+        ],
+        "_searchText": "support, target, every, paid, quarter, response",
+        "eventId": "ev_f0ea9ebdf6dcc027337dcc5acff4c8c882fc2c29daa527002203a31bfc29cf",
+        "id": "session:enrich-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+        "_to": "session:enrich-01"
+       },
+       {
+        "id": "enrich-01",
+        "created_at": "2026-12-01T13:26:25.344880+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "enrich-01",
+        "_to": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The support target is a 4-hour first response on every paid seat",
+     "content_hash": "d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e489779",
+     "createdAt": "2026-12-01T13:26:38.524553+00:00",
+     "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+     "extractedFrom": "session:enrich-02",
+     "id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+     "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:39.277472+00:00",
+     "pointKind": "statement",
+     "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+     "search_keys": "support target 4-hour first response paid seat SLA first response time",
+     "session_id": "enrich-02",
+     "sourceVersionTransit": [
+      [
+       "session:enrich-02",
+       "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "enrich-02",
+     "source_turn_id": 1,
+     "span_end": 108,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:39.277472+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The support target is a 4-hour first response on every paid seat",
+      "content_hash": "d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e489779",
+      "createdAt": "2026-12-01T13:26:38.524553+00:00",
+      "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+      "extractedFrom": "session:enrich-02",
+      "id": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+      "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:39.277472+00:00",
+      "pointKind": "statement",
+      "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+      "search_keys": "support target 4-hour first response paid seat SLA first response time",
+      "session_id": "enrich-02",
+      "sourceVersionTransit": [
+       [
+        "session:enrich-02",
+        "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "enrich-02",
+      "source_turn_id": 1,
+      "span_end": 108,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:39.277472+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:enrich-02",
+        "sourceKind": "agentSession",
+        "title": "session:enrich-02",
+        "canonicalUrl": "session:enrich-02",
+        "urlAliases": [
+         "session:enrich-02"
+        ],
+        "contentHash": "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd",
+        "ingestedAt": "2026-12-01T13:26:30.234709+00:00",
+        "is_episodic": true,
+        "sessionId": "enrich-02",
+        "capturedAt": "2026-12-01T13:26:30.234709+00:00",
+        "updatedAt": "2026-12-01T13:26:30.234709+00:00",
+        "summary": "session capture topics: target, buyer, support, behind, confirm, confirmation",
+        "topics": [
+         "target",
+         "buyer",
+         "support",
+         "behind",
+         "confirm",
+         "confirmation"
+        ],
+        "_searchText": "target, buyer, support, behind, confirm, confirmation",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "id": "session:enrich-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+        "_to": "session:enrich-02"
+       },
+       {
+        "id": "enrich-02",
+        "created_at": "2026-12-01T13:26:30.234709+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "enrich-02",
+        "_to": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+     "content_hash": "a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a57b",
+     "createdAt": "2026-12-01T13:26:38.570977+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+     "extractedFrom": "session:enrich-02",
+     "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+     "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+     "search_keys": "buyer confirmation 12 March email Kimmy sign-off support target confirmed",
+     "session_id": "enrich-02",
+     "sourceVersionTransit": [
+      [
+       "session:enrich-02",
+       "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "enrich-02",
+     "source_turn_id": 1,
+     "span_end": 108,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+     "validFrom": "2026-03-12",
+     "when": "2026-03-12"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+      "content_hash": "a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a57b",
+      "createdAt": "2026-12-01T13:26:38.570977+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+      "extractedFrom": "session:enrich-02",
+      "id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+      "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Kimmy confirmed in her 12 March email that the support target is a 4-hour first response on every paid seat.",
+      "search_keys": "buyer confirmation 12 March email Kimmy sign-off support target confirmed",
+      "session_id": "enrich-02",
+      "sourceVersionTransit": [
+       [
+        "session:enrich-02",
+        "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "enrich-02",
+      "source_turn_id": 1,
+      "span_end": 108,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+      "validFrom": "2026-03-12",
+      "when": "2026-03-12",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:enrich-02",
+        "sourceKind": "agentSession",
+        "title": "session:enrich-02",
+        "canonicalUrl": "session:enrich-02",
+        "urlAliases": [
+         "session:enrich-02"
+        ],
+        "contentHash": "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd",
+        "ingestedAt": "2026-12-01T13:26:30.234709+00:00",
+        "is_episodic": true,
+        "sessionId": "enrich-02",
+        "capturedAt": "2026-12-01T13:26:30.234709+00:00",
+        "updatedAt": "2026-12-01T13:26:30.234709+00:00",
+        "summary": "session capture topics: target, buyer, support, behind, confirm, confirmation",
+        "topics": [
+         "target",
+         "buyer",
+         "support",
+         "behind",
+         "confirm",
+         "confirmation"
+        ],
+        "_searchText": "target, buyer, support, behind, confirm, confirmation",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "id": "session:enrich-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "_to": "session:enrich-02"
+       },
+       {
+        "id": "1a231c9316b-0b797eef31ad",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "_to": "1a231c9316b-0b797eef31ad"
+       },
+       {
+        "id": "enrich-02",
+        "created_at": "2026-12-01T13:26:30.234709+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "enrich-02",
+        "_to": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a231c9309f-0e863ed14c8d",
+        "name": "Kimmy",
+        "subjectKind": "core:naturalPerson",
+        "createdAt": "2026-12-01T13:26:38.495283+00:00",
+        "canonical_name": "kimmy",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Subject",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "_to": "1a231c9309f-0e863ed14c8d"
+       }
+      ],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+     "content_hash": "84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578ff",
+     "createdAt": "2026-12-01T13:26:38.622443+00:00",
+     "ep_alpha": 1.26273808803625,
+     "ep_beta": 1.26273808803626,
+     "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+     "extractedFrom": "session:enrich-02",
+     "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+     "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.26273808803625,
+     "posterior_beta": 1.26273808803626,
+     "quote": "the substance of the commitment is unchanged, but its standing is strengthened, since it now rests on the buyer's explicit sign-off rather than on our prior understanding alone.",
+     "search_keys": "standing strengthened buyer sign-off commitment unchanged prior understanding",
+     "session_id": "enrich-02",
+     "sourceVersionTransit": [
+      [
+       "session:enrich-02",
+       "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "enrich-02",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:39.260877+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+      "content_hash": "84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578ff",
+      "createdAt": "2026-12-01T13:26:38.622443+00:00",
+      "ep_alpha": 1.26273808803625,
+      "ep_beta": 1.26273808803626,
+      "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+      "extractedFrom": "session:enrich-02",
+      "id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+      "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.26273808803625,
+      "posterior_beta": 1.26273808803626,
+      "quote": "the substance of the commitment is unchanged, but its standing is strengthened, since it now rests on the buyer's explicit sign-off rather than on our prior understanding alone.",
+      "search_keys": "standing strengthened buyer sign-off commitment unchanged prior understanding",
+      "session_id": "enrich-02",
+      "sourceVersionTransit": [
+       [
+        "session:enrich-02",
+        "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "enrich-02",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:enrich-02",
+        "sourceKind": "agentSession",
+        "title": "session:enrich-02",
+        "canonicalUrl": "session:enrich-02",
+        "urlAliases": [
+         "session:enrich-02"
+        ],
+        "contentHash": "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd",
+        "ingestedAt": "2026-12-01T13:26:30.234709+00:00",
+        "is_episodic": true,
+        "sessionId": "enrich-02",
+        "capturedAt": "2026-12-01T13:26:30.234709+00:00",
+        "updatedAt": "2026-12-01T13:26:30.234709+00:00",
+        "summary": "session capture topics: target, buyer, support, behind, confirm, confirmation",
+        "topics": [
+         "target",
+         "buyer",
+         "support",
+         "behind",
+         "confirm",
+         "confirmation"
+        ],
+        "_searchText": "target, buyer, support, behind, confirm, confirmation",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "id": "session:enrich-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+        "_to": "session:enrich-02"
+       },
+       {
+        "id": "1a231c9316b-0b797eef31ad",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+        "_to": "1a231c9316b-0b797eef31ad"
+       },
+       {
+        "id": "1a231c93191-b040e4946c23",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+        "_to": "1a231c93191-b040e4946c23"
+       },
+       {
+        "id": "enrich-02",
+        "created_at": "2026-12-01T13:26:30.234709+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "enrich-02",
+        "_to": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+     "content_hash": "4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b2115",
+     "createdAt": "2026-12-01T13:26:38.659435+00:00",
+     "ep_alpha": 1.27000458961877,
+     "ep_beta": 1.27000458961877,
+     "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+     "extractedFrom": "session:enrich-02",
+     "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+     "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.27000458961877,
+     "posterior_beta": 1.27000458961877,
+     "quote": "a buyer-confirmed target is the durable anchor for support obligations going forward.",
+     "search_keys": "durable anchor support obligations buyer-confirmed target",
+     "session_id": "enrich-02",
+     "sourceVersionTransit": [
+      [
+       "session:enrich-02",
+       "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "enrich-02",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:39.260877+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+      "content_hash": "4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b2115",
+      "createdAt": "2026-12-01T13:26:38.659435+00:00",
+      "ep_alpha": 1.27000458961877,
+      "ep_beta": 1.27000458961877,
+      "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+      "extractedFrom": "session:enrich-02",
+      "id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+      "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.27000458961877,
+      "posterior_beta": 1.27000458961877,
+      "quote": "a buyer-confirmed target is the durable anchor for support obligations going forward.",
+      "search_keys": "durable anchor support obligations buyer-confirmed target",
+      "session_id": "enrich-02",
+      "sourceVersionTransit": [
+       [
+        "session:enrich-02",
+        "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "enrich-02",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:enrich-02",
+        "sourceKind": "agentSession",
+        "title": "session:enrich-02",
+        "canonicalUrl": "session:enrich-02",
+        "urlAliases": [
+         "session:enrich-02"
+        ],
+        "contentHash": "dedaee21fab859cbebe6afa91028319a5d6d288242deece18e55d4ce48f4babd",
+        "ingestedAt": "2026-12-01T13:26:30.234709+00:00",
+        "is_episodic": true,
+        "sessionId": "enrich-02",
+        "capturedAt": "2026-12-01T13:26:30.234709+00:00",
+        "updatedAt": "2026-12-01T13:26:30.234709+00:00",
+        "summary": "session capture topics: target, buyer, support, behind, confirm, confirmation",
+        "topics": [
+         "target",
+         "buyer",
+         "support",
+         "behind",
+         "confirm",
+         "confirmation"
+        ],
+        "_searchText": "target, buyer, support, behind, confirm, confirmation",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "id": "session:enrich-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+        "_to": "session:enrich-02"
+       },
+       {
+        "id": "1a231c93191-b040e4946c23",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_22909292ed6215412823497c5be0087630676ca0e50e555450c2d3f89d0ea4",
+        "source_session": "enrich-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:30.234709+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+        "_to": "1a231c93191-b040e4946c23"
+       },
+       {
+        "id": "enrich-02",
+        "created_at": "2026-12-01T13:26:30.234709+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "enrich-02",
+        "_to": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f78-0fa1a68d484c",
+        "name": "support target",
+        "objectKind": "core:target",
+        "createdAt": "2026-12-01T13:26:30.009021+00:00",
+        "title": "",
+        "canonical_name": "support target",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:26:39.260877+00:00",
+        "updatedAt": "2026-12-01T13:26:39.260877+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+        "_to": "1a231c90f78-0fa1a68d484c"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5": [],
+  "pt_8463073fdc9d76226079589fbd1b76b20c4931c8447682640849349755e4f6": [],
+  "1a231c9309f-0e863ed14c8d": [
+   {
+    "predicate": "supports",
+    "mechanism": "IMPL",
+    "related_id": "1a231c90f78-0fa1a68d484c",
+    "related_kind": "core:target",
+    "related_content": "support target",
+    "direction": "outgoing",
+    "operator_id": "",
+    "related_status": "live"
+   }
+  ],
+  "1a231c90f78-0fa1a68d484c": [
+   {
+    "predicate": "supports",
+    "mechanism": "IMPL",
+    "related_id": "1a231c9309f-0e863ed14c8d",
+    "related_kind": "core:naturalPerson",
+    "related_content": "Kimmy",
+    "direction": "incoming",
+    "operator_id": "",
+    "related_status": "live"
+   }
+  ],
+  "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897": [],
+  "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+    "related_kind": "statement",
+    "related_content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+    "direction": "outgoing",
+    "operator_id": "1a231c9316b-0b797eef31ad",
+    "related_status": "live"
+   }
+  ],
+  "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_a9adeb09db223cb6cde382abd35cd7210271b4d2a4de0a0bb487304e78f2a5",
+    "related_kind": "statement",
+    "related_content": "Kimmy confirmed the 4-hour first-response support target in her 12 March email",
+    "direction": "incoming",
+    "operator_id": "1a231c9316b-0b797eef31ad",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21",
+    "related_kind": "statement",
+    "related_content": "A buyer-confirmed target is the durable anchor for support obligations going forward",
+    "direction": "outgoing",
+    "operator_id": "1a231c93191-b040e4946c23",
+    "related_status": "live"
+   }
+  ],
+  "pt_4f709060f906d112ca1cd8a1d1988badd1bea9427f2409c4628098769b9b21": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_84b28e3d13fc19512d037add3ee1ef23308f745185ad231b435452ad254578",
+    "related_kind": "statement",
+    "related_content": "The support target's substance is unchanged but its standing is strengthened because it now rests on the buyer's explicit sign-off rather than on our prior understanding alone",
+    "direction": "incoming",
+    "operator_id": "1a231c93191-b040e4946c23",
+    "related_status": "live"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "url": "session:enrich-02",
+   "sourceKind": "agentSession",
+   "points": 4
+  },
+  {
+   "url": "session:enrich-01",
+   "sourceKind": "agentSession",
+   "points": 2
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 12,
+  "Event": 3,
+  "Subject": 1,
+  "Object": 1,
+  "Source": 2
+ },
+ "ok": true,
+ "wall_s": 15.39,
+ "usage": {
+  "prompt_tokens": 43154,
+  "completion_tokens": 1923,
+  "calls": 7,
+  "calls_without_cost": 0,
+  "cost_usd": 0.002066
+ }
+}

@@ -1,0 +1,4057 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-cross-paragraph",
+ "isolates": "context carry across sections of ONE document \u2014 does the document scope still bind the parent?",
+ "graph": "t14911_product_strategy_t_cross_paragraph",
+ "docs": [
+  "xpara-01"
+ ],
+ "started_at": 1796131640.9555812,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-12-01T13:27:21.136016+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "xpara-01",
+   "title": "Quarterly product review",
+   "turns": 6,
+   "chars": 468,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131641.1529908,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "xpara-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+      "kind": "statement",
+      "text": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+      "props": {
+       "quote": "Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+       "search_keys": [
+        "agent memory product",
+        "what Tortoise is",
+        "long-lived agents",
+        "agent-memory"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "kind": "statement",
+      "text": "The list price of Tortoise is 240 pounds per seat per year",
+      "props": {
+       "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+       "search_keys": [
+        "list price",
+        "240 pounds per seat per year",
+        "pricing",
+        "per seat pricing"
+       ],
+       "source_turn_id": 3,
+       "span_start": 0,
+       "span_end": 107
+      },
+      "dedup": "new",
+      "point_id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "kind": "statement",
+      "text": "Tortoise renewals run on the anniversary of the first paid seat",
+      "props": {
+       "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+       "search_keys": [
+        "renewal date",
+        "anniversary of first paid seat",
+        "renewals",
+        "contract renewal"
+       ],
+       "source_turn_id": 3,
+       "span_start": 0,
+       "span_end": 107
+      },
+      "dedup": "new",
+      "point_id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "kind": "statement",
+      "text": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+      "props": {
+       "quote": "graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+       "search_keys": [
+        "graph compaction",
+        "nightly rewrite",
+        "hot region rewrite",
+        "drops a cached embedding"
+       ],
+       "source_turn_id": 5
+      },
+      "dedup": "new",
+      "point_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+      "kind": "statement",
+      "text": "Graph compaction is the single capability responsible for most of this quarter's support load",
+      "props": {
+       "quote": "graph compaction \u2014 which rewrites the hot region of the graph every night and occasionally drops a cached embedding \u2014 is the single capability responsible for most of this quarter's support load.",
+       "search_keys": [
+        "support load cause",
+        "support load",
+        "most support load this quarter",
+        "support driver"
+       ],
+       "source_turn_id": 5
+      },
+      "dedup": "new",
+      "point_id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+      "kind": "statement",
+      "text": "The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next",
+      "props": {
+       "quote": "it locates the cost in a nightly rewrite behavior rather than in breadth of usage, which is the kind of fact that would steer where reliability work goes next.",
+       "search_keys": [
+        "nightly rewrite behavior",
+        "not breadth of usage",
+        "reliability work direction",
+        "where reliability work goes"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "xpara-01",
+    "turns": 6,
+    "extracted": 6,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The support cost is located in a nightly' has no resolvable source turn (no quote match)",
+     "value-normalizer: 1 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d71 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 3,
+     "events": 1,
+     "points": 6,
+     "operators": 2,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 13,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 2,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 9.1,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 6,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22543,
+      "completion_tokens": 1853,
+      "prompt_cache_hit_tokens": 16640,
+      "prompt_cache_miss_tokens": 5903,
+      "cost_usd": 0.001392,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1718,
+          "completion_tokens": 132,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 182,
+          "cost_usd": 6.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9824,
+          "completion_tokens": 1681,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 352,
+          "cost_usd": 0.000546,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11001,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5369,
+          "cost_usd": 0.000779,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1681,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 6,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 698
+      },
+      "map": {
+       "items": {
+        "entities": 3,
+        "events": 1,
+        "points": 6,
+        "operators": 2
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 13,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 3,
+       "events": 1,
+       "points": 6,
+       "operators": 2,
+       "committed": 6
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231c9fb01-7b70a7121baa",
+       "dst_id": "1a231c9fb27-1bfcd9688522",
+       "predicate": "IMPL",
+       "write_path": "direct",
+       "stated_predicate": "supports",
+       "declared_by": null,
+       "mechanism": "IMPL",
+       "label": "supports",
+       "direction": "->",
+       "orientation": null,
+       "folded": []
+      },
+      {
+       "src_id": "1a231c9fb17-1908e9eaefd2",
+       "dst_id": "1a231c9fb01-7b70a7121baa",
+       "predicate": "hasPart",
+       "write_path": "structural",
+       "stated_predicate": "hasPart",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 2,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "direct": 1,
+      "structural": 1
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+      "label": "Tortoise is an agent-memory product sold"
+     },
+     {
+      "point_id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "label": "The list price of Tortoise is"
+     },
+     {
+      "point_id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "label": "Tortoise renewals run on the anniversary"
+     },
+     {
+      "point_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "label": "Graph compaction rewrites the hot region"
+     },
+     {
+      "point_id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+      "label": "Graph compaction is the single capability"
+     },
+     {
+      "point_id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+      "label": "The support cost is located in"
+     }
+    ],
+    "graph_ops": {
+     "total": 641,
+     "read": 563,
+     "write": 78,
+     "by_phase": {
+      "session_store": {
+       "read": 25,
+       "write": 18,
+       "total": 43
+      },
+      "extraction": {
+       "read": 299,
+       "write": 0,
+       "total": 299
+      },
+      "commit": {
+       "read": 0,
+       "write": 43,
+       "total": 43
+      },
+      "belief": {
+       "read": 239,
+       "write": 17,
+       "total": 256
+      }
+     }
+    }
+   },
+   "wall_s": 10.11,
+   "taxonomy_after": {
+    "Point": 14,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 3,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 14,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 3,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Quarterly product review": [
+   {
+    "id": "xpara-01_t1",
+    "content": "[assistant] Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "[assistant] Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+    "scores": {
+     "fts": 1.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 1.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+    "content": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.75,
+    "snippet": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+    "scores": {
+     "fts": 0.75,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.75
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+    "content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c9fc30-bd222c7f5a07",
+      "related_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:27:30.475395+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c9fc5c-3c951c4ceadf",
+      "related_id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:27:30.564241+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.5,
+    "snippet": "Graph compaction is the single capability responsible for most of this quarter's support load",
+    "scores": {
+     "fts": 0.5,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.5
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 2,
+      "nand_count": 0,
+      "total": 2
+     },
+     "contention": 0.0,
+     "variance": 0.06362,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "graph compaction \u2014 which rewrites the hot region of the graph every night and occasionally drops a cached embedding \u2014 is the single capability responsible for most of this quarter's support load.",
+    "source_turn_id": 5
+   },
+   {
+    "id": "xpara-01_t5",
+    "content": "[assistant] One capability has caused most of the support load this quarter: graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.333333333333333,
+    "snippet": "[assistant] One capability has caused most of the support load this quarter: graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+    "scores": {
+     "fts": 0.333333333333333,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.333333333333333
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 14,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 3,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 12,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "event",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:xpara-01",
+    "sourceKind": "agentSession",
+    "points": 6
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 14,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 3,
+    "Source": 1
+   },
+   "total_entities": 20
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 14,
+   "edge_count": 4,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 3,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction is the single capability responsible for most of this quarter's support load') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 3,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:27:31.262196+00:00",
+   "last_pass_output": 8,
+   "last_belief_write_count": 5,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 2,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 6,
+    "ep_reachable_claims": 3,
+    "belief_present": 3,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 6,
+    "operator_less_claims": 3,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 8,
+     "window_reachable": 8,
+     "graph_ep_reachable": 3
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:xpara-01",
+    "sourceKind": "agentSession",
+    "points": 6
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 14,
+   "edge_count": 4,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 3,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction is the single capability responsible for most of this quarter's support load') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 3,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 14,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 3,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "event",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 12,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 14,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 3,
+    "Source": 1
+   },
+   "total_entities": 20
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c9fb01-7b70a7121baa",
+     "content": "Tortoise",
+     "point_kind": "product-strategy:product",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Tortoise",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c9fb17-1908e9eaefd2",
+     "content": "graph compaction",
+     "point_kind": "product-strategy:feature",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "graph compaction",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c9fb27-1bfcd9688522",
+     "content": "teams running long-lived agents",
+     "point_kind": "product-strategy:customerSegment",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "teams running long-lived agents",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231c9fb01-7b70a7121baa",
+   "kind": "product-strategy:product",
+   "layer": "object",
+   "name": "Tortoise",
+   "row": {
+    "id": "1a231c9fb01-7b70a7121baa",
+    "content": "Tortoise",
+    "point_kind": "product-strategy:product",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Tortoise",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231c9fb17-1908e9eaefd2",
+   "kind": "product-strategy:feature",
+   "layer": "object",
+   "name": "graph compaction",
+   "row": {
+    "id": "1a231c9fb17-1908e9eaefd2",
+    "content": "graph compaction",
+    "point_kind": "product-strategy:feature",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "graph compaction",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231c9fb27-1bfcd9688522",
+   "kind": "product-strategy:customerSegment",
+   "layer": "object",
+   "name": "teams running long-lived agents",
+   "row": {
+    "id": "1a231c9fb27-1bfcd9688522",
+    "content": "teams running long-lived agents",
+    "point_kind": "product-strategy:customerSegment",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "teams running long-lived agents",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231c9fb01-7b70a7121baa": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "tortoise",
+     "confidence": 0.5,
+     "createdAt": "2026-12-01T13:27:30.317114+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "id": "1a231c9fb01-7b70a7121baa",
+     "is_episodic": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+     "name": "Tortoise",
+     "objectKind": "product-strategy:product",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "title": "",
+     "updatedAt": "2026-12-01T13:27:31.198151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "tortoise",
+      "confidence": 0.5,
+      "createdAt": "2026-12-01T13:27:30.317114+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "id": "1a231c9fb01-7b70a7121baa",
+      "is_episodic": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+      "name": "Tortoise",
+      "objectKind": "product-strategy:product",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "title": "",
+      "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "content": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.360846+00:00",
+        "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+        "search_keys": "agent memory product what Tortoise is long-lived agents agent-memory",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd29",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       },
+       {
+        "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+        "content": "The list price of Tortoise is 240 pounds per seat per year",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.411698+00:00",
+        "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+        "search_keys": "list price 240 pounds per seat per year pricing per seat pricing",
+        "source_turn_id": 3,
+        "span_start": 0,
+        "span_end": 107,
+        "is_episodic": false,
+        "content_hash": "686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a1840094",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       },
+       {
+        "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+        "content": "Tortoise renewals run on the anniversary of the first paid seat",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.446856+00:00",
+        "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+        "search_keys": "renewal date anniversary of first paid seat renewals contract renewal",
+        "source_turn_id": 3,
+        "span_start": 0,
+        "span_end": 107,
+        "is_episodic": false,
+        "content_hash": "01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459db",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       },
+       {
+        "id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.501826+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "ep_beta": 1.46480484942369,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "graph compaction \u2014 which rewrites the hot region of the graph every night and occasionally drops a cached embedding \u2014 is the single capability responsible for most of this quarter's support load.",
+        "search_keys": "support load cause support load most support load this quarter support driver",
+        "source_turn_id": 5,
+        "is_episodic": false,
+        "content_hash": "dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff8177",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.46480484942369,
+        "posterior_beta": 1.46480484942369,
+        "ep_alpha": 1.46480484942369,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb27-1bfcd9688522",
+        "name": "teams running long-lived agents",
+        "objectKind": "product-strategy:customerSegment",
+        "createdAt": "2026-12-01T13:27:30.350708+00:00",
+        "title": "",
+        "canonical_name": "teams running long lived agents",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "IMPL",
+        "_idx": null,
+        "_from": "1a231c9fb01-7b70a7121baa",
+        "_to": "1a231c9fb27-1bfcd9688522"
+       },
+       {
+        "id": "1a231c9fb17-1908e9eaefd2",
+        "name": "graph compaction",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:27:30.335290+00:00",
+        "title": "",
+        "canonical_name": "graph compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a231c9fb17-1908e9eaefd2",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231c9fb17-1908e9eaefd2": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "graph compaction",
+     "createdAt": "2026-12-01T13:27:30.335290+00:00",
+     "id": "1a231c9fb17-1908e9eaefd2",
+     "is_episodic": false,
+     "name": "graph compaction",
+     "objectKind": "product-strategy:feature",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "graph compaction",
+      "createdAt": "2026-12-01T13:27:30.335290+00:00",
+      "id": "1a231c9fb17-1908e9eaefd2",
+      "is_episodic": false,
+      "name": "graph compaction",
+      "objectKind": "product-strategy:feature",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.475395+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+        "search_keys": "graph compaction nightly rewrite hot region rewrite drops a cached embedding",
+        "source_turn_id": 5,
+        "is_episodic": false,
+        "content_hash": "398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1d2",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "_to": "1a231c9fb17-1908e9eaefd2"
+       },
+       {
+        "id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.501826+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "ep_beta": 1.46480484942369,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "graph compaction \u2014 which rewrites the hot region of the graph every night and occasionally drops a cached embedding \u2014 is the single capability responsible for most of this quarter's support load.",
+        "search_keys": "support load cause support load most support load this quarter support driver",
+        "source_turn_id": 5,
+        "is_episodic": false,
+        "content_hash": "dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff8177",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.46480484942369,
+        "posterior_beta": 1.46480484942369,
+        "ep_alpha": 1.46480484942369,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "1a231c9fb17-1908e9eaefd2"
+       },
+       {
+        "id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+        "content": "The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.564241+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "it locates the cost in a nightly rewrite behavior rather than in breadth of usage, which is the kind of fact that would steer where reliability work goes next.",
+        "search_keys": "nightly rewrite behavior not breadth of usage reliability work direction where reliability work goes",
+        "is_episodic": false,
+        "content_hash": "dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70b4",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+        "_to": "1a231c9fb17-1908e9eaefd2"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb01-7b70a7121baa",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:27:30.317114+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a231c9fb17-1908e9eaefd2",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231c9fb27-1bfcd9688522": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "teams running long lived agents",
+     "confidence": 0.499999999999998,
+     "createdAt": "2026-12-01T13:27:30.350708+00:00",
+     "ep_alpha": 1.26273808803625,
+     "ep_beta": 1.26273808803626,
+     "id": "1a231c9fb27-1bfcd9688522",
+     "is_episodic": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+     "name": "teams running long-lived agents",
+     "objectKind": "product-strategy:customerSegment",
+     "posterior_alpha": 1.26273808803625,
+     "posterior_beta": 1.26273808803626,
+     "title": "",
+     "updatedAt": "2026-12-01T13:27:31.198151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "teams running long lived agents",
+      "confidence": 0.499999999999998,
+      "createdAt": "2026-12-01T13:27:30.350708+00:00",
+      "ep_alpha": 1.26273808803625,
+      "ep_beta": 1.26273808803626,
+      "id": "1a231c9fb27-1bfcd9688522",
+      "is_episodic": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+      "name": "teams running long-lived agents",
+      "objectKind": "product-strategy:customerSegment",
+      "posterior_alpha": 1.26273808803625,
+      "posterior_beta": 1.26273808803626,
+      "title": "",
+      "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "content": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:27:30.360846+00:00",
+        "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xpara-01",
+          "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+         ]
+        ],
+        "session_id": "xpara-01",
+        "extractedFrom": "session:xpara-01",
+        "quote": "Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+        "search_keys": "agent memory product what Tortoise is long-lived agents agent-memory",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd29",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "_to": "1a231c9fb27-1bfcd9688522"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb01-7b70a7121baa",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:27:30.317114+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "IMPL",
+        "_idx": null,
+        "_from": "1a231c9fb01-7b70a7121baa",
+        "_to": "1a231c9fb27-1bfcd9688522"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+     "content_hash": "da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd29",
+     "createdAt": "2026-12-01T13:27:30.360846+00:00",
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+     "pointKind": "statement",
+     "quote": "Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+     "search_keys": "agent memory product what Tortoise is long-lived agents agent-memory",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:27:31.213798+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise is an agent-memory product sold to teams that run long-lived agents",
+      "content_hash": "da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd29",
+      "createdAt": "2026-12-01T13:27:30.360846+00:00",
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+      "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+      "pointKind": "statement",
+      "quote": "Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+      "search_keys": "agent memory product what Tortoise is long-lived agents agent-memory",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:27:21.153090+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:27:21.153090+00:00",
+        "updatedAt": "2026-12-01T13:27:21.153090+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:27:21.153090+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb01-7b70a7121baa",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:27:30.317114+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       },
+       {
+        "id": "1a231c9fb27-1bfcd9688522",
+        "name": "teams running long-lived agents",
+        "objectKind": "product-strategy:customerSegment",
+        "createdAt": "2026-12-01T13:27:30.350708+00:00",
+        "title": "",
+        "canonical_name": "teams running long lived agents",
+        "is_episodic": false,
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd",
+        "_to": "1a231c9fb27-1bfcd9688522"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The list price of Tortoise is 240 pounds per seat per year",
+     "content_hash": "686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a1840094",
+     "createdAt": "2026-12-01T13:27:30.411698+00:00",
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+     "pointKind": "statement",
+     "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+     "search_keys": "list price 240 pounds per seat per year pricing per seat pricing",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 3,
+     "span_end": 107,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:27:31.213798+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The list price of Tortoise is 240 pounds per seat per year",
+      "content_hash": "686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a1840094",
+      "createdAt": "2026-12-01T13:27:30.411698+00:00",
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+      "pointKind": "statement",
+      "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+      "search_keys": "list price 240 pounds per seat per year pricing per seat pricing",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 3,
+      "span_end": 107,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:27:21.153090+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:27:21.153090+00:00",
+        "updatedAt": "2026-12-01T13:27:21.153090+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:27:21.153090+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb01-7b70a7121baa",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:27:30.317114+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise renewals run on the anniversary of the first paid seat",
+     "content_hash": "01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459db",
+     "createdAt": "2026-12-01T13:27:30.446856+00:00",
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+     "pointKind": "statement",
+     "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+     "search_keys": "renewal date anniversary of first paid seat renewals contract renewal",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 3,
+     "span_end": 107,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:27:31.213798+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise renewals run on the anniversary of the first paid seat",
+      "content_hash": "01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459db",
+      "createdAt": "2026-12-01T13:27:30.446856+00:00",
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.213798+00:00",
+      "pointKind": "statement",
+      "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat.",
+      "search_keys": "renewal date anniversary of first paid seat renewals contract renewal",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 3,
+      "span_end": 107,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:27:31.213798+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:27:21.153090+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:27:21.153090+00:00",
+        "updatedAt": "2026-12-01T13:27:21.153090+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:27:21.153090+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb01-7b70a7121baa",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:27:30.317114+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+     "content_hash": "398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1d2",
+     "createdAt": "2026-12-01T13:27:30.475395+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+     "search_keys": "graph compaction nightly rewrite hot region rewrite drops a cached embedding",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 5,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:27:31.198151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+      "content_hash": "398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1d2",
+      "createdAt": "2026-12-01T13:27:30.475395+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+      "search_keys": "graph compaction nightly rewrite hot region rewrite drops a cached embedding",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 5,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:27:21.153090+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:27:21.153090+00:00",
+        "updatedAt": "2026-12-01T13:27:21.153090+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231c9fc30-bd222c7f5a07",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "_to": "1a231c9fc30-bd222c7f5a07"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:27:21.153090+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb17-1908e9eaefd2",
+        "name": "graph compaction",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:27:30.335290+00:00",
+        "title": "",
+        "canonical_name": "graph compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "_to": "1a231c9fb17-1908e9eaefd2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+     "content_hash": "dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff8177",
+     "createdAt": "2026-12-01T13:27:30.501826+00:00",
+     "ep_alpha": 1.46480484942369,
+     "ep_beta": 1.46480484942369,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.46480484942369,
+     "posterior_beta": 1.46480484942369,
+     "quote": "graph compaction \u2014 which rewrites the hot region of the graph every night and occasionally drops a cached embedding \u2014 is the single capability responsible for most of this quarter's support load.",
+     "search_keys": "support load cause support load most support load this quarter support driver",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 5,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:27:31.198151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+      "content_hash": "dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff8177",
+      "createdAt": "2026-12-01T13:27:30.501826+00:00",
+      "ep_alpha": 1.46480484942369,
+      "ep_beta": 1.46480484942369,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+      "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.46480484942369,
+      "posterior_beta": 1.46480484942369,
+      "quote": "graph compaction \u2014 which rewrites the hot region of the graph every night and occasionally drops a cached embedding \u2014 is the single capability responsible for most of this quarter's support load.",
+      "search_keys": "support load cause support load most support load this quarter support driver",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 5,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:27:21.153090+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:27:21.153090+00:00",
+        "updatedAt": "2026-12-01T13:27:21.153090+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231c9fc30-bd222c7f5a07",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "1a231c9fc30-bd222c7f5a07"
+       },
+       {
+        "id": "1a231c9fc5c-3c951c4ceadf",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "1a231c9fc5c-3c951c4ceadf"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:27:21.153090+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb01-7b70a7121baa",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:27:30.317114+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+        "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "1a231c9fb01-7b70a7121baa"
+       },
+       {
+        "id": "1a231c9fb17-1908e9eaefd2",
+        "name": "graph compaction",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:27:30.335290+00:00",
+        "title": "",
+        "canonical_name": "graph compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+        "_to": "1a231c9fb17-1908e9eaefd2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next",
+     "content_hash": "dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70b4",
+     "createdAt": "2026-12-01T13:27:30.564241+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+     "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "it locates the cost in a nightly rewrite behavior rather than in breadth of usage, which is the kind of fact that would steer where reliability work goes next.",
+     "search_keys": "nightly rewrite behavior not breadth of usage reliability work direction where reliability work goes",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:27:31.198151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next",
+      "content_hash": "dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70b4",
+      "createdAt": "2026-12-01T13:27:30.564241+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+      "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:27:31.198151+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "it locates the cost in a nightly rewrite behavior rather than in breadth of usage, which is the kind of fact that would steer where reliability work goes next.",
+      "search_keys": "nightly rewrite behavior not breadth of usage reliability work direction where reliability work goes",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:27:31.198151+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:27:21.153090+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:27:21.153090+00:00",
+        "updatedAt": "2026-12-01T13:27:21.153090+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231c9fc5c-3c951c4ceadf",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:27:21.153090+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+        "_to": "1a231c9fc5c-3c951c4ceadf"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:27:21.153090+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c9fb17-1908e9eaefd2",
+        "name": "graph compaction",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:27:30.335290+00:00",
+        "title": "",
+        "canonical_name": "graph compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+        "_to": "1a231c9fb17-1908e9eaefd2"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a231c9fb01-7b70a7121baa": [
+   {
+    "predicate": "supports",
+    "mechanism": "IMPL",
+    "related_id": "1a231c9fb27-1bfcd9688522",
+    "related_kind": "product-strategy:customerSegment",
+    "related_content": "teams running long-lived agents",
+    "direction": "outgoing",
+    "operator_id": "",
+    "related_status": "live"
+   }
+  ],
+  "1a231c9fb27-1bfcd9688522": [
+   {
+    "predicate": "supports",
+    "mechanism": "IMPL",
+    "related_id": "1a231c9fb01-7b70a7121baa",
+    "related_kind": "product-strategy:product",
+    "related_content": "Tortoise",
+    "direction": "incoming",
+    "operator_id": "",
+    "related_status": "live"
+   }
+  ],
+  "1a231c9fb17-1908e9eaefd2": [],
+  "pt_da323357395907ac761747d15231e376bf233dce4b01f0168125ca86600fdd": [],
+  "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400": [],
+  "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459": [],
+  "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+    "direction": "outgoing",
+    "operator_id": "1a231c9fc30-bd222c7f5a07",
+    "related_status": "live"
+   }
+  ],
+  "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+    "related_kind": "statement",
+    "related_content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+    "direction": "incoming",
+    "operator_id": "1a231c9fc30-bd222c7f5a07",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70",
+    "related_kind": "statement",
+    "related_content": "The support cost is located in a nightly rewrite behavior rather than in breadth of usage, which steers where reliability work goes next",
+    "direction": "incoming",
+    "operator_id": "1a231c9fc5c-3c951c4ceadf",
+    "related_status": "live"
+   }
+  ],
+  "pt_dbdd32e8139d6ae0649f0f95882927964c6d4f8746385094137c73fe041b70": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_dec5ad659ffc122d7ef7297d76d6b0c05982910c896b4691f3c3995c9bff81",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the single capability responsible for most of this quarter's support load",
+    "direction": "outgoing",
+    "operator_id": "1a231c9fc5c-3c951c4ceadf",
+    "related_status": "live"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "url": "session:xpara-01",
+   "sourceKind": "agentSession",
+   "points": 6
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 14,
+  "Event": 2,
+  "Subject": 0,
+  "Object": 3,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 11.49,
+ "usage": {
+  "prompt_tokens": 22543,
+  "completion_tokens": 1853,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001392
+ }
+}

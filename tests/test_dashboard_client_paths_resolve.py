@@ -173,7 +173,15 @@ TRAILING_HOLE_SITES = {
     # #4258: the MemorySources capture-extract toggle PATCHes the EXISTING
     # endpoint (main.jsx `toggleCaptureExtract`), adding the 6th ambiguous
     # trailing-hole call site at this path — a deliberate +1, not a new route.
-    ("api", "/v1/onboarding/state", "PATCH"): 6,
+    #
+    # #14907: the harness page's ONE recording control
+    # (`toggleSessionRecordingAndExtract`) sends `session_recording` and
+    # `capture_extract` in a SINGLE PATCH, so a network error can never leave the
+    # page showing a half-applied state — the 7th site, again a deliberate +1 on
+    # a path the live route table already serves (the shape assertion above
+    # proves the route resolves; this pin only asks a human to confirm the extra
+    # CALLER is intended, and it is: one decision, one request).
+    ("api", "/v1/onboarding/state", "PATCH"): 7,
     ("api", "/v1/onboarding/state/checkpoint", "POST"): 1,
     ("api", "/v1/sessions", "DELETE"): 1,
     ("api", "/v1/sessions", "GET"): 2,
