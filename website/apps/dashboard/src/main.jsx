@@ -10013,7 +10013,17 @@ function claimIntentInFlight() {
                       )}
                       {wizardFork ? (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                          You chose <strong>{wizardFork === 'build' ? 'build an application on top' : 'internal setup'}</strong>.
+                          {/* ⛔ "You chose" is only true of a value the USER
+                              picked (#14907 stage 6 review, P2). A COMPACT
+                              Organization INHERITED its fork at creation and is
+                              never asked the card (#2005 ind.4), so the
+                              inherited value must be stated, not attributed to
+                              a choice this path never made. */}
+                          {(onboarding && onboarding.compact === true) ? (
+                            <>This Organization is set to <strong>{wizardFork === 'build' ? 'build an application on top' : 'internal setup'}</strong>.</>
+                          ) : (
+                            <>You chose <strong>{wizardFork === 'build' ? 'build an application on top' : 'internal setup'}</strong>.</>
+                          )}
                           {/* #14907 stage 6: the changeability clause renders ONLY
                               while the server would accept a change
                               (`forkAnswerChangeable` mirrors `write_fork`'s
