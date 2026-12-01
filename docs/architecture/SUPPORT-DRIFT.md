@@ -316,7 +316,7 @@ general statement, and the one that carries the product's value:
 
 The owner's own example, and it is a better statement of what Tortoise is for than "option A vs option B":
 
-```
+```text
 customer segment loses confidence      (new interviews: the segment is smaller than we thought)
         ↓ supports
 painpoint for that segment loses confidence   (if the segment shrank, so does the problem's size)
@@ -687,9 +687,9 @@ never saw.
 An agent reads a commitment because it is **about to act on it**. It needs, in one round trip and at the moment
 of use: *is this still supported, and if not, which link moved.* Two consequences for the shape:
 
-- The field rides the read the agent already makes (§4.5.1). **Do not add a tool for this** — a new tool is a new
+* The field rides the read the agent already makes (§4.5.1). **Do not add a tool for this** — a new tool is a new
   MCP surface (ruling (f)) and an extra round trip for something that can be a field.
-- `basis` must be present and honest, because **an agent cannot ask a follow-up question it does not know to ask.**
+* `basis` must be present and honest, because **an agent cannot ask a follow-up question it does not know to ask.**
   A human reading `support: firm` may go and check; an agent will act. That asymmetry is why `baseline-only` is
   spelled out rather than inferred.
 
