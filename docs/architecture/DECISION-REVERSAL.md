@@ -522,7 +522,7 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   this section was opened for is a number that looked like a probability and was not, and a refusal is
   visible where an attenuation is not.
   ⛔ **A value sitting exactly ON the bar has no stable label.** `Beta(9,1)` against a uniform baseline is
-  exactly `0.9`, and the estimator returns `0.8999999999999999`, so `≥ 0.90` reads `false`. That is
+  exactly `0.9`, and the estimator returns `0.8999999999999988`, so `≥ 0.90` reads `false`. That is
   representation error, not a defect in the integral: a decision that needs a definite answer at
   equality needs a **policy for equality** (`>` vs `≥`, or a declared deadband), not a different
   arithmetic. The eval asserts the value at that pair and deliberately does **not** assert the label.
