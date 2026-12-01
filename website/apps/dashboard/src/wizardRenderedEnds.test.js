@@ -289,6 +289,13 @@ const PROJECTIONS = [
   { name: 'graph-down read',
     onboarding: { status: 'unavailable', fork: 'unavailable', version: 'unavailable', completed_steps: 'unavailable' } },
   { name: 'no projection yet', onboarding: null },
+  // #14907 review finding: the NO-PICKER arm. The unsure fork advances straight
+  // past step 2 (`handleWizardFork`), so the done step never had a harness to
+  // name and renders the bare "Finish connecting". Without this row the matrix
+  // never renders that arm — the `harnessName: null` branch below was dead code
+  // guarded by a string comparison no projection satisfied.
+  { name: 'no picker offered', pickerOffered: false,
+    onboarding: { status: 'active', fork: 'unsure', completed_steps: ['team-named'], ...FLOW } },
 ]
 
 const CASES = []
@@ -303,8 +310,11 @@ for (const p of PROJECTIONS) {
           step, hasOrg, effectivelyPaused, connected,
           buildFork: p.onboarding?.fork === 'build',
           // #14907: a self-fork onboarding that reached the picker names the
-          // harness on the not-connected arm; every other case drops the suffix.
-          harnessName: (p.name !== 'no picker offered' ? 'Claude Code' : null),
+          // harness on the not-connected arm; a projection that never offered a
+          // picker drops the suffix (wizardStageLabel's null arm).
+          // EXPLICIT, not a name comparison: the old `p.name !== '…'` test was
+          // satisfied by every projection, so the null branch never ran.
+          harnessName: (p.pickerOffered === false ? null : 'Claude Code'),
           onboarding: p.onboarding,
           source: p.name,
         })
@@ -323,7 +333,10 @@ test('#5820: the announcement and the <h1> render the SAME stage across the #464
   const rendered = new Set(ends.map((e) => e.h1))
   // #14907: the two observation phrases are deleted; the not-connected arm now
   // renders "Finish connecting in <harness>" (and the build fork its own arm).
-  for (const phrase of ['Finish connecting in Claude Code', "You're all set", 'Your Organization']) {
+  // #14907: the BARE arm too — a divergence confined to the no-picker fork is
+  // exactly what the dead `harnessName: null` branch used to hide.
+  for (const phrase of ['Finish connecting in Claude Code', 'Finish connecting',
+                        "You're all set", 'Your Organization']) {
     assert.ok(rendered.has(phrase), `the matrix must render the discriminating arm ${JSON.stringify(phrase)}`)
   }
   assert.ok(rendered.size >= 5, `the matrix must span distinct stages (got ${rendered.size})`)

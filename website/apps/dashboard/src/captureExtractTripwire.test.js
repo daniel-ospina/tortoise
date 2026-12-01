@@ -74,3 +74,47 @@ test('#4258: the LIVE Settings surface passes the handler (archived wizard stays
   assert.match(mainJsx, /onToggleCaptureExtract\(!extractOn\)/,
     'the defaulted prop must be the one the row invokes')
 })
+
+// ── #14907: the harness step's ONE recording control ────────────────────────
+// The spec's block 4 is "one switch … writing `session_recording` **and**
+// `capture_extract` in one request". That is this PR's only new WRITE path, and
+// a review finding measured that it was pinned by nothing: dropping
+// `capture_extract` from the body, or dropping the `capture_extract !== false`
+// conjunct from the ON-state derivation, left the whole JS suite green (166/0
+// on the affected files), and no e2e touches the switch either. These three
+// assertions are the ones those mutants redden.
+test('#14907: the harness step writes session_recording AND capture_extract in ONE PATCH', () => {
+  const body = slice(
+    'async function toggleSessionRecordingAndExtract(next)',
+    'async function toggleSessionRecording(next)',
+    'toggleSessionRecordingAndExtract',
+  )
+  assert.match(body, /api\(`\/v1\/onboarding\/state\$\{onboardingTeamQ\(\)\}`/,
+    'the control must PATCH the EXISTING /v1/onboarding/state endpoint (no new surface)')
+  // ONE request, BOTH keys. Two requests would let a network error leave the
+  // page half-applied — the reason the spec collapsed two switches into one.
+  const writes = body.match(/JSON\.stringify\(\{[^}]*\}\)/g) || []
+  assert.deepEqual(writes, ['JSON.stringify({ session_recording: next, capture_extract: next })'],
+    'exactly one body, carrying BOTH keys — a body with one key is the mutant')
+  assert.equal((body.match(/method: 'PATCH'/g) || []).length, 1,
+    'exactly one PATCH in the handler')
+})
+
+test('#14907: the recording switch reads BOTH halves, so it is OFF when either is off', () => {
+  const read = slice('const wizardRecordingOn =', 'const promptKeyMode =', 'wizardRecordingOn')
+  assert.match(read, /!!\(onboarding && onboarding\.session_recording\)/,
+    'the Organization recording flag is one half')
+  assert.match(read, /onboarding\.capture_extract !== false/,
+    'extraction is the other half, with ABSENCE = ON (the #4258 rule) — dropping ' +
+    'this conjunct makes a store-only Organization read as fully ON')
+})
+
+test('#14907: block 4 renders ONE switch wired to the combined handler', () => {
+  const block = slice('{recordingCapable && (', '</WizardBlock>', 'recording block')
+  assert.equal((block.match(/role="switch"/g) || []).length, 1,
+    'block 4 is ONE switch (two would ask the same question twice)')
+  assert.match(block, /aria-checked=\{wizardRecordingOn\}/,
+    'the switch renders the combined state, never a local boolean')
+  assert.match(block, /onClick=\{\(\) => toggleSessionRecordingAndExtract\(!wizardRecordingOn\)\}/,
+    'the switch calls the COMBINED handler — the per-half handler is the mutant')
+})
