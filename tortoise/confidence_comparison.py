@@ -43,7 +43,7 @@ The traps this module is built to survive (each measured)
    intermediate can leave the double range.
 5. **High-order grids go bad, silently.** ``roots_jacobi`` returns non-finite
    nodes/weights for large ``beta`` at high order (measured: first failing ``n``
-   is 320 for ``(9, 991)`` and 256 for ``(2600, 2400)``). ⇒ every grid is
+   is 310 for ``(9, 991)`` and 204 for ``(2600, 2400)``). ⇒ every grid is
    checked for finiteness, and a bad grid is treated as "this orientation is
    unusable", never as a number.
 
@@ -64,10 +64,13 @@ complementary, the answer is **not known** — and the module returns ``None``
 
 That is deliberate: the failure this lane was opened for was a number that looked
 like a probability and was not. A refusal is visible; a deflation is not. Measured
-reachable pairs this refuses (all of them have ``a < 0.3`` on one side):
+reachable pairs this refuses (typically a belief with ``alpha`` or ``beta``
+below 1 — the endpoint-singularity class):
 ``candidate=Beta(0.2,0.3)`` against ``baseline=Beta(0.1003,30.116)`` — the true
 value is ``0.896765`` and neither orientation converges, so the module reports
-nothing rather than the ``0.9007`` a cap-exit used to return.
+nothing rather than the ``0.9007`` a cap-exit used to return. ⛔ The bound is
+NOT ``alpha < 0.3``: ``Beta(0.5,0.5)`` against ``Beta(66.7574,1.9)`` also
+refuses in both orientations, and every one of its four parameters is ≥ 0.5.
 
 The coupled (NAND) form
 -----------------------
