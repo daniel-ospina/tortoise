@@ -1134,16 +1134,26 @@ _MEMBERSHIP_CENSUS_MODULES = tuple(
     module for module in _CENSUS_MODULES if module not in _MEMBERSHIP_STAGED)
 
 #: Remaining word-only rows, one entry per CALLABLE (never per module, so a NEW
-#: membership in an exempted callable still reds). Each reason has to be about
-#: the ROW the membership is given.
-_MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
+#: membership in an UNEXEMPTED callable reds), and the value is
+#: ``(reason, expected_rows)``. ⛔ THE COUNT IS LOAD-BEARING: the filter below
+#: skips EVERY row of a declared key, so the key alone cannot see a NEW
+#: membership added inside an EXEMPTED callable — it would be silently accepted,
+#: which is the fail-open direction this class exists to close. MEASURED before
+#: the count (review round 6, P2): a second membership injected into
+#: `_endpoint_is_terminal` (the documented reason speaks about ONE row) produced
+#: ZERO offenders. The count reds on a rise (a new word-only row) and on a fall
+#: (a conversion that left a stale count). Each reason has to be about the ROWs
+#: the membership is given.
+_MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], tuple[str, int]] = {
     ("tortoise/sdk.py", "_raise_update_point_status_error"): (
         "Not a currency answer: the row is already KNOWN dead (it came out of "
         "`first_terminal_row`), and what this membership decides is which "
         "REFUSAL SENTENCE the caller gets — #10183's AX rule 2 requires the "
         "route a caller can actually take, and the #432 sentence names a verb "
         "(`retract_point`) that itself refuses a flag-only row. The position "
-        "axis cannot change that choice."),
+        "axis cannot change that choice.",
+        1,
+    ),
     ("tortoise/sdk.py", "_endpoint_is_terminal"): (
         "DECIDED word-only by this lane, recorded on #13450 (round 2); the "
         "owner may overrule it there — with the primitive it predicts. "
@@ -1152,7 +1162,9 @@ _MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
         "because the position axis ends an ENTITY that keeps receiving "
         "evidence links, while EP already strips it at the read — see the "
         "site comment. Widening this half alone makes Phase 1 refuse bundles "
-        "step 3 accepts."),
+        "step 3 accepts.",
+        1,
+    ),
     ("tortoise/sdk.py", "TortoiseSDK._create_direct_edge"): (
         "DECIDED word-only by this lane, recorded on #13450 (round 2), the same "
         "decision the prediction "
@@ -1160,7 +1172,9 @@ _MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
         "#2422 hazard), the position axis is an entity's workflow state, and "
         "widening this statement also decides which whole ingest bundles "
         "abort. Pinned per axis by "
-        "`test_13450_ep_position_axis_participation.py`."),
+        "`test_13450_ep_position_axis_participation.py`.",
+        2,
+    ),
     ("tortoise/sdk.py", "TortoiseSDK._check_endpoints"): (
         "Reads a WRITE's own declared vocabulary, never a stored record's "
         "currency: `declared`/`mint_status` are the status VALUES a bundle item "
@@ -1173,7 +1187,9 @@ _MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
         "is a MID-WRITE abort of a rejected direct edge — and "
         "`create_direct_edge` knowingly accepts a position-ended endpoint, so "
         "no abort follows and predicting one would refuse bundles step 3 "
-        "accepts."),
+        "accepts.",
+        2,
+    ),
 }
 
 
@@ -1186,6 +1202,21 @@ def _vocabulary_aliases(tree: ast.AST) -> set[str]:
     would be defeated by the one-line alias the modules already use.
     """
     names = set(_VOCABULARY_NAMES)
+
+    # ⛔ AND THE `import … as` RENAME, which is the one-line alias that never
+    # becomes an `Assign` at all: `from tortoise.live import
+    # TERMINAL_EXCLUDED_STATUSES as TERMS` + `status in TERMS` is a membership
+    # against the vocabulary, and without this arm the name is never registered,
+    # so `_comparator` sees a bare `ast.Name` it rejects (MEASURED: [] before
+    # this arm — review round 6, P2). The codebase does rename these imports
+    # (`mcp_server` aliases `is_terminal_status`), so the shape is not
+    # hypothetical. Collected BEFORE the assignment fixpoint so that `TERMS =`
+    # `EXCLUDED` chains resolve from a registered root.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in _VOCABULARY_NAMES and alias.asname:
+                    names.add(alias.asname)
 
     # ⛔ THE SAME ARMS AS `_comparator` below, and that is not symmetry for its
     # own sake: an alias written with a DERIVED shape (`EXCLUDED =
@@ -1211,6 +1242,26 @@ def _vocabulary_aliases(tree: ast.AST) -> set[str]:
         if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
             for elt in node.elts:
                 named = _resolve(elt)
+                if named in names:
+                    return named
+            return ""
+        # ⛔ A COMPREHENSION-DERIVED alias (`TERMS = {s for s in
+        # TERMINAL_EXCLUDED_STATUSES}`) is neither an `Assign` of a container
+        # nor of a name, so it fell through to "" and the alias never entered
+        # `names` — the same one-line defeat, one step further out (MEASURED:
+        # [] before this arm — review round 6, P2). Each candidate is tested
+        # against `names` rather than truthiness: the comprehension's `elt`
+        # resolves to its own bound variable (`s`), which is a truthy name that
+        # is NOT the vocabulary and must not short-circuit the generator arm.
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            for candidate in (node.elt, *(g.iter for g in node.generators)):
+                named = _resolve(candidate)
+                if named in names:
+                    return named
+            return ""
+        if isinstance(node, ast.DictComp):
+            for candidate in (node.key, node.value):
+                named = _resolve(candidate)
                 if named in names:
                     return named
             return ""
@@ -1348,9 +1399,11 @@ class TestNoModuleSpellsAVocabularyMembership:
 
         An entry keyed on `(module, "")` would exempt a whole module — the shape
         #13450's note rejects — and a one-word reason is how a register becomes
-        a list of excuses nobody can audit.
+        a list of excuses nobody can audit. The row count must be a POSITIVE
+        declaration, never a wildcard.
         """
-        for (module, qualname), reason in _MEMBERSHIP_EXCEPTIONS.items():
+        for (module, qualname), (reason, expected_rows) in \
+                _MEMBERSHIP_EXCEPTIONS.items():
             assert module.startswith("tortoise/") and module.endswith(".py"), (
                 f"exception key is not a module path: {module!r}")
             assert qualname, (
@@ -1359,6 +1412,40 @@ class TestNoModuleSpellsAVocabularyMembership:
             assert len(reason.split()) >= 15, (
                 f"the exception for {module}::{qualname} is not a reason; a "
                 "bare token here is how an exemption list becomes fail-open")
+            assert isinstance(expected_rows, int) and expected_rows >= 1, (
+                f"{module}::{qualname} declares {expected_rows!r} rows — the "
+                "register must name HOW MANY memberships it exempts, because "
+                "the filter skips all of them")
+
+    def test_an_added_membership_in_an_EXEMPTED_callable_REDS(self):
+        """The fail-open hole the `(module, qualname)` key alone leaves.
+
+        The census' filter skips EVERY row of a declared callable, so a NEW
+        word-only membership added inside one is accepted silently — the
+        register's stated guarantee (“a NEW membership in an exempted callable
+        still reds”) was the exact inverse of what the code did, and the
+        documented reasons each speak about a specific row count. MEASURED
+        before this arm (review round 6, P2): injecting a second membership into
+        `_endpoint_is_terminal` produced ZERO offenders.
+        """
+        observed: dict[tuple[str, str], int] = {}
+        for module in _MEMBERSHIP_CENSUS_MODULES:
+            for qualname, _lineno, _statement in _vocabulary_memberships(module):
+                observed[(module, qualname)] = observed.get(
+                    (module, qualname), 0) + 1
+        drift = [
+            f"{module}::{qualname} declares {expected} row(s), the tree has "
+            f"{observed.get((module, qualname), 0)}"
+            for (module, qualname), (_reason, expected) in \
+            _MEMBERSHIP_EXCEPTIONS.items()
+            if observed.get((module, qualname), 0) != expected
+        ]
+        assert not drift, (
+            "an exemption no longer covers exactly what it declares — either a "
+            "new membership was added to an exempted callable (convert it, or "
+            "re-state the reason AND its count, because the reason is about "
+            "THAT row), or a conversion removed a row and left a stale count. "
+            "Both directions red on purpose:\n" + "\n".join(drift))
 
     def test_the_census_sees_a_vocabulary_membership(self, tmp_path):
         """Non-vacuity: the arm's own truth table, on scratch modules.
@@ -1433,6 +1520,39 @@ class TestNoModuleSpellsAVocabularyMembership:
             assert _vocabulary_memberships(str(direct)), (
                 f"`status in {wrapper}(TERMINAL_EXCLUDED_STATUSES)` was not seen")
 
+        # ⛔ The alias that never becomes an `Assign` — an `import … as` RENAME —
+        # and the alias derived through a COMPREHENSION. Both are one-line
+        # memberships against the vocabulary that the resolver missed, so both
+        # are asserted here as shapes the census must see (review round 6, P2).
+        renamed = tmp_path / "scratch_membership_import_as.py"
+        renamed.write_text(
+            "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+            "\n"
+            "def decide(status):\n"
+            "    return status in TERMS\n",
+            encoding="utf-8",
+        )
+        assert [h[2] for h in _vocabulary_memberships(str(renamed))] == [
+            "status in TERMS"], (
+            "`from … import X as TERMS` + `status in TERMS` defeated the census: "
+            "the rename never enters the alias set, so the comparator is a bare "
+            "`ast.Name` the resolver rejects")
+
+        comprehended = tmp_path / "scratch_membership_comprehension.py"
+        comprehended.write_text(
+            "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+            "TERMS = {s for s in TERMINAL_EXCLUDED_STATUSES}\n"
+            "\n"
+            "def decide(status):\n"
+            "    return status in TERMS\n",
+            encoding="utf-8",
+        )
+        assert [h[2] for h in _vocabulary_memberships(str(comprehended))] == [
+            "status in TERMS"], (
+            "a COMPREHENSION-derived alias defeated the census: the resolver "
+            "follows `Assign` of a container, a name and a `BinOp`, not a "
+            "generator — so `TERMS` never enters the alias set")
+
     def test_a_vocabulary_PASSED_as_an_argument_is_not_this_census(self, tmp_path):
         """The declared boundary, asserted rather than described.
 
@@ -1502,8 +1622,8 @@ class TestNoModuleSpellsAVocabularyMembership:
             # `tools/sdk_privatise.py --check` RATCHETS that count (it reds on
             # a rise, so there is no pin to re-cut) — type the receiver, or
             # convert the call.
-            for _key, _reason in saved.items():
-                _MEMBERSHIP_EXCEPTIONS[_key] = _reason
+            for _key, _entry in saved.items():
+                _MEMBERSHIP_EXCEPTIONS[_key] = _entry
         assert offenders, (
             "removing a declared exception produced NO offender — the census "
             "is not reading the register it advertises")

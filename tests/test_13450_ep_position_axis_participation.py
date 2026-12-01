@@ -885,6 +885,38 @@ class TestTheConvertedReadArms:
             assert detail[0]["detail"]["status"] == "live(isClosed)", (
                 "the diagnostic must NAME the axis that ended the record — the "
                 f"status word alone says it is current: {detail[0]['detail']}")
+            # ⛔ AND THE ACTION, which was left ungraded: `prune` here tells a
+            # caller to delete an edge the DOOR knowingly wrote and extraction
+            # re-links on the next ingest (the decision recorded on
+            # `_create_direct_edge`). Only the WORD axis is a claim's
+            # retirement, where `prune` is the right recommendation.
+            assert detail[0]["suggested_action"] == "review", (
+                "a position-axis-ended endpoint was recommended for pruning, "
+                "contradicting the door's recorded decision — the edge is "
+                f"legitimate and EP-inert, review only: {detail[0]}")
+            # The WORD-axis counter-case, written RAW because the door REFUSES
+            # it by design (that refusal is the other half of the same
+            # decision): a retracted endpoint keeps `prune`.
+            retired = sdk._create_point(
+                "statement", f"pr-retired-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.status = 'retracted'",
+               {"id": retired})
+            other2 = sdk._create_point(
+                "statement", f"pr-other2-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (a:Point {id:$a}), (b:Point {id:$b}) "
+                    "MERGE (a)-[:IMPL]->(b)", {"a": retired, "b": other2})
+            retired_entries = [
+                e for e in sdk._review_prune(scope=None, variance_threshold=0.2,
+                                             prune_limit=50)
+                if e["issue"] == "stale"
+                and e["detail"].get("stale_endpoint") == retired]
+            assert retired_entries, (
+                "a word-axis-ended endpoint was not reported stale")
+            assert retired_entries[0]["suggested_action"] == "prune", (
+                "the WORD axis is a claim's retirement — the recommendation "
+                f"must stay `prune`: {retired_entries[0]}")
             contested = [e for e in entries
                          if e["issue"] == "contested"
                          and e["detail"].get("contested_endpoint") == closed]

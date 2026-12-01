@@ -1833,7 +1833,7 @@
           "Jonas Bauer": 0,
           "Tomas Ferreira": 0
         },
-        "code_path": "mcp_server.tortoise_get(type='governance') -> sdk._get_owned_entities: in THIS tree the method spans sdk.py:63078-63173 and reads `MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)` AND the reverse branch, because #14852 is the change that made it so. At the head this bundle measured (d4fc8fe51ee5) that read was ONE-SIDED: it matched only the declared orientation and answered [] for the inverted rows, so the live range is the change's, not the measured head's."
+        "code_path": "mcp_server.tortoise_get(type='governance') -> sdk._get_owned_entities: in THIS tree the method spans sdk.py:63207-63303 and reads `MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)` AND the reverse branch, because #14852 is the change that made it so. At the head this bundle measured (d4fc8fe51ee5) that read was ONE-SIDED: it matched only the declared orientation and answered [] for the inverted rows, so the live range is the change's, not the measured head's."
       }
     },
     {

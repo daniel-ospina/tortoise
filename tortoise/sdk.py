@@ -39472,22 +39472,22 @@ class TortoiseSDK:
                 chosen = stale_pids[0]
             if chosen is not None:
                 pid = chosen
-                # #13450: report the signal that ACTUALLY made the endpoint
-                # stale, from the same `ending_axes` answer the stale set was
-                # built from. The legacy invalidate class (status stayed `live`,
-                # flag set) is one axis among four now, so the old two-way
-                # `outdated` / status-word branch printed the one word that says
-                # the record is CURRENT for the other two (`live` for a closed
-                # endpoint). `ep._input_status_label` is the ONE spelling of
-                # this display (status word, plus the axis names in parentheses);
-                # reused rather than restated. Lazy import: `ep` is the heavy
-                # module and `sdk` already resolves it lazily in this class.
+                # #13450: name the ending axis (`ep._input_status_label` is the
+                # ONE spelling of this display; lazy — `ep` is heavy) AND match
+                # the recorded decision in the ACTION: the door knowingly writes
+                # an edge to a position-ended endpoint (closed issue = finished
+                # RECORD extraction re-links), so `prune` would delete an edge
+                # the pipeline recreates — `review` instead; WORD axis keeps `prune`.
                 display_status = _input_status_label(
                     statuses.get(pid), ending.get(pid, ()))
+                axes_here = set(ending.get(pid, ()))
+                word_ended = bool(axes_here & {"status", "outdated"})
                 entries.append({
                     "from": frm, "to": to, "relation": rel,
                     "issue": "stale",
-                    "suggested_action": "re-point" if pid in successors else "prune",
+                    "suggested_action": (
+                        "re-point" if pid in successors
+                        else "prune" if word_ended else "review"),
                     "detail": {
                         "via": via, "stale_endpoint": pid,
                         "status": display_status,
