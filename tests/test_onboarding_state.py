@@ -182,7 +182,8 @@ class TestSemanticsTable:
 
     def test_fork_changeable_compact_set_once(self):
         # #14907 stage 6 — **OVERRIDES** the fork's set-once rule: the answer
-        # is changeable while the Organization's setup is open, and final once
+        # is changeable while the Organization's setup is open (unless it
+        # INHERITED the fork, a compact org), and final once
         # it is complete. `compact` keeps the set-once contract.
         assert PER_KEY_SEMANTICS["fork"] == CHANGEABLE_WHILE_OPEN
         assert PER_KEY_SEMANTICS["compact"] == SET_ONCE

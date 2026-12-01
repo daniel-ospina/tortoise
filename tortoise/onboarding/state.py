@@ -438,7 +438,8 @@ def _org_lock(org_id: str) -> threading.Lock:
 #     restore drops this class. That is this class's pre-existing recovery
 #     hole, not something the declaration creates or hides.
 #  2. THE WRITERS' CONTRACTS MAKE A SILENT LOSS EXPENSIVE. `fork` is
-#     changeable while setup is open and final once it is complete (#14907
+#     changeable while setup is open (an org that did not inherit its fork) and
+#     final once it is complete (#14907
 #     stage 6), so it CAN move and a lost change is a wrong checklist, not a
 #     cosmetic one; `status` is server-owned and gate-written. Journalling
 #     them would be better if it were cheap — and (b) is the right destination —

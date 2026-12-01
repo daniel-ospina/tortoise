@@ -35,8 +35,11 @@
 //
 // WHAT IT IS NOT. It renders the COMPONENT with fabricated props — it cannot
 // see that `main.jsx` still mounts it, nor CSS that only applies under a parent
-// the card does not render itself. The mount is pinned separately
-// (`wizardArchived.test.js`'s call-site census).
+// the card does not render itself. The mount is pinned separately, by
+// `integrationsGridRender.test.js`'s mount assertions (it reads `main.jsx` and
+// matches `<HarnessStatusCard … surface={surface}>`) — NOT by
+// `wizardArchived.test.js`, whose census is over COPY-CONSTANT reads and which
+// never mentions this component (`grep -c HarnessStatusCard` → 0).
 //
 // Runner: vitest + jsdom. The lane reaches CI THROUGH the package's primary
 // command — `src/domSuite.test.js` (a `node:test` file, inside

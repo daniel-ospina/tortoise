@@ -49,7 +49,8 @@ def _checkpoint(api, headers: dict, payload: dict):
 def test_full_self_journey_one_sitting(api, leased_org):
     """DE2E-12: signup → org → fork → connect → seed → decide. The eager
     node exists at first read (version=1, team-named auto-satisfied);
-    fork changeable while setup is open, final once complete (#14907 stage 6);
+    fork changeable while setup is open (compact orgs keep the inherited one),
+    final once complete (#14907 stage 6);
     step edges keyed-MERGE with honest created/noop signals;
     the fork-aware gate completes the org (status + wire)."""
     _org_id, headers = leased_org("self")

@@ -34299,7 +34299,8 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
       `write_fork_unsure_at` REFUSED an already-answered org, so the answer
       could only ever be ADDED and "carries a fork" strictly beat "does not".
       Stage 6 deliberately breaks that: the answer is changeable while setup is
-      open, and each verb CLEARS the other's key (`onboarding_checkpoint` calls
+      open for an org that did not inherit its fork (a `compact` org does), and
+      each verb CLEARS the other's key (`onboarding_checkpoint` calls
       `clear_fork_unsure_at` after a fork write; `write_fork_unsure_at` sets
       `n.fork = NULL` in the same statement). Both directions are therefore
       legal transitions, so NEITHER "has a fork" NOR "has a stamp" is later
@@ -34350,7 +34351,8 @@ def _pick_onboarding_source(candidates: list[str], org_id: str) -> str | None:
     fallback is one where the two snapshots agree on progress AND on
     ENGAGEMENT — not on the answer. ⛔ That last point is the residual
     `_onboarding_progress` names: since #14907 stage 6 the fork answer and the
-    deferral clear each other and the answer is changeable while setup is open,
+    deferral clear each other and the answer is changeable while setup is open
+    and the org did not inherit its fork (`compact`),
     so two engaged snapshots differing in which key is set, or in the answer
     itself (`self` vs `build`), rank EQUAL here and fall to candidate order.
     Ranking them would need a per-write counter the node does not carry.
@@ -45308,8 +45310,10 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
       dual-auth lane.
     - fork → `CHANGEABLE_WHILE_OPEN` (#14907 stage 6, **OVERRIDES** the
       set-once rule): first write wins, same-value replay 200, a DIFFERENT
-      value 200 while the Organization's setup is open, and 409
-      ``fork_already_set`` once it is complete.
+      value 200 while the Organization's setup is open **and it did not inherit
+      its fork** (a `compact` org is never asked the card, so its inherited
+      answer stays set-once — 409), and 409 ``fork_already_set`` once it is
+      complete.
     - compact → set-once (first write wins; same-value replay 200;
       changed → 409).
     - fork_unsure_at (true) → #2407 "not sure yet — decide later": records
