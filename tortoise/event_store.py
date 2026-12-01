@@ -911,13 +911,28 @@ def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         event_record.mirror_event(
             seq, type_, event_id, payload, ts=ts, tenant=tenant,
             graph=str(getattr(proj, "graph_name", None) or ""))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001, RUF100 - the graph holds the row
+        # ⛔ A HANDLER THAT ONLY LOGS IS THE SILENCE THE MODULE DOCSTRING FORBIDS
+        # (review round 4, P3-3). This one catches the failures that arrive BEFORE
+        # `mirror_event`'s own try — the lazy import, `mirror_armed()`, `_tenant()`
+        # — so `event_record`'s deficit map never saw them, and because the record
+        # is then wholly empty `compare()` answered `no_verdict` ("a tenant/arming
+        # question") rather than `short`. Both halves are recorded now.
+        detail = f"{type(exc).__name__}: {exc}"
+        try:
+            from . import event_record as _er
+
+            _er.record_refusal(
+                str(getattr(proj, "graph_name", None) or ""), "mirror-unavailable",
+                type_, event_id, detail)
+        except Exception:  # noqa: BLE001, RUF100 - a diagnostic must not raise here
+            pass
         logger.warning(
             "event_store: the change feed's record mirror could not run for "
-            "event_id %r (%s: %s); the graph holds the row, so nothing is lost "
-            "— but the record for this graph is now INCOMPLETE and a coverage "
-            "census will report it short (#13094)",
-            event_id, type(exc).__name__, exc)
+            "event_id %r (%s); the graph holds the row, so nothing is lost — but "
+            "the record for this graph is now INCOMPLETE and a coverage census "
+            "will report it short (#13094)",
+            event_id, detail)
 
 
 def _event_row_exists(proj, event_id: str) -> bool | None:

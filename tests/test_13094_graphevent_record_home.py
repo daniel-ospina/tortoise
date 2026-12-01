@@ -446,6 +446,32 @@ def test_the_armed_CI_job_RUNS_this_file_so_its_live_legs_cannot_skip_green():
         "this job provisions no record database, so the live legs cannot arm")
 
 
+def test_a_mirror_failure_BEFORE_mirror_event_still_records_a_deficit(monkeypatch):
+    """P3-3: the outer handler's failure class is a NAMED deficit, not just a log.
+
+    `_mirror_append` catches what arrives BEFORE `mirror_event`'s own try — the
+    lazy import, `mirror_armed()`, `_tenant()`'s `record_writer` import — and those
+    used to be logged and recorded nowhere, which is the half of "never silent" the
+    module docstring promises. Because the record is then wholly empty, `compare()`
+    answers `no_verdict` ("a tenant/arming question") rather than `short`, so the
+    hole had no reader at all.
+    """
+    from tortoise import event_record as _er
+
+    def boom(*_a, **_k):
+        raise RuntimeError("the event_record module could not even import")
+
+    monkeypatch.setattr(_er, "mirror_armed", boom)
+    proj = _proj()
+    assert event_store.append_event(proj, 1, "PointAdded", {}, "ev-outer") is True
+    assert len(proj.g.creates) == 1, "the graph write is the authority and it landed"
+    recorded = _er.deficits()
+    assert len(recorded) == 1, "the outer handler recorded nothing — a silent hole"
+    assert recorded[0]["stage"] == "mirror-unavailable"
+    assert recorded[0]["lost"] == 1
+    event_store.clear_degraded()
+
+
 def test_the_mirror_runs_only_after_the_graph_write(monkeypatch):
     """ORDER IS THE CONTRACT. A mirror that ran first could file a row the graph
     then failed to hold — a record row with no authority behind it."""
@@ -565,6 +591,56 @@ def test_a_by_value_tenant_reaches_the_mirror_through_the_emit_door(monkeypatch)
     assert captured.get("mirror_tenant") == ("org-carried", "graph-carried"), (
         f"the emit door passed {captured!r} — without the CARRIED tenant the "
         "mirror refuses every append on the by-value lane (#10067's shape)")
+
+
+def test_the_page_bound_is_the_feeds_own_number_not_a_second_literal():
+    """P3-1: the record door's page bound IS the graph door's, by construction.
+
+    Two literals would let the two doors disagree about what a full page is, which
+    is how a short page gets read as "drained" (#8447) — and nothing pinned them
+    together, so the drift would have been latent until a cutover lane paged both.
+    """
+    assert er.MAX_PAGE is event_store.MAX_PAGE or er.MAX_PAGE == event_store.MAX_PAGE
+    assert er.MAX_PAGE == 1000, "the feed's declared bound moved — re-derive this pin"
+
+
+def test_the_two_doors_agree_on_which_page_sizes_they_accept():
+    """P3-2: `record_rows`' domain is `read_after`'s, not a narrower one.
+
+    The first cut demanded `isinstance(limit, int)`, so `10.0` and `np.int64(10)`
+    were accepted by the graph door and refused here — a trap for the step-3
+    cutover lane paging BOTH doors with one value. The rule is now `read_after`'s
+    verbatim: `int(raw)` must round-trip, and `bool` is refused explicitly.
+    """
+    import decimal
+
+    class _Conn:
+        """Enough of a connection for the refusal path only."""
+
+    accepted = (10, 10.0, decimal.Decimal("10"))
+    refused = (True, False, 0, -1, MAX_PAGE_BEYOND, 2.9, "10", float("inf"),
+               float("nan"), None)
+    for value in accepted:
+        try:
+            er.record_rows(_Conn(), org_id="o", graph_id="g", limit=value)
+        except ValueError as exc:  # pragma: no cover - the assertion below
+            raise AssertionError(
+                f"record_rows refused {value!r}, which read_after accepts: {exc}") from None
+        except Exception:
+            pass  # past the domain check: this leg's subject
+    for value in refused:
+        try:
+            er.record_rows(_Conn(), org_id="o", graph_id="g", limit=value)
+        except ValueError:
+            continue
+        except Exception as exc:  # pragma: no cover
+            raise AssertionError(
+                f"record_rows accepted {value!r} and failed later with "
+                f"{type(exc).__name__}: {exc}") from exc
+        raise AssertionError(f"record_rows ACCEPTED {value!r}")
+
+
+MAX_PAGE_BEYOND = er.MAX_PAGE + 1
 
 
 def test_a_fully_mirrored_population_is_covered():

@@ -100,6 +100,7 @@ __all__ = [
     "deficits",
     "mirror_armed",
     "mirror_event",
+    "record_refusal",
     "record_rows",
     "record_span",
 ]
@@ -131,11 +132,20 @@ INSERT_SQL = (
     "ON CONFLICT (org_id, graph_id, event_id) DO NOTHING"
 )
 
-# Page bound, matching `event_store.MAX_PAGE` — the ONE bound the change feed
-# declares (`GET /v1/events` refuses outside it). A second, different number here
-# would make the record's reader and the graph's disagree about what a full page
-# is, which is how a short page gets read as "drained" (#8447).
-MAX_PAGE = 1000
+
+def _event_store_page_bound() -> int:
+    """`event_store.MAX_PAGE` — the ONE bound the change feed declares."""
+    from .event_store import MAX_PAGE as bound
+
+    return bound
+
+# The page bound is the FEED's, imported rather than re-typed (review round 4,
+# P3-1). A second literal would make the record's reader and the graph's disagree
+# about what a full page is, which is how a short page gets read as "drained"
+# (`#8447`) — and nothing pinned the two numbers together, so the drift was latent
+# rather than visible. `event_store` imports nothing from this module at module
+# scope, so there is no cycle.
+MAX_PAGE = _event_store_page_bound()
 
 
 class MirrorOutcome:
@@ -320,6 +330,20 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
     return MirrorOutcome(DUPLICATE)
 
 
+def record_refusal(graph: str, stage: str, type_: str, event_id: str,
+                   detail: str) -> MirrorOutcome:
+    """Record a mirror refusal as a NAMED deficit. The public spelling.
+
+    `event_store._mirror_append`'s OUTER handler catches failures that arrive
+    BEFORE `mirror_event`'s own try — the lazy import of this module,
+    `mirror_armed()`, and `_tenant()`'s `record_writer` import — and those used to
+    be logged and recorded NOWHERE (review round 4, P3-3), which is the half of
+    "never silent" that module docstring promises. A hole nobody can see is the
+    same defect wearing a different hat, whatever its stage.
+    """
+    return _refused(graph, stage, type_, event_id, detail)
+
+
 def _refused(graph: str, stage: str, type_: str, event_id: str,
              detail: str) -> MirrorOutcome:
     state = _record_deficit(graph, stage, type_, event_id, detail)
@@ -345,11 +369,28 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     the same contract, and so `compare()` can measure the two populations.
 
     An out-of-domain `limit` is REFUSED for the same reason `read_after` refuses
-    one: a silently clamped page is indistinguishable from a complete one (#8447).
+    one: a silently clamped page is indistinguishable from a complete one (#8447) —
+    and the DOMAIN is `read_after`'s too, not a narrower one (review round 4,
+    P3-2). This door's first cut demanded `isinstance(limit, int)`, so `10.0` and
+    `np.int64(10)` were accepted by the graph door and refused here, which is a
+    trap for the step-3 cutover lane paging BOTH doors with one value. `read_after`'s
+    rule is adopted verbatim: `int(raw)` must round-trip (so `2.9` and `"5000"` are
+    refused, because reporting a page nobody asked for describes a call that never
+    happened) and `bool` is refused explicitly (`int(True) == True`, so the value
+    test alone would let `True` through as a 1-row page).
     """
-    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_PAGE:
+    raw = limit
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"limit must be a whole number, got {raw!r}") from None
+    if isinstance(raw, bool) or limit != raw:
+        raise ValueError(f"limit must be a whole number, got {raw!r}")
+    if not 1 <= limit <= MAX_PAGE:
         raise ValueError(
-            f"limit must be an integer between 1 and {MAX_PAGE}, got {limit!r}")
+            f"limit must be between 1 and {MAX_PAGE}, got {limit}. An out-of-domain "
+            "page size is REFUSED rather than clamped: a silently clamped page is "
+            "indistinguishable from a complete one (#8447).")
     from .record_projection import scope_connection
 
     cols = list(columns)
