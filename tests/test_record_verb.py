@@ -469,6 +469,15 @@ def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
         off = run("record", "off", "--harness", harness)
         assert off.returncode == 0, off.stderr
         assert "INJECTION" not in off.stdout, f"{harness}: no injection half exists"
+    # …and the clause belongs to a run that REMOVED something: a no-op or a
+    # nothing-found run must not announce a loss that did not happen, nor offer
+    # to restore an injection that was never installed (review round 3, P1).
+    for harness in ("claude", "cursor"):
+        second = run("record", "off", "--harness", harness)
+        assert second.returncode == 0, second.stderr
+        assert "nothing to stop" in second.stdout
+        assert "INJECTION" not in second.stdout, (
+            f"{harness}: a no-op run did not remove the injection")
 
 
 def test_pi_off_does_not_claim_a_stop_while_a_producer_still_loads(cli, home):
@@ -516,6 +525,36 @@ def test_a_removal_failure_is_not_reported_as_a_failed_install(home, monkeypatch
     assert "install failed" not in res.error
     assert "NOT fully installed" not in res.error
     assert capture_install.PI_EXTENSION_NAME in res.error
+
+
+def test_a_half_removal_keeps_the_receipt_of_what_it_already_deleted(root, monkeypatch):
+    """Mutation: let an artifact failure escape `_remove_layout_seam` — the
+    collected `actions` are LOCAL, so they are dropped and the failure line points
+    at a list that is always empty, on exactly the path where the user needs it
+    (registrations already gone, scripts partly deleted)."""
+    assert install_capture("claude", root=root).ok
+    hooks = root / ".claude" / "hooks"
+    real_unlink = Path.unlink
+    calls = {"n": 0}
+
+    def _fail_on_second(self):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError(13, "permission denied", str(self))
+        return real_unlink(self)
+
+    monkeypatch.setattr(Path, "unlink", _fail_on_second)
+    res = remove_capture("claude", root=root)
+    monkeypatch.undo()
+    assert not res.ok
+    assert "NOT fully removed" in res.error
+    # the receipt survives: the registration removal is named, and so is the
+    # single script this run already deleted.
+    assert any("registrations from" in a for a in res.actions), res.actions
+    deleted = [a for a in res.actions if a.startswith("deleted ")]
+    assert len(deleted) == 1, res.actions
+    # and the run stopped where it failed: the other two scripts survive
+    assert len(list(hooks.glob("*.sh"))) == 2
 
 
 def test_mcp_config_is_never_touched(cli, root):

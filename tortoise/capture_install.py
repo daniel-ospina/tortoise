@@ -3841,9 +3841,21 @@ def _remove_layout_seam(harness: str, root: Path, *,
 
     for spec in layout.scripts:
         shipped = spec.source.read_bytes() if spec.source.is_file() else None
-        changed = _remove_artifact(hooks_dir / spec.name, shipped,
-                                   dry_run=dry_run,
-                                   actions=actions) or changed
+        try:
+            changed = _remove_artifact(hooks_dir / spec.name, shipped,
+                                       dry_run=dry_run,
+                                       actions=actions) or changed
+        except MemoryError:
+            raise
+        except Exception as e:
+            # ⛔ THE RECEIPT SURVIVES THE FAILURE (#14907 stage 5 review round 3,
+            # P2): `actions` is LOCAL, so letting the exception escape to
+            # `remove_capture`'s catch-all dropped every line collected so far
+            # while `_remove_failed` asserted they were "listed above" — and a
+            # half-removal is exactly when the user must know which
+            # registrations are already gone. Re-raised as a populated result
+            # carrying them.
+            return _remove_failed(harness, e, actions=tuple(actions))
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
@@ -3871,7 +3883,15 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
     src = hook_install.ARTIFACT_CONTRACTS[harness].source
     payload = src.read_bytes() if src.is_file() else None
     actions: list[str] = []
-    changed = _remove_artifact(dst, payload, dry_run=dry_run, actions=actions)
+    try:
+        changed = _remove_artifact(dst, payload, dry_run=dry_run,
+                                  actions=actions)
+    except MemoryError:
+        raise
+    except Exception as e:
+        # Same receipt contract as `_remove_layout_seam`: the lines collected
+        # so far are the only record of what this run already deleted.
+        return _remove_failed(harness, e, actions=tuple(actions))
     # Every producer Pi can still load once ours is gone. `LEGACY_PI_DIRNAME` is
     # the agent-infra extension the installer retires; the DISABLED name is the
     # directory it renames it to (still loaded unless its entry point was

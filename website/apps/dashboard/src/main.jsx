@@ -26,8 +26,8 @@ import { WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizard
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
 // removed with the consent gate (default-ON, ToS-covered).
 import { captureClaimForHarness, captureStatusLabelForHarness } from './captureStatus.js'
-// #4915: the per-harness status rows are their own module so the DOM lane
-// (harnessDisclosureDom.test.jsx) can render them; main.jsx cannot be imported
+// #4915: the per-harness rows are their own module so the DOM lane
+// (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
 import { feedStateOf } from './securityAlerts.js'

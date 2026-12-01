@@ -264,11 +264,12 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // `memorySourcesProps` bundle (one order, one STATUS model), so the grid (not
   // a competing toggle list) is the single presentation at both. The two mounts
   // deliberately render DIFFERENT output on top of that bundle: `surface` IS
-  // read by the component (#3513 §2 — the wizard renders status + the pointer,
-  // the Settings mount adds the collapsed manual-install disclosure), and it is
-  // pinned at the mount sites by `integrationsGridRender.test.js` and by
-  // `harnessDisclosureTripwire.test.js` — NOT here, which is why only the two
-  // spread sites are counted below. The archived block stays dead.
+  // read by the component (#3513 §2 — the Settings mount adds the collapsed
+  // manual-install disclosure; #14907 made the row a plain state word plus ONE
+  // action and deleted the install pointer the wizard used to render), and it is
+  // pinned at the mount sites by `integrationsGridRender.test.js` and by the DOM
+  // lane `captureRowsDom.test.jsx` — NOT here, which is why only the two spread
+  // sites are counted below. The archived block stays dead.
   assert.equal((src.match(/<MemorySources\s*\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
     'exactly two live mounts, both spreading the shared prop bundle')
   for (const pos of sites) {
