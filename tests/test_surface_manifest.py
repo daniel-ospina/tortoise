@@ -5088,7 +5088,13 @@ def test_a_recut_carries_the_committed_observed_usage_forward(tmp_path, monkeypa
     """
     sm = _load_manifest_tool()
     doc = _manifest()
-    tool = next(r for r in doc["rows"] if r["name"] == "tortoise_query")
+    # ⛔ WAS `tortoise_query` until #11609 lane P12 ARCHIVED it: the sample has to be a row
+    # the DERIVATION still produces, or the test stops sampling the carry-forward at all
+    # (it failed as a `StopIteration` the moment the door left, which is the honest signal —
+    # an archived row is not a row a re-cut could re-derive). `tortoise_list_knowledge` is a
+    # live container row that every wave of this epic KEEPS, so it is the sample least likely
+    # to follow a door out; the property under test is the CARRY, not the name.
+    tool = next(r for r in doc["rows"] if r["name"] == "tortoise_list_knowledge")
     tool["used_by"] = "never called, sentinel-corpus"
     tool["recommendation"] = "review"
     tool["basis"] = "decided"
@@ -5101,7 +5107,7 @@ def test_a_recut_carries_the_committed_observed_usage_forward(tmp_path, monkeypa
     monkeypatch.setenv("HOME", str(empty_home))
 
     derived = {r["name"]: r for r in sm.build_doc()["rows"]}
-    carried = derived["tortoise_query"]
+    carried = derived["tortoise_list_knowledge"]
     for key in ("used_by", "recommendation", "basis", "reason"):
         assert carried[key] == tool[key], (
             f"a re-cut re-derived `{key}` instead of carrying the committed evidence: "
@@ -5669,7 +5675,17 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # NINE doors retire forward once the read/query containers carry the list envelope at
     # the handler (`_row_section_envelope`), and no container row arrives because all four
     # destinations were already advertised. 39 - 9 = 30, with no SDK movement.
-    assert live["mcp"] == manifest["counts"]["tools"] == 30
+    # #11609 LANE P12 (the last three, ARCHIVED one commit at a time): 30 -> 29 -> 28.
+    # `tortoise_org_create` and `tortoise_query` have no approved destination to forward
+    # into — tenancy is not on the MCP (settled 2026-09-22) and `query`'s two retired
+    # pointers now name `search_knowledge`'s `mode=` arms — so the owner ruling of
+    # 2026-11-12 applies: an off-surface name is REMOVED, not forwarded. The mechanism is
+    # the ARCHIVE (`tools/archive_surface.py`), which takes the row out of the advertised
+    # set outright with no shim arriving, so each lands as exactly −1 with no `+ n` term and
+    # no SDK movement. `tortoise_ingest` is the third door and is still live here (its
+    # precondition — `curation.IngestWriter` calls it — is cleared in its own commit), which
+    # is why this pin is 28 and not the approved 27.
+    assert live["mcp"] == manifest["counts"]["tools"] == 28
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same

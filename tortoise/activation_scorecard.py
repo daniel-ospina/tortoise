@@ -179,6 +179,10 @@ RETRIEVAL_TOOL_ALLOWLIST: frozenset[str] = frozenset({
     "tortoise_search_sessions",
 })
 RETRIEVAL_TOOL_ALLOWLIST_WIDE: frozenset[str] = RETRIEVAL_TOOL_ALLOWLIST | frozenset({
+    # ⛔ `tortoise_query` was ARCHIVED in #11609 lane P12. This allowlist classifies
+    # HISTORICAL telemetry, so the name stays: a call recorded before the archive is still
+    # a retrieval call, and dropping it would silently re-bucket old rows (the denominator
+    # would move for reasons that have nothing to do with activation).
     "tortoise_query",
     "tortoise_query_points_by_tag",
     "tortoise_paginated_query",

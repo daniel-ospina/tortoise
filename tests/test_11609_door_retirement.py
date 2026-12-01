@@ -332,9 +332,22 @@ _CREATE_ENTITY_TYPES: tuple[str, ...] = _require_non_empty(
 
 #: Doors this wave deliberately does NOT retire, each with the artefact that says why.
 PROTECTED = {
-    # The paged destination of two already-retired pointers.
-    "tortoise_query": "paged destination of paginated_query/query_points_by_tag",
-
+    # ⛔ THE ENTIRE TABLE IS NOW EMPTY (#11609 lane P12), and it is empty as a MEASURED
+    # result, not because the rows were tidied away. Two kinds of row used to live here:
+    #
+    #   · `tortoise_query` held `paged destination of paginated_query/query_points_by_tag`
+    #     — a ROLE, not a property of the door. It left in P12 because the role MOVED with
+    #     the pointers that defined it: `tortoise_paginated_query` and
+    #     `tortoise_query_points_by_tag` now name `tortoise_search_knowledge`'s
+    #     `mode="full_text"` / `mode="tag"` arms, which reach the SAME
+    #     `_paginated_query` / `_query_points_by_tag` accessors the door bound to, so
+    #     every caller keeps its whole call. The door was then ARCHIVED (not forwarded).
+    #     ⛔ The invariant the row stood for did NOT leave with it: it is pinned at the
+    #     destination by `tests/test_11609_p12_query_destination.py`
+    #     (`TestTheExactReadIsBounded` / `TestANonStringKindIsRefused` /
+    #     `TestThePointersAndAliasesResolve`), which is a strictly stronger read — that
+    #     file drives the arm, where this row only inspected the door's signature.
+    #
     # ⛔ THE ENVELOPE CATEGORY IS NOW EMPTY (#11609 lane P11), and that is a MEASURED
     # result, not a table that lost rows. Nine doors used to sit here holding
     # `list envelope (#8482)` — `search`, `search_sessions`, `suggest_entry_points`,
@@ -363,17 +376,16 @@ PROTECTED = {
     # restore them without first removing those arms.
 }
 
-#: The other TWO of the registry block's 3: live, off the 27-target, and held for a
-#: reason with no PROPERTY to assert — their recorded destination is not a live MCP door,
-#: so there is no container to answer through and nothing that can be measured beyond
-#: "still live, still not retired" (which `TestProtectedDoorsStayLive` pins for every name
-#: in this table too). ⛔ Kept as a separate table rather than folded into `PROTECTED`,
-#: because `PROTECTED`'s contract is a retaining artefact this file READS BACK from the
-#: code; a name here has none, and pretending otherwise would make the table's own
-#: docstring false. What the split buys:
-#: `len(PROTECTED) + len(NO_CONTAINER_YET) == 3` turns the registry's prose enumeration
-#: into a checked POPULATION, so a live door dropped from either table reds here instead of
-#: surviving as a comment.
+#: The ONE remaining name of the registry block that is live, off the 27-target, and held
+#: for a reason with no PROPERTY to assert — its recorded destination is not a live MCP
+#: door, so there is no container to answer through and nothing that can be measured
+#: beyond "still live, still not retired" (which `TestProtectedDoorsStayLive` pins for
+#: every name in this table too). ⛔ Kept as a separate table rather than folded into
+#: `PROTECTED`, because `PROTECTED`'s contract is a retaining artefact this file READS BACK
+#: from the code; a name here has none, and pretending otherwise would make the table's
+#: own docstring false. What the split buys: `len(PROTECTED) + len(NO_CONTAINER_YET) == 1`
+#: turns the registry's prose enumeration into a checked POPULATION, so a live door dropped
+#: from either table reds here instead of surviving as a comment.
 NO_CONTAINER_YET = {
     # ⛔ `tortoise_delete_point` / `tortoise_delete_entity` USED to sit here (held by
     # ``delete_knowledge not live``) and left in #11609 lane P6: the owner's #9660 ruling
@@ -388,9 +400,9 @@ NO_CONTAINER_YET = {
     # since #4282 — so "no container row yet" was already false). Each left in the change
     # that made its reason false, which is the whole contract of `PROTECTED`.
     #
-    # The one below is the residue, and it is not retirable without its precondition:
-    #   · `tortoise_org_create` LEFT in #11609 lane P12 — see the block at the end of this
-    #     comment; it was archived, not forwarded.
+    # The ONE below is the residue, and it is not retirable without its precondition:
+    #   · `tortoise_org_create` / `tortoise_query` BOTH LEFT in #11609 lane P12 — see the
+    #     block at the end of this comment; each was archived, not forwarded.
     #   · `tortoise_ingest` — `write_knowledge_batch` exists only on the SDK (so no MCP
     #     pointer can name it), and the MCP door has a LIVE product caller:
     #     `tortoise/curation.py`'s `IngestWriter` (`TOOL = "tortoise_ingest"`) writes through
@@ -406,6 +418,12 @@ NO_CONTAINER_YET = {
     # excluded from tenant HTTP, and the operation is served by the console path
     # (`POST /internal/provision`) and the approved SDK tenancy block
     # (`create_memory_graph`, row 29). Code: `archive/mcp-tools/b12-last-three/`.
+    #
+    # ⛔ `tortoise_query` LEFT IN THE SAME LANE, also by ARCHIVE: its reason was a ROLE and
+    # the role moved to `tortoise_search_knowledge`'s `mode=full_text` / `mode=tag` arms in
+    # the same batch, pinned at the destination by
+    # `tests/test_11609_p12_query_destination.py`. It sits here for one line of history
+    # only — the table it left is EMPTY, see the `PROTECTED` block above.
     "tortoise_ingest": "write_knowledge_batch is SDK-only; a live hosted caller (curation.IngestWriter) must move first",
 }
 
@@ -662,8 +680,8 @@ class TestEveryPointerResolvesInOneHop:
         `len(TOOL_REGISTRY) == 42` pin ever existed, so 42 is not a surface this chain may
         claim as advertised.
         """
-        assert len(TOOL_REGISTRY) == 29, (
-            f"live surface is {len(TOOL_REGISTRY)}, not 29 — every wave removes doors "
+        assert len(TOOL_REGISTRY) == 28, (
+            f"live surface is {len(TOOL_REGISTRY)}, not 28 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
             "44 − 4 (P6's two pairs) = 40, then 40 + 4 (P7's registrations) − 5 "
@@ -674,7 +692,9 @@ class TestEveryPointerResolvesInOneHop:
             "each retiring once its container carried the list envelope) = 30, then "
             "30 − 1 (P12's ARCHIVE of `tortoise_org_create`: an archived door leaves the "
             "advertised surface without a container, which is the difference between "
-            "this batch and every forward retirement above) = 29")
+            "this batch and every forward retirement above) = 29, then 29 − 1 (P12's "
+            "ARCHIVE of `tortoise_query`, after the role its pointers named moved to "
+            "`tortoise_search_knowledge`'s mode arms) = 28")
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
@@ -1020,28 +1040,29 @@ class TestProtectedDoorsStayLive:
         which prove the reason false AT the container instead of trusting the table's
         silence.
 
-    The other TWO (`NO_CONTAINER_YET`) have no live container at all, so the only thing
-    to measure is "still live, still not retired" — pinned below for them too. The two
-    tables together are what make the enumeration checkable as a POPULATION; neither
-    alone is 3 of 3.
+    The ONE remaining name (`NO_CONTAINER_YET`) has no live container at all, so the only
+    thing to measure is "still live, still not retired" — pinned below for it too. The two
+    tables together are what make the enumeration checkable as a POPULATION; neither alone
+    is 1 of 1.
     """
 
     def test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap(self):
         live = _live()
-        assert len(PROTECTED) == 1, (
-            f"PROTECTED holds {len(PROTECTED)}: the registry block names 1 door with a "
-            "retaining property — if a door gained or lost one, move it in the batch that "
-            "changed the code, not to wherever a green run lands")
+        assert not PROTECTED, (
+            f"PROTECTED holds {sorted(PROTECTED)}: the registry block names NO door with a "
+            "retaining property at this head (P11 emptied the envelope category, P12 the "
+            "paged-destination one). A door gaining one belongs in the batch that changed "
+            "the code, not wherever a green run lands")
         assert len(NO_CONTAINER_YET) == 1, (
-            f"NO_CONTAINER_YET holds {len(NO_CONTAINER_YET)}: one name is held because its "
-            "destination is not a live MCP door (`tortoise_ingest` — SDK-only destination, "
-            "live hosted caller). A container landing, or an archive batch moving its "
-            "caller, moves it")
+            f"NO_CONTAINER_YET holds {sorted(NO_CONTAINER_YET)}: one name is held because "
+            "its destination is not a live MCP door (`tortoise_ingest` — SDK-only "
+            "destination, live hosted caller). A container landing, or an archive batch "
+            "moving its caller, moves it")
         both = set(PROTECTED) & set(NO_CONTAINER_YET)
         assert not both, f"a door is in both tables, which is a contradiction: {both}"
         population = set(PROTECTED) | set(NO_CONTAINER_YET)
-        assert len(population) == 2, (
-            f"the two tables cover {len(population)} names, not the 2 live names off the "
+        assert len(population) == 1, (
+            f"the two tables cover {sorted(population)}, not the ONE live name off the "
             "27-target that the registry block enumerates — a live door dropped from both "
             "is a door with NO recorded reason to stay live")
         missing = sorted(n for n in population if n not in live)
@@ -1161,34 +1182,48 @@ class TestProtectedDoorsStayLive:
         with pytest.raises(AssertionError, match="has no recorded destination"):
             _destination("tortoise_recall")
 
-    def test_query_is_still_the_paged_destination_of_two_retired_pointers(self):
-        """`tortoise_query`'s reason is a ROLE, so it is read back from the pointers.
+    def test_the_retired_query_pointers_name_the_live_container_that_carries_them(self):
+        """`tortoise_query`'s role MOVED instead of dying with the door.
 
-        The recorded reason is not a property of the door alone: it is that two ALREADY
-        retired names point at it with paging arguments. Measured both ways — the pointers
-        still name `tortoise_query` in one hop, and the live door still accepts the paging
-        parameters the pointers advertise, so re-pointing the shim or dropping paging
-        reddens here instead of silently orphaning two retired names.
+        ⛔ This row used to assert that both retired pointers still named
+        `tortoise_query` and that the door still accepted `offset`/`limit`. #11609 lane P12
+        archived the door, so the assertion now reads at the DESTINATION — the pointers
+        name a live tool, with the discriminator that selects the arm, and the paging
+        arguments survive on it. The full property set (bounded accessor, non-string-`kind`
+        refusal, alias dispatch) is pinned by
+        `tests/test_11609_p12_query_destination.py`, which drives the arm rather than
+        inspecting a signature; this row stays because it is the read-back that fails if the
+        destination is RENAMED, which no arm-level test can see.
         """
-        pointers = {
-            retired_name: RETIRED_USE_INSTEAD[retired_name]
-            for retired_name in ("tortoise_paginated_query", "tortoise_query_points_by_tag")
+        from tools.bridge_table import DESTINATION
+
+        live = _live()
+        expectations = {
+            "tortoise_paginated_query": 'mode="full_text"',
+            "tortoise_query_points_by_tag": 'mode="tag"',
         }
-        for retired_name, pointer in pointers.items():
+        for retired_name, discriminator in expectations.items():
+            pointer = RETIRED_USE_INSTEAD[retired_name]
             target = pointer.split("(", 1)[0].strip()
-            assert target == "tortoise_query", (
-                f"{retired_name} points at {pointer!r}, not at `tortoise_query` — the paged "
-                "destination this table protects has moved, so tortoise_query's recorded "
-                f"reason ({PROTECTED['tortoise_query']}) no longer holds")
-            assert "offset=" in pointer and "limit=" in pointer, (
-                f"{retired_name}'s pointer {pointer!r} no longer names the paging "
-                "arguments it was migrated onto")
-        params = set(inspect.signature(ms.tortoise_query).parameters)
-        missing = sorted({"offset", "limit"} - params)
+            assert target in live, (
+                f"{retired_name} points at {target!r}, which is not advertised — the two "
+                "retired pointers are the only thing that was holding `tortoise_query` "
+                "live, and they must land on a door that exists")
+            assert discriminator in pointer, (
+                f"{retired_name}'s pointer {pointer!r} omits {discriminator}; without it "
+                "the container's DEFAULT is a different operation (ranked hybrid rather "
+                "than the exact read), so the migrated caller gets another answer with no "
+                "error")
+            assert DESTINATION.get(retired_name) == "search_knowledge", (
+                f"the bridge table maps {retired_name} to "
+                f"{DESTINATION.get(retired_name)!r}, which must be the container its "
+                f"pointer names ({target!r})")
+        params = set(inspect.signature(ms.tortoise_search_knowledge).parameters)
+        missing = sorted({"mode", "offset", "limit", "tag"} - params)
         assert not missing, (
-            f"`tortoise_query` no longer accepts {missing}: it is protected as the PAGED "
-            f"destination ({PROTECTED['tortoise_query']}) and both retired pointers name "
-            "that paging — re-point them in the batch that removes it")
+            f"`tortoise_search_knowledge` no longer accepts {missing}: both retired "
+            "pointers advertise those arguments, so a caller following its own retirement "
+            "hint would get a TypeError")
 
 
 class TestEveryReaderNamesTheLiveListingDoor:
