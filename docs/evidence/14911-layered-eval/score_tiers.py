@@ -665,27 +665,18 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         result["measured"]["nand_recall"] = round(
             sum(1 for r in pair_rows if r["found"]) / len(pair_rows), 4)
         result["measured"]["nand_unresolved"] = sum(1 for r in pair_rows if not r["resolved"])
-        result["measured"]["nand_false_positives"] = sum(1 for r in para_rows if r["flagged"])
-        result["measured"]["paraphrase_unresolved"] = sum(
-            1 for r in para_rows if not r.get("resolved"))
-        # The count under the COMMITTED labels, and the same count with the pairs a
-        # reviewer has declared mislabelled removed. Both are reported: correcting a
-        # label is not the same act as tuning a threshold, and neither number is
-        # allowed to hide the other.
-        result["measured"]["nand_false_positives_label_corrected"] = sum(
-            1 for r in para_rows if r["flagged"] and not r.get("label_defect"))
-        # ⛔ THE POPULATION THE `<=` BAR IS A CLAIM ABOUT, counted so the threshold can
-        # refuse to PASS over an empty one. A count of 0 FLAGGED pairs is a PASS whether
-        # the negatives were tested or merely absent, and the difference is the whole
-        # claim: `test_the_vacuous_pass_...` (tests/test_14911_layered_eval.py) pins that
-        # a tier with no resolved, undisputed negative reports UNMEASURED rather than a
-        # clean zero. `undisputed` excludes pairs a reviewer has declared mislabelled,
-        # because a pair whose label is conceded cannot testify that the mechanism was
-        # right to stay silent.
-        result["measured"]["nand_negatives_resolved"] = sum(
-            1 for r in para_rows if r["resolved"])
-        result["measured"]["nand_negatives_undisputed"] = sum(
-            1 for r in para_rows if r["resolved"] and not r.get("label_defect"))
+    # ⛔ THE NEGATIVE POPULATION IS INDEPENDENT OF THE POSITIVE ONE, and while these
+    # counters sat inside `if pair_rows:` two separate wrong things happened:
+    #   1. a tier with NO positive pair still reported `nand_false_positives: 0` — a
+    #      clean zero over an EMPTY negative population (`T-evidence-ordering` declares
+    #      no `paraphrase_pairs` at all, and the committed run reported 0 for it on both
+    #      profiles, with `nand_negatives_resolved` 0 right beside it);
+    #   2. `T-noop` DOES declare a paraphrase pair — PREREGISTRATION §2.5 names the NOOP
+    #      restatements as half the negative class — and those rows were computed and
+    #      then DISCARDED, because `T-noop` declares no positive `nand_pairs`.
+    # The counts are emitted whenever the tier declares a negative, and the row-13 guard
+    # (`nand_negatives_undisputed`) then refuses to grade a population that is untestable.
+    if para_rows:
     result["nand_pairs"] = pair_rows
     result["paraphrase_pairs"] = para_rows
     if pair_rows or para_rows:
@@ -740,10 +731,16 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     enrich_spec = expect.get("enrich")
     if enrich_spec:
         series = artifact.get("taxonomy_series") or []
-        before = taxonomy_at(artifact, len(series) - 2)
-        after = taxonomy_at(artifact, len(series) - 1)
-        delta = {k: after.get(k, 0) - before.get(k, 0)
-                 for k in ("Point", "Object", "Subject", "Event", "Source")}
+        # ⛔ The same guard as `noop` above, on the same reasoning: `taxonomy_at` answers
+        # `{}` on both sides of a series shorter than two, so `entity_delta` is 0 by
+        # arithmetic and `enrich_correct` was TRUE for a tier that wrote nothing. It is
+        # UNMEASURED when there is no before/after pair to compare.
+        comparable = len(series) >= 2
+        before = taxonomy_at(artifact, len(series) - 2) if comparable else {}
+        after = taxonomy_at(artifact, len(series) - 1) if comparable else {}
+        delta = ({k: after.get(k, 0) - before.get(k, 0)
+                  for k in ("Point", "Object", "Subject", "Event", "Source")}
+                 if comparable else {})
         fact_points, _ft = resolve_statements(pt, enrich_spec.get("fact_contains"))
         entity_delta = delta.get("Object", 0) + delta.get("Subject", 0)
         correct = (entity_delta == 0 and len(fact_points) == 1
