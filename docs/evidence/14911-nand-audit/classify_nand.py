@@ -68,7 +68,7 @@ ROLES: dict[str, list[tuple[str, list[tuple[str, ...]]]]] = {
         ("RED_REFUTE_FAILS", [("fails", "alerting")]),
         ("BLUE_ASSERT", [("blue", "palette")]),
         ("URGENCY_GENERAL", [("urgency",)]),
-        ("RED_ONGINAL", [("will", "use", "red")]),
+        ("RED_ORIGINAL", [("will", "use", "red")]),
     ],
     "T-evidence-ordering": [
         ("ABSENCE_UNDERMINES", [("absence", "undermines")]),
@@ -186,9 +186,9 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
             A, "", "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'"),
         ("BLUE_ASSERT", "RED_BELIEF"): (
             B, "", "red vs blue is the option set of ONE decision (k=2, C(k,2)=1)"),
-        ("RED_ONGINAL", "BLUE_ASSERT"): (
+        ("RED_ORIGINAL", "BLUE_ASSERT"): (
             B, "", "the two values posed by the question 'which palette are we shipping'"),
-        ("RED_ONGINAL", "RED_REFUTE"): (
+        ("RED_ORIGINAL", "RED_REFUTE"): (
             A, "", "the original choice and its reversal"),
         ("RED_REFUTE", "REVERSAL_SUMMARY"): (
             C, "agreement", "the summary already reports that red was rejected — same claim, twice"),

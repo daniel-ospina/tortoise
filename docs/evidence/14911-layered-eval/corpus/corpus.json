@@ -1600,7 +1600,7 @@
        ]
       },
       {
-       "role": "RED_ONGINAL",
+       "role": "RED_ORIGINAL",
        "all_of": [
         [
          "will",
@@ -1629,13 +1629,13 @@
        "subtype": "",
        "why": "red vs blue is the option set of ONE decision (k=2, C(k,2)=1)"
       },
-      "RED_ONGINAL|BLUE_ASSERT": {
+      "RED_ORIGINAL|BLUE_ASSERT": {
        "class": "b",
        "class_name": "options_of_one_decision",
        "subtype": "",
        "why": "the two values posed by the question 'which palette are we shipping'"
       },
-      "RED_ONGINAL|RED_REFUTE": {
+      "RED_ORIGINAL|RED_REFUTE": {
        "class": "a",
        "class_name": "stated_alternative",
        "subtype": "",

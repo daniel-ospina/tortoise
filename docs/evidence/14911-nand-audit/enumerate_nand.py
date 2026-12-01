@@ -255,9 +255,18 @@ def build() -> dict:
                     "dispatch_verdicts": seen_verdicts,
                 })
 
-            stat_nand_contradictions = sum(
-                int(((r.get("result") or {}).get("stats") or {}).get("nand_contradictions") or 0)
-                for r in artifact.get("receipts") or [])
+            # ⛔ ABSENT IS NOT ZERO (this report's own §5 rule 3, pointing at the enumeration).
+            # `or 0` rendered a MISSING `stats.nand_contradictions` as a measured zero, so the
+            # before-regression head — where the key does not exist — produced 33 false
+            # `COUNTER DEFECT` lines, and symmetrically a 0-vs-0 row passed over a datum nobody
+            # recorded. `None` here means UNMEASURED and the check below reports it as such.
+            receipts_stats = [((r.get("result") or {}).get("stats") or {})
+                              for r in artifact.get("receipts") or []]
+            if any("nand_contradictions" in s for s in receipts_stats):
+                stat_nand_contradictions = sum(
+                    int(s.get("nand_contradictions") or 0) for s in receipts_stats)
+            else:
+                stat_nand_contradictions = None
             per_artifact.append({
                 "run": run, "tier": tier_name, "profile": profile,
                 "graph_nand_operators": len(graph_ops),
@@ -337,13 +346,20 @@ def check(report: dict, announce: bool = True) -> int:
     human grepping the natural token accepted an artifact the exit code had rejected.
     """
     bad = 0
+    unmeasured_counters = 0
     for row in report["per_artifact"]:
         if row["graph_nand_operators"] > (row["structure_operators"] or 0):
             print(f"READ-BACK DEFECT {row['run']}/{row['tier']}/{row['profile']}: "
                   f"{row['graph_nand_operators']} NAND operators > "
                   f"{row['structure_operators']} total operators")
             bad += 1
-        if row["dispatch_contradictions"] != row["stats_nand_contradictions"]:
+        # ⛔ a MISSING counter is UNMEASURED, never a measured zero (§5 rule 3): comparing
+        # against 0 reds every artifact from a head that predates the key, and 0-vs-0 would
+        # pass over a datum nobody recorded.
+        if row["stats_nand_contradictions"] is None:
+            if row["dispatch_contradictions"]:
+                unmeasured_counters += 1
+        elif row["dispatch_contradictions"] != row["stats_nand_contradictions"]:
             print(f"COUNTER DEFECT {row['run']}/{row['tier']}/{row['profile']}: "
                   f"{row['dispatch_contradictions']} decision rows vs "
                   f"stats.nand_contradictions {row['stats_nand_contradictions']}")
@@ -357,6 +373,10 @@ def check(report: dict, announce: bool = True) -> int:
               f"distinct_graph_ops={row['distinct_graph_operators']} held_by_triage={row['graph_only_held_by_triage']} "
               f"tier-profiles={row['tier_profiles_with_operators']} "
               f"non-declaring={row['tier_profiles_with_operators_non_declaring']}")
+    if unmeasured_counters:
+        print(f"COUNTER UNMEASURED on {unmeasured_counters} artifact(s) whose decision rows "
+              f"exist but whose receipts carry no stats.nand_contradictions — absent is NOT "
+              f"zero, so nothing is compared there")
     if announce:
         print("OK" if not bad else f"{bad} defect(s)")
     return 0 if not bad else 1

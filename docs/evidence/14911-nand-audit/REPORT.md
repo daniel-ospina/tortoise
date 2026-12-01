@@ -87,7 +87,7 @@ was believed to be just routine maintenance"* ↔ *"it performs hot-region compa
 Class (b) is **zero in the counted population** — the option pair was never written by the two
 after runs — but it is **not zero in the instrument**, and this report should not claim otherwise:
 the declaration writes **two class-(b) cells** into `T-nand` (`BLUE_ASSERT|RED_BELIEF`,
-`RED_ONGINAL|BLUE_ASSERT`) and the layered eval's own run scores one of them
+`RED_ORIGINAL|BLUE_ASSERT`) and the layered eval's own run scores one of them
 (`out/scores.json` row 24 → `by_class {"a": 13, "b": 1, "c": 9}`, the `RED_BELIEF ↔ BLUE_ASSERT`
 operator, `correct: true`). So the row's own falsifier — *"if a reviewer finds a counted operator
 that is a legitimately-hypothetical option pair … the (b) class is non-zero"* — has an instance, just
@@ -181,11 +181,11 @@ PASS-adjacent grade is the post-hoc edit `PREREGISTRATION.md` §3.2 exists to fo
 cell (`LATENCY_MS|BELIEVED_ROUTINE`, the same belief-revision shape) is already declared `a`. A
 future PR may adjudicate the pair on its own evidence; this one reports the gap.
 
-**Precision drops by roughly half — 0.61 → 0.24 / 0.30 — and the counted arm is 4 %.** The
+**Precision drops by roughly half — 0.61 → 0.29 / 0.23 — and the counted arm is 4 %.** The
 comparison now rests on the **one pre-regression sample that the instrument can grade**, `#14913`'s
 recorded run at **0.609** (`population_ok: true`), against the two after runs at **0.286** and
 **0.231**. All three fail the new bar, so the claim is unchanged: the over-firing is **not**
-introduced by `#14912`; what `#14912` adds is **volume** (23 → 51–61 operators) and a counter that
+introduced by `#14912`; what `#14912` adds is **volume** (23 → 52–63 operators) and a counter that
 makes the volume visible. The `before/` leg is dropped from the comparison rather than moved to
 support it.
 

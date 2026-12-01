@@ -228,7 +228,7 @@ that arm and one hole:
 - the graph held NAND operators the counted path never saw (`T-noop` wrote two on a pure
   restatement while `stats.nand_contradictions` read `0`), so the counter and the graph disagree;
 - with the bar scoped to one tier's two declared pairs, a run that minted fifty contradicting
-  operators across eleven other tiers still reported "NAND holds".
+  operators across nine other tiers still reported "NAND holds".
 
 **8.2 The added bar.**
 

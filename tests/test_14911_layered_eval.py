@@ -1427,8 +1427,10 @@ def test_row_24_reports_the_read_back_shortfall_its_denominator_cannot_see():
     `nand_operators` is the `expanded` read-back, which `REPORT.md` §6 declares a LOWER BOUND (80
     ids per artifact). A `(tier, profile)` row whose `stats.nand_contradictions` attests operators
     the read-back does not list therefore counts as "wrote nothing" and passes. Measured in the
-    committed re-scores: 7 such rows in after-run 1 and 5 in after-run 2, one operator each — so
-    the second witness is already in the dict and was simply not read.
+    committed re-scores: 6 such rows in after-run 1 and 4 in after-run 2, one operator each — so
+    the second witness is already in the dict and was simply not read. (7 and 5 were the values
+    before the pair-key fix in e521762 merged two operators per directed pair; the committed
+    `read_back_shortfall` is 6 / 4 and `REPORT.md` §6 states the same.)
 
     The shortfall is REPORTED and named, never graded: the audit enumerates
     `connection_dispatch.nand[]` itself, so its 94 is the counter's population, while row 24's
