@@ -339,16 +339,27 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // `aria-hidden="false"` / `{false}` / `{"false"}` / `{null}` stay green, while a BARE
   // `aria-hidden` (JSX boolean shorthand ⇒ true) and `aria-hidden = "true"` (spaces around `=`)
   // red — both measured green before this arm was widened. `(?<![\w-])` keeps `data-key` /
-  // `data-hidden` out of the check; `aria-live` matches either quote style and no quotes.
+  // `data-hidden` out of the check (`.`, so a VALUE named `.hidden` — `data-hidden={mark.hidden}`
+  // — is not an attribute and stays green; measured 11/1 before the `.`). `aria-live` is an
+  // ALLOW-LIST, not an "off" blocklist: a
+  // literal `polite`/`assertive` in either quote style (bare or inside `{}`) is the tolerated
+  // improvement, and everything else reds — `aria-live="off"`, `aria-live='off'`,
+  // `aria-live={"off"}` (measured 12/0 when only the quoted forms were matched) and a DYNAMIC
+  // expression (`aria-live={liveMode}`) that can resolve to `off` at runtime.
+  // ⛔ `style=` is forbidden WHOLE (both `style={{ … }}` and `style="…"`): `style={{ display:
+  // 'none' }}` / `style={{ visibility: 'hidden' }}` / `style='display:none'` each measured 12/0
+  // against a pin that named only state identifiers, and styling this bare tag has no benign
+  // purpose — it is a hide-or-move edit and must be re-derived.
   assert.doesNotMatch(
     regionTag,
-    /(?<![\w-])key\s*=\s*\{|(?<![\w-])aria-hidden\b(?!\s*=\s*(?:["']?false["']?|\{\s*(?:["']?false["']?|null|undefined)\s*\}))|(?<![\w-])(?:hidden|inert)\b|aria-live\s*=\s*["']?off|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
+    /(?<![\w-])key\s*=\s*\{|(?<![\w-])style\s*=|(?<![\w.-])(?:hidden|inert)\b|(?<![\w-])aria-hidden\b(?!\s*=\s*(?:["']?false["']?|\{\s*(?:["']?false["']?|null|undefined)\s*\}))|aria-live\s*=\s*(?!(?:"(?:polite|assertive)"|'(?:polite|assertive)'|\{\s*["'](?:polite|assertive)["']\s*\}))|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
     'the live connection region TAG must not depend on the pick OR the connection, must not be '
-    + 'remounted by a changing `key`, must not be `aria-hidden`, and must not silence itself with '
-    + 'aria-live="off" — a pick- or connection-dependent attribute, or a key that changes on the '
-    + 'pick, keeps the region out of the a11y tree until then (or mounts a NEW node with its child '
-    + 'already present), so its exposure lands in the same paint frame as the child and the '
-    + 'announcement never fires. observed tag: ' + JSON.stringify(regionTag))
+    + 'remounted by a changing `key`, must not be `hidden` / `inert` / `aria-hidden`, must not '
+    + 'carry a `style=` attribute, and must not silence itself by setting `aria-live` to anything '
+    + 'but a literal polite/assertive — a pick- or connection-dependent attribute, or a key that '
+    + 'changes on the pick, keeps the region out of the a11y tree until then (or mounts a NEW node '
+    + 'with its child already present), so its exposure lands in the same paint frame as the child '
+    + 'and the announcement never fires. observed tag: ' + JSON.stringify(regionTag))
   // ── the empty region must stay in the a11y tree, which is a CSS promise ───────────────
   // The fix works because the region is mounted EMPTY before its child arrives, and the only
   // rule that touches it while empty is this `:empty` gap cancellation. Nothing pins that rule,
@@ -376,14 +387,23 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     'the `.harness-connect > div[role="status"]:empty` gap rule is gone — re-derive this pin: '
     + 'it is the only CSS that touches the empty live region, and the region must stay mounted '
     + 'and EMPTY (a region mounted with its child is announced by nothing)')
+  // The rule's BODY is pinned too: asserting only that the rule EXISTS let `margin: 0` through at
+  // 12/0, which silently restores the 25.6px of dead space above the nav on the state every user
+  // sees first — the exact regression the rule was written for — and `margin: -1.6rem 0`
+  // (over-cancel, nav pulled up) equally.
+  assert.match(emptyRegionRule, /margin:\s*-0\.8rem 0/,
+    'the `:empty` gap rule must cancel exactly one 1.6rem rhythm with `-0.8rem` on each side — '
+    + 'the selector was pinned but its body was not, so `margin: 0` (dead space back above the nav) '
+    + 'and an over-cancel both measured 12/0. observed rule: ' + JSON.stringify(emptyRegionRule))
   assert.doesNotMatch(
     indexCssNoComments,
-    /(?:div)?\[role=["']?status["']?\][^{]*\{[^}]*(display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)/,
-    'the live region must stay in the accessibility tree in EVERY rule that targets it — hiding it '
-    + 'with display:none / visibility:hidden / content-visibility:hidden (the LAST matching rule '
-    + 'wins, so a later override is the dangerous one) makes the region and its child enter the a11y '
-    + 'tree in the same frame, so the connection is never announced (#14932). Cancel the gap with '
-    + 'margin instead.')
+    /(?:div)?\[role=["']?status["']?\][^{]*\{[^}]*(display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)/,
+    'the live region must stay in the accessibility tree in EVERY rule that NAMES `[role=status]` '
+    + '— hiding it with display:none / visibility:hidden|collapse / content-visibility:hidden (the '
+    + 'LAST matching rule wins, so a later override is the dangerous one) makes the region and its '
+    + 'child enter the a11y tree in the same frame, so the connection is never announced (#14932). '
+    + 'Cancel the gap with margin instead. RESIDUAL (declared above, #14941): a rule that hides the '
+    + 'region without naming `role` is not caught by this text scan.')
   // ── nothing on the pick may open between the container and the picker gate ──────────
   // A gate enclosing BOTH the picker and the region leaves the window above pristine: it
   // closes on `)}`, not `</>)}`, so `gateClose` still names the picker's own close while the

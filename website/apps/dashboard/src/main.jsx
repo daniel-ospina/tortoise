@@ -13946,9 +13946,9 @@ function MemorySources(props) {
                 aria-controls={isComingSoon ? undefined : `integration-panel-${t.source}`}
                 onClick={(e) => (isComingSoon ? openComingSoon(t.key, e.currentTarget) : setOpenTile(t.source))}
               >
-                {/* the fixed-size logo slot: a REAL logo when a brand kit
-                    lands (tileMark returns the descriptor only when the tile
-                    declares one), the monogram otherwise — never a broken
+                {/* the fixed-size logo slot: a REAL logo when the tile
+                    declares one (a vendored mark under `public/marks/`, per
+                    `integrationsGrid.js`), the monogram otherwise — never a broken
                     <img>, and never the literal '?' the logo branch used to
                     print while discarding the descriptor (review P2). */}
                 {mark.kind === 'logo'
