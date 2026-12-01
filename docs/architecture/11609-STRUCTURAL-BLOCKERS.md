@@ -263,9 +263,22 @@ no MCP destination of any kind (`sdk:` is a method, never a tool), so no pointer
 2026-11-12: everything outside the target is removed, not forwarded), and it needs its
 precondition cleared first:
 
-- **`tortoise_ingest`** — the MCP door has a LIVE product caller: `tortoise/curation.py`'s
-  `IngestWriter` (`TOOL = "tortoise_ingest"`) writes through it against a hosted deployment.
-  Archiving the door breaks that writer, so the batch must move the caller first.
+- **`tortoise_ingest`** — **STILL OPEN AT THIS HEAD, and #14919 is its record.** The MCP door
+  has a LIVE product caller: `tortoise/curation.py`'s `IngestWriter`
+  (`TOOL = "tortoise_ingest"`, `:1246`) is constructed once in the tree
+  (`tools/curate_graph.py:1760`) and writes through `_live_call_tool`
+  (`:1087` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
+  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35727`) and is SERVER-SIDE
+  ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
+  holds the DB handle, which is precisely why the MCP door exists — the door is how a caller
+  outside that process reaches it. There is also no REST route to move the caller onto
+  (`rg '/v1/ingest'` finds none; `POST /v1/batches` is document CAPTURE, not a structured
+  bundle write), and the nearest approved doors (`create_entity`, `register_source`) are
+  per-item and carry neither the bundle atomicity nor the ingest-side content-hash dedup the
+  writer relies on. So archiving now would fail a shipped CLI **mid-run**, after earlier
+  batches landed — a partial migration reported as a refusal. #14919 names both acceptable
+  destinations (a REST ingest route, preferred; or `IngestWriter` re-expressed over approved
+  doors with the losses stated).
 - **`tortoise_org_create`** — **CLEARED IN #11609 LANE P12.** Tenancy is SDK/REST-only
   (settled 2026-09-22), the door was already excluded from tenant HTTP, and the capstone
   (`tests/test_13036_capstone_v2.py`) drove it only as an `UNDRIVEN` probe of that exclusion.
