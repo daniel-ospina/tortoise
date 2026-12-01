@@ -41,7 +41,6 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
-import fnmatch
 import json
 import os
 import re
@@ -574,7 +573,6 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
         # resolve and this module does not. Treating unknown as "enabled" is how `!**/*`
         # and `-./builtin:mcp` each wrote and greened `~/.pi/agent/mcp.json` on a box
         # where pi had NO MCP loader at all.
-        stem = name.split(":", 1)[-1]
         for token in tokens:
             subject = token[1:].strip()
             if token.startswith("!"):
