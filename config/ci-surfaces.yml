@@ -16816,6 +16816,29 @@ durations:
   test_fly_secret_declaration_report.py: 3.4
   test_longmem_failure_record_coherence.py: 0.3
   test_mcp_selfcheck.py: 7.2
+  # #14904 (PR #14933): the pi loader-path suite, beside the sibling `test_mcp_selfcheck.py` above.
+  # The row must EXIST, not merely default ("a default is not a reading", #3400/#4348): the `core`
+  # registration is what puts the file in `fast_pool()`, and `--integrity` stays green over an
+  # absent row (the coverage check is a 0.90 RATIO with headroom), so only this row records the
+  # weight. ⛔ The value is the flat `DEFAULT_FAST_WEIGHT`, NOT a local reading — a file a PR ADDS
+  # cannot carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only),
+  # and a hand-picked sub-default figure has already been measured re-packing the `fast_shards`
+  # partition and moving the graded name sets (#13722 on #14504). Because it EQUALS the implicit
+  # default, adding it moves no shard: `--emit-push-matrix` emits the same
+  # `six at 790.9 s (a, d, f, i, k, l) / six at 791.0 s (b, c, e, g, h, j)` with and without it —
+  # measured both ways before this row landed. `tools/ci_timing.py --refresh-durations` replaces it
+  # from the first push-to-main junit sweep that includes the file. What the weight covers,
+  # hermetic (tmp dirs + `monkeypatch` HOME / `Path.home`, JSON reads, no DB, no graph, no docker,
+  # no network, no model): loader DETECTION on a plain-pi box, a fleet box, a disabled-but-installed
+  # extension and a built-in disabled by name; the install writing the built-in's USER layer with
+  # its own eager key (`exposure`/`timeout`, no `lazy`/`timeoutMs`) and the extension's project
+  # layer on a fleet box; the three refusal/abstention verdict classes (`loader-ignores-file`,
+  # `project-not-trusted`, `no-loader`) with `Verdict.loader` naming the mechanism; and the
+  # `HARNESS_CONFIG_PATHS`↔`HARNESS_LOADERS` agreement over every harness. ⛔ No local seconds figure
+  # and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it
+  # came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is
+  # the authority).
+  test_14904_pi_loader_path.py: 2.0
   test_recall_neighborhood.py: 1.6
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
