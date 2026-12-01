@@ -3740,13 +3740,21 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     * COVERAGE. ``tortoise hooks status`` grades only a seam's INSTALL NAME
       (``index.mjs``), so it prints "are current" over an OpenClaw DATA file
       that this gate is refusing — the surface does not even see the file.
+    * AND DO NOT DESCRIBE THE RE-INSTALL EITHER. "the installer targets the
+      current directory" holds for the claude seam ONLY — codex/cursor/pi/
+      openclaw are HOME-scoped and ``record`` refuses ``--dir`` for them in as
+      many words — and "it also adds the read half" is false for claude and
+      codex, the two seams that HAVE one: ``record on`` writes the recorder
+      only, and ``install claude`` is what merges ``volunteer-turn.sh``. The
+      message therefore says "the same way you first installed it", which is
+      true for every seam, instead of naming a directory or a half.
 
     So the message gives the DIAGNOSIS (a pre-marker Tortoise artifact looks
     exactly like a foreign one, which is why the answer is a refusal rather
-    than a delete), the universally-true escape (move it aside and re-run),
-    and the two things a re-install must get right (the directory it lives in,
-    and the read half it also writes) — without printing a command whose
-    scope and blast radius this function cannot know.
+    than a delete) and the universally-true escape (move it aside and re-run,
+    or re-install it the way it was installed) — without printing a command
+    whose scope and blast radius this function cannot know, and without
+    describing that re-install's shape, which differs per seam.
 
     ``dst`` must also be a REGULAR file: a symlink is refused rather than
     unlinked — unlinking it would destroy a link the user made, and a link at
@@ -3775,10 +3783,8 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
             "nothing was removed. That is also exactly how a Tortoise artifact "
             "from BEFORE the marker generation looks, which is why this is a "
             "refusal and not a delete: move it aside yourself and re-run, or "
-            "re-install that harness's recorder FROM THE DIRECTORY IT WAS "
-            "INSTALLED INTO — the installer targets the current directory, "
-            "and it also adds the seam's per-turn read half where the seam "
-            "has one — and this command can then take it back.")
+            "re-install that harness's recorder the same way you first "
+            "installed it, and this command can then take it back.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,

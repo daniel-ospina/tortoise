@@ -1185,7 +1185,7 @@ def test_openclaw_off_says_the_recorder_was_removed_when_one_was(cli, home):
 # ── The refusal MESSAGE: what it may and may not claim ──────────────────
 
 
-def test_the_refusal_names_the_repair_surface_and_no_scoped_command(cli, root):
+def test_the_refusal_prescribes_no_command_at_all(cli, root):
     """The refusal must not prescribe a command it cannot scope.
 
     `_remove_hook_seam` is reached with the PROJECT root (`record off --dir`),
@@ -1197,16 +1197,17 @@ def test_the_refusal_names_the_repair_surface_and_no_scoped_command(cli, root):
     per-turn READ half, which `__main__` already records as a reason not to
     point a pre-#2122 install at it.
 
-    So the message prescribes NO command: it gives the diagnosis, the escape
-    that is true for every seam, and the two things a re-install must get right
-    (the directory, and the read half). `tortoise hooks status` is not a
-    substitute either — it grades only a seam's INSTALL NAME, so it prints "are
-    current" over an OpenClaw DATA file this gate is refusing.
+    So the message prescribes NO command and describes NO re-install shape: it
+    gives the diagnosis and the escape that is true for every seam. Every
+    candidate command is wrong (`record on` and `hooks status` both default to
+    the cwd; `hooks status` also cannot see an OpenClaw DATA file), and every
+    description of the re-install is wrong for some seam (only claude is
+    cwd-scoped, and only `install`, not `record on`, merges claude's read half).
 
-    Mutation: restore ANY printed command as the remedy — `record on` (wrong
-    for `--dir`, and it also writes the read half) or `tortoise hooks status`
-    (scope-blind, and it does not even see the data files) — the second assert
-    REDs; drop the diagnosis/escape and the first does."""
+    Mutation: restore ANY printed command as the remedy — the banned loop REDs;
+    describe the re-install's directory or its read half — the "same way you
+    first installed it" assert REDs; drop the diagnosis/escape and the first
+    assert does."""
     assert cli("record", "on", "--harness", "claude").returncode == 0
     hooks = root / ".claude" / "hooks"
     mine = hooks / "session-end.sh"
@@ -1222,10 +1223,14 @@ def test_the_refusal_names_the_repair_surface_and_no_scoped_command(cli, root):
     assert "move it aside yourself and re-run" in result.stderr, (
         "the refusal carries the escape that is true for every seam; got:\n"
         f"{result.stderr}")
-    assert "FR OM THE DIRECTORY" not in result.stderr  # sanity: no stray splice
-    assert "FROM THE DIRECTORY IT WAS INSTALLED INTO" in result.stderr, (
-        "a re-install's SCOPE is the trap this message exists to name; got:\n"
+    assert "the same way you first installed it" in result.stderr, (
+        "the re-install is described without naming a directory or a half, "
+        "because both differ per seam; got:\n"
         f"{result.stderr}")
+    assert "current directory" not in result.stderr and (
+        "read half" not in result.stderr), (
+        "the message may not describe a re-install shape: only the claude seam "
+        "is cwd-scoped, and `record on` does not add claude's read half")
     for banned in ("record on", "hooks status", "hooks upgrade"):
         assert banned not in result.stderr, (
             f"the refusal may not prescribe `{banned}`: every candidate is "

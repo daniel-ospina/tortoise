@@ -101,7 +101,7 @@ affordances.
 | Accept arms a **per-member** onboarding slot `member_progress[user_id] = []` — it never advances an org-level step and never fakes org completion | `tortoise/hosted_api.py:15588-15610` |
 | Session-lane key **mint** is owner/admin-only (POLICY A) | `tortoise/hosted_api.py:8360`, `:8397`, `:8417`; gate `:14676` |
 | A member's sanctioned connect routes are (i) a **key-less OAuth connector** or (ii) a key **an owner/admin shares** | `website/apps/dashboard/src/onboardingEmptyStateKeyNote.js:96` (#3729); wizard arms `main.jsx:7319-7330` |
-| The **fork** is per-organization and **set-once** (`SET_ONCE`), not per-member | `tortoise/onboarding/state.py:74,92`; card semantics `website/apps/dashboard/src/wizardFlow.js:233` |
+| The **fork** is per-organization, not per-member, and is **`SET_UNTIL_COMPLETE`** — re-answerable while setup is unfinished, frozen (409) once it completes (#14907 OVERRIDES) | `tortoise/onboarding/state.py:120` (semantics) and `:103` (the name); guard `$os_wire_complete` `:1027-1034`; card note `website/apps/dashboard/src/wizardFlow.js:231` |
 | The wizard has exactly four human steps: org-create → fork → connect → done | `website/apps/dashboard/src/wizardFlow.js:29-58` |
 | Onboarding state (fork, steps, `member_progress`) is **org-scoped**, read per selected `?org_id=` | `tortoise/onboarding/state.py:86-98` |
 | Join-side free-cap: a user with one active free membership is refused a second free org (402) — membership-scoped **by decision** (#2789) | `tortoise/hosted_api.py:15233`; pin `:12894-12900` |
@@ -125,9 +125,10 @@ not an onboarding run.
    (`onboardingEmptyStateKeyNote.js:96`; `main.jsx:7319-7330`). Whether the member should be able to
    obtain/hold a *personal* durable key is **not decided** — it is the subject of **#2427**
    (permissions) and its phase 2 (**#2446**, manage-own only). **Not decidable here** (§0).
-3. **Do they go through the fork card?** No, and they should not: the fork is an **organization-level,
-   set-once** fact (`state.py:74,92`) set by whoever first answered it — normally the creator. An
-   invitee does not re-answer it, and must not be asked to.
+3. **Do they go through the fork card?** No, and they should not: the fork is an **organization-level**
+   fact set by whoever first answered it — normally the creator — and it is frozen once setup completes
+   (`state.py:120`, `SET_UNTIL_COMPLETE`; re-answering is allowed only while the org is unfinished). An
+   invitee does not answer it, and must not be asked to.
 4. **They share the organization's memory graph** — that is the point of the invite; #2789's product
    position ("the person who created the org decided how it's used") is consistent with this.
 
@@ -139,7 +140,7 @@ not an onboarding run.
 |---|---|---|
 | **Orientation** | No | Deleted for everyone in #2536. |
 | **Org-create** | No | The org exists; the member did not create it. |
-| **Fork card** | No | Org-level set-once; the creator's decision (Q1.3). |
+| **Fork card** | No | Org-level, and frozen once setup completes; the creator's decision (Q1.3). |
 | **Connect** | **Yes in substance, no in form** | The member may connect their *own* agent. But the wizard's connect step also owns key **minting**, which POLICY A forbids for a member — so the *step* cannot be handed to a member as-is. Its **role-aware arms already handle this** (`main.jsx:7198-7200`, `:7319-7330`); reaching them means entering the creator's wizard (the unconditional Setup button `main.jsx:8407`, or the re-entry card `main.jsx:6880-6881` while the graph is empty). |
 | **Done** | No | Org-level completion. `_arm_invitee_member_progress` deliberately writes only the member's empty slot (`hosted_api.py:15588`), never an org step. |
 
