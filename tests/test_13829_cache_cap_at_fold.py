@@ -1230,7 +1230,7 @@ def test_a_refused_point_shim_does_not_leave_the_verdict_set(journal_sdk):
 
     `tortoise_create_point`'s MCP name is retired forward (#11609) but the #3883
     shim still answers and still declares `truth_carried=True`
-    (`mcp_server.py:4504` → `sdk._create_point`), and `_create_point` validates
+    (`mcp_server.py:4524` → `sdk._create_point`), and `_create_point` validates
     BEFORE its fold: `_refuse_invisible_kind`, `_refuse_unapproved_kind`,
     `_coerce_props`, `_refuse_unpaired_narrative` and the `story_arc` pairing all
     run above the journal append. A refused point write therefore leaked the
@@ -1268,7 +1268,7 @@ def test_a_prop_named_like_the_guard_s_internals_is_still_just_a_prop(monkeypatc
     class body (the compiler mangles it) and UNSAFE here: this is module scope, and
     the canonical door forwards caller data as `**props` — `mcp_server.
     tortoise_create_entity` calls `create_entity(…, **(props or {}))
-    (mcp_server.py:7173)`. So `props={"__original": "v"}` bound the caller's STRING
+    (mcp_server.py:7194)`. So `props={"__original": "v"}` bound the caller's STRING
     where the callable was expected and the door refused the write with
     `'str' object is not callable` — a write it served before the guard existed.
     The fix closes the original over in a per-call factory instead, so there is no
