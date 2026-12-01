@@ -423,7 +423,7 @@ Why derived rather than stored:
 | **(c)** `IMPL`/`NAND` are how competition is expressed, not a recorded selection | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
 | **(d)** `dream.py` is EP recompute, not dedup | **No** | The detector is a **reader that runs after** the write-back. It writes no belief, no dedup, no consolidation. `#14691` T1/T2 untouched. |
 | **(e)** AX — a change is declared, a re-spelling is silent (`docs/ax/ax-principles.md` Rule 1) | **No — and it binds the design three times: twice in its *declared* half, once in its *silent* half** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed"; (3) the **silent** half is a constraint too: §4.2's trigger is a changed **value**, not a changed write, so a re-spelled option cannot produce a receipt Rule 1 says to absorb silently. |
-| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174)). The doc's own standard for a REST addition (§4.4) applies to this too. |
+| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174); ⚠️ that comment names the types by their **pre-rename** names — the correction is in [the type-rename relay](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7320516985), and the names this design lands are `CommitmentSupportMoved` and `CommitmentSupportObserved`). The doc's own standard for a REST addition (§4.4) applies to this too. |
 
 ⛔ **One recorded line this row departs from, named rather than left to a reader to notice.**
 `#14404`'s own `CONTRADICTION TEST` row (a) reads: *"⛔ **no MCP/SDK surface change** without Daniel's
@@ -752,10 +752,16 @@ never sees it); **`id=` alone is thin in both arms** (a `{"id": …}` graph row 
 nothing more), which is a journal that cannot rebuild the line it recorded. **Emit with `id=` *and* the snapshot as
 kwargs** (`_emit_event("CommitmentSupportMoved", id=d, options=…, policy=…)`), so the same fields land in both arms.
 
-**`CommitmentSupportObserved`** — the **baseline**. Emitted on the *first* sighting of a commitment's support chain,
-and re-emitted when **the chain itself changes shape** — a link added or removed, or a previously-recorded
-baseline cannot be read (§4.4). ⚠️ **The re-baseline triggers are about the chain, not about a ranking**: if the
-thing we compare against has changed *what it is*, no comparison against it is meaningful.
+**`CommitmentSupportObserved`** — the **baseline**. Emitted on the *first* sighting of a commitment's support
+chain, on a **membership** change, when a previously-recorded baseline cannot be read (§4.4) — and **when the
+previous leader is no longer rankable**. ⚠️ That fourth trigger is the *ranking* case, and it is not the same
+question as the chain-shape ones: a chain-shape trigger asks whether the thing we compare against has changed
+*what it is*, while this one asks whether the comparison has a left operand at all. Both are re-baselines rather
+than flips, and the next line's baseline chain depends on saying which one fired. The leader trigger is also
+**not** `insufficient_measured_options`: that case is "fewer than two options are rankable **now**", whereas this
+one is "two or more are rankable now but `leader_prev` is no longer among them", where no `P(now > prev)` exists
+to compute (§4.4). A rule that admitted only the chain-shape triggers would leave that state emitting the wrong
+event type, and two lanes would record one state two ways.
 Carries the full chain snapshot and **`baseline: true`**, so no reader can mistake it for a change (AX, ruling (e)).
 
 **`CommitmentSupportMoved`** — a **delta line**: support under a commitment moved. **The chain case and the
@@ -1109,7 +1115,12 @@ ruling — so deleting one here loses nothing and deleting the issue comment los
    the decision record (*accepted / superseded / withdrawn / reversed*), and we deliberately do not (`#13100`:
    an `:Event` is a dated fact). A lane holding an ADR template reads our absence of `reversed` as an omission
    to tidy, so the line is posted on the issue — [comment on
-   `#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174) — and mirrored here:
+   `#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174) — and mirrored here.
+   ⚠️ **That comment's wording predates the rename** and ends *"a reversal is therefore a computed change in the
+   option ranking"*; the superseded subject is corrected in
+   [this relay](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7320516985), which restates the
+   same `OVERRIDES` line against the same default. The ruling is unchanged — what is computed is **support drift**,
+   and the ranking case is one of two topologies, not the subject:
 
 > **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
 > `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
