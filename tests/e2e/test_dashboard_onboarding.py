@@ -2073,11 +2073,16 @@ def test_answered_fork_stays_changeable_until_setup_finishes(page: Page) -> None
         than a refusal (the reported defect: one answer disabled every button);
       * the click really posts the new answer (`{"fork": "build"}`).
 
-    The complete-setup arm is NOT walked here — a completed org never shows the
-    setup entry door, so the card is unreachable at that state — and the copy's
-    completion bound is pinned by `forkChangeabilityNote` / `forkAnswerLocked`
-    in `wizardFlow.test.js` plus `test_fork_reanswerable_until_complete_then_frozen`
-    on the server."""
+    The complete-setup arm is NOT walked here, and the copy's completion bound is
+    pinned by `forkChangeabilityNote` / `forkAnswerLocked` in `wizardFlow.test.js`
+    plus `test_fork_reanswerable_until_complete_then_frozen` on the server.
+
+    ⛔ #14935: this docstring USED TO CLAIM "a completed org never shows the setup
+    entry door, so the card is unreachable at that state". That claim is FALSE —
+    the header's `Setup` control is unconditional and the done screen's `← Back`
+    walks down the steps — and believing it is how the dead card shipped. The
+    completed-org arm is walked by
+    `test_complete_org_with_no_fork_answer_can_pick_and_continue` below."""
     _seed_cookie(page, "u-fork-reanswer")
     cap = _wire(page, role="owner", onboarding_projection={
         "org_id": "team_o", "status": "active", "onboarding_complete": False,
@@ -2109,6 +2114,65 @@ def test_answered_fork_stays_changeable_until_setup_finishes(page: Page) -> None
     assert forks[-1] == "build", f"the re-answer must post the new fork: {forks}"
 
 
+def test_complete_org_with_no_fork_answer_can_pick_and_continue(page: Page) -> None:
+    """#14935 P1 (blocking): a COMPLETE org with `fork = NULL` reaches the fork
+    card and can still use it — the card is not a dead end.
+
+    The state is served, not synthetic: `fork=None` is the read-time default on
+    the projection, and the server accepts a FIRST answer on a complete org
+    (`write_fork`'s outcome CASE answers `'set'` for `n.fork IS NULL` before it
+    consults wire-completion). The card is reachable WITHOUT the setup door — a
+    complete org resumes at the done step, and `← Back` walks down the steps (the
+    chain this test takes, which is also the refutation of the "unreachable at
+    that state" claim recorded in the test above).
+
+    What regressed: the lock was `onboarding_complete === true` ALONE, so all
+    three options rendered `disabled` while `Continue →` renders only for an
+    answer — three dead buttons and no forward control. `wizardForkCardEscapable`
+    `.test.js` executes the same JSX against both worlds; this is the browser
+    half, on the real navigation a user takes."""
+    _seed_cookie(page, "u-14935-complete-no-fork")
+    cap = _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": True,
+        "completed_steps": ["team-named", "harness-connected"],
+        "session_recording": True})
+    _goto_local_dashboard(page)
+    # the app shell loads (a complete org has no setup door prompt) and the
+    # HEADER's Setup control — unconditional, outside any completion guard —
+    # reopens the wizard. This is the review's reachability claim, executed.
+    expect(page.locator("header.dash-header")).to_be_visible(timeout=20_000)
+    page.locator("header.dash-header").get_by_role("button", name="Setup", exact=True).click()
+    expect(page.locator("div.done")).to_be_visible(timeout=20_000)
+    # …and from there the wizard steps are still walkable BACKWARDS. The titles
+    # are asserted at each hop so a nav change fails HERE, naming the step, rather
+    # than as a mystery timeout three steps later.
+    # done → data sources (3) → connect (2) → fork (1)
+    page.locator("div.done").get_by_role("button", name="← Back").click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        re.compile("Additional data sources"), timeout=10_000)
+    page.get_by_role("button", name="← Back", exact=True).click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        re.compile("Connect your agent harness"), timeout=10_000)
+    page.get_by_role("button", name="← Back", exact=True).click()
+    expect(page.locator(".fork-card")).to_be_visible(timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text(
+        re.compile("Choose how you'll use Tortoise"), timeout=10_000)
+
+    # THE REGRESSION: every option was disabled here, with no Continue.
+    self_opt = page.get_by_role("button", name="For my internal setup")
+    expect(self_opt).to_be_enabled(timeout=5_000)
+    expect(page.get_by_role("button", name="Build an application on top")).to_be_enabled()
+    # …and the pick is a real write: `handleWizardFork` answers 'self' by moving
+    # the wizard FORWARD (before the fix the click was not even dispatchable —
+    # `disabled` — so the card had no exit at all).
+    self_opt.click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        re.compile("Connect your agent harness"), timeout=10_000)
+    expect(page.locator(".fork-card")).to_have_count(0)
+    forks = [c.get("fork") for c in cap["checkpoint"] if c.get("fork")]
+    assert forks[-1] == "self", f"the first answer on a complete org must post: {forks}"
+
+
 # ── #3428/#2937 (lane B3, review cycle 2 P2-2): runtime coverage for the ──
 # Connected branch and its derived capture tense. Before this seam the GET
 # /v1/onboarding/state call was unmocked and 401'd, so `serverHarnessConnected`
@@ -2122,14 +2186,16 @@ def _connected_projection(*, receipt: str | None = None, probe: str | None = Non
     whose capture receipt was observed; `probe` names the harness whose install
     PROBE was observed (install confirmed server-side, capture not fired yet).
     With NEITHER, the projection is the #3782 live state — recording on with
-    nothing observed for the harness — which must read "not yet observed",
-    never a future promise. The projection must be WRAPPED by `_wire`
-    (`{"onboarding": …}`) — the app reads `st.onboarding`.
+    nothing observed for the harness — which must read the same "no sessions yet"
+    wording Settings uses (plus its explanation), never a future promise. The
+    projection must be WRAPPED by `_wire` (`{"onboarding": …}`) — the app reads
+    `st.onboarding`.
 
-    `fork` is deliberately ABSENT: a projection carrying it disables the fork
-    card's option buttons (set-once), so `_walk_to_connect`'s own pick would be
-    a click on a disabled control. The wizard's local fork choice does not need
-    it, and `serverHarnessConnected` reads `completed_steps` only.
+    `fork` is deliberately ABSENT: #14935 made the fork card's options lock on
+    `onboarding_complete === true AND an answer exists` (the server's own
+    predicate), so a fork on an INCOMPLETE org no longer disables them — but
+    `_walk_to_connect` must still pick, and a projection that carried `fork`
+    would make the pick a no-op the assertions here never exercise.
     """
     proj = {"org_id": "team_o", "status": "active",
             "onboarding_complete": False,
@@ -2197,7 +2263,7 @@ def test_connected_screen_states_capture_in_future_tense_after_an_install_probe(
     available, NO receipt, but an install PROBE was observed server-side. The
     probe is exactly what makes the future tense honest — the screen states what
     WILL happen, must NOT print the present-tense sentence, and must NOT claim
-    the honest "not yet observed" state (the install was observed)."""
+    the "no sessions yet" state (the install was observed)."""
     _seed_cookie(page, "u-b3-no-receipt")
     _wire(page, role="owner", onboarding_projection=_connected_projection(probe="claude"))
     _walk_to_connect(page)
@@ -2218,18 +2284,21 @@ def test_connected_screen_states_capture_in_future_tense_after_an_install_probe(
     # #5450: asserted against the CURRENT honest wording, not the retired
     # "not installed yet" — a negative assertion on a string that no longer
     # exists anywhere would pass vacuously and stop catching this at all.
-    assert "not yet observed" not in done.inner_text(), \
-        "#3782/#5450: an observed install probe means the server DID observe the install — the nothing-observed label is false"
+    # #14935: the wording is now the SETTINGS vocabulary (`No sessions yet` plus its
+    # explanation), so the negative names that — asserting the retired jargon absent
+    # would be vacuous the moment the string left the product.
+    assert "no sessions yet" not in done.inner_text().lower(), \
+        "#3782/#5450: an observed install probe means the server DID observe the install — the nothing-filed label is false"
 
 
 def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page: Page) -> None:
     """#3782: the live defect. `harness-connected` (a real server-observed
     connection) with recording ON but NEITHER an install probe NOR a capture
     receipt must not promise a capture the server never observed. The screen
-    states the honest "not yet observed" — Settings words the same FACT as
-    "No sessions yet" (`CAPTURE_ROW_STATE_WORD['install-pending']`), and this
-    sentence keeps its own grammatical shape — and neither the present- nor the
-    future-tense sentence."""
+    states it in the vocabulary Settings uses for the same fact
+    (`CAPTURE_ROW_STATE_WORD['install-pending'] === 'No sessions yet'`) plus the
+    clause that explains it — one state, one set of words (#14935 P2) — and
+    neither the present- nor the future-tense sentence."""
     _seed_cookie(page, "u-b3-no-probe-no-receipt")
     _wire(page, role="owner", onboarding_projection=_connected_projection())
     _walk_to_connect(page)
@@ -2237,7 +2306,12 @@ def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page
     expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
     done = page.locator("div.done")
     expect(done).to_contain_text("Connected", timeout=10_000)
-    expect(done).to_contain_text("not yet observed")
+    # #14935 P2: the owner's complaint was that these words meant nothing, and
+    # "not yet observed" survived here after Settings had been fixed. The sentence
+    # now says what the state IS and what happens next, in the row's own words.
+    expect(done).to_contain_text(
+        "Session capture is on, but there are no sessions yet"
+        " — nothing is filed until your agent runs one.")
     text = done.inner_text()
     assert "Tortoise is capturing your agent's sessions." not in text, \
         "#3782: no receipt — the present-tense claim is false"

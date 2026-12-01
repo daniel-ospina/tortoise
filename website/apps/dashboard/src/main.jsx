@@ -9427,6 +9427,23 @@ function claimIntentInFlight() {
   // 'unavailable' projection must not render dead controls for a transient read
   // failure, and a stale client can never outvote the server (a refused change
   // lands in `handleWizardFork`'s 409 arm, which says so).
+  //
+  // ⛔ #14935 review (P1, blocking): "setup is finished" is NOT the whole bound.
+  // Completion says the ORG is finished; it says nothing about whether an ANSWER
+  // exists, and a complete org can carry `fork = NULL` — `state.py` reads
+  // `fork=None` as its read-time default, and `wizardResume.js` deliberately lands
+  // a complete org whose graph is missing on THIS card (the remaining work is
+  // connect, the step whose write creates the graph). Locking on completion ALONE
+  // therefore shipped a card with three dead buttons and no Continue — `:10085`
+  // renders Continue only for an answer — i.e. an unrecoverable screen, reachable
+  // from the done page's own Back chain. The server's predicate is
+  // `SET n.fork = … WHEN n.fork IS NULL OR NOT $os_wire_complete`
+  // (`state.py:1024-1032`): a FIRST answer on a complete org is ACCEPTED. The lock
+  // is `wizardForkLocked && !!wizardFork` — exactly that predicate. `wizardForkLocked`
+  // keeps its own meaning ("setup is finished"); the answer half is applied where
+  // the controls are rendered. The rendered consequence (an unanswered complete
+  // org is escapable, an answered one is locked with Continue) is executed, not
+  // asserted from source, in `wizardForkCardEscapable.test.js`.
   const wizardForkLocked = forkAnswerLocked(onboarding && onboarding.onboarding_complete)
   const doneHarnessForRemedy = harnessPickEstablished ? wizardHarness : null
   const doneKeylessLeaf = doneHarnessForRemedy !== null && HARNESS_OAUTH.includes(doneHarnessForRemedy)
@@ -10050,7 +10067,17 @@ function claimIntentInFlight() {
                           // every button was disabled after an answer, so this state was
                           // unreachable; it has to be stated now. ONE condition feeds both
                           // `disabled` and the cursor, so they cannot disagree.
-                          const optDisabled = wizardForkBusy || wizardForkLocked
+                          //
+                          // ⛔ #14935 review (P1): `wizardForkLocked && !!wizardFork`, never
+                          // `wizardForkLocked` alone — a change is refused only when an answer
+                          // EXISTS and the org is complete, which is the server's own condition
+                          // (`state.py:1024-1032`). Without the `!!wizardFork` half, a complete
+                          // org with `fork = NULL` — which the server still accepts a first
+                          // answer from — got three disabled buttons and no Continue: a card with
+                          // no way forward. `wizardForkCardEscapable.test.js` executes this card
+                          // in both states, and its mutation block restores the old predicate.
+                          const optDisabled = wizardForkBusy
+                            || (wizardForkLocked && !!wizardFork)
                             || (opt.id === 'unsure' && !!wizardFork)
                           return (
                           <button
@@ -10950,12 +10977,16 @@ function claimIntentInFlight() {
                                     likewise caller-declared, so this sentence
                                     claims the install signal, not the harness;
                                     'install-pending' — recording on, nothing
-                                    observed for this harness — prints the honest
-                                    "not yet observed" sentence. Settings words
-                                    the SAME FACT as `No sessions yet`
-                                    (`CAPTURE_ROW_STATE_WORD`); the two surfaces
-                                    agree on the fact and deliberately not on the
-                                    phrasing. It never promises
+                                    observed for this harness — prints the
+                                    `No sessions yet` sentence, worded in the
+                                    Settings row's own vocabulary
+                                    (`CAPTURE_ROW_STATE_WORD`) plus the clause that
+                                    says what it means. ⛔ #14935 review (P2): it
+                                    used to print "not yet observed" here while
+                                    Settings said `No sessions yet` — two
+                                    vocabularies for one state, and the first is
+                                    the owner's original complaint verbatim, on
+                                    the page that complaint was about. It never promises
                                     a capture the server never saw (#3782: live,
                                     probe AND receipt were null while Settings
                                     said the same — #5450: the wording states

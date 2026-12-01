@@ -788,8 +788,17 @@ export const HARNESS_CAPTURE_REASON = {
 // could not read — the owner's words: "not observed (no idea wtf that means)".
 // What survives here is the sentence the DONE screen prints ("Session capture is
 // <label>."), which needs a different grammatical shape from a row's pill and is
-// pinned by `tests/e2e/test_dashboard_onboarding.py`; the STATE VOCABULARY, the
-// key spellings and that sentence are unchanged.
+// pinned by `tests/e2e/test_dashboard_onboarding.py`.
+//
+// ⛔ #14935 review (P2): the VOCABULARY is shared too, not only the fact. The first
+// cut kept "not yet observed" here — the owner's original complaint, verbatim, on
+// the one page the complaint was about — and argued the task was different. It
+// was not: a reader who is told `No sessions yet` in Settings and "not yet
+// observed" on the done screen has two words for one state and an explanation for
+// neither. `install-pending` and `waiting` are the SAME fact to a reader (nothing
+// has been filed yet) and now say it the same way the row does, plus the one
+// clause that makes it actionable. `off` / `active` are unchanged — they are
+// single states with no collapsed sibling.
 //
 // #3700 still holds for both: `active` reads `session_capture_receipt_<harness>`
 // and `waiting` reads `install_probe_<harness>` — each is `body.harness` on the
@@ -806,8 +815,14 @@ export const HARNESS_CAPTURE_REASON = {
 // bearing beacon and the capture receipt.
 export const HARNESS_CAPTURE_STATUS_LABEL = {
   off: 'off',
-  'install-pending': 'not yet observed',
-  waiting: 'installed — waiting for first capture',
+  // Reads as: "Session capture is on, but there are no sessions yet — nothing is
+  // filed until your agent runs one." `on` is not an inference: this state is only
+  // reachable while the team's `session_recording` switch is on
+  // (`captureStatusForHarness` returns `off` first), and neither sentence claims an
+  // INSTALL either way (#5450) — the absence of a beacon is not evidence of
+  // non-installation.
+  'install-pending': 'on, but there are no sessions yet — nothing is filed until your agent runs one',
+  waiting: 'on, but there are no sessions yet — nothing is filed until your agent runs one',
   active: 'active',
 }
 

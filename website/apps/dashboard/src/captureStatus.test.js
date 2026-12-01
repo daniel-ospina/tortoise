@@ -381,7 +381,21 @@ test('#3700/#14907: the failure sub-line is the alert alone, and renders only fo
   // exact-value assertion IS the pin: ANY re-wording moves it and reddens here.
   // (Its e2e render is `tests/e2e/test_dashboard_onboarding.py`, which asserts
   // the same string on the done screen.)
-  assert.equal(captureStatusLabelForHarness({ session_recording: true }, 'cursor'), 'not yet observed')
+  //
+  // ⛔ #14935 review (P2): this value MOVED, deliberately. It used to be "not yet
+  // observed" — the owner's original complaint, still rendered on the page that
+  // complaint was about, while Settings said `No sessions yet` for the same state.
+  // The done sentence now uses the row's words plus the clause that explains them,
+  // so the pin below also serves as the one-vocabulary guard: reverting it to a
+  // second spelling reddens here.
+  const NOTHING_FILED_YET = 'on, but there are no sessions yet — nothing is filed until your agent runs one'
+  assert.equal(captureStatusLabelForHarness({ session_recording: true }, 'cursor'), NOTHING_FILED_YET)
+  // `waiting` (an install probe, no receipt) is the same fact to a reader and is
+  // worded identically — the row collapses the pair too (`CAPTURE_ROW_STATE_WORD`).
+  assert.equal(captureStatusLabelForHarness({ session_recording: true, install_probe_cursor: true }, 'cursor'),
+    NOTHING_FILED_YET)
+  assert.ok(!NOTHING_FILED_YET.includes('not yet observed'),
+    'the owner\'s complaint string must not survive in the done sentence')
   assert.equal(captureStatusLabelForHarness(null, 'claude'), 'off')
   assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'off')
 })
