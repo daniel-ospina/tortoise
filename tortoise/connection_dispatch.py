@@ -50,10 +50,13 @@ type                    candidate search / constraint / decision
    the correction of the ``related`` collapse: a closed choice over a declared
    set **cannot** answer a word the packs do not declare.
 2. **⛔ NAND is never a cosine threshold.** It is a decision over a
-   **question-scoped** candidate set — two assertions that answer the SAME
-   question with DIFFERENT answers cannot both be true — with the model rung
-   adjudicating only when that scope test is inconclusive
-   (:func:`triage_pairs`). The cosine number is computed and REPORTED beside every
+   **question-scoped** candidate set, and the deterministic arm decides only the
+   one case a token set CAN decide: two assertions whose answers are the SAME
+   once each side's negation cues are removed (*"the battery is replaceable"* /
+   *"the battery is not replaceable"*, :data:`NEGATION_CUES`). Everything else — including two
+   assertions that merely DIFFER, however strongly one side is worded — is
+   inconclusive and goes to the model rung, then to ``held``
+   (:func:`triage_pairs`, :func:`_localised_refutation`). The cosine number is computed and REPORTED beside every
    pair (:data:`BASELINE_COSINE_TAU`) so the eval's ``T-nand`` tier can compare
    the two mechanisms; it is never an input to the verdict.
 3. **⛔ Decisions stay Events; ``option``/``criterion``/``evidence`` stay not
@@ -108,6 +111,7 @@ __all__ = [
     "FAMILY_MITIGATION",
     "FAMILY_NAND",
     "FAMILY_PART_OF",
+    "NEGATION_CUES",
     "NLI_CONTRADICTION",
     "NLI_ENTAILMENT",
     "NLI_LABELS",
@@ -212,7 +216,9 @@ WEAKENING_CUES: frozenset[str] = frozenset({
 #: The refutation cues a LEXICAL contradiction must show. Declared, closed, and
 #: deliberately narrow — this is a cue list, not a semantics: the model rung owns
 #: everything the cues miss, and a pair the cues cannot decide is escalated or
-#: HELD rather than guessed. ``#14911``'s ``T-nand`` text states its reversal with
+#: HELD rather than guessed. ⛔ The CONTRADICTION arm does not read this set: it
+#: reads :data:`NEGATION_CUES` below, which removes the two adverbs that hedge
+#: manner rather than negate. ``#14911``'s ``T-nand`` text states its reversal with
 #: *"was wrong … should not ship"*, and ``#14691``'s corpus restates with *"no
 #: longer"* / *"instead"*.
 REFUTATION_CUES: frozenset[str] = frozenset({
@@ -223,16 +229,51 @@ REFUTATION_CUES: frozenset[str] = frozenset({
 })
 
 #: ⛔ `already` was in the set above and was REMOVED (review finding, verified): it
-#: is a TEMPORAL adverb, not a refutation, and the deterministic NAND arm's only
-#: other condition is "the two answers differ" — which is true of almost any two
+#: is a TEMPORAL adverb, not a refutation, and at the time the deterministic NAND
+#: arm's only other condition was "the two answers differ" — true of almost any two
 #: differently-worded sentences. Measured: *"The retry policy already excludes
 #: 4xx responses"* vs *"…retries 5xx up to three times"* produced a NAND, and a
 #: NAND moves EP. A pair the cues cannot decide is the model rung's, by design.
+#: ⛔ That `differ` condition is ITSELF gone (see :func:`_localised_refutation`):
+#: the arm now requires the remainders to be EQUAL apart from a one-sided cue, so
+#: no cue word can fire it on its own. Read this note as the history of the cue
+#: list, not as a description of the rule.
+#:
+#: ⛔ The CONTRADICTION arm may not use every cue above: ``instead`` and ``rather``
+#: are excluded (:data:`NEGATION_CUES`) because they hedge MANNER or state a
+#: PREFERENCE, so dropping the hedge leaves one answer with a cue and the arm
+#: writes a NAND between two CONSISTENT statements — the ``already`` class again,
+#: measured rather than argued (``#14912`` review): *"The latency budget is
+#: rather tight"* / *"The latency budget is tight"* and *"We should instead ship
+#: the fix on Monday"* / *"We should ship the fix on Monday"* each produced an
+#: operator. A cue list is a declaration, not a semantics: an adverb whose removal
+#: does not reverse the claim does not belong in a NEGATION test.
+#:
+#: ⛔ ``no longer`` is NOT a plain ``no``: the two tokens ARE the cue, so a cue
+#: consumes its declared partner (:data:`CUE_PARTNERS`) before the answers are
+#: compared — otherwise *"the battery is no longer replaceable"* leaves ``longer``
+#: behind and the pair reads as two different statements.
+#:
+#: ⛔ KNOWN REGISTER LIMIT, recorded rather than discovered: a tag question
+#: (*"…, is it not?"*) inserts a negation token without negating anything and DOES
+#: localise, so it is a false positive this arm admits by construction (measured:
+#: one NAND on *"the battery is replaceable"* / *"the battery is replaceable, is
+#: it not?"*). Accepted rather than papered over: a register-sensitive matcher is a
+#: model's job, the pair is ≥ τ so the baseline flags it too, and the alternative —
+#: a cue-position grammar — is a second syntax beside the declared set.
+NEGATION_CUES: frozenset[str] = REFUTATION_CUES - {"instead", "rather"}
 
-#: Collocations in which a :data:`REFUTATION_CUES` token is NOT a refutation.
-#: Same discipline and the same measured class as the `already` removal above:
-#: the cue word is present, but it does not scope over a disputed proposition, so
-#: it must not license a NAND. Read by :func:`_refutation_cues_in`, keyed
+#: The tokens a cue CONSUMES as part of itself — keyed ``cue -> tokens that follow
+#: it``. ``no longer`` is a genuine reversal (``#14691``'s restatement shape) and
+#: the cue is the PAIR: *"the battery is no longer replaceable"* must reduce to
+#: *"…is replaceable"* once the cue is removed, or the localisation test cannot
+#: see it as one answer negated.
+CUE_PARTNERS: dict[str, frozenset[str]] = {"no": frozenset({"longer"})}
+
+#: Collocations in which a refutation-cue token is present but does NOT refute.
+#: Same discipline and the same measured class as the ``already`` removal above:
+#: the word is there, but it does not scope over a disputed proposition, so it
+#: must not license a NAND. Read by :func:`_refutation_cues_in`, keyed
 #: ``cue -> the token that follows it``.
 #:
 #: * ``rather than`` — a DISJUNCTION, i.e. a preference, not a refutation.
@@ -244,10 +285,8 @@ REFUTATION_CUES: frozenset[str] = frozenset({
 #: * ``not only`` — ADDITIVE ("not only on a keyword search" *adds* a case; it
 #:   refutes nothing). Reproduced the same way.
 #:
-#: ⛔ Deliberately NOT listed: ``no longer`` (``no`` + ``longer``) is a genuine
-#: reversal and is the shape ``#14691``'s corpus restates with. A collocation
-#: list is a scope approximation, not a licence to narrow the cue set broadly —
-#: the model rung still owns every pair these cues cannot decide.
+#: ⛔ Deliberately NOT listed: ``no longer`` — it is a genuine reversal and its two
+#: tokens are consumed as ONE cue (:data:`CUE_PARTNERS`) instead.
 NON_REFUTING_COLLOCATIONS: dict[str, frozenset[str]] = {
     "rather": frozenset({"than"}),
     "not": frozenset({"only"}),
@@ -495,28 +534,6 @@ def _content_tokens(text: object) -> list[str]:
 
 def _content_set(text: object) -> frozenset[str]:
     return frozenset(_content_tokens(text))
-
-
-def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
-    """The :data:`REFUTATION_CUES` present in ``tokens`` as ACTUAL refutations.
-
-    A cue word that sits inside a declared :data:`NON_REFUTING_COLLOCATIONS`
-    construction is dropped: it is present but it does not scope over a disputed
-    proposition, so it must not license a NAND (see that declaration's own note
-    for the two measured instances). Order matters, so this reads the token
-    SEQUENCE — a set cannot see ``rather than``.
-    """
-    seq = list(tokens)
-    found: set[str] = set()
-    for i, token in enumerate(seq):
-        if token not in REFUTATION_CUES:
-            continue
-        following = seq[i + 1] if i + 1 < len(seq) else None
-        if following is not None and following in NON_REFUTING_COLLOCATIONS.get(
-                token, frozenset()):
-            continue
-        found.add(token)
-    return frozenset(found)
 
 
 def _raw_tokens(text: object) -> frozenset[str]:
@@ -1375,14 +1392,17 @@ def triage_pairs(
     the same question, the verdict is a DECISION over the NLI labels
     :data:`NLI_LABELS`, taken in this order:
 
-    1. **``scope``** — the mechanical arm, and it is not a similarity measure: two
-       assertions that answer one question with DIFFERENT answers cannot both be
-       true, so the pair is ``contradiction`` when the answers differ AND at
-       least one side carries a refutation cue (:data:`REFUTATION_CUES`). Two
-       sides with the SAME answer are `neutral` (a restatement is not a
-       contradiction — ``#14911``'s high-overlap hard negative).
-    2. **``jev``** — when the scope test is inconclusive (different answers but no
-       cue, or overlapping answers), the closed choice over the three NLI labels.
+    1. **``scope``** — the mechanical arm, and it is not a similarity measure:
+       two assertions that answer one question with the SAME answer are
+       ``neutral`` (a restatement is not a contradiction — ``#14911``'s
+       high-overlap hard negative), and a pair whose answers are the same ONCE
+       EACH SIDE'S NEGATION CUES ARE REMOVED — with the cue one-sided — is
+       ``contradiction`` (:func:`_localised_refutation`; :data:`NEGATION_CUES`).
+       ⛔ Answers that merely DIFFER are NOT decided here: a bag of tokens cannot
+       tell *"a different statement"* from *"a competing one"*, and the measured
+       cost of pretending otherwise is recorded on that function.
+    2. **``jev``** — when the scope test is inconclusive (answers differ beyond
+       the cues, or overlap partially), the closed choice over the three NLI labels.
     3. **``escalated``** — the caller's LLM rung.
     4. **``held``** — nothing answered; reported, never guessed. An inconclusive
        pair is NOT a clean negative and says so (``verdict: "held"``).
@@ -1412,6 +1432,82 @@ def triage_pairs(
     return verdicts, stats
 
 
+def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
+    """The refutation tokens in ``tokens`` as ACTUAL refutations, consumed as cues.
+
+    Two declarations decide this, and both are read together because the answer
+    comparison needs BOTH properties to hold:
+
+    * a cue inside a :data:`NON_REFUTING_COLLOCATIONS` construction is DROPPED —
+      present but not scoping over a disputed proposition (``rather than``,
+      ``not only``);
+    * a cue that DECLARES a partner (:data:`CUE_PARTNERS`) takes that partner
+      with it (``no longer``), so the pair's answers reduce to the same set.
+
+    Order matters for both, so this reads the token SEQUENCE — a set cannot see
+    adjacency. The member set is :data:`NEGATION_CUES` (the narrower one the
+    contradiction arm is allowed to use), not the full :data:`REFUTATION_CUES`.
+    """
+    seq = list(tokens)
+    found: set[str] = set()
+    for i, token in enumerate(seq):
+        if token not in NEGATION_CUES:
+            continue
+        following = seq[i + 1] if i + 1 < len(seq) else None
+        if following is not None and following in NON_REFUTING_COLLOCATIONS.get(
+                token, frozenset()):
+            continue
+        found.add(token)
+        found |= {p for p in CUE_PARTNERS.get(token, frozenset())
+                  if p in tokens}
+    return frozenset(found)
+
+
+def _localised_refutation(answer_a: frozenset[str],
+                          answer_b: frozenset[str],
+                          cue_a: frozenset[str],
+                          cue_b: frozenset[str]) -> tuple[bool, frozenset[str]]:
+    """Whether two answers are ONE answer with a refutation, and the cue(s) that say so.
+
+    ⛔ This is the ONLY thing a token set can decide about contradiction, and the
+    rule is narrow on purpose: remove each side's NEGATION cues
+    (:data:`NEGATION_CUES` — the declared refutation set minus the manner/preference
+    adverbs) and the REMAINDERS must be EQUAL, with the cue on
+    exactly ONE side (a cue on both sides is one statement spelled two ways —
+    *"not cheap"* / *"fails to be cheap"* — a restatement, not a rebuttal).
+    *"The battery is replaceable"* vs *"The battery is not replaceable"* leaves
+    ``{}`` on both sides ⇒ ``contradiction``.
+
+    ⛔ Why the earlier rule — *"the answers differ AND a cue is present"* — could
+    not stand, measured rather than argued: ``answer`` is a token BAG, so *differ*
+    is true of almost any two different sentences, and every firing pair in the
+    replay was two DIFFERENT statements whose answers did not meet the
+    localisation test at all. Replayed over ``#14911``'s corpus at the planner
+    level that was **5 firings, 3 of them in tiers that declare no
+    contradiction** (2-assertion scopes, where ``answer_overlap`` is empty by
+    construction and therefore NOT the diagnostic), and a full eval run took
+    ``stats.nand_contradictions`` from **0 to 50** across 10 of 13 tiers where the
+    corpus declares two (``#14912`` review, 2026-12-01). That
+    is a token-overlap rule doing the NLI triage's job — the thing ``#14910``
+    forbids — and a NAND operator moves EP, so a false one costs more than a
+    missing one.
+
+    A pair this returns ``False`` for is NOT a clean negative: it is
+    inconclusive, and :func:`triage_pairs` sends it to ``jev``/``escalated`` and
+    then to ``held``, which is REPORTED.
+
+    Returns ``(fired, cue_tokens)``. ``cue_a``/``cue_b`` come from
+    :func:`_refutation_cues_in`, so a non-refuting collocation has already been
+    dropped and a multi-token cue already carries its partner.
+    """
+    if bool(cue_a) == bool(cue_b):
+        return False, frozenset()
+    cues = cue_a | cue_b
+    if (answer_a - cues) != (answer_b - cues):
+        return False, frozenset()
+    return True, cues
+
+
 def _triage_one(
     scope: Mapping, a: Mapping, b: Mapping, *,
     decider: Callable[..., Any] | None,
@@ -1438,14 +1534,16 @@ def _triage_one(
         "verdict": None, "label": None, "band": "scope", "rung": "scope",
         "evidence": "",
     }
-    # ⛔ Read the cue through `_refutation_cues_in`, never as a bare set
+    # ⛔ The cue is read through `_refutation_cues_in`, never as a bare set
     # intersection: a cue inside a non-refuting collocation (`rather than`,
-    # `not only`) is PRESENT but does not refute, and letting it through is what
-    # turned an agreeing pair into a NAND on `#14911`'s `T-easy` text.
-    cue_a = bool(_refutation_cues_in(
-        a.get("token_seq") or _content_tokens(a.get("content"))))
-    cue_b = bool(_refutation_cues_in(
-        b.get("token_seq") or _content_tokens(b.get("content"))))
+    # `not only`) is PRESENT but does not refute, `no longer` is ONE cue rather
+    # than two tokens, and the arm subtracts what this returns from the answers.
+    cue_a = _refutation_cues_in(
+        a.get("token_seq") or _content_tokens(a.get("content")))
+    cue_b = _refutation_cues_in(
+        b.get("token_seq") or _content_tokens(b.get("content")))
+    localised, cue_tokens = _localised_refutation(answer_a, answer_b,
+                                                 cue_a, cue_b)
     # ⛔ BOTH EMPTY is a restatement, not a missing comparison: an assertion whose
     # answer set is empty says nothing the subject vocabulary and the connectives
     # have not already said, so two such assertions do not disagree.
@@ -1459,12 +1557,13 @@ def _triage_one(
                         "this question — a restatement, not a "
                         "contradiction"}
         stats["scope"] += 1
-    elif record["answers_differ"] and (cue_a or cue_b):
+    elif localised:
         record |= {
             "verdict": NLI_CONTRADICTION, "label": NLI_CONTRADICTION,
-            "evidence": ("competing answers to one question "
-                         f"({sorted(answer_a)} vs {sorted(answer_b)}) "
-                         "with a refutation cue — mutually exclusive")}
+            "evidence": ("one answer with a one-sided refutation "
+                         f"({sorted(cue_tokens)}): the remainders are the "
+                         f"same ({sorted(answer_a - cue_tokens)}), so the "
+                         "two sides cannot both be true")}
         stats["scope"] += 1
     else:
         offered = list(NLI_LABELS)

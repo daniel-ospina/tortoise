@@ -35,6 +35,8 @@ from tortoise.connection_dispatch import (
     NLI_CONTRADICTION,
     NLI_NEUTRAL,
     NONE,
+    _localised_refutation,
+    _refutation_cues_in,
     admissible_predicates,
     containment_declarations,
     dispatch_connections,
@@ -372,6 +374,30 @@ NAND_BATCH = {
     "events": [], "operators": [], "relations": [],
 }
 
+#: A MINIMAL PAIR — one answer, one side negated. This is the only contradiction
+#: shape a token set can decide, and it is what the deterministic arm is scoped
+#: to (``_localised_refutation``).
+#:
+#: ⛔ ``NAND_BATCH`` above is NOT one: its two answers are two DIFFERENT
+#: statements — after a one-sided negation cue is removed the remainders are still
+#: different, so no token set can decide it (``answer_overlap`` is not the test:
+#: the minimal pair below is equally disjoint and IS decided). The arm that used
+#: to fire on it fired on *"the answers differ"*, which is true of any two
+#: different sentences. Measured over ``#14911``'s corpus: 5 firings, 3 of them in
+#: tiers that declare no contradiction, and a full run took
+#: ``nand_contradictions`` 0 → 50 where the corpus declares two (``#14912``
+#: review, 2026-12-01). ``NAND_BATCH`` therefore asserts ``held`` here.
+MINIMAL_NAND_BATCH = {
+    "entities": [{"name": "battery policy", "kind": "core:standard"}],
+    "points": [
+        {"content": "The battery is replaceable.",
+         "about_entities": ["battery policy"]},
+        {"content": "The battery is not replaceable.",
+         "about_entities": ["battery policy"]},
+    ],
+    "events": [], "operators": [], "relations": [],
+}
+
 
 class TestNand:
     def test_the_scope_is_the_question_not_the_similarity(self) -> None:
@@ -379,23 +405,56 @@ class TestNand:
         assert len(scopes) == 1
         assert len(scopes[0]["assertions"]) == 2
 
-    def test_the_reversal_is_caught_and_the_cosine_baseline_is_not(self) -> None:
-        """⛔ THE headline: a competing answer to one question is a contradiction
-        even though its cosine is BELOW the baseline's τ — so the mechanism beats
-        the baseline on the tier's own text (``#14911``'s `T-nand`)."""
+    def test_the_corpus_reversal_is_held_not_guessed(self) -> None:
+        """``#14911``'s `T-nand` reversal, ``held`` — and why that is the correct
+        verdict rather than a loss.
+
+        The two assertions answer one question with DISJOINT answers
+        (``answer_overlap == []``, cosine ``0.4056``): one names a palette value
+        and reads as urgent, the other names the other value and refutes it.
+        Nothing in the TOKENS says the two are one answer with a negation — the
+        reversal is in the prose. A token set that calls this a contradiction
+        calls *any* two differently-worded statements about one subject a
+        contradiction with a cue in one of them, which is the measured defect
+        (``#14912`` review: 0 → 50 NANDs, 10 of 13 tiers, two declared). The
+        jev/escalated rungs own this pair; unarmed, it is ``held`` — reported, and
+        explicitly not a clean negative."""
         scopes = question_scope(NAND_BATCH, [])
         verdicts, stats = triage_pairs(scopes)
-        assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
+        assert [v["verdict"] for v in verdicts] == ["held"]
         assert verdicts[0]["cosine"] < BASELINE_COSINE_TAU
         assert verdicts[0]["baseline_would_flag"] is False
-        assert stats["baseline_misses"] == 1
+        # ⛔ NOT `answer_overlap == []` (a two-assertion scope is disjoint by
+        # CONSTRUCTION) and not `answers_differ` either (entailed by `held`): the
+        # discriminating fact is that the pair does NOT localise — after the
+        # negation cues are removed the remainders are still different, which is
+        # exactly what `_localised_refutation` refuses to guess past.
+        pair = scopes[0]["assertions"]
+        fired, _cues = _localised_refutation(
+            pair[0]["answer"], pair[1]["answer"],
+            _refutation_cues_in(pair[0]["token_seq"]),
+            _refutation_cues_in(pair[1]["token_seq"]))
+        assert fired is False
+        assert stats["contradiction"] == 0 and stats["held"] == 1
+        assert dispatch_connections(NAND_BATCH)["operators"] == []
+
+    def test_a_localised_reversal_is_a_contradiction(self) -> None:
+        """The one contradiction a token set CAN decide: ONE answer, one side
+        negated. The cosine baseline flags this pair too (``0.8165 >= τ``) — the
+        arm's advantage is not that it sees the pair, it is that it separates this
+        from the RESTATEMENT at the same overlap (``0.80``, ``neutral``)."""
+        scopes = question_scope(MINIMAL_NAND_BATCH, [])
+        verdicts, stats = triage_pairs(scopes)
+        assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
+        assert verdicts[0]["cosine"] >= BASELINE_COSINE_TAU
+        assert stats["contradiction"] == 1
 
     def test_the_nand_lands_as_an_operator_on_the_two_assertions(self) -> None:
-        out = dispatch_connections(NAND_BATCH)
+        out = dispatch_connections(MINIMAL_NAND_BATCH)
         nanDs = [o for o in out["operators"] if o["op_type"] == "NAND"]
         assert len(nanDs) == 1, out["operators"]
-        assert nanDs[0]["src"].startswith("We will use red")
-        assert nanDs[0]["dst"].startswith("On reflection, blue")
+        assert nanDs[0]["src"].startswith("The battery is replaceable.")
+        assert nanDs[0]["dst"].startswith("The battery is not replaceable.")
 
     def test_a_restatement_is_not_a_contradiction(self) -> None:
         """The high-overlap hard negative: two wordings of ONE answer. A cosine
@@ -476,18 +535,23 @@ class TestNand:
 
     def test_the_gate_does_not_suppress_a_genuine_reversal(self) -> None:
         """The other half, so the fix cannot be a broad narrowing: `no longer`
-        is `no` + `longer`, a real reversal (`#14691`'s restatement shape), and
-        it must still fire.
+        is `no` + `longer` and it is a real reversal (`#14691`'s restatement
+        shape), so it must still fire — on a pair that localises.
 
-        FAILS IF a non-refuting collocation is declared for `no`, or the gate is
-        widened beyond the two measured constructions.
+        FAILS IF a non-refuting collocation is declared for `no`, the partner is
+        not consumed as part of the cue, or the gate is widened into a broad
+        narrowing. ⛔ The fixture is a MINIMAL pair on purpose: the earlier one
+        (*"no longer retries 5xx"* vs *"retries 5xx up to three times"*) is two
+        different statements and is correctly `held` now — asserting a
+        contradiction there would be re-asserting the "the answers differ" rule
+        this change removes.
         """
         batch = {
             "entities": [{"name": "retry policy", "kind": "core:decision"}],
             "points": [
-                {"content": "The retry policy no longer retries 5xx responses.",
+                {"content": "The retry policy retries 5xx responses.",
                  "about_entities": ["retry policy"]},
-                {"content": "The retry policy retries 5xx up to three times.",
+                {"content": "The retry policy no longer retries 5xx responses.",
                  "about_entities": ["retry policy"]},
             ],
             "events": [], "operators": [], "relations": [],
@@ -912,8 +976,62 @@ class TestMitigation:
         assert mit["dst"] in contents, mit
         assert set(mit) == {"src", "dst", "op_type", "target_edge", "strength"}
 
+    def test_two_statements_that_merely_differ_are_not_a_contradiction(self) -> None:
+        """⛔ The measured false positive (``#14912`` review): two consistent
+        statements about ONE subject, one of them containing a cue word, are not
+        competing answers. ``T-alias``'s own two sentences are the fixture; a
+        full run wrote a NAND here and a NAND moves EP."""
+        batch = {
+            "entities": [{"name": "Acme", "kind": "core:organization"}],
+            "points": [
+                {"content": "Acme is our launch customer. Acme asked for a "
+                            "private deployment in their own region, and they "
+                            "want the schema frozen for a year.",
+                 "about_entities": ["Acme"]},
+                {"content": "Acme Corp signed the renewal in March for the same "
+                            "seat count. The contract is registered to Acme "
+                            "Corp, not to the trading name.",
+                 "about_entities": ["Acme"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert [o for o in out["operators"] if o["op_type"] == "NAND"] == []
+        assert out["nand"][0]["verdict"] == "held"
+        assert out["stats"]["nand"]["contradiction"] == 0
+
+    def test_a_hedge_is_not_a_refutation(self) -> None:
+        """⛔ ``rather`` and ``instead`` hedge MANNER or state a PREFERENCE; they do
+        not reverse a claim. Under the localisation rule they still localised to
+        *one answer with a cue* and wrote a NAND between two CONSISTENT statements
+        — the ``already`` class (measured, ``#14912`` review). Both are excluded
+        from :data:`NEGATION_CUES`; this pins that a hedged restatement is
+        ``held`` and emits no operator. Each pair is the one that DISCRIMINATES:
+        with the wide cue set it fired, with :data:`NEGATION_CUES` it does not
+        (measured; a pair whose answers do not localise at all would pass this
+        test under either set, which is why the fixtures are hedge-vs-plain)."""
+        pairs = (("The latency budget is tight.",
+                  "The latency budget is rather tight."),
+                 ("We should ship the fix on Monday.",
+                  "We should instead ship the fix on Monday."))
+        for plain, other in pairs:
+            batch = {
+                "entities": [{"name": "latency budget",
+                              "kind": "core:standard"}],
+                "points": [
+                    {"content": plain,
+                     "about_entities": ["latency budget"]},
+                    {"content": other,
+                     "about_entities": ["latency budget"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(batch)
+            assert [o for o in out["operators"] if o["op_type"] == "NAND"] == [], other
+            assert out["nand"][0]["verdict"] == "held", other
+
     def test_a_nand_row_carries_only_the_mechanism_shape(self) -> None:
-        out = dispatch_connections(NAND_BATCH)
+        out = dispatch_connections(MINIMAL_NAND_BATCH)
         nand = next(o for o in out["operators"] if o["op_type"] == "NAND")
         assert set(nand) == {"src", "dst", "op_type"}, nand
         # …and the triage evidence is on the `nand` record, where it is read.

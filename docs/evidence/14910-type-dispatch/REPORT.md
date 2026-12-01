@@ -23,7 +23,7 @@ predecessor (`3b6177c83faf`, stages 1+2 only):
 | `T-cross-document` | product id reused, feature **never linked** |
 | `T-portfolio-reuse` | **0/1 on both pack profiles** |
 | `T-same-name-different-parent` | held by RENAMING the entity (`Alpha's passwordless magic-link login`), not by resolving |
-| `T-nand` | NAND **found** as an operator; the **similarity baseline caught nothing at τ = 0.80** |
+| `T-nand` | NAND **found** as an operator in the eval's BEFORE arm on ``main`` — ⛔ NOT by stage 3, which does not exist at the branch point; and §3 below retracts the "baseline caught nothing" reading this row was used to support |
 | `T-mitigation` | lands on the operator on the business pack |
 | relation precision | **0.200** (5 planted / 25 written) |
 | `T-minutiae` | `minutiae_as_node_rate` **0/0 in the core profile** (vacuous — the profile minted almost no entities) |
@@ -31,7 +31,10 @@ predecessor (`3b6177c83faf`, stages 1+2 only):
 So the mechanism was **half** right: NAND and mitigation already landed, and the
 thing that was broken was the CONTAINMENT family (found only same-sentence, and
 reversed when not) plus reuse, plus the predicates an undeclared write path falls
-back to.
+back to. ⛔ Read the `T-nand` row with §3's correction: the stage-3 NAND arm is
+scoped to a MINIMAL PAIR (one answer, one side negated) and abstains (`held`) on
+this tier's reversal, so nothing in this table should be read as "stage 3 catches
+`T-nand`".
 
 ## 2. What each stage does
 
@@ -100,7 +103,8 @@ tier's own text.
 | `T-cross-paragraph` | same, correct arrow | `…[T-cross-paragraph]` |
 | `T-portfolio-reuse` | **one** module entity, **two** edges (`Alpha → audit-log`, `Beta → audit-log`), `band_reuse` | `test_portfolio_reuse_is_one_entity_with_two_edges` |
 | `T-same-name-different-parent` | two edges to two entities, **zero cross edges** | `test_same_name_different_parent_stays_two_edges` |
-| `T-nand` | `contradiction` at the **scope** rung; cosine **0.4056 < τ 0.80**, so the baseline **misses** the pair the mechanism catches | `test_the_reversal_is_caught_and_the_cosine_baseline_is_not` |
+| `T-nand` | `held` at the **scope** rung — its two answers are two DIFFERENT statements, so removing a one-sided negation cue still leaves different remainders and a token set cannot decide it (cosine **0.4056 < τ 0.80**); ⛔ `answer_overlap == []` is NOT the reason — the minimal pair below is equally disjoint and IS decided. The jev/escalated rungs are the DESIGNED owner, but a default capture passes no `escalate` callable (§7.0), so the pair lands `held`; the arm no longer guesses | `test_the_corpus_reversal_is_held_not_guessed` |
+| `T-nand` minimal pair (one answer, one side negated) | `contradiction` at the **scope** rung, NAND operator emitted; cosine **0.8165 ≥ τ**, i.e. the baseline flags this pair too — the arm's claim is the DISCRIMINATION, not the catch | `test_a_localised_reversal_is_a_contradiction`, `test_the_nand_lands_as_an_operator_on_the_two_assertions` |
 | `T-nand` hard negative (restatement) | `neutral`, **no NAND operator** | `test_a_restatement_is_not_a_contradiction` |
 | `T-mitigation` | `MITIGATES` on the operator's **endpoint pair**, strength **0.3** (evidence band) / **0.5** when the inference itself is attacked | `TestMitigation` |
 | `T-minutiae` | **0 of the tier's nine non-entity strings became nodes**; each is an evidence record with quote + source + supports | `test_minutiae_become_evidence_and_never_nodes` |
@@ -110,10 +114,46 @@ tier's own text.
 
 `triage_pairs` computes token cosine on every pair it triages and reports
 `cosine`, `baseline_tau` (0.80) and `baseline_would_flag` beside its own verdict;
-the stats carry `baseline_flags` and `baseline_misses`. On `T-nand`:
-`baseline_misses: 1` — the contradiction is exactly the pair a similarity
-threshold does not flag. ⛔ The baseline's number is read by **nothing** in the
-verdict path; that is the point of keeping it.
+the stats carry `baseline_flags` and `baseline_misses`. ⛔ The baseline's number
+is read by **nothing** in the verdict path; that is the point of keeping it.
+
+⛔ **AND THE BASELINE IS NOT BEATEN ON `T-nand`, measured.** An earlier revision
+of this report claimed `baseline_misses: 1` — "the contradiction is exactly the
+pair a similarity threshold does not flag" — and that claim did not survive
+review: the pair it was true of was caught by a rule that fired whenever two
+answers DIFFERED (two different statements, not one answer with a negation), so
+it would call any two differently-worded statements about one subject a
+contradiction as soon as one contained a cue. Replayed at the planner level over
+this corpus the firing count was **5 pairs, 3 of them in tiers that declare no
+contradiction** (in a two-assertion scope the answers are disjoint by
+construction, so `answer_overlap == []` is NOT the diagnostic — the diagnostic is
+that the remainders were not equal); the full run's `stats.nand_contradictions`
+went **0 → 50 across 10 of 13 tiers** where the corpus declares **two** (``#14912``
+review, 2026-12-01; the owner's artifacts and generated tables are in PR
+**#14922**, ``docs/evidence/14911-rerun-stages14/`` — ⛔ that directory is NOT in
+this tree, which is why the numbers are cited to the PR rather than to a path
+here). The arm is now scoped to the ONE shape
+a token set can decide — the same answer with a one-sided negation — and every
+other pair is ``held``. Corollary, stated rather than buried: **the scope arm
+catches 0 of this corpus's declared NANDs and abstains on both**; what it adds
+over the baseline is that it separates a REVERSAL from a RESTATEMENT at the same
+cosine (0.8165 vs 0.80, both ≥ τ), which the baseline cannot do at all.
+
+⛔ **Residual, named not hidden:** `extractor_v2` publishes only
+`stats.nand_contradictions` into the run's `stats` (`extractor_v2.py:16630-16633`)
+and NOT the `held` count, so a reader of run stats alone now sees `0` on a corpus
+where the arm abstained on everything — the "clean negative" reading this module
+forbids. The per-pair verdicts with their evidence ARE in the payload
+(`connection_dispatch.nand`), so the record is complete; publishing the `held`
+count beside it is a one-line follow-up, not done here because the THREE
+HEAD-relative cites this PR pins into `extractor_v2.py` above the insertion point
+(`19017` `run_s1`, `19049` `run_s2`, `19103` `_run_vet_pass` — resolved against
+this tree by `tests/test_7949_capstone_measure.py` and the two
+`tests/test_7949_capstone_verdict_check.py` citation tests) would all shift and
+re-open the cite cascade. The other three `extractor_v2.py` cites in this repo
+(`17122`/`17235`/`17368`, in ``docs/evidence/5058/REPORT.md``) are bound to commit
+`1d950e84ec4df` and must NOT be moved — a cite bound to a commit is re-cut against
+THAT commit or not at all — so a HEAD-side insertion does not touch them.
 
 ## 4. JEV: where the ladder escalates, and why nothing was called here
 
@@ -230,7 +270,11 @@ because six of them changed behaviour rather than wording:
 | P1 | the closed-choice item id did not identify the question: `impl:{i}->{i+1}` named (0,1) for both (0,1) and (0,2), and `nli:{i}-{j}` restarted per section, so ONE answer was applied to a question never asked | ids are the real indices and section-qualified (`impl:0->2`, `nli:events:0-points:1`), with a test that counts six distinct ids where the colliding form produced fewer |
 | P2 | `both` and `same` — two of the ten reuse cues — are stopwords, so the cue match could never see them | the cue match runs on a raw-token view (`_raw_tokens`) |
 | P2 | the NAND stage ran outside the per-family guards, so a mistyped `about_entities` discarded the four families' already-computed connections | guarded like every family; `batch_entities` also tolerates the `#11333` scalar mistype |
-| P2 | `already` was a declared refutation cue, and with "the answers differ" as the only other condition it wrote a NAND between two consistent statements | removed from the set, with the reason recorded beside it |
+| P1 | the NAND scope arm fired whenever two answers DIFFERED and one carried a cue — but *differ* is true of almost any two sentences, so it wrote NANDs between consistent statements: `nand_contradictions` **0 → 50 across 10 of 13 tiers** on ``#14911``'s corpus (two declared), every firing pair being two DIFFERENT statements rather than one answer with a negation, and a NAND operator moves EP | the arm is scoped to the one decidable shape — the same answer with a ONE-SIDED negation (`_localised_refutation`) — and everything else is `held`; replayed at the planner level the over-fire is **0**, and the corpus's own reversal is now `held` beside a minimal-pair positive that still fires |
+| P1 | after that narrowing the arm still fired on a HEDGED restatement: `rather`/`instead` are manner/preference adverbs, so *"the latency budget is rather tight"* / *"…is tight"* localised to one answer with a cue and wrote a NAND between consistent statements | those two are excluded from the arm (`NEGATION_CUES` = the declared refutation set minus them) and a hedged-restatement negative pins it |
+| P1 | the cue was read as PRESENT, not as SCOPED: `rather than` is a DISJUNCTION and `not only` is ADDITIVE, so a token that refutes nothing licensed a NAND on `T-easy`'s own text | `NON_REFUTING_COLLOCATIONS` declares those constructions and `_refutation_cues_in` reads the token SEQUENCE (adjacency is what a set cannot see); `no longer` is declared as ONE cue (`CUE_PARTNERS`) rather than suppressed, so the genuine reversal still fires |
+| P2 | `no longer` and a contracted negation (`can't` is one token per `_TOKEN_RE`) were named in the cue docstring but could not match under a set intersection | `no longer` is consumed as one cue (`CUE_PARTNERS`, fires); the contraction and the register case (a tag question, *"…, is it not?"*) are recorded beside the declaration as `held` / an accepted false positive rather than left to be rediscovered |
+| P2 | `already` was a declared refutation cue, and with "the answers differ" as the only other condition it wrote a NAND between two consistent statements | removed from the set, with the reason recorded beside it — and the ROOT ("differ" is not "competing") fixed above rather than by narrowing the cue list |
 | P2 | the mitigation exclusion compared an operator endpoint to an ENTITY NAME — disjoint ref spaces, so the arm was dead | compares against the item's own content, the space the operator's endpoints live in |
 | P2 | `admissible_predicates`' docstring named a `semantics` field it never emits; `question_scope`'s docstring described an intersection rule the code does not implement | both corrected, and `question_scope` now states the exact-set rule AND the recall cost of it |
 | P2 | "Never raises" was false for the NAND stage; "nothing is discarded" was wider than the measurement (the evidence record is not journalled) | fixed / narrowed to what is true, with the journal gap named as residual 1a |
