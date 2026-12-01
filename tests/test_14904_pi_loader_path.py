@@ -1096,4 +1096,4 @@ def test_a_NAMED_directory_with_no_loader_entry_is_not_credited(
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
 
     # …and the write then targets the extension's layer, not the built-in's.
-    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)][0] == "mcp-client"
+    assert next(iter(mcp_selfcheck.active_loaders("pi", project))).name == "mcp-client"
