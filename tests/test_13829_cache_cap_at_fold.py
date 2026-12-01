@@ -1253,3 +1253,119 @@ def test_a_refused_point_shim_does_not_leave_the_verdict_set(journal_sdk):
         "a REFUSED `_create_point` (unpaired `story_arc`) returned with the "
         "published verdict still set: the next fold in this context is denied a "
         "cache write nobody capped (#13829 / #14891 review F4)")
+
+
+# ── 7. the guard must not add a name a caller can bind, nor a window it cannot
+#       see (#14891 review round 3) ─────────────────────────────────────────────
+
+
+def test_a_prop_named_like_the_guard_s_internals_is_still_just_a_prop(monkeypatch,
+                                                                     journal_sdk):
+    """The guard must add NO parameter a caller's props can collide with.
+
+    ⛔ THE REGRESSION THIS PINS (#14891 review P1). The unit guard bound its
+    original as a keyword-only default named `__original`, which is safe inside a
+    class body (the compiler mangles it) and UNSAFE here: this is module scope, and
+    the canonical door forwards caller data as `**props` — `mcp_server.
+    tortoise_create_entity` calls `create_entity(…, **(props or {}))
+    (mcp_server.py:7173)`. So `props={"__original": "v"}` bound the caller's STRING
+    where the callable was expected and the door refused the write with
+    `'str' object is not callable` — a write it served before the guard existed.
+    The fix closes the original over in a per-call factory instead, so there is no
+    parameter to collide with.
+
+    Reddens on: restoring the default-argument binding (or any wrapper parameter a
+    prop name can shadow).
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    sdk, _events = journal_sdk
+    original_gate = mcp_server._enforce_quota
+    monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete",
+                        lambda **_kw: None)
+
+    token = _transport_mode.set("stdio")
+    try:
+        reply = mcp_server.tortoise_create_entity(
+            "point", "a claim", props={"__original": "just-a-prop"})
+    finally:
+        _transport_mode.reset(token)
+        monkeypatch.setattr(mcp_server, "_enforce_quota", original_gate)
+
+    assert "error" not in reply, (
+        "the verdict guard added a parameter a caller's props can bind: this door "
+        f"served this write before the guard existed — {reply!r} (#14891 review P1)")
+    assert reply["node"]["__original"] == "just-a-prop", (
+        "the prop was silently DROPPED rather than forwarded: a guard may not "
+        f"change what this door stores — {reply['node']!r}")
+
+
+def test_a_refusal_BETWEEN_the_gate_and_the_unit_does_not_leave_the_verdict_set(
+        monkeypatch, journal_sdk):
+    """The window the unit guard structurally cannot see (#14891 review P1).
+
+    The guard wraps the door's SDK unit, so it only runs once the unit is ENTERED.
+    But the verdict is published inside `quota.enforce_org_limit` — in
+    `enforce_allowances` (quota.py:1545) — and that function then runs the LEGACY
+    per-resource count, which refuses the call at quota.py:1674 with the verdict
+    still set. The door never reaches `fn`, so no unit-level discard can fire and
+    the next fold in this context is denied a cache write nobody capped. On main
+    one door (`tortoise_create_point`) could reach this; this PR declares three
+    more, which is why the discard belongs on the PATH (`_quota_gated`), not only
+    on the units.
+
+    The double below is a faithful producer, not a convenience: it publishes through
+    the REAL `enforce_allowances` with a real over-cap reading, and raises the same
+    `QuotaExceededError` the legacy count raises — the exact publish-then-refuse
+    sequence, in the same order, with the publish on the real code path.
+
+    Reddens on: deleting the discard in `_quota_gated`'s gate `except`.
+    """
+    from tortoise import mcp_server
+
+    sdk, _events = journal_sdk
+
+    def _gate_publishes_then_refuses(resource="points", *, truth_carried=False):
+        # 1. the REAL publish (quota.py:1545)
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=truth_carried)
+        # 2. the legacy count's refusal (quota.py:1674), AFTER the publish
+        raise QuotaExceededError("Team points limit reached (0). Upgrade your plan "
+                                 "to increase it.")
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota",
+                        _gate_publishes_then_refuses)
+
+    gated = mcp_server._quota_gated(sdk._create_point, "points",
+                                    truth_carried=True)
+    with pytest.raises(QuotaExceededError, match="points limit reached"):
+        gated("statement", "a claim")
+
+    assert cache_fold_denial() is None, (
+        "the gate published the verdict and then REFUSED before the unit was "
+        "entered, so the unit's own guard never ran: the verdict survived into the "
+        "next fold in this context (#13829 / #14891 review P1)")
+
+    # ⛔ AND THE GUARD IS NOT A BLANKET CLEAR: a call that declared NOTHING must
+    # leave an enclosing declaring call's verdict alone — its fold still owns it.
+    # The double publishes regardless (that is the ENCLOSING call's verdict) and
+    # then refuses, so this arm is about what the disk-nothing path discards.
+    def _enclosing_publish_then_refuses(resource="points", *, truth_carried=False):
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=True)
+        raise QuotaExceededError("Team points limit reached (0).")
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota",
+                        _enclosing_publish_then_refuses)
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+    undeclaring = mcp_server._quota_gated(sdk._create_point, "points")
+    with pytest.raises(QuotaExceededError, match="points limit reached"):
+        undeclaring("statement", "a claim")
+    assert cache_fold_denial() is not None, (
+        "a NON-declaring call discarded a verdict it did not publish: an "
+        "enclosing declaring call's fold would then be denied a cache write it "
+        "was told it owns (#13829)")

@@ -3852,7 +3852,28 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         # write it describes) this value decides whether the write runs at all.
         _truth_carried = (bool(truth_carried(args, kwargs))
                           if callable(truth_carried) else truth_carried)
-        _enforce_quota(resource, truth_carried=_truth_carried)
+        try:
+            _enforce_quota(resource, truth_carried=_truth_carried)
+        except BaseException:
+            # ⛔ A REFUSAL THE UNIT NEVER SEES (#14891 review P1).
+            # `enforce_org_limit` publishes the verdict inside `enforce_allowances`
+            # and only THEN runs the legacy per-resource count, whose
+            # `QuotaExceededError` refuses the call BEFORE `fn` is entered — so no
+            # unit-level guard can run and the published verdict would survive into
+            # the next fold in this context (a cache write nobody capped). Spend it
+            # on the PATH, so the property the declaration claims — a raise anywhere
+            # between the gate and the fold spends it — holds for every door,
+            # present and future, and not just for the two raise sites this PR
+            # enumerated.
+            #
+            # Guarded on `_truth_carried`: a call that declared nothing published
+            # nothing, and discarding there could kill a verdict an ENCLOSING
+            # declaring call still owns and has not yet folded.
+            if _truth_carried:
+                from tortoise.sdk import _discard_published_cache_fold_denial
+
+                _discard_published_cache_fold_denial()
+            raise
         try:
             from tortoise.mcp_auth import _current_org_id
             org_id = _current_org_id.get()

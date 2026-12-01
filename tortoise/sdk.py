@@ -64124,31 +64124,43 @@ _SPENDS_THE_VERDICT_UNITS_13829: tuple[str, ...] = (
     "create_entity", "_create_point", "_diary_write", "_assess_source")
 
 
+def _spends_the_verdict_on_raise_13829(_original):
+    """Wrap ONE unit so any raise out of it spends the published verdict.
+
+    ⛔ THE ORIGINAL IS CLOSED OVER BY A FACTORY, NOT BOUND AS A KEYWORD-ONLY
+    DEFAULT (#14891 review P1). The loop-rebinding hazard is real — a wrapper
+    closing over the loop variable would make every unit call the LAST one — but a
+    default argument named `__original` is not a fix for it: the canonical door
+    forwards caller data as `**props` (`mcp_server.tortoise_create_entity(…,
+    **(props or {}))`), so `props={"__original": "v"}` bound the caller's STRING
+    where the callable was expected and refused a write that door accepted before
+    this guard existed (`'str' object is not callable`). This module has no class
+    body to mangle the name in and the props are arbitrary, so the only safe
+    binding is one no caller can reach: one closure per call, no extra parameter.
+    Same shape as `_wire_vocabulary_gap_run_reader_10626` above.
+    """
+    import functools
+
+    @functools.wraps(_original)
+    def _spends_the_verdict(self, *args, **kwargs):
+        try:
+            return _original(self, *args, **kwargs)
+        except BaseException:
+            _discard_published_cache_fold_denial()
+            raise
+
+    return _spends_the_verdict
+
+
 def _wire_spends_published_cache_verdict_13829() -> None:
     """Discard a published cache verdict on ANY raise out of a declaring door's unit.
 
     Discarding after a consume is a no-op (`cache_fold_denial` is consume-once), so
     a raise from deeper in a SERVED write cannot weaken the fold it guards.
     """
-    import functools
-
     for _unit in _SPENDS_THE_VERDICT_UNITS_13829:
-        _original = getattr(TortoiseSDK, _unit)
-
-        # ⛔ `__original` IS BOUND BY DEFAULT ARGUMENT, not closed over. The loop
-        # rebinds `_original` on every pass, so a free variable would make every
-        # wrapper call the LAST unit's method — three doors silently sharing one
-        # writer. The test file pins this: the F3 arm calls `_assess_source` and
-        # would otherwise drive `_diary_write`.
-        @functools.wraps(_original)
-        def _spends_the_verdict(self, *args, __original=_original, **kwargs):
-            try:
-                return __original(self, *args, **kwargs)
-            except BaseException:
-                _discard_published_cache_fold_denial()
-                raise
-
-        setattr(TortoiseSDK, _unit, _spends_the_verdict)
+        setattr(TortoiseSDK, _unit,
+                _spends_the_verdict_on_raise_13829(getattr(TortoiseSDK, _unit)))
 
 
 _wire_spends_published_cache_verdict_13829()
