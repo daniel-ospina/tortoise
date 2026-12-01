@@ -877,6 +877,83 @@ def _js_falsy(value: object) -> bool:
     return False
 
 
+def _entry_validation_error(entry: dict) -> str | None:
+    """Mirror pi's `validateMcpServerConfig` for the fields this verifier grades.
+
+    ⛔ THE POINT IS THE CONTROL FLOW, NOT EXHAUSTIVENESS. pi validates an entry and, on
+    a string error, `continue`s WITHOUT reaching `servers.set`
+    (`dist/extensions/mcp/config.js`): a rejected PROJECT entry leaves the user entry
+    live exactly as it was. Reading the project entry as "the config" without this
+    check reported `no-credential`/`command-missing`/`entry-invalid` — and prescribed an
+    edit — about a server `pi mcp list` reports connected.
+
+    The rules below are copied from `dist/core/mcp-servers.js::validateMcpServerConfig`
+    (exposure vocabulary and its one alias, `enabled` boolean, `timeout` positive, `sse`
+    rejected, the `url`/`command` transport branches and their field types, and "needs
+    either `command` or `url`"). Anything not modelled here is treated as VALID — a
+    false block on a working config is the worse error, and the unresolvable cases are
+    recorded on #14939 rather than guessed at.
+    """
+    exposures = ("codemode", "deferred", "direct", "hidden")
+    aliases = {"codemode-deferred": "codemode"}
+    def _exposure(value: object) -> bool:
+        if isinstance(value, str):
+            value = aliases.get(value, value)
+            return value in exposures
+        return False
+    def _string_record(value: object) -> bool:
+        return isinstance(value, dict) and all(
+            isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+    kind = entry.get("type")
+    if "exposure" in entry and not _exposure(entry["exposure"]):
+        return "exposure must be one of codemode, deferred, direct, hidden"
+    if "toolExposure" in entry:
+        tool_exposure = entry["toolExposure"]
+        if not isinstance(tool_exposure, dict) or not all(
+                _exposure(v) for v in tool_exposure.values()):
+            return "toolExposure must map tool names to exposures"
+    if "enabled" in entry and not isinstance(entry["enabled"], bool):
+        return "enabled must be a boolean"
+    if "description" in entry and not isinstance(entry["description"], str):
+        return "description must be a string"
+    if "timeout" in entry:
+        timeout = entry["timeout"]
+        if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
+                or not timeout > 0):
+            return "timeout must be a positive number of seconds"
+    if kind == "sse":
+        return "legacy SSE transport is not supported; use the streamable HTTP URL"
+    url_value = entry.get("url")
+    if isinstance(url_value, str) and kind in (None, "http", "streamable-http"):
+        if not url_value.startswith(("http://", "https://")):
+            return "url must be an http or https URL"
+        if "headers" in entry and not _string_record(entry["headers"]):
+            return "headers must map names to strings"
+        if "auth" in entry:
+            auth = entry["auth"]
+            if not isinstance(auth, dict) or not isinstance(auth.get("provider"), str) \
+                    or not auth.get("provider"):
+                return "auth.provider must be a provider name"
+            if url_value.startswith("http://"):
+                host = url_value.split("//", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
+                if host not in ("localhost", "127.0.0.1", "[::1]"):
+                    return "auth requires an https URL, or http on loopback"
+        return None
+    command = entry.get("command")
+    if isinstance(command, str) and kind in (None, "stdio"):
+        args = entry.get("args")
+        if args is not None and not (
+                isinstance(args, list) and all(isinstance(a, str) for a in args)):
+            return "args must be an array of strings"
+        if "env" in entry and not _string_record(entry["env"]):
+            return "env must map names to strings"
+        if "cwd" in entry and not isinstance(entry["cwd"], str):
+            return "cwd must be a string"
+        return None
+    return 'needs either "command" (stdio) or "url" (streamable HTTP)'
+
+
 def _read_entry_for_layers(harness: str, project_dir: Path,
                            rels: tuple[str, ...], *,
                            walkup: bool = True,
@@ -946,28 +1023,35 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
         OVERRIDE_KEYS = ("enabled", "exposure", "toolExposure")
         TRANSPORT_MARKERS = ("command", "url", "type")
         top_source, top_entry = layers[0]
+        base_source, base_entry = layers[-1]
         if any(field in top_entry for field in TRANSPORT_MARKERS):
-            # REPLACEMENT: the project entry IS the config, whole. Field-merging here
-            # manufactured an entry pi never loads (round 4: inherited `headers` → a
-            # probe sent a bearer pi never sends).
-            layers = layers[:1]
+            # REPLACEMENT: the project entry IS the config, whole — UNLESS pi rejects
+            # it, in which case `continue` runs before `servers.set` and the USER
+            # entry stays live. Adopting a rejected entry read a working install as
+            # `no-credential`/`command-missing`/`entry-invalid` and aimed its fix at
+            # the project file.
+            if _entry_validation_error(top_entry) is not None:
+                layers = layers[-1:]
+            else:
+                layers = layers[:1]
         else:
-            # OVERRIDE: the base entry stands, and only a VALID override value is
-            # applied. pi validates the merged result and, when the validator
-            # refuses, pushes a config error and KEEPS THE BASE
-            # (`servers.set(...)` is never reached) — so a bad `enabled` in a project
-            # override must not become "the tools are NOT present" here.
-            base_entry = layers[-1][1]
-            merged = dict(base_entry)
-            for field in OVERRIDE_KEYS:
-                if field not in top_entry:
-                    continue
-                value = top_entry[field]
-                valid = (isinstance(value, bool) if field == "enabled"
-                         else isinstance(value, str))
-                if valid:
-                    merged[field] = value
-            layers = [(top_source, merged)]
+            # OVERRIDE: applied ATOMICALLY. pi refuses the whole override — and keeps
+            # the base — when it carries any key outside `OVERRIDE_KEYS`, or when the
+            # merged result fails validation. Applying key by key lost the only
+            # evidence a server was off (`{enabled: true, description: …}` → pi keeps
+            # it DISABLED, this read it as enabled) and produced an `entry-disabled`
+            # DOWN on a base pi still connects.
+            extra = [k for k in top_entry if k not in OVERRIDE_KEYS]
+            if extra or _entry_validation_error({**base_entry, **top_entry}) is not None:
+                layers = layers[-1:]
+            else:
+                # Keep BOTH layers so the delta merge records WHICH file supplied each
+                # field: collapsing to one attributed an inherited `url`/`headers` to
+                # the override file, and the `entry-disabled` remedy then named a file
+                # that does not contain `enabled` at all — a dead end.
+                delta = {k: v for k, v in top_entry.items() if k in OVERRIDE_KEYS}
+                layers = [(top_source, delta), (base_source, base_entry)]
+                merge_mode = "field-delta"
     # Merge the way `mergeMcpLayers` does, most specific layer first.
     #
     # ⛔ A FIELD-WISE `dict.update` IS NOT THIS MERGE, and it is not a near miss: the

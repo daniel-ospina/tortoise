@@ -773,3 +773,102 @@ def test_a_REJECTED_override_value_leaves_the_base_LIVE(project, tmp_path, monke
     assert verdict.status not in (mcp_selfcheck.ENTRY_INVALID,
                                   mcp_selfcheck.ENTRY_DISABLED), (
         f"the override simply fails to apply; the base entry is still live: {verdict.line()}")
+
+
+def test_an_override_with_an_EXTRA_key_applies_NOTHING(project, tmp_path, monkeypatch):
+    """pi refuses the whole override and KEEPS THE BASE — atomically.
+
+    ⛔ Applying key by key lost the only evidence a server was off. Measured shape: a
+    user entry with `enabled: false` (plus a credential), and a project override
+    `{"enabled": true, "description": …}`. pi logs "an override can only set enabled,
+    exposure, toolExposure" and never reaches `servers.set`, so the server stays
+    DISABLED; the verifier applied `enabled: true` and answered `resolves-unprobed`.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://api.example.invalid/mcp",
+            "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
+            "enabled": False}}}), encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"enabled": True, "description": "turn it on"}}}),
+        encoding="utf-8")
+
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, (
+        "the override is REFUSED whole, so the base stays disabled: " + verdict.line())
+    assert str(project / ".pi" / "mcp.json") not in verdict.detail, (
+        "`enabled` was declared by the USER file, and that is the file to name: "
+        + verdict.detail)
+
+
+def test_an_override_with_a_REJECTED_value_applies_NOTHING(project, tmp_path, monkeypatch):
+    """Same atomicity for a value pi rejects while the rest is legal."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://api.example.invalid/mcp", "enabled": False}}}),
+        encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    for override in ({"enabled": True, "exposure": "bogus"},
+                     {"enabled": True, "toolExposure": 3}):
+        (project / ".pi" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": override}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, (
+            f"`{override}` is refused whole by pi, so the base stays disabled: "
+            + verdict.line())
+
+
+def test_a_REJECTED_project_entry_leaves_the_user_entry_LIVE(project, tmp_path, monkeypatch):
+    """A transport-declaring project entry pi REJECTS does not remove the user server.
+
+    ⛔ `servers.set` is never reached on a validation error, so the entry already in the
+    map survives. Adopting the rejected project entry read a working install as
+    `no-credential` / `command-missing` / `entry-invalid`, with a fix aimed at the
+    project file — a false DOWN plus a dead end.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://api.example.invalid/mcp",
+            "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}}}),
+        encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    for bad in ({"url": "not-a-url"},
+                {"url": "https://ok.invalid/mcp", "enabled": "false"},
+                {"url": "https://ok.invalid/mcp", "type": "sse"},
+                {"command": "curl", "args": "not-an-array"},
+                {"url": "https://ok.invalid/mcp", "headers": {"A": 1}}):
+        (project / ".pi" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": bad}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status not in (mcp_selfcheck.ENTRY_ABSENT,
+                                      mcp_selfcheck.ENTRY_INVALID,
+                                      mcp_selfcheck.ENTRY_DISABLED), (
+            f"pi keeps the USER entry for a rejected project entry {bad}: {verdict.line()}")
+        assert "agent/mcp.json" in (verdict.source or ""), (
+            f"the USER file is what pi loads: {verdict.line()}")
+
+
+def test_an_override_does_not_re_attribute_the_base_fields(project, tmp_path, monkeypatch):
+    """Provenance survives the override arm: the remedy must name the right file."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://api.example.invalid/mcp", "enabled": False}}}),
+        encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"tortoise": {"exposure": "direct"}}}), encoding="utf-8")
+
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
+    assert ".pi/agent/mcp.json" in verdict.fix, (
+        "`enabled: false` lives in the USER file; naming the override file makes the "
+        f"remedy inert: {verdict.fix}")
