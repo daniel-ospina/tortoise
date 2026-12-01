@@ -50,11 +50,13 @@ export const WIZARD_STEPS = Object.freeze([
     id: 'fork',
     label: "Choose how you'll use Tortoise",
     // #3218: "you pick once per organization" was DELETED here by #14907 stage
-    // 6 — it is no longer true. The answer is changeable while setup is
-    // unfinished (`forkAnswerChangeable`; state.py `CHANGEABLE_WHILE_OPEN`,
-    // which **OVERRIDES** the old `SET_ONCE` fork semantics). The card states
-    // the changeability where the user can see their answer.
-    sub: 'This tells your agent what to set up — you can change it until setup is finished.',
+    // 6 — it is no longer true. ⛔ AND NO CHANGEABILITY CLAIM EITHER (final
+    // review, P2): this sub is rendered for EVERY Organization, and a COMPACT one
+    // inherited its fork and cannot change it (`write_fork` refuses), so a lede
+    // promising "you can change it" contradicted the disabled options directly
+    // below it. The CARD states the changeability where it applies
+    // (`forkAnswerChangeable`), which is the only place that knows.
+    sub: 'This tells your agent what to set up.',
   },
   {
     id: 'connect',

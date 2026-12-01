@@ -67,8 +67,11 @@ test('#3218: fork copy is first-person, names the SDK on the build branch, and n
   // the CHANGEABILITY, and the inverse pin below keeps the retired wording from
   // creeping back — a "you choose once" sentence would now be a false claim
   // about a server that accepts a second answer.
-  assert.match(WIZARD_STEPS[1].sub, /can change it until setup is finished/i,
-    'the step states the changeability — it is the only place it can be said')
+  // ⛔ AND THE LEDE MAKES NO CHANGEABILITY CLAIM AT ALL (final review, P2): it
+  // renders for every Organization, and a COMPACT one cannot change its answer —
+  // the CARD states the changeability where it applies (`forkAnswerChangeable`).
+  assert.doesNotMatch(WIZARD_STEPS[1].sub, /can change it/i,
+    'the lede must not promise a change a compact Organization cannot make')
   assert.doesNotMatch(WIZARD_STEPS[1].sub, /once per|pick once/i,
     'the retired set-once claim must not come back: the server accepts a change')
 })

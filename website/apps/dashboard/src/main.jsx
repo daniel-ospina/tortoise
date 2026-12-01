@@ -10065,17 +10065,26 @@ function claimIntentInFlight() {
                       )}
                       <div className="fork-options" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1rem' }}>
                         {WIZARD_FORK_OPTIONS.map((opt) => {
-                          // #14907 stage 6: an option is disabled ONLY while the
-                          // write is in flight, when setup is finished, or for the
-                          // deferral once a real answer exists — NOT because some
-                          // answer exists. The two real answers stay selectable
-                          // while setup is unfinished, and the deferral stays
-                          // clickable whenever it means something (no answer yet)
-                          // plus across a repeat deferral (#2407 re-stamps it,
-                          // 200). Once a real answer lands the deferral is the one
-                          // disabled arm: the marker is only meaningful while
-                          // `fork` is NULL, and clearing an answer is a verb #14907
-                          // did not ask for.
+                          // #14907 stage 6 — THE WHOLE RULE, in one place (an
+                          // earlier block also described the deferral lock this
+                          // round deleted; it is gone rather than left to
+                          // contradict what follows). An option is disabled for
+                          // exactly two reasons:
+                          //   1. the write is in flight (`wizardForkBusy`);
+                          //   2. the Organization cannot change its answer —
+                          //      complete or compact (`forkAnswerChangeable`) —
+                          //      AND there is something here to change: an answer
+                          //      already exists, or the option is the deferral
+                          //      (which `write_fork_unsure_at` refuses on such an
+                          //      org). A FIRST answer stays possible, because
+                          //      `write_fork`'s `'set'` arm ignores status and
+                          //      compact — a grandfathered COMPLETE org with
+                          //      `fork` NULL really can answer for the first time.
+                          // WHILE SETUP IS OPEN every option is enabled, including
+                          // the deferral after an answer: the spec says
+                          // "'Not sure yet — decide later' stays clickable (it is
+                          // designed to be re-answerable; today it locks)", and
+                          // such a deferral CLEARS the answer server-side.
                           //
                           // ⚠️ THE CURRENT ANSWER IS DELIBERATELY NOT DISABLED
                           // (#14907 stage 4 review, P2 — the first cut's comment
@@ -10106,7 +10115,8 @@ function claimIntentInFlight() {
                           const isCurrent = wizardFork === opt.id
                           const lockedByCompletion = !forkChangeable
                           const disabled = wizardForkBusy
-                            || (forkAnswered && lockedByCompletion)
+                            || (lockedByCompletion
+                                && (forkAnswered || opt.id === 'unsure'))
                           return (
                           <button
                             key={opt.id}
@@ -10140,7 +10150,15 @@ function claimIntentInFlight() {
                           {forkAnswered ? (
                             <button type="button" className="btn-primary" onClick={() => setWizardStep(2)}>Continue →</button>
                           ) : (
-                            <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise — you can change it until setup is finished.</p>
+                            // The changeability clause renders only where the
+                            // server would accept a change — otherwise this
+                            // footer contradicted the disabled options above it
+                            // (a complete or compact Organization).
+                            <p className="dim small" style={{ margin: 0 }}>
+                              {forkChangeable
+                                ? "Pick how you'll use Tortoise — you can change it until setup is finished."
+                                : "Pick how you'll use Tortoise."}
+                            </p>
                           )}
                         </div>
                       </div>
