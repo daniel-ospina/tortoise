@@ -214,14 +214,15 @@ name: ai-review-gate
 # reconstruction does not reproduce its own `diff=` (the ANCHOR), nor any page the compare
 # API could not render (every read guard refuses — `(t24)`, `(t30)`, `(t32a)`-`(t33)`).
 # ⛔ THE RESIDUAL WIDENS, AND IS DECLARED RATHER THAN ABSORBED. It always included "a
-# relocation the projection cannot see" — a same-`+`/`-` move WITHIN one hunk, across
-# context lines the projection drops, where the heading TEXT is unchanged (a function
-# signature that also appears on another scope, two duplicate markdown headings, two
-# letter-initial lines in a driverless text file), and hunk-line-number-only moves that
+# relocation the projection cannot see" — a same-`+`/`-` move into a scope whose heading
+# TEXT is unchanged (a function signature that also appears on another scope, two duplicate
+# markdown headings, two letter-initial lines in a driverless text file), and
+# hunk-line-number-only moves that
 # rule (b) answers first. #4255 bounded the first with its two preconditions; #14926 does
 # not, so it now reaches a REBASE and a later push as well as a merge-forward, and
-# `(t20b)` asserts that it DOES rather than claiming it does not. It still cannot approve
-# a new, edited, deleted or renamed line — which is the class this gate exists to refuse.
+# `(t20b)` and `(t20e)` assert that it DOES rather than claiming it does not. It still
+# cannot approve a new, edited, deleted or renamed line — which is the class this gate
+# exists to refuse.
 # Both halves are recorded in `docs/ai-review-gate.md`'s residual list; a future reader who
 # finds that bullet must not "fix" it by reinstating an ancestry bound without reopening
 # #14926.
