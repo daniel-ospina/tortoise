@@ -1377,7 +1377,7 @@ def _door_findings() -> list[dict]:
                          "rows_returned": {n: 0 for n in sorted(asked_owners)},
                          "code_path": "mcp_server.tortoise_get(type='governance') "
                                       "-> sdk._get_owned_entities: in THIS tree "
-                                      "the method spans sdk.py:62958-63054 and "
+                                      "the method spans sdk.py:62997-63093 and "
                                       "reads `MATCH (s:Subject "
                                       "{id:$sid})<-[:ownedBy]-(e)` AND the "
                                       "reverse branch, because #14852 is the "
