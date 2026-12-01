@@ -562,10 +562,8 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
                 Path.cwd() / ".pi",
             )
             for base in bases:
-                try:
+                with contextlib.suppress(ValueError, OSError):
                     out.append(path.relative_to(base).as_posix())
-                except (ValueError, OSError):
-                    pass
             parts = path.parts
             for size in (1, 2, 3):
                 if len(parts) >= size:
@@ -602,7 +600,7 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
                     if len(form_parts) != len(target_parts):
                         continue
                     if all(fnmatch.fnmatchcase(t, p)
-                           for p, t in zip(form_parts, target_parts)):
+                           for p, t in zip(form_parts, target_parts, strict=True)):
                         return True
                 elif fnmatch.fnmatchcase(target_parts[-1], form_parts[-1]):
                     return True
