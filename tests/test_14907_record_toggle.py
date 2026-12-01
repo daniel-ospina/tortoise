@@ -845,8 +845,18 @@ def test_cursor_off_says_the_read_half_went_when_it_did(cli, home):
     result = cli("record", "off", "--harness", "cursor")
     assert result.returncode == 0, result.stderr
     combined = result.stdout + result.stderr
-    assert "Also removed" in combined, (
+    # ⛔ SCOPE THE ASSERTIONS TO THE SENTENCE ITSELF (#14935 review round 6).
+    # `combined` also carries the `removed <path>` action echo, so asserting the
+    # script name against all the output passes even when the sentence names the
+    # WRONG script — verified by mutation: printing `session-end.sh` in the
+    # sentence left this green. The line is what a user reads, so the line is
+    # what is asserted.
+    accounting = [ln for ln in result.stdout.splitlines()
+                  if ln.startswith("Also removed")]
+    assert accounting, (
         "the read half WAS here and was removed — the run must say so, or the "
         f"user's memory injection disappears unmentioned; got:\n{combined}")
-    assert start_script.name in combined
+    assert "Also removed" in combined
+    assert start_script.name in accounting[0], (
+        f"the sentence must name the script that actually went; got: {accounting[0]}")
     assert not start_script.exists()
