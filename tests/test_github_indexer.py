@@ -3484,7 +3484,7 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # question on the WORD axis to the shared `live.ending_axes` predicate, and its twelve hunks
     # SPLIT, so the shift is PER ROW again — MEASURED per hunk boundary, not typed: `+1` from the
     # import hunk, `+26` by the `:18.7k` hunk (which is why `23269` → `23295`), `+37` from the
-    # `:28k` hunks, `+59` below `:37.2k`, and the whole `+129` only below old `:40771` (new
+    # `:28k` hunks, `+59` below `:37.2k`, and the whole `+129` only below old `:40772` (new
     # `:40900`) — which is why the `:56k` rows carry `+129`. Re-measured by `grep -n` on this tree,
     # never by offset: `56970`-`56972` (the
     # non-scalar refusal), `57122`-`57131` (the arm, its `continue` at `57131`, the second
