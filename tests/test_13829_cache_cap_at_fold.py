@@ -790,11 +790,19 @@ def _calls_by_reference(source: str, name: str) -> list[int]:
     is still NOT derived is a reference bound to a NAME by a construct this loop
     does not follow — `for w in [self._create_point]: w(…)`, a conditional binding
     (`w = self._create_point if flag else other`), a parameter that RECEIVES the
-    reference from its caller, and a closure built in another function. Those are
-    a name-binding analysis over the call graph, not a longer matcher, and every
-    one of them is a `Name` func, which cannot be over-included without counting
-    every ordinary call in the body. Over-inclusion is still the failure direction
-    everywhere it is affordable: a bound alias that is never called counts.
+    reference from its caller, and a closure built in another function — plus two
+    measured shapes that are NOT name bindings at all: a BOUND partial
+    (`writer = functools.partial(self._create_point)` then `writer(…)`, whose func
+    is an ordinary `Name` the alias loop cannot tie to a `partial`) and a second
+    write performed by a CALLEE `_assess_source` invokes, which no helper handed
+    one method body can see. The first four are a name-binding analysis over the
+    call graph; the last two are a cross-body analysis. Both are measured, not
+    guessed (#14891 review round 12, observations 2-3).
+
+    Over-inclusion is the failure direction everywhere it is AFFORDABLE — an
+    unnameable func counts, a called alias counts. It is deliberately NOT spent on
+    an ordinary `Name` (which would count every unrelated call in the body) and not
+    on a bound-but-never-called alias, which this helper does not count.
     """
     import ast
     import textwrap
