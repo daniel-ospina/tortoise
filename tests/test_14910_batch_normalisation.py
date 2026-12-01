@@ -346,14 +346,14 @@ def test_mechanical_same_fact_test_reuses_the_committed_bands():
 
 
 def _claim_nodes(proj) -> list:
-    return proj.g.query(
+    return proj.g.ro_query(
         "MATCH (p:Point) WHERE NOT p.id CONTAINS '_t' "
         "AND p.id <> 'session_' AND p.is_operator <> true "
         "RETURN p.id, p.content, p.eventId").result_set
 
 
 def _sources_of(proj, pid: str) -> set[str]:
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         "MATCH (p:Point {id:$id})-[:extractedFrom]->(s:Source) "
         "RETURN s.url", params={"id": pid}).result_set
     return {str(r[0]) for r in rows}
@@ -447,10 +447,7 @@ def test_same_source_twice_is_a_noop_with_nothing_written(sdk, monkeypatch):
     # This document's source is ALREADY on the claim (seeded here, because a
     # real second capture always brings a NEW session source — that is the
     # ATTACH_SOURCE case; the NOOP case is the same document re-read).
-    proj.g.query(
-        "MERGE (s:Source {url:$url}) WITH s "
-        "MATCH (p:Point {id:$pid}) MERGE (p)-[:extractedFrom]->(s)",
-        params={"url": "session:same-doc", "pid": pid})
+    proj._link_source(pid, "session:same-doc")
     monkeypatch.setattr(ev2, "extract_session_v2",
                         _stub_extractor([], noops=[
                             {"point_id": pid, "reason": "identical",
@@ -516,10 +513,10 @@ def test_pipeline_creates_two_canonical_entities_and_one_edge(sdk, monkeypatch):
     res = _capture_with(sdk, monkeypatch, embed)
     assert res.get("errors") == [], res.get("errors")
     proj = sdk._get_proj()
-    names = {r[0] for r in proj.g.query(
+    names = {r[0] for r in proj.g.ro_query(
         "MATCH (n:Object) RETURN n.name").result_set}
     assert {"login", "Product Y"} <= names, names
-    edges = proj.g.query(
+    edges = proj.g.ro_query(
         "MATCH (a:Object)-[r:hasPart]->(b:Object) "
         "RETURN a.name, b.name").result_set
     assert edges == [["Product Y", "login"]], edges
@@ -543,7 +540,7 @@ def test_pipeline_merges_the_alias_into_one_node(sdk, monkeypatch):
     res = _capture_with(sdk, monkeypatch, embed)
     assert res.get("errors") == [], res.get("errors")
     proj = sdk._get_proj()
-    names = sorted(r[0] for r in proj.g.query(
+    names = sorted(r[0] for r in proj.g.ro_query(
         "MATCH (n) WHERE n.name STARTS WITH 'Acme' RETURN DISTINCT n.name"
     ).result_set)
     assert names == ["Acme Corp"], names

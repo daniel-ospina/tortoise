@@ -93,9 +93,9 @@ def case_both_new() -> dict:
     }
     sdk, res = _capture(embed, None)
     proj = sdk._get_proj()
-    objects = sorted(r[0] for r in proj.g.query(
+    objects = sorted(r[0] for r in proj.g.ro_query(
         "MATCH (n:Object) RETURN n.name").result_set)
-    edges = proj.g.query(
+    edges = proj.g.ro_query(
         "MATCH (a:Object)-[r:hasPart]->(b:Object) RETURN a.name, type(r), b.name"
     ).result_set
     return {"object_names": objects, "object_count": len(objects),
@@ -119,7 +119,7 @@ def case_alias() -> dict:
     }
     sdk, res = _capture(embed, None)
     proj = sdk._get_proj()
-    names = sorted(r[0] for r in proj.g.query(
+    names = sorted(r[0] for r in proj.g.ro_query(
         "MATCH (n) WHERE n.name STARTS WITH 'Acme' RETURN DISTINCT n.name"
     ).result_set)
     return {"acme_named_nodes": names, "count": len(names),
@@ -176,12 +176,12 @@ def case_identity_outcomes() -> dict:
     proj = sdk._get_proj()
 
     def points() -> int:
-        return proj.g.query(
+        return proj.g.ro_query(
             "MATCH (p:Point) WHERE NOT p.id CONTAINS '_t' AND p.id <> 'session_' "
             "AND p.is_operator <> true RETURN count(p)").result_set[0][0]
 
     def sources() -> list[str]:
-        return sorted(str(r[0]) for r in proj.g.query(
+        return sorted(str(r[0]) for r in proj.g.ro_query(
             "MATCH (p:Point {id:$id})-[:extractedFrom]->(s:Source) RETURN s.url",
             params={"id": pid}).result_set)
 
@@ -197,10 +197,7 @@ def case_identity_outcomes() -> dict:
                  "identity_outcome", {}).get("outcome")}
 
     # Same source + same fact: nothing at all may be written.
-    proj.g.query(
-        "MERGE (s:Source {url:$url}) WITH s MATCH (p:Point {id:$pid}) "
-        "MERGE (p)-[:extractedFrom]->(s)",
-        params={"url": "session:same-doc", "pid": pid})
+    proj._link_source(pid, "session:same-doc")
     mid = {"points": points(), "sources": sources()}
     ev2.extract_session_v2 = _stub([], noops=[
         {"point_id": pid, "reason": "identical", "overlap": 1.0,

@@ -21968,7 +21968,11 @@ class TortoiseSDK:
                     warnings.append(
                         f"{type(e).__name__}: noop content read failed")
                 try:
-                    srows = proj.g.query(
+                    # ⛔ `ro_query` (GRAPH.RO_QUERY), never `query`: this is a
+                    # READ, and `query` is GRAPH.QUERY — which CREATES the graph
+                    # when the key is absent (the rule `entity_reads.py` states
+                    # for every read).
+                    srows = proj.g.ro_query(
                         "MATCH (n:Point) WHERE n.id IN $ids "
                         "MATCH (n)-[:extractedFrom]->(s:Source) "
                         "RETURN n.id, s.url",
@@ -22014,7 +22018,7 @@ class TortoiseSDK:
                 # witness and the graph cannot say so. `identity_outcome` decides
                 # NOOP vs ATTACH_SOURCE from what the graph actually holds (the
                 # source set read above); on ATTACH_SOURCE the edge is written to
-                # the EXISTING source node — no new Point, no new Source.
+                # the surviving claim's source — no new Point.
                 _stage2 = identity_outcome(
                     {"content": content_txt}, [],
                     decision={"decision": "NOOP", "prior_id": nid},
@@ -22022,10 +22026,14 @@ class TortoiseSDK:
                     source=f"session:{session_id}")
                 if _stage2["outcome"] == ATTACH_SOURCE:
                     try:
-                        proj.g.query(
-                            "MATCH (p:Point {id:$pid}), (s:Source {url:$url}) "
-                            "MERGE (p)-[:extractedFrom]->(s)",
-                            params={"pid": nid, "url": f"session:{session_id}"})
+                        # ⛔ The ONE source-link writer, not a hand-rolled
+                        # `MERGE` here: `_link_source` is idempotent, mints the
+                        # Source stub ONLY when it is genuinely absent (every
+                        # capture path already writes `session:{id}`), and
+                        # stamps the session-source properties a raw MERGE would
+                        # miss — and it is the same writer live wiring and
+                        # rebuild replay share, so the two cannot diverge.
+                        proj._link_source(nid, f"session:{session_id}")
                         sources_attached += 1
                     except Exception as e:  # noqa: BLE001, RUF100 — additive
                         warnings.append(

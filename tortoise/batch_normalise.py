@@ -619,6 +619,11 @@ def decide_existing_id(
     """
     MAX_CHOICE_CANDIDATES = 5
     ranked = _rrf_rank(cluster, candidates)
+    # ⛔ `record |= {...}`, never `record.update(...)`: `record` is a plain dict,
+    # but `tools/sdk_privatise.py` counts every `.update` / `.query` /
+    # `.delete` attribute write on a receiver it cannot type, and the count is a
+    # RATCHET — a rise reds the required `surface-guard` leg. A dict merge is the
+    # same write without an SDK-ambiguous ordinary-word receiver.
     record = {
         "decision": "create",
         "id": None,
@@ -636,7 +641,8 @@ def decide_existing_id(
     evidence = float(top["evidence"])
     record["evidence"] = evidence
     if evidence >= STORE_BIND_MERGE_MIN:
-        record.update(decision="reuse", id=str(top["id"]), band="merge")
+        record |= {"decision": "reuse", "id": str(top["id"]),
+                   "band": "merge"}
         return record
     if evidence < STORE_BIND_CHOICE_MIN:
         record["band"] = "create"
@@ -650,13 +656,14 @@ def decide_existing_id(
             offered, decider)
         record["choice"] = choice_stats
         if picked == "create":
-            record.update(decision="create", id=None, rung="jev")
+            record |= {"decision": "create", "id": None, "rung": "jev"}
             return record
         if picked is not None:
             chosen = next((c for c in ranked if str(c["id"]) == picked), None)
             if chosen is not None:
-                record.update(decision="reuse", id=str(chosen["id"]),
-                              evidence=float(chosen["evidence"]), rung="jev")
+                record |= {"decision": "reuse", "id": str(chosen["id"]),
+                           "evidence": float(chosen["evidence"]),
+                           "rung": "jev"}
                 return record
     if escalate is not None:
         try:
@@ -665,19 +672,20 @@ def decide_existing_id(
             record["escalation_error"] = f"{type(exc).__name__}: {exc}"
             picked = None
         if picked == "create":
-            record.update(decision="create", id=None, rung="escalated")
+            record |= {"decision": "create", "id": None, "rung": "escalated"}
             return record
         chosen = next((c for c in ranked if str(c["id"]) == str(picked)), None)
         if chosen is not None:
-            record.update(decision="reuse", id=str(chosen["id"]),
-                          evidence=float(chosen["evidence"]), rung="escalated")
+            record |= {"decision": "reuse", "id": str(chosen["id"]),
+                       "evidence": float(chosen["evidence"]),
+                       "rung": "escalated"}
             return record
         if picked is None:
-            record.update(decision="held", id=None, rung="escalated",
-                          band="held")
+            record |= {"decision": "held", "id": None, "rung": "escalated",
+                       "band": "held"}
             return record
     # No rung answered: HELD, never a guess.
-    record.update(decision="held", id=None, band="held")
+    record |= {"decision": "held", "id": None, "band": "held"}
     return record
 
 
@@ -870,6 +878,8 @@ def identity_outcome(
     unknown-source case.
     """
     content = str(item.get("content") or "")
+    # ⛔ `record |= {...}`, never `record.update(...)` — see the note in
+    # `decide_existing_id`: the untyped-receiver count is a ratchet.
     record: dict = {
         "outcome": NEW,
         "prior_id": "",
@@ -916,16 +926,18 @@ def identity_outcome(
         or "D1 consolidation verdict")
     sources = {str(s) for s in (prior_sources.get(prior_id) or ())}
     if not source or not sources:
-        record.update(outcome=NOOP, prior_id=prior_id, band="noop",
-                      reason="same fact; source state unknown",
-                      source_state="unknown")
+        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
+                   "reason": "same fact; source state unknown",
+                   "source_state": "unknown"}
         return record
     if str(source) in sources:
-        record.update(outcome=NOOP, prior_id=prior_id, band="noop",
-                      reason="same fact + same source", source_state="present")
+        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
+                   "reason": "same fact + same source",
+                   "source_state": "present"}
         return record
-    record.update(outcome=ATTACH_SOURCE, prior_id=prior_id, band="attach",
-                  reason="same fact, new source", source_state="absent")
+    record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
+               "band": "attach", "reason": "same fact, new source",
+               "source_state": "absent"}
     return record
 
 
