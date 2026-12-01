@@ -422,22 +422,26 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'in the same paint frame as its child and the announcement never fires. observed tag: '
     + JSON.stringify(regionTag))
   const region = code.slice(statusAt, navAt)
-  // ⛔ READ THE ORDER, NOT THE SPELLING. A regex over one spelling of this condition
-  // red-ed four semantically identical rewrites (measured 11/1 each): parenthesised,
-  // `Boolean(…)`, `{!!(…) && (`, `{wizardHarness !== null && …`, and a ternary. All of them
-  // name the pick BEFORE the connection gate, which is the property — so assert that, and
-  // leave the bare-gate negative below to catch `{serverHarnessConnected && (` itself.
+  // ⛔ REQUIRE BOTH OPERANDS, IN ANY ORDER — spelling- and order-independent, because both a
+  // spelling regex and an order check red-ed correct code. Measured as 11/1 at some point in
+  // this pin's history: `{(wizardHarness && serverHarnessConnected) && (`, `{Boolean(…) && (`,
+  // `{!!(…) && (`, `{wizardHarness !== null && …`, a ternary, and the commutative swap
+  // `{serverHarnessConnected && wizardHarness && (`. All render the same DOM and keep the
+  // `:empty` rule intact, so red-ing them asserts a regression that did not happen.
+  // What must NOT appear is the pick NEGATED (which is how a connection-only gate can look
+  // pick-dependent): `wizardHarness === null`, `!wizardHarness`, `Boolean(!wizardHarness)`.
   const regionBody = region.slice(region.indexOf('>') + 1)
-  const pickAt = regionBody.indexOf('wizardHarness')
-  const connAt = regionBody.indexOf('serverHarnessConnected')
-  assert.notEqual(connAt, -1,
+  assert.match(regionBody, /wizardHarness/,
+    'the caption inside the always-mounted region must require a picked harness at all — '
+    + 'otherwise #14907 P1 returns and the sentence prints on a page where no harness has been '
+    + 'picked. observed: ' + JSON.stringify(regionBody.slice(0, 120)))
+  assert.match(regionBody, /serverHarnessConnected/,
     'the caption inside the always-mounted region must be gated on the connection at all — '
     + 'otherwise the line never appears')
-  assert.ok(pickAt !== -1 && pickAt < connAt,
-    'the caption inside the always-mounted region must require a picked harness BEFORE it '
-    + 'requires the connection — otherwise #14907 P1 returns and the sentence prints on a page '
-    + 'where no harness has been picked. Any spelling is accepted as long as the pick comes '
-    + 'first; observed: ' + JSON.stringify(regionBody.slice(0, 120)))
+  assert.doesNotMatch(regionBody, /wizardHarness\s*(?:===|==)\s*null|!\s*wizardHarness|Boolean\s*\(\s*!\s*wizardHarness/,
+    'the pick must be REQUIRED, not negated — `wizardHarness === null`, `!wizardHarness` and '
+    + '`Boolean(!wizardHarness)` make the caption depend on NOT having a pick, which is how a '
+    + 'connection-only gate can be made to look pick-aware')
   assert.doesNotMatch(region, /\{\s*serverHarnessConnected\s*&&\s*\(/,
     'a bare connection gate must not return — it prints the sentence with no harness picked, '
     + 'which is the #14907 P1 bug rather than its fix')
