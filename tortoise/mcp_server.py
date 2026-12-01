@@ -3896,7 +3896,7 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         # here matches the write-op metering below (`if org_id:`) and the
         # writer's own exemption contract.
         if org_id:
-            with _embed_metering.meted(org_id):
+            with _spend_on_meted_raise_13829(org_id, _truth_carried):
                 result = fn(*args, **kwargs)
         else:
             result = fn(*args, **kwargs)
@@ -7578,8 +7578,14 @@ def tortoise_assess_source(url: str, assessor: str, score: float,
     # call, through `TortoiseSDK._create_point` (`sdk.py: _assess_source` →
     # `self._create_point("assessment", …)`) — the writer whose journal-first
     # ordering and `cache_fold_denial` consumption are the proof this declaration
-    # rests on. The rows it marks `outdated` afterwards are UPDATES, not folds,
-    # so they neither publish nor consume a verdict. One write, one consumer.
+    # rests on. The `outdated` sweep that follows is NOT a fold (#14891 review F2):
+    # it marks the older rows with a raw projection `SET p.outdated = true` in one
+    # statement (`sdk.py:62136`), while `_update_point` DOES consume a published
+    # verdict at its top (`sdk.py:23375`, #13835). "Update" is therefore not a
+    # synonym for "no consumer": this door's ONE Point write must stay BEFORE the
+    # sweep, or the sweep's consumer would spend the verdict the fold above it
+    # needs — reordering these two writes is the defect the ordering prevents.
+    # One write, one consumer.
     return _safe(_quota_gated(_get_org_sdk()._assess_source, "points",
                               truth_carried=True),
                  url, assessor, score, rationale)
@@ -12843,6 +12849,40 @@ def _scrub_error_hosts(msg: str) -> str:
                 else m.group(1) + "***")
 
     return re.sub(_SCRUB_AFTER_PREP, _redact, msg)
+
+
+@contextlib.contextmanager
+def _spend_on_meted_raise_13829(org_id, truth_carried: bool):
+    """Arm this call's embedding tally, spending a published verdict on ANY raise.
+
+    ⛔ THE WINDOW IS THE WHOLE SPAN, NOT JUST THE GATE (#14891 review F3).
+    `_gated` spends the verdict when `_enforce_quota` refuses, and the declaring
+    SDK units spend it when THEY raise. Between the two sits
+    `_embed_metering.meted(org_id)`, whose `__enter__` runs after the gate and
+    before `fn` — no unit is entered, so no unit-level guard can fire, and the
+    verdict would survive into the next fold in this context (a cache write
+    nobody capped). Narrow in practice (`_install()` allocates a tally and sets a
+    ContextVar), but the property this door's declaration writes down is that NO
+    raise between the gate and the fold leaves it set; an unnamed exception is
+    how the next lane re-opens it.
+
+    Spending is idempotent — `cache_fold_denial` is consume-once and the declaring
+    units discard on their own raises — and `truth_carried` keeps a call that
+    published nothing from killing a verdict an ENCLOSING declaring call owns.
+
+    Defined here, at the END of the module, for the line-count reason stated at
+    the ``_scrub_error`` block above: this file's `mcp_server.py:NNNN` citations
+    are pinned by ADDRESS across `docs/`, so a fix adds no line above them.
+    """
+    try:
+        with _embed_metering.meted(org_id):
+            yield
+    except BaseException:
+        if truth_carried:
+            from tortoise.sdk import _discard_published_cache_fold_denial
+
+            _discard_published_cache_fold_denial()
+        raise
 
 
 if __name__ == "__main__":

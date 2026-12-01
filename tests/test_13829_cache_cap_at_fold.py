@@ -714,9 +714,17 @@ def _relays_to_the_chokepoint(callee: str | None) -> bool:
     if method is None:
         return False
     try:
-        return "self._create_point(" in inspect.getsource(method)
-    except (OSError, TypeError):  # pragma: no cover — a C-level or missing source
-        return False
+        source = inspect.getsource(method)
+    except (OSError, TypeError) as exc:
+        # ⛔ AN UNREADABLE BODY IS NOT EVIDENCE OF ABSENCE (#14891 review F1).
+        # Answering False here would park the door outside properties 1-4 alike —
+        # the same false PASS the unresolvable-callee arm below closes. A door
+        # whose body cannot be graded must RED, not pass quietly.
+        raise AssertionError(
+            f"cannot read {callee!r}'s source to derive whether it relays to the "
+            f"chokepoint ({exc}) — the enumeration cannot be graded on a body it "
+            "cannot read") from exc
+    return "self._create_point(" in source
 
 
 def _quota_gated_call_sites():
@@ -770,6 +778,26 @@ def test_every_door_that_writes_a_point_through_the_chokepoint_declares_it():
     """
     sites = _quota_gated_call_sites()
     assert sites, "the `_quota_gated` scan found no call sites — the scanner broke"
+
+    # 0. … and the SCAN itself must not be FAIL-OPEN (#14891 review F1). A site
+    #    whose callee the scanner cannot NAME — a call expression instead of a
+    #    `_get_org_sdk().<method>` attribute, or a name the SDK does not carry —
+    #    classified as "reaches no chokepoint" and was skipped by EVERY property
+    #    below, including the exclusion pin: a new point-writing door could be
+    #    opted in with no proof row and stay green. Measured at the head this was
+    #    written on: appending `_quota_gated(_pick_callee("_create_point"), …)` was
+    #    GREEN, the byte-identical site in attribute form RED. So it is graded.
+    from tortoise.sdk import TortoiseSDK
+
+    unresolvable = sorted(((owner, callee) for owner, callee, truth in sites
+                           if getattr(TortoiseSDK, callee or "", None) is None),
+                          key=lambda row: (row[0] or "", row[1] or ""))
+    assert not unresolvable, (
+        f"{unresolvable} name a callee this scan cannot RESOLVE to a "
+        "`TortoiseSDK` method, so it cannot tell whether the door writes a Point "
+        "through the chokepoint — and an ungraded door passes every property "
+        "below. Spell the callee as `_get_org_sdk().<method>` (or `sdk.<method>`) "
+        "so the derivation can read it (#14891 review F1).")
 
     # 1. Every point-writing door declares it — or is EXCLUDED by name, with the
     #    reason the declaration would be a bypass.
@@ -1369,3 +1397,73 @@ def test_a_refusal_BETWEEN_the_gate_and_the_unit_does_not_leave_the_verdict_set(
         "a NON-declaring call discarded a verdict it did not publish: an "
         "enclosing declaring call's fold would then be denied a cache write it "
         "was told it owns (#13829)")
+
+
+def test_a_raise_installing_the_metering_tally_does_not_leave_the_verdict_set(
+        monkeypatch, journal_sdk):
+    """The LAST unguarded span between the gate and the fold (#14891 review F3).
+
+    `_quota_gated` spends the verdict when the GATE refuses, and the declaring SDK
+    units spend it when THEY raise. Between the two sits
+    `_embed_metering.meted(org_id)`, whose `__enter__` runs after the gate and
+    before `fn` — no unit is entered, so no unit-level guard can fire and the
+    verdict would survive into the next fold in this context (a cache write nobody
+    capped). Narrow in practice (`_install()` allocates a tally and sets a
+    ContextVar), but the property this door's declaration writes down is that NO
+    raise between the gate and the fold leaves it set; an unnamed exception is how
+    the next lane re-opens it.
+
+    The double publishes through the REAL `enforce_allowances` (the real code
+    path) and returns, so the raise under test is the tally install itself — not
+    the gate's.
+
+    Reddens on: putting the metered span back outside the spend (replacing
+    `_spend_on_meted_raise_13829(org_id, _truth_carried)` with
+    `_embed_metering.meted(org_id)` at the call site).
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _current_org_id
+
+    sdk, _events = journal_sdk
+
+    def _gate_publishes_and_returns(resource="points", *, truth_carried=False):
+        # Publish through the REAL gate on the REAL code path (an enclosing
+        # DECLARING call's publish), then return, so the raise under test is the
+        # tally install itself and never the gate's own refusal.
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=True)
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota",
+                        _gate_publishes_and_returns)
+
+    def _install_raises(org_id):  # the tally install itself faults
+        raise RuntimeError("tally install failed")
+
+    monkeypatch.setattr(mcp_server._embed_metering, "meted", _install_raises)
+
+    token = _current_org_id.set(ORG)
+    try:
+        gated = mcp_server._quota_gated(sdk._create_point, "points",
+                                        truth_carried=True)
+        with pytest.raises(RuntimeError, match="tally install failed"):
+            gated("statement", "a claim")
+        assert cache_fold_denial() is None, (
+            "the gate published the verdict and the metering install raised "
+            "before any unit ran, so no unit guard could spend it: it survived "
+            "into the next fold in this context (#14891 review F3)")
+
+        # ⛔ AND NOT A BLANKET CLEAR: a call that declared NOTHING published
+        # nothing, so it must leave an enclosing declaring call's verdict alone —
+        # that fold still owns it.
+        monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **k: None)
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                           meters=OVER_CAP, truth_carried=True)
+        undeclaring = mcp_server._quota_gated(sdk._create_point, "points")
+        with pytest.raises(RuntimeError, match="tally install failed"):
+            undeclaring("statement", "a claim")
+        assert cache_fold_denial() is not None, (
+            "a NON-declaring call spent a verdict it did not publish: an "
+            "enclosing declaring call's fold would then be denied a cache write "
+            "it was told it owns (#13829)")
+    finally:
+        _current_org_id.reset(token)
