@@ -2173,9 +2173,17 @@ function claimIntentInFlight() {
   // `harnessPickEstablished`).
   // `wizardPaused` is set ONLY by a live Skip escape — the connect step's two
   // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
-  // the picker's own nav was DELETED by #14907) PLUS the Data-sources step's own
-  // Skip (`setWizardPaused(true)` has exactly THREE call sites) — so it means
-  // "the user skipped PAST an optional setup step".
+  // the picker's own nav AND the Data-sources step's own Skip were DELETED by
+  // #14907) — so it means "the user skipped PAST an optional setup step".
+  //
+  // ⛔ #14918 review cycle 11: this sentence has now been wrong TWICE, both
+  // times overstating the count ("2 when it was 4", then "THREE" when it is
+  // two), and both times by counting a call site that no longer exists. The
+  // census is two, and it is `grep -c 'setWizardPaused(true)'` minus the one
+  // hit that IS this comment: `main.jsx:10074` (build fork) and
+  // `main.jsx:10662` (mint cap). A prose census that no test can fail is the
+  // exact class this PR kept re-introducing — so the number is stated here and
+  // nothing downstream depends on it.
   //
   // ⛔ #14918 review cycle 5: state plainly what this now does, because the
   // rationale above used to claim more than the code delivers. `wizardPaused`
@@ -10517,7 +10525,20 @@ function claimIntentInFlight() {
                               recording-capable leaf is one entry. */}
                           {/* #14918 review cycle 8: same ordinal on both arms, so the
                               numbering does not skip when the projection arrives. */}
-                          {recordingCapable && !recordingStateKnown && (
+                          {/* ⛔ #14918 review cycle 11: `!recordingStateKnown` is
+                              "not read yet" as well as "read failed" —
+                              `onboarding` starts null with `onboardingLoading`
+                              true, and the failure path is the one where
+                              `onboardingLoading` has already gone false. Without
+                              the `!onboardingLoading` arm, a user who picks a
+                              harness before the mount GET resolves sees a red
+                              "Couldn't load … refresh to try again" on a
+                              perfectly healthy page (and the connect step is
+                              where a resume lands, so this is the first thing
+                              they see). While it is loading, the block renders
+                              NOTHING for its arm — a loading line would be a
+                              second claim this page cannot support. */}
+                          {recordingCapable && !recordingStateKnown && !onboardingLoading && (
                             <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
                               <p className="error" role="alert">
                                 Couldn&apos;t load your Organization&apos;s capture settings — refresh to try again.
@@ -13836,9 +13857,16 @@ function MemorySources(props) {
                   {/* #14907: the tile SUBTITLE (one-line description) is removed.
                       It restated the name in a sentence, made every tile two
                       lines tall, and the state badge below carries the only
-                      thing the user acts on. The `description` field stays on
-                      the tile because the coming-soon dialog and the demand
-                      record read it. */}
+                      thing the user acts on — so the field it rendered is gone
+                      from `INTEGRATION_TILES` too. ⛔ #14918 review cycle 11:
+                      that field used to stay on the tile, kept alive by a
+                      comment claiming "the coming-soon dialog and the demand
+                      record read it". Neither ever did: the dialog renders
+                      `comingSoonTile.name` + `COMING_SOON_DIALOG_BODY`, and
+                      `demandPayload` sends `{integration_key, action,
+                      surface}`. A field whose only reader was a comment is
+                      dead weight that reads as live, so it is deleted rather
+                      than re-justified. */}
                   {/* the state badge: "Coming soon" on an unbuilt tile, the
                       state-derived action label on a shipped one. NEVER an
                       opacity-muted or disabled tile — a faded tile reads as

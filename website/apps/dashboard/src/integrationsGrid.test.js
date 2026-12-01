@@ -240,3 +240,20 @@ test('#3513: tileMark prefers a real logo once a brand kit is added', () => {
   const mark = tileMark({ key: 'slack', name: 'Slack', mark: 'S', logo: '/logos/slack.svg' })
   assert.deepEqual(mark, { kind: 'logo', src: '/logos/slack.svg' })
 })
+
+test('#14918 c11: no tile carries a dead `description` — the field has no reader', () => {
+  // ⛔ #14907 removed the tile subtitle. The field then survived on a comment in
+  // main.jsx claiming "the coming-soon dialog and the demand record read it" —
+  // and NEITHER did: the dialog renders `comingSoonTile.name` +
+  // `COMING_SOON_DIALOG_BODY`, and `demandPayload` sends
+  // `{integration_key, action, surface}`. Dead data a comment calls live is how
+  // a field gets "restored"; this pin is why it cannot be, and it is
+  // falsifiable — re-adding `description:` to any tile reddens it.
+  for (const t of INTEGRATION_TILES) {
+    assert.equal(Object.hasOwn(t, 'description'), false,
+      `tile "${t.key}" carries a description that nothing renders — see #14918 review cycle 11`)
+  }
+  const gridSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'integrationsGrid.js'), 'utf8')
+  assert.doesNotMatch(gridSrc, /^\s+description:\s/m,
+    'no tile may re-add a description field: its only reader would be a comment')
+})

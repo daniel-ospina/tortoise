@@ -3,7 +3,7 @@
 //
 // WHY THIS MODULE EXISTS. The epic's R1 pins the Data-sources screen to the
 // STANDARD INTEGRATIONS PATTERN — a grid of tiles, each a logo/monogram slot +
-// name + one-line description + state, the whole tile a button, unbuilt tiles
+// name + state, the whole tile a button, unbuilt tiles
 // lower in the SAME grid at full contrast with a "Coming soon" badge and still
 // clickable (the click IS the demand signal). The pattern did NOT exist in this
 // repo (verified 2026-09-15): `website/apps/dashboard/src/` had no grid, no
@@ -69,11 +69,18 @@ export const COMING_SOON_VISIBLE_LIMIT = 6
 // `source` links a shipped tile to its MemorySources row body (the sibling
 // detail panel). Coming-soon tiles have no source and open no panel — their
 // activation is the demand signal (#3514).
+//
+// ⛔ #14918 review cycle 11: there is NO `description` field. #14907 removed the
+// tile subtitle (it restated the name, doubled every tile's height, and the
+// state badge carries the only thing a user acts on), and the field then
+// survived only on a comment claiming two readers that never existed — the
+// coming-soon dialog renders `name` + `COMING_SOON_DIALOG_BODY`, and
+// `demandPayload` sends `{integration_key, action, surface}`. Dead data that a
+// prose note calls live is how a field gets "restored" later; it is deleted.
 export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'agent_sessions',
     name: 'Agent session recording',
-    description: 'Sessions from your agent are filed to your Organization as memory sources.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'sessions',
     mark: 'S',
@@ -83,7 +90,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'github_issues',
     name: 'GitHub issues',
-    description: 'Issues become work items with a lifecycle record.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'issues',
     logo: '/marks/github.svg',
@@ -92,7 +98,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'github_documents',
     name: 'GitHub documents',
-    description: "Your repos' docs/ folders are indexed as Sources.",
     state: INTEGRATION_STATE.SHIPPED,
     source: 'docs',
     logo: '/marks/github.svg',
@@ -106,7 +111,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'supabase_org',
     name: 'Supabase',
-    description: 'Bring Supabase org data in as a memory source.',
     state: INTEGRATION_STATE.COMING_SOON,
     logo: '/marks/supabase.svg',
     mark: 'S',
@@ -114,7 +118,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'slack',
     name: 'Slack',
-    description: 'Messages and threads become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
     logo: '/marks/slack.svg',
     mark: 'Sl',
@@ -122,7 +125,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'linear',
     name: 'Linear',
-    description: 'Issues and cycles become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
     logo: '/marks/linear.svg',
     mark: 'Li',
@@ -135,7 +137,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'asana',
     name: 'Asana',
-    description: 'Tasks and projects become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
     logo: '/marks/asana.svg',
     mark: 'A',
@@ -143,7 +144,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'google_drive',
     name: 'Google Drive',
-    description: 'Documents in your Drive become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
     logo: '/marks/googledrive.svg',
     mark: 'Gd',
@@ -151,7 +151,6 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'notion',
     name: 'Notion',
-    description: 'Pages and databases become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
     logo: '/marks/notion.svg',
     mark: 'N',

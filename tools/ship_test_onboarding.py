@@ -2872,10 +2872,21 @@ def _walk(pw, args, obs, td, out_dir, shots, email, password) -> Observation:
         # stalled on the harness step and step 5 recorded it as "no connection
         # surface reached" — the instrument stopped measuring what it ships to
         # measure. Mirrors `tests/e2e/test_dashboard_onboarding.py::
-        # _advance_connect_to_data_sources` (the sibling helper #14918 updated).
+        # _advance_connect_to_data_sources` (the sibling helper #14918 updated)
+        # — which matches BOTH literals. ⛔ #14918 review cycle 11: this list
+        # matched only the KEYED one, so the "mirrors" claim was false: a walk
+        # that landed on a key-less OAuth leaf (Claude Desktop/Web, ChatGPT)
+        # clicked nothing, `clicked` stayed False, and step 5 reported the
+        # unmeasured INCOMPLETE_NO_SURFACE the paragraph above says it fixed.
+        # It was latent only because the picker block above force-clicks
+        # `fam.first`/`surf.first` (Claude → Claude Code), and the pin in
+        # `tests/test_ship_test_onboarding.py` asserted only the two strings
+        # that WERE present — so nothing reddened. Both literals are here now,
+        # and that test pins this one too.
         labels = ("Continue setup", "Continue →", "For my internal setup",
                   "I've set it up — Continue →",
-                  "Done — continue to data sources", "Skip for now")
+                  "Done — continue to data sources",
+                  "I've connected it — Continue →", "Skip for now")
         for _ in range(20):
             if (any(page.locator(f'button:has-text("{lbl}")').count() for lbl in labels)
                     or page.locator("button.setup-header").count()

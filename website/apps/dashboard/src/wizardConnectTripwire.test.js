@@ -2292,7 +2292,7 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
   // still the thing this guards.
   assert.equal((live.match(/recordingCapable && /g) || []).length, 2,
     'both arms of block 4 must carry the `recordingCapable` gate')
-  const b4Start = live.indexOf('{recordingCapable && !recordingStateKnown && (')
+  const b4Start = live.indexOf('{recordingCapable && !recordingStateKnown')
   const b4Known = live.indexOf('{recordingCapable && recordingStateKnown && (')
   assert.ok(b4Start > -1 && b4Known > b4Start, 'block 4\'s two arms must both resolve')
   const b4End = live.indexOf('</WizardBlock>', b4Known)

@@ -6446,6 +6446,13 @@ def test_the_walk_knows_the_advance_the_harness_step_actually_renders() -> None:
     assert "Done — continue to data sources" in labels_block, (
         "the walk must try the KEYED leaf's advance label — without it the walk "
         "stalls on the harness step and reports no surface (INCOMPLETE_NO_SURFACE)")
+    assert "I've connected it — Continue →" in labels_block, (
+        "the walk must ALSO try the KEY-LESS OAuth leaf's advance label "
+        "(HARNESS_CONTINUE_LABEL, rendered by Claude Desktop/Web and ChatGPT). "
+        "The e2e sibling it claims to mirror matches both; with only the keyed "
+        "one here, a walk landing on a key-less leaf clicks nothing and step 5 "
+        "reports the unmeasured INCOMPLETE_NO_SURFACE this tuple exists to "
+        "prevent (#14918 review cycle 11)")
     assert "I've set it up — Continue →" in labels_block, (
         "the walk must keep the single-block advance label")
     assert "Skip for now" in labels_block, (

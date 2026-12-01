@@ -920,15 +920,25 @@ export function preferredSurface(family, current) {
 // stops looking like a beacon that never fired). The wizard's own vocabulary
 // has grown past that set in two directions:
 //
-//   * `codexDesktop` (#2912) is a SURFACE leaf, not a capture harness. It is
-//     the Codex Desktop GUI, which shares ~/.codex/config.toml with the CLI
-//     and whose copy hands the user the `--harness codex` install — so its
-//     copy is attributed to `codex`. The server Literal is NOT widened for it:
-//     the RECORDED decision on #1701 (docs/scoping/2026-09-10-1701-remaining-
-//     slice-scoping.md, "Do NOT 'fix' the missing beacon by widening a
-//     Literal") is that the capture and copy-attribution value sets stay ONE
-//     set, and the session Literal mints a per-harness receipt key per member
-//     — widening it would mint one for a surface that files no session.
+//   * `codexDesktop` (#2912) is a SURFACE leaf of the `codex` HARNESS, and its
+//     copy hands the user the `--harness codex` install — so its copy is
+//     attributed to `codex`. It DOES file sessions: Codex Desktop shares
+//     `$CODEX_HOME` with the CLI, so the `SessionEnd` recorder that
+//     `tortoise install codex` merges into `$CODEX_HOME/hooks.json` fires for
+//     Desktop threads too (Codex's own hooks reference documents
+//     `$CODEX_HOME/hooks.json` as the user hook source and fires `SessionEnd`
+//     on thread archival / clean app-server shutdown). ⛔ This bullet used to
+//     say the opposite — that codexDesktop "files no session" — which
+//     contradicted `HARNESS_RECORDER`'s own `codexDesktop: 'codex'` entry
+//     ninety lines below (#14918 review cycle 11); the falsifiable fact is the
+//     HOOK SOURCE, and it is shared. What is NOT done, and must not be, is
+//     WIDENING the server Literal: the RECORDED decision on #1701
+//     (docs/scoping/2026-09-10-1701-remaining-slice-scoping.md, "Do NOT 'fix'
+//     the missing beacon by widening a Literal") keeps the capture and
+//     copy-attribution value sets ONE set, and the session Literal mints a
+//     per-harness receipt key per member — a new member would mint a SECOND
+//     receipt key for sessions that already file under `codex`. The mapping,
+//     never a new member, is how a second surface joins a family.
 //   * `chatgpt` is key-less OAuth with no local skills and no capture lane, and
 //     `tests/test_onboarding_analytics_patch.py` pins that the server stays
 //     inert for it. #2698/#2912 keep it out of the live chooser, but the

@@ -175,7 +175,7 @@ test('#14907: block 4 renders ONE switch wired to the combined handler', () => {
   // ⛔ review cycle 8: block 4 now has TWO mutually-exclusive arms (state known →
   // the switch; state unknown → an honest error line). The invariant is still
   // exactly one SWITCH, and the ordinal must not skip between the arms.
-  const block = slice('{recordingCapable && !recordingStateKnown && (', '</WizardBlock>', 'recording block (unknown arm)')
+  const block = slice('{recordingCapable && !recordingStateKnown', '</WizardBlock>', 'recording block (unknown arm)')
     + slice('{recordingCapable && recordingStateKnown && (', '</WizardBlock>', 'recording block (known arm)')
   assert.equal((block.match(/role="switch"/g) || []).length, 1,
     'block 4 is ONE switch (two would ask the same question twice)')
@@ -183,4 +183,30 @@ test('#14907: block 4 renders ONE switch wired to the combined handler', () => {
     'the switch renders the combined state, never a local boolean')
   assert.match(block, /onClick=\{\(\) => toggleSessionRecordingAndExtract\(!wizardRecordingOn\)\}/,
     'the switch calls the COMBINED handler — the per-half handler is the mutant')
+})
+
+test('#14918 c11: block 4 does not call "not yet loaded" a LOAD FAILURE', () => {
+  // ⛔ A load FAILURE and "the mount GET has not resolved yet" are DIFFERENT
+  // states, and the unknown arm used to collapse them: `recordingStateKnown`
+  // is `Boolean(onboarding)`, which is false in both. The failure path is the
+  // one where `onboardingLoading` has already gone false, so the loading
+  // window must be excluded or a healthy resume-on-connect shows a red
+  // "Couldn't load … refresh to try again".
+  //
+  // Falsifiable on purpose: `gate` is the text between the arm's condition and
+  // its block, so deleting the `!onboardingLoading` conjunct shortens `gate`
+  // and reddens here. (Do NOT assert against a slice that BEGINS with the
+  // conjunct — that matches itself and can never fail.)
+  const gateAt = mainJsx.indexOf('{recordingCapable && !recordingStateKnown')
+  assert.notEqual(gateAt, -1, 'block 4\'s unknown arm moved — re-derive this pin')
+  const gate = mainJsx.slice(gateAt, mainJsx.indexOf('<WizardBlock', gateAt))
+  assert.match(gate, /!onboardingLoading/,
+    'the error line must be gated on the load having FINISHED — otherwise the ' +
+    'first paint of a healthy page reports a failure (#14918 review cycle 11)')
+  assert.match(gate, /\{recordingCapable && !recordingStateKnown && !onboardingLoading && \(\s*$/,
+    'the loading conjunct is the LAST term of the arm condition, before the block')
+  assert.doesNotMatch(
+    slice('{recordingCapable && recordingStateKnown && (', '</WizardBlock>', 'recording block (known arm)'),
+    /onboardingLoading/,
+    'the KNOWN arm needs no loading gate: a known projection is already loaded')
 })
