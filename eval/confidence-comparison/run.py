@@ -431,8 +431,17 @@ SCENARIOS: list[Scenario] = [
         baseline=(200.0, 1.0),
         expected=exact_sum((1, 200), (200, 1)),
         derivation="analytic-exact-sum",
-        note="the same pair with the roles swapped — the low-probability side of the exact rational.",
+        note=(
+            "the same pair with the roles swapped — the low-probability side of the exact "
+            "rational. ⛔ This value is ~1e-119, far below the estimator's resolution, so the "
+            "module REFUSES it rather than reporting a sub-resolution number: `tol` is the "
+            "resolution of the instrument, and `0.0` here would be as unjustified as the "
+            "plateau figures the resolution rule exists to refuse. The row asserts that "
+            "the refusal happens — a gross inversion still reddens it, because a returned "
+            "value is compared against the exact rational at `tol=1e-15`."
+        ),
         tol=1e-15,
+        may_refuse=True,
     ),
     Scenario(
         name="extreme-skew-mid-mean",

@@ -282,9 +282,20 @@ def _estimate(
         # Both are consistent; average them, which cancels their residual errors.
         return 0.5 * (direct + (1.0 - complement)), "both orientations"
     if direct is not None:
-        return direct, f"candidate-weighted only (n={n_direct})"
+        return (None, f"candidate-weighted only, at the resolution limit (n={n_direct})") if (
+            abs(direct) <= tol
+        ) else (direct, f"candidate-weighted only (n={n_direct})")
     if complement is not None:
-        return 1.0 - complement, f"baseline-weighted only (n={n_complement})"
+        # ⛔ The resolution test must apply to the value RETURNED, not only to the
+        # orientation that produced it. A complement can plateau at exactly `1.0`
+        # (zero movement satisfies the absolute test trivially), so `1.0 - complement`
+        # is `0.0` — and measured, `P((1,1e5) > (1,1))` came back `0.0` against a truth
+        # of `9.9999e-6`, i.e. a wrong number emitted by the one path that never looked
+        # at its own answer.
+        value = 1.0 - complement
+        if abs(value) <= tol:
+            return None, f"baseline-weighted only, at the resolution limit (n={n_complement})"
+        return value, f"baseline-weighted only (n={n_complement})"
     return None, (
         f"neither orientation converged by n={max_nodes} — the integrand is not resolved "
         "at this order (typically a belief with alpha or beta below 1)"
@@ -313,6 +324,12 @@ def probability_of_superiority(
 
     Two identities hold to ``tol`` on a pair that converges: identical beliefs give
     ``0.5``, and ``P(B>A) + P(A>B) = 1``.
+
+    ⛔ ``tol`` is also the RESOLUTION of the instrument, not just an accuracy knob: a
+    probability at or below it is refused (the estimate cannot be shown to exceed its
+    own tolerance), so RAISING ``tol`` suppresses answers rather than degrading their
+    precision. A caller that needs a number below ``tol`` must supply a solver sized
+    for that scale.
 
     Raises ``ValueError`` for a belief that is not a Beta posterior, and for a
     ``max_nodes`` below the minimum cap that lets the refinement test fire (a cap
@@ -569,7 +586,9 @@ def leader_credible(
     Returns ``None`` when the probability could not be established — a caller must
     then record the absence of a label, never a ``False`` (``False`` asserts "the
     leader changed but too thinly to stand behind", which is a different claim from
-    "we do not know").
+    "we do not know"). Note that ``tol`` is passed through and is the estimator's
+    RESOLUTION: a probability at or below it is refused, so a coarsened ``tol`` can
+    turn a ``False`` into ``None`` rather than merely a less precise number.
 
     The comparison is ``>=`` and the bar is the caller's policy value (§4.2's
     ``superiority_min``), not a constant of the arithmetic. Pass ``coupled=True``
