@@ -403,7 +403,7 @@ the carry-forward case #2982 exists for and re-create the deadlock.
 ⛔ This is not advice for the BINDING arm alone. The PATCH arm carried the same bound
 between #4255 and #14926 — ancestry plus merge-commits-only — and it re-created the
 deadlock inside the one arm whose whole job is to answer "did the AUTHORED change move?".
-#14926 removed both by owner ruling (2026-11-30). A future reader who finds a carry refused
+Owner ruling #14926 removed both (2026-11-30). A future reader who finds a carry refused
 must not reinstate them; reopen #14926 in its own home instead.
 
 ### Tests
