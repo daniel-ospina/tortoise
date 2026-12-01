@@ -527,15 +527,18 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   `∫₀¹ f_B(x; a_B, b_B) · F_A(x; a_A, b_A) dx` on a Gauss–Jacobi grid from
   `quadrature.gauss_jacobi_01(n, alpha, beta)` — **its** parameter is `n`; `n_quad` is
   `tilted_moments`' parameter and is where EP's own edge projection calls it, so `n_quad=8` names the
-  *convention*, not an evaluator. ⛔ **Three traps, all measured, and the "a few lines" summary below is
+  *convention*, not an evaluator. ⛔ **The traps below, all measured, and the "a few lines" summary is
   wrong without them** (the arithmetic is `tortoise/confidence_comparison.py`; every probability that
   appears as a **scenario expectation** in `eval/confidence-comparison/run.py` is re-proven there, with
   each expected value derived independently of that module — `0.917302148` and `0.867` by their rows,
   and `0.9544` by `non-finite-grid-large-beta`, whose reference the eval derives and then allows the
   module to refuse. ⛔ The **other** figures in this block are hand-measured illustrations and are NOT
   scenario expectations: the weight sums (`Σw = 4.186035`), the two wrong-pairing readings
-  (`0.0826978`, `0.5000000`), the fixed-`n` readings (`0.500033`, `0.899949`, `6.7e-5`, `3.7e-4`), the
-  cap-exit value (`0.9007`) and the refusal set's `0.896765`. They are stated so the traps are legible;
+  (`0.0826978`, `0.5000000`), the fixed-`n` readings (`0.500033`, `1.0000667`, `1.0003892`, `0.899949`,
+  `4.7e-3` off an exact `0.0796282`, `2.1e-2`), the label-flip reading's `5.1e-5` shortfall from the bar,
+  the cap-exit value (`0.9007`), the refusal set's `0.896765`, and the
+  resolution-limit refusal's `1e-5` (the refused truth) and `9.99000999e-4` (its admitted neighbour). They
+  are stated so the traps are legible;
   a reader who wants any of them re-derivable derives it from the recipe, not from the eval):
   **(i) the weights are UN-NORMALISED.** `gauss_jacobi_01` returns weights for the raw Beta kernel, so
   `Σw = 2^(α+β−2)·B(α,β)` — for `Beta(8.1, 1.9)` that is `Σw = 4.186035`. A plain weighted sum is **not**
@@ -552,11 +555,14 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   ⇒ the verified recipe is: `x, w = gauss_jacobi_01(n, a_B, b_B)`; `P = Σ wᵢ·F_A(xᵢ) / Σ w`, with `n`
   **refined until the value stops moving** (trap (iii) below) rather than fixed at 8.
   **(iii) a FIXED node count breaks the identities the answer must satisfy.** `n=8` is a starting point,
-  not the answer: with it, two **identical** options read `0.500033` instead of `0.5` (`Beta(9,1.5)`),
-  `P(B>A) + P(A>B)` is off by up to `6.7e-5`, and the worst measured error on a steep pair is `3.7e-4` —
-  comparable to how close a real pair can sit to the `0.90` bar. Measured label flip: `A = Beta(0.5,0.5)`
+  not the answer: with it, two **identical** options read `0.500033` instead of `0.5` (`Beta(9,1.5)`, where
+  `P(B>A) + P(A>B)` reads `1.0000667`; that deviation is not a bound either — `Beta(80,1.5)` reads
+  `1.0003892`), and the error on a steep pair is not uniformly small: `candidate=Beta(3,1)` against
+  `baseline=Beta(66.7574,1.9)` is off by `4.7e-3` (exact `0.0796282`), and `Beta(12,1)` against
+  `Beta(300,1.2)` by `2.1e-2`. Measured label flip: `A = Beta(0.5,0.5)`
   against `B = Beta(66.7574,1.9)` reads `0.899949` at `n=8` (not credible) where the truth is
-  `0.900000` (credible). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-11`, capped at 512**, which costs a few
+  `0.900000` (credible) — a `5.1e-5` margin, which the `4.7e-3` error above exceeds by nearly two orders
+  of magnitude (`4.7e-3 / 5.1e-5 = 92`). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-11`, capped at 512**, which costs a few
   hundred `betainc` calls and makes the two identities hold. ⛔ **`max_nodes` is a budget the caller may
   TIGHTEN only, floored at 33** (the coupled form: `65` for `max_nodes` and `129` for `max_inner`): the
   doubling CLAMPS at the cap, so a smaller cap makes the loop compare a grid with ITSELF and report a
@@ -608,7 +614,12 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   belongs on a line. (For the `leader_flipped ∧ ¬leader_credible` case in §4.2's four cases, only a
   returned `false` may be printed.) Measured reachable pairs it refuses: `Beta(0.2,0.3)` against
   `Beta(0.1003, 30.116)` (true value `0.896765`; the earlier cap-exit returned a confident `0.9007`), and
-  `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). That refusal is the **point**: the defect
+  `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). It also refuses a WELL-CONDITIONED pair
+  whose probability sits below the rule's resolution — every parameter `≥ 1`, so the endpoint-singularity
+  cause above does not apply: `Beta(1, 1e5)` against `Beta(1, 1)` has truth `1e-5` and returns `None`,
+  because the complement plateaus at exactly `1.0` (zero movement satisfies the absolute test trivially)
+  and the direct orientation never resolves the integrand at any order the cap allows; `Beta(1, 1e3)`
+  against the same baseline is answered `9.99000999e-4`. That refusal is the **point**: the defect
   this section was opened for is a number that looked like a probability and was not, and a refusal is
   visible where an attenuation is not.
   ⛔ **A value sitting exactly ON the bar has no stable label.** `Beta(9,1)` against a uniform baseline is

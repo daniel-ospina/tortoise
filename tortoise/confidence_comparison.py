@@ -30,9 +30,12 @@ The traps this module is built to survive (each measured)
    like a probability; pairing a distribution with itself returns exactly
    ``0.5``, which is the giveaway.
 3. **A fixed node count is not convergence.** At ``n=8`` two IDENTICAL options
-   read ``0.500033`` instead of ``0.5``, ``P(B>A) + P(A>B) = 1.0000667``, and the
-   error on a steep pair reaches ``3.7e-4`` — enough to flip the ``0.90`` label
-   on a pair that sits near it.
+   read ``0.500033`` instead of ``0.5`` (``P(B>A) + P(A>B) = 1.0000667``, and
+   ``1.0003892`` on ``Beta(80,1.5)``), and the error on a steep pair is not
+   uniformly small: ``4.7e-3`` for ``candidate=Beta(3,1)`` against
+   ``baseline=Beta(66.7574,1.9)`` (exact ``0.0796282``), ``2.1e-2`` for
+   ``Beta(12,1)`` against ``Beta(300,1.2)`` — far more than the ``5.1e-5``
+   separating a near-bar pair's ``n=8`` reading from the ``0.90`` bar.
 4. **The raw weight sum itself overflows.** ``sum(w) = 2**(a+b-2) * B(a,b)``
    leaves the double range once ``a+b`` exceeds ~1035 for a skewed belief (a
    ``Beta(1500, 1)`` posterior — a perfectly ordinary well-evidenced certainty —
@@ -67,7 +70,10 @@ complementary, the answer is **not known** — and the module returns ``None``
 That is deliberate: the failure this lane was opened for was a number that looked
 like a probability and was not. A refusal is visible; a deflation is not. Measured
 reachable pairs this refuses (typically a belief with ``alpha`` or ``beta``
-below 1 — the endpoint-singularity class):
+below 1 — the endpoint-singularity class — and also a well-conditioned pair whose
+probability falls below the rule's resolution limit: ``Beta(1,1e5)`` against
+``Beta(1,1)`` has truth ``1e-5`` and is refused, while ``Beta(1,1e3)`` against it
+is answered ``9.99000999e-4``):
 ``candidate=Beta(0.2,0.3)`` against ``baseline=Beta(0.1003,30.116)`` — the true
 value is ``0.896765`` and neither orientation converges, so the module reports
 nothing rather than the ``0.9007`` a cap-exit used to return. ⛔ The bound is
