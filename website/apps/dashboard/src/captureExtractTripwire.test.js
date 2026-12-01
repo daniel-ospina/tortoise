@@ -414,13 +414,29 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // allowed to disagree in the first place. That is the same trade the JSX arm below makes: pin the
   // text, declare the surface — not "compute the winner".
   const remValue = (token) => {
-    if (/^[+-]?0+(?:\.0*)?$/.test(token)) return 0 // unitless zero is the only non-rem form read
-    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))rem$/i.exec(token) // `rem` REQUIRED — `-0.8re` DROPS in a browser
+    // A ZERO is a zero in any unit (`0px`, `0em`, `0%` all measured 11/1 as false REDs before this).
+    if (/^[+-]?0+(?:\.0*)?(?:[a-z%]+)?$/i.test(token)) return 0
+    // Non-zero values must be `rem`: `-0.8re` is not a unit a browser accepts, so it DROPS — reading
+    // it as -0.8rem is the one direction that must fail closed.
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))rem$/i.exec(token)
     return m ? Number(m[1]) : null
   }
   const REGION_NAMING_SELECTOR = /(?:div)?\[\s*role\s*=\s*["']?status["']?/i
   const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]\s*:\s*empty(?:\s*:\s*[\w-]+(?:\([^)]*\))?)*$/i
   const unwrapShape = (sel) => sel.replace(/^:(?:is|where)\(\s*([^()]*?)\s*\)$/i, '$1')
+  // ⛔ The LAST compound decides, not the whole selector. A DESCENDANT rule
+  // (`.harness-connect > div[role="status"] .wizard-caption { padding-block: 0.8rem }`) merely
+  // contains the fragment; reading it as a declaration on the region reds correct code (measured
+  // 11/1 where the parent was 12/0, and `index.css` already ships `.wizard-caption { margin: 0 }`).
+  // An ANCESTOR anchor still ends with the fragment, so it is still read.
+  const declaresOnRegion = (sel) => REGION_NAMING_SELECTOR.test(sel.split(/[\s>+~]+/).filter(Boolean).pop() || '')
+  // A `:not(...:empty)` that comes AFTER the fragment says "not while empty" and cannot reach the
+  // gap; one on an ANCESTOR (`.harness-connect:not(:empty) > …`) is not a negation of this element,
+  // which is why the test is anchored at the fragment rather than scanned over the whole part.
+  const negatesEmpty = (sel) => {
+    const at = sel.search(REGION_NAMING_SELECTOR)
+    return at !== -1 && /:not\(\s*[^)]*:empty/i.test(sel.slice(at))
+  }
   const regionRules = [] // { body, empty } — every rule that NAMES the element, any state
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
     const parts = selectors.split(',').map((one) => one.trim())
@@ -436,11 +452,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     // reach it; an earlier `:not(` blanket guard over-corrected, exempting `:empty:not(.x)` (a real
     // hole, 12/0) and calling a correct `:empty:not(.x) { margin: -0.8rem 0 }` "no rule cancels the
     // gap" (a false RED with a false message).
-    const reachesEmpty = (one) => !/:not\(\s*[^)]*:empty/i.test(one)
+    const reachesEmpty = (one) => declaresOnRegion(one) && !negatesEmpty(one)
     regionRules.push({
       body,
       empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(unwrapShape(one)) && reachesEmpty(one)),
-      reachesEmpty: parts.some((one) => REGION_NAMING_SELECTOR.test(one) && reachesEmpty(one)),
+      reachesEmpty: parts.some(reachesEmpty),
     })
   }
   const emptyRegionMargins = [] // { prop, value, top, bottom } — one per declaration, all rules
@@ -483,7 +499,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // A NON-MARGIN block-axis declaration on the region restores the same dead space, so it is held to
   // ZERO the same way: `padding-block: 0.8rem` and `min-height: 1.6rem` on the empty region both
   // measured 12/0 against an arm that only read margins.
-  const SPACING_PROPS = /^(?:padding|padding-block|padding-block-start|padding-block-end|padding-top|padding-bottom|height|min-height|max-height|block-size|min-block-size|max-block-size|border-top|border-bottom|border-block|border-block-start|border-block-end|border-top-width|border-bottom-width|border-block-start-width|border-block-end-width)$/
+  const SPACING_PROPS = /^(?:padding|padding-block|padding-block-start|padding-block-end|padding-top|padding-bottom|height|min-height|max-height|block-size|min-block-size|max-block-size|border-top|border-bottom|border-block|border-block-start|border-block-end|border-top-width|border-bottom-width|border-block-width|border-block-start-width|border-block-end-width)$/
   const SIZE_PROPS = /^(?:height|min-height|max-height|block-size|min-block-size|max-block-size)$/
   const spacingOffenders = []
   for (const { body, reachesEmpty } of regionRules) {
@@ -495,11 +511,26 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
       const prop = decl.slice(0, colon).trim().toLowerCase()
       const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
       if (!SPACING_PROPS.test(prop)) continue
-      const first = value.split(/\s+/)[0]
-      const zero = remValue(first) === 0
-        || (SIZE_PROPS.test(prop) && /^(?:auto|none)$/i.test(value))
-        || (!SIZE_PROPS.test(prop) && /^(?:none)$/i.test(value))
-      if (!zero) spacingOffenders.push({ prop, value })
+      // ⛔ POSITIONAL, like the margin arm: reading only the FIRST token let
+      // `padding-block: 0 0.8rem`, `padding: 0 0 0.8rem` and `padding: 0 0 0.8rem 0` through at 12/0
+      // while their mirror forms red — an accident of token order, not a decision.
+      const t = value.split(/\s+/)
+      const sides = []
+      if (prop === 'padding') {
+        sides.push(t[0], t.length >= 3 ? t[2] : t[0])
+      } else if (prop === 'padding-block') {
+        sides.push(t[0], t.length >= 2 ? t[1] : t[0])
+      } else if (prop === 'padding-top' || prop === 'padding-block-start') {
+        sides.push(t[0])
+      } else if (prop === 'padding-bottom' || prop === 'padding-block-end') {
+        sides.push(t[0])
+      } else if (SIZE_PROPS.test(prop)) {
+        sides.push(/^(?:auto|none)$/i.test(value) ? '0' : t[0])
+      } else {
+        // a border shorthand: the first length is the width of every side the property sets
+        sides.push(/^(?:none)$/i.test(value) ? '0' : t.find((one) => remValue(one) !== null) || t[0])
+      }
+      if (sides.some((side) => remValue(side) !== 0)) spacingOffenders.push({ prop, value })
     }
   }
   assert.ok(emptyRegionFinal.some((r) => r.top === -0.8 && r.bottom === -0.8),
@@ -525,10 +556,12 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   assert.deepEqual(spacingOffenders, [],
     'the empty live region may not carry block-axis spacing of its own — its 25.6px gap is cancelled '
     + 'by MARGIN, so every padding spelling (`padding`, `padding-block`, `padding-block-start|end`, '
-    + '`padding-top|bottom`), every size spelling (`height`, `block-size`, `min-height`, '
-    + '`min-block-size`) and the block-start border spellings (`border-top`, `border-block-start`, '
-    + '`border-top-width`, `border-block-start-width`) must be zero (`auto`/`none` allowed for the '
-    + 'size pair). A non-zero padding or a min-height puts '
+    + '`padding-top|bottom`), every size spelling (`height`, `max-height`, `block-size`, '
+    + '`min-height`, `min-block-size`, `max-block-size`; `auto`/`none` allowed) and every block-axis '
+    + 'border spelling (`border-top|bottom`, `border-block`, `border-block-start|end`, '
+    + '`border-top|bottom-width`, `border-block-width`, `border-block-start|end-width`; `none` '
+    + 'allowed) must be zero, read POSITIONALLY (`padding-block: 0 0.8rem` is a non-zero END). '
+    + 'A non-zero padding or a min-height puts '
     + 'the dead space straight back while the margin still reads `-0.8rem`; both measured 12/0. '
     + 'observed: ' + JSON.stringify(spacingOffenders))
   // ⛔ THE PREMISES the `-0.8rem` arithmetic depends on, pinned the same way. `-0.8rem` on each side
@@ -545,8 +578,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     const parts = selectors.split(',').map((one) => unwrapShape(one.trim()))
     const namesContainer = parts.some((one) => /\.harness-connect\b/.test(one))
     // A type- or class-qualified spelling (`.harness-connect > div.wizard-nav`) is a REAL
-    // higher-specificity override and measured 12/0 against the plain fragment.
-    const namesNav = parts.some((one) => /\.harness-connect\s*>\s*(?:[\w-]+\s*)?\.wizard-nav\b/.test(one))
+    // higher-specificity override and measured 12/0 against the plain fragment; the DESCENDANT
+    // spelling (`.harness-connect .wizard-nav`) is commoner still and measured 12/0 as well. The nav
+    // must be the LAST compound, so a nav CHILD (`.harness-connect > .wizard-nav button`) with its
+    // own margin is not mistaken for the nav itself (that was a false RED, measured 11/1).
+    const namesNav = parts.some((one) => /\.harness-connect\b[^,]*?(?:\s*[>]\s*|\s+)(?:[\w-]+\s*)?\.wizard-nav\s*(?::[\w-]+(?:\([^)]*\))?)*$/i.test(one))
     if (!namesContainer && !namesNav) continue
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
@@ -604,6 +640,8 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //   · absolute offsets (`position` + `inset-*`), `transform`/`translate` and `order` can move the
   //     region without adding block-axis space, so they are out of scope for this arm entirely
   //     (`order` is self-announcing — the caption renders past the nav);
+  //   · an `aria-live`/`hidden` set through a JSX SPREAD (`{...{'aria-live': 'off'}}`) is not read —
+  //     the tag pin sees text, and a spread is an expression it does not evaluate;
   //   · the `flex`/`flex-basis` shorthands can add block space and are not parsed
   //     (`flex: 0 0 1.6rem` measured 12/0). A `::before`/`::after` on the region IS read — the naming
   //     fragment matches the tag and the value arms gate on "can apply while empty", so a sized
