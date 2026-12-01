@@ -102,6 +102,14 @@ test('#14907: the harness step writes session_recording AND capture_extract in O
   // `onboarding`, so the control is stuck on its old value and nothing reddened.
   assert.equal((body.match(/await refreshOnboarding\(\)/g) || []).length, 1,
     'the handler must re-read the projection, or the switch is stuck on a stale value')
+  // ⛔ review cycle 3: a COUNT alone is satisfied by any position, so hoisting the
+  // re-read ABOVE the PATCH — the same user-visible bug (the switch renders the
+  // pre-write value, so a click looks like it did nothing) — survived. Pin the
+  // ORDER: the write first, then the read that makes the switch show it.
+  const patchAt = body.indexOf("method: 'PATCH'")
+  const refreshAt = body.indexOf('await refreshOnboarding()')
+  assert.ok(patchAt > -1 && refreshAt > -1 && patchAt < refreshAt,
+    'the re-read must land AFTER the write (a re-read before it renders the old value)')
 })
 
 test('#14907: the recording switch reads BOTH halves, so it is OFF when either is off', () => {

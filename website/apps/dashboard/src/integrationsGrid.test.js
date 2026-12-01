@@ -180,6 +180,23 @@ test('#14907: the wizard mount excludes the recording tile; Settings keeps it', 
   assert.deepEqual(wizard, all.filter((k) => k !== 'agent_sessions'))
 })
 
+test('#14918 review: `exclude` reaches the coming-soon arm too, not just the shipped one', () => {
+  // The mechanism is advertised as ONE general exclusion (a per-call argument
+  // rather than a second tile list), so a key it cannot exclude is a silent
+  // no-op — measured at `05688c9b38`: excluding `slack` and `notion` (both
+  // coming-soon) removed neither, while `agent_sessions` (shipped) went.
+  const all = orderedTiles(DATA_SOURCES_ORDER).map((t) => t.key)
+  const comingSoonKey = INTEGRATION_TILES.find((t) => t.state === INTEGRATION_STATE.COMING_SOON).key
+  assert.ok(all.includes(comingSoonKey), 'the fixture assumption: that tile is on the grid')
+  const excluded = orderedTiles(DATA_SOURCES_ORDER,
+    { exclude: ['agent_sessions', comingSoonKey] }).map((t) => t.key)
+  assert.ok(!excluded.includes(comingSoonKey),
+    '`exclude` must remove a coming-soon tile as readily as a shipped one')
+  assert.ok(!excluded.includes('agent_sessions'), 'and the shipped case still works')
+  assert.deepEqual(excluded, all.filter((k) => k !== 'agent_sessions' && k !== comingSoonKey),
+    'exclusion removes exactly the named keys and nothing else')
+})
+
 test('#3513: tileMark prefers a real logo once a brand kit is added', () => {
   const mark = tileMark({ key: 'slack', name: 'Slack', mark: 'S', logo: '/logos/slack.svg' })
   assert.deepEqual(mark, { kind: 'logo', src: '/logos/slack.svg' })

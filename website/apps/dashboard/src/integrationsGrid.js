@@ -207,7 +207,12 @@ export function orderedTiles(order = [], { exclude = [] } = {}) {
     if (tile && !head.includes(tile)) head.push(tile)
   }
   const tail = shipped.filter((t) => !head.includes(t))
-  return [...head, ...tail, ...comingSoonTiles()]
+  // ⛔ review cycle 3: `exclude` filtered the SHIPPED arm only, so it was a
+  // silent no-op for every coming-soon key — a mechanism advertised as the one
+  // general exclusion ("a per-call argument rather than a second tile list")
+  // that did nothing on half the grid. The same `skip` now applies to both arms.
+  const comingSoon = comingSoonTiles().filter((t) => !skip.has(t.key))
+  return [...head, ...tail, ...comingSoon]
 }
 
 // The coming-soon group's visible slice. Collapsed (the default) it shows at

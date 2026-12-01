@@ -612,10 +612,20 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
   // exists and never looks for a skip). Scoped to THIS nav row on purpose: the
   // build-fork and mint-cap arms keep a skip (they have no advance button), and
   // the archived rollback render below carries its own.
-  const pickerNav = owner.slice(owner.indexOf('disabled={wizardConnectBusy || !wizardHarness}'))
-  const navEnd = pickerNav.indexOf('</div>', pickerNav.indexOf('wizard-nav-actions'))
-  assert.ok(navEnd > 0, 'the picker arm keeps its wizard-nav-actions row')
-  assert.doesNotMatch(pickerNav.slice(0, navEnd), /Skip for now/,
+  // ⛔ review cycle 3: slicing from the ADVANCE BUTTON missed a skip inserted as
+  // the row's FIRST child (it sits before that attribute), and the old row-marker
+  // guard was inert — `indexOf('wizard-nav-actions')` was -1 relative to the
+  // slice, so `indexOf('</div>', -1)` clamped to 0 and `navEnd > 0` passed while
+  // never resolving the marker it named. Slice from the ROW'S OPENING TAG.
+  const advanceIdx = owner.indexOf('disabled={wizardConnectBusy || !wizardHarness}')
+  assert.ok(advanceIdx > -1, 'the picker arm keeps its advance button')
+  const rowStart = owner.lastIndexOf('<div className="wizard-nav-actions">', advanceIdx)
+  assert.ok(rowStart > -1 && advanceIdx > rowStart,
+    'the advance button sits in the picker arm\'s wizard-nav-actions row')
+  const pickerNav = owner.slice(rowStart, owner.indexOf('</div>', advanceIdx))
+  assert.ok(pickerNav.endsWith('</button>') || pickerNav.includes('</button>'),
+    'the slice must cover the row containing the advance button')
+  assert.doesNotMatch(pickerNav, /Skip for now/,
     "the picker arm's nav row must offer NO skip — the advance is its only forward " +
     'control (the build-fork and mint-cap arms are the recorded exception)')
 })
