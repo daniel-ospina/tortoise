@@ -216,6 +216,16 @@ def _probability_weights(n: int, alpha: float, beta: float) -> tuple[np.ndarray,
 
     Returns ``None`` for a grid that is not finite (trap 5) — the caller treats that
     orientation as unusable rather than as a number.
+
+    ⛔ These three refusals are LAYERED, and measured they are **individually AND jointly
+    redundant**: disabling any one, or all three at once, reddens 0 of the 43 eval rows and
+    changes no printed value, because ``_at`` already refuses a grid whose weighted sum comes
+    out non-finite, and the overflow rows (``non-finite-grid-large-beta``,
+    ``overflow-regime-skewed-*``, ``coupled-identical-overflowing-weights``) pin that
+    OBSERVABLE contract. They are kept deliberately, in this order, so the refusal happens at
+    the grid where the defect is rather than after a ``nan`` has propagated through a
+    ``betainc`` call — not because any one of them changes the answer. Read them as
+    fail-closed layering, not as three independent detectors.
     """
     x, w = gauss_jacobi_01(n, alpha, beta)
     if not (np.all(np.isfinite(x)) and np.all(np.isfinite(w))):
@@ -306,9 +316,13 @@ def _estimate(
         # Both are consistent; average them, which cancels their residual errors.
         return 0.5 * (direct + (1.0 - complement)), "both orientations"
     if direct is not None:
-        return (None, f"candidate-weighted only, at the resolution limit (n={n_direct})") if (
-            abs(direct) <= tol
-        ) else (direct, f"candidate-weighted only (n={n_direct})")
+        # ``_refine`` returns a value ONLY when ``abs(current) > tol`` (else ``None``), so the
+        # resolution rule is already applied on this path and re-testing it here was DEAD
+        # CODE — instrumented over all 42 eval pairs plus a 187-pair grid at three
+        # tolerances (720 probes), the branch below was taken ZERO times, and replacing it
+        # with a plain return changed no output anywhere. The LIVE resolution tests are
+        # ``_refine``'s own and the complement branch underneath.
+        return direct, f"candidate-weighted only (n={n_direct})"
     if complement is not None:
         # ⛔ The resolution test must apply to the value RETURNED, not only to the
         # orientation that produced it. A complement can plateau at exactly `1.0`
@@ -632,9 +646,17 @@ def leader_credible(
     Returns ``None`` when the probability could not be established — a caller must
     then record the absence of a label, never a ``False`` (``False`` asserts "the
     leader changed but too thinly to stand behind", which is a different claim from
-    "we do not know"). Note that ``tol`` is passed through and is the estimator's
-    RESOLUTION: a probability at or below it is refused, so a coarsened ``tol`` can
-    turn a ``False`` into ``None`` rather than merely a less precise number.
+    "we do not know"). Note that for the INDEPENDENT form ``tol`` is passed through and
+    is the estimator's RESOLUTION: a probability at or below it is refused, so a
+    coarsened ``tol`` can turn a ``False`` into ``None`` rather than merely a less
+    precise number. ⛔ The COUPLED form is the exception and this is not pass-through:
+    its effective resolution is ``max(tol, 1e-9)``, a floor applied because that rule's
+    own accuracy is ~1e-9 (its two orientations are only required to agree to
+    ``COUPLED_AGREEMENT_TOL``). Measured at ``tol=1e-12``: the coupled estimator answers
+    ``2.54e-11`` for ``(2,100)`` against ``(8,1)`` while this label refuses it — the
+    floor, not the caller's tolerance, decided — whereas the independent form honours
+    ``1e-12`` exactly on the same pair. Neither path widens ``max_nodes``/``max_inner``;
+    those are honoured exactly, as ``coupled_probability_of_superiority`` documents.
 
     The comparison is ``>=`` and the bar is the caller's policy value (§4.2's
     ``superiority_min``), not a constant of the arithmetic. Pass ``coupled=True``

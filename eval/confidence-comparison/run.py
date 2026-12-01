@@ -842,6 +842,32 @@ SCENARIOS: list[Scenario] = [
         tol=1e-9,
         coupled=True,
     ),
+    # ── the bar comparison is `>=`, which nothing pinned ─────────────────────
+    Scenario(
+        name="bar-comparison-is-inclusive",
+        candidate=(9.0, 1.5),
+        baseline=(9.0, 1.5),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE `>=` IN THE RULE ITSELF, which no row pinned: mutating `bool(p >= bar)` "
+            "to `bool(p > bar)` reddened 0 of the 43 rows, because every other value-bearing "
+            "row sits AWAY from its bar — including the deliberately-at-the-bar pair, which "
+            "reads `0.8999999999999988` against a `0.90` bar, so `>` and `>=` agree there. "
+            "Two identical options give `P = 0.5` EXACTLY (the identity shortcut, before any "
+            "grid), so at `bar = 0.5` the two comparisons must disagree; the documented "
+            "polarity is `>=`, so the label must be `True`. Measured: `True` as shipped, "
+            "`False` under the mutant."
+        ),
+        identity=lambda: (
+            float(leader_credible((9.0, 1.5), (9.0, 1.5), bar=0.5) is True),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     # ── a belief that is not a Beta posterior is refused, not scored ─────────
     Scenario(
         name="non-beta-belief-rejected",
@@ -893,16 +919,22 @@ SCENARIOS: list[Scenario] = [
         expected=None,
         derivation="documented-contract",
         note=(
-            "⛔ PINS `_refine`'s OWN RESOLUTION REFUSAL TO A WITNESS NO OTHER GUARD CAN "
-            "SUBSTITUTE FOR. The other rows DO react to that branch's mutant — measured, "
-            "`if abs(current) > tol` -> `if True:` reddens `one-option-near-certain-reversed` — "
-            "but only indirectly: `_estimate`'s single-orientation test catches those pairs too, "
-            "so the refusal they exercise is not uniquely this branch, and on the pair below the "
-            "mutant is invisible. This pair has no fallback: the candidate's raw weights "
-            "overflow so its orientation is unusable, and the surviving orientation plateaus at "
-            "`0.0`, so that entry is refused by the resolution test alone — the mutant answers "
-            "`1.0` against a truth of `0.9999900001`, flipping `leader_credible` from `None` to "
-            "`True`. Asserted by identity so a returned number reddens the row."
+            "⛔ PINS `_refine`'s RESOLUTION REFUSAL on a pair where no other test can "
+            "substitute. Measured with the mutant `if abs(current) > tol` -> `if True:` applied "
+            "to the SOURCE (every entry point rebound, eval run through its own `main()`): it "
+            "reddens `premature-convergence-delayed-climb`, `premature-convergence-deeper-climb` "
+            "and THIS row, and leaves `one-option-near-certain-reversed` green — that row's "
+            "`may_refuse` plus a `1e-15` band accepts the mutant's `4.8566e-120` against an "
+            "expected `9.71e-120`. What neither of those two covers is a pair whose PUBLIC "
+            "ANSWER flips: here the candidate's raw weights overflow so its orientation is "
+            "unusable, and the surviving orientation plateaus at `7.19e-19` at n=64 — so "
+            "`1.0 - plateau` is exactly `1.0`, no test on the RETURNED value fires, and only "
+            "`_refine`'s own test refuses. The mutant answers `1.0` against a truth of "
+            "`0.9999900001`, flipping `leader_credible` from `None` to `True`. Asserted by "
+            "identity so a returned number reddens the row. ⛔ METHODOLOGY: patch the SOURCE, "
+            "not one entry point — patching only `probability_of_superiority` leaves "
+            "`leader_credible` real and manufactures a FALSE red on "
+            "`one-option-near-certain-reversed`."
         ),
         identity=lambda: (
             float(
@@ -945,6 +977,34 @@ SCENARIOS: list[Scenario] = [
         bug_class_catcher=True,
     ),
     # ── the refinement caps must refuse an impossible budget AND admit a real one ──
+    Scenario(
+        name="coupled-cap-exit-refused",
+        candidate=(0.4, 0.4),
+        baseline=(0.7, 0.7),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE COUPLED FORM'S CAP EXIT, which no row reddened while the INDEPENDENT "
+            "form's counterpart was already pinned (`endpoint-singular-candidate`). A cap "
+            "exit is not an answer: this pair's orientations reach the cap with a FINITE "
+            "plateau, so returning it ships a plausible-looking number the loop never "
+            "resolved. Measured: mutating `_coupled_one`'s cap exit from `return None` to "
+            "`return current` reddens none of the other rows and changes this pair's public "
+            "answer from `None` to `0.39218903001631417` (`leader_credible` `None` -> "
+            "`False`) — and finite-plateau cap exits are reachable (280 over a 7^4 parameter "
+            "grid), so the refusal is not theoretical. Asserted by identity so a returned "
+            "number reddens the row."
+        ),
+        identity=lambda: (
+            float(coupled_probability_of_superiority((0.4, 0.4), (0.7, 0.7)) is None),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        coupled=True,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     Scenario(
         name="cap-floor-rejects-and-admits",
         candidate=(8.1, 1.9),
