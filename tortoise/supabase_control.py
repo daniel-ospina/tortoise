@@ -1099,6 +1099,16 @@ def resolve_api_key(cp, token: str) -> dict | None:
         scopes = row.get("scopes") or []
         delegation_depth = row.get("delegation_depth")
         created_by_key_id = row.get("created_by_key_id")
+        # #8694: a DELEGATED key is authorized by inheritance, so an ancestor
+        # that is revoked (or attests nothing) takes this branch down WITH it
+        # — at RESOLUTION, not merely out of a listing. This is the gate that
+        # makes every revoke path cascade, and REST ``get_current_org`` + MCP
+        # ``OrgResolutionMiddleware`` both resolve through this function, so a
+        # single check closes both lanes. A directly-minted key has a NULL
+        # lineage and pays no extra round-trip.
+        if created_by_key_id is not None and not key_lineage_live(
+                cp, created_by_key_id):
+            return None
         # D2 (epic key model): legacy full-access = owner-minted (deleg NULL)
         # with an empty allowlist — every pre-C1 key matches (E2E-5 zero
         # migration); a MINTED key (deleg=0) with empty scopes is a no-op
@@ -1597,14 +1607,216 @@ def insert_api_key(cp, row: dict) -> None:
     cp.query("api_keys", method="POST", json_body=row)
 
 
-def revoke_api_key(cp, key_id: str, now: str | None = None) -> None:
-    """Set revoked_at on an api_keys row (recovery-cap auto-revoke)."""
+# ── #8694: delegated-key LINEAGE — liveness at resolve + cascade at revoke ──
+#
+# A ``deleg=0`` child key is minted FROM a live caller key: the mint records
+# ``created_by_key_id`` (see ``hosted_api._mint_key``), and that column is the
+# join key every reader already carries. Until #8694 NOTHING on the resolution
+# path consulted those ancestors, so a delegated child was authorized by its
+# OWN row alone: an owner could revoke a compromised ``keys:manage`` parent and
+# every credential it had handed out kept authenticating indefinitely.
+#
+# The fix is two halves, and the RESOLVE half is the load-bearing one:
+#
+#   * :func:`key_lineage_live` is called from ``resolve_api_key`` (the SAME
+#     function REST ``get_current_org`` and MCP ``OrgResolutionMiddleware``
+#     both resolve through) and fails closed on the first ancestor that is
+#     revoked, unresolvable, or beyond ``KEY_LINEAGE_MAX_DEPTH``. Enforcing it
+#     AT RESOLUTION is what makes EVERY revoke path cascade — including the
+#     ones that grow no stamp of their own (graph-delete, the recovery-cap
+#     auto-revoke, an out-of-band UPDATE).
+#   * :func:`revoke_key_descendants` stamps the descendants' own
+#     ``revoked_at`` so ``GET /v1/team/keys``, the key counts and the dashboards
+#     read truthfully. A STAMP ALONE WOULD NOT BE A FIX: it leaves a resolve
+#     window between the two writes, and it only covers the revoke paths that
+#     remember to call it.
+
+
+def key_lineage_live(cp, parent_key_id: str | None) -> bool:
+    """#8694: is this key's DELEGATION LINEAGE still live?
+
+    Walks ``created_by_key_id`` upward from ``parent_key_id`` and returns False
+    as soon as an ancestor cannot be shown live. ``None`` (a directly-minted
+    key — session mint, owner-class mint, or a pre-C1 node with no lineage) is
+    TRIVIALLY live: no lineage means no inherited authority, so the #8694 gate
+    is a no-op for it (acceptance: "No behaviour change for a child whose
+    lineage is NULL").
+
+    Fail-closed on all three unattested cases, on purpose:
+
+      * **revoked ancestor** — the defect this fixes.
+      * **ancestor row missing** — the child claims an authority that does not
+        exist (row purged, hand-seeded lineage). A delegation we cannot verify
+        is not a delegation we can honour; the caller re-mints in one call.
+      * **cycle / depth exceeded** — a corrupt chain must not loop, and must
+        not be read as "no revoked ancestor found".
+
+    Deliberately narrow: only ``revoked_at`` is consulted. ``enabled`` /
+    ``expires_at`` / scope narrowing on the ancestor are DIFFERENT questions
+    (the #8692 permission vocabulary); widening this predicate silently would
+    be a behaviour change nobody ruled on.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    seen: set[str] = set()
+    current = parent_key_id
+    depth = 0
+    while current:
+        if current in seen or depth >= KEY_LINEAGE_MAX_DEPTH:
+            return False
+        seen.add(current)
+        depth += 1
+        # ⛔ REUSE the by-id reader instead of a hand-rolled SELECT: the two
+        # facts this walk needs (``revoked_at`` + ``created_by_key_id``) are
+        # two of the columns ``api_key_by_id`` already projects, and ONE reader
+        # means a column added for one caller cannot be forgotten in the other.
+        row = api_key_by_id(cp, current)
+        if row is None or row.get("revoked_at") is not None:
+            return False
+        current = row.get("created_by_key_id")
+    return True
+
+
+def _stamp_key_revoked(cp, key_id: str, stamp: str) -> None:
+    """#8694: the ONE unconditional ``revoked_at`` stamp on a single row.
+
+    Shared by :func:`revoke_api_key` (the row the caller named) and
+    :func:`revoke_key_descendants` (each descendant the cascade found), so a
+    child is stamped by exactly the statement that stamps its parent — there is
+    no second spelling of the write that a later column change could miss.
+    Unconditional on purpose: the parent leg is the idempotent revoke, whose
+    contract is "this row is revoked when I return", not a claim.
+    """
     cp.query(
         "api_keys",
         method="PATCH",
         filters=[("id", "eq", key_id)],
-        json_body={"revoked_at": now or datetime.now(timezone.utc).isoformat()},  # noqa: UP017
+        json_body={"revoked_at": stamp},
     )
+
+
+def revoke_key_descendants(cp, key_id: str, now: str | None = None) -> list[str]:
+    """#8694: stamp ``revoked_at`` on every DELEGATED DESCENDANT of ``key_id``.
+
+    Returns the ids stamped, so the caller can put the cascade COUNT in its
+    audit event ("one audit event naming the cascade count") instead of leaving
+    the blast radius reconstructible only from the child rows.
+
+    ⛔ ONE read of the org's key table builds the whole tree in memory
+    (``org_api_keys`` — the reader the dashboard already uses, which projects
+    both ``created_by_key_id`` and ``revoked_at``). A recursive filtered PATCH
+    per level would be N round-trips to answer a question the org row already
+    answers once, and it would need a second PATCH spelling of
+    :func:`_stamp_key_revoked`.
+
+    Breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH`` — written for depths
+    > 0 even though one level exists today, so a future change that lets a
+    child delegate onward cannot leave grandchildren live behind a revoked
+    grandparent. An id is stamped at most once, so a cyclic chain (which no
+    mint produces) terminates instead of looping, and re-running this is free
+    because an already-revoked descendant is skipped.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    row = api_key_by_id(cp, key_id)
+    if row is None:
+        return []  # nothing to cascade from: the caller's own row is gone
+    children: dict[str, list[str]] = {}
+    live: dict[str, bool] = {}
+    for r in org_api_keys(cp, row["org_id"]):
+        parent = r.get("created_by_key_id")
+        if parent:
+            children.setdefault(parent, []).append(r["id"])
+        live[r["id"]] = r.get("revoked_at") is None
+    stamped: list[str] = []
+    seen = {key_id}
+    frontier = [key_id]
+    depth = 0
+    while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
+        depth += 1
+        nxt = [
+            child
+            for parent in frontier
+            for child in children.get(parent, ())
+            if child not in seen
+        ]
+        seen |= set(nxt)
+        for child in nxt:
+            if live.get(child):
+                _stamp_key_revoked(cp, child, stamp)
+                stamped.append(child)
+        frontier = nxt
+    return stamped
+
+
+def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
+    """Set revoked_at on an api_keys row (recovery-cap auto-revoke).
+
+    #8694: revocation CASCADES — the row's delegated descendants are stamped in
+    the same call, and the ids are returned so a caller can audit the blast
+    radius. The cascade lives on this low-level primitive (not on one endpoint)
+    on purpose: a caller that goes through this primitive (or through
+    :func:`claim_api_key_revocation`, its claiming twin) cannot forget the
+    cascade. The registry lane has its own twins — ``_apikey_revoke`` in
+    ``sdk.py`` and ``_claim_key_revocation`` in ``hosted_api.py`` — and the REST
+    DELETE door carries an arm per lane.
+
+    ⛔ THIS IS NOT A COVERAGE GUARANTEE — a CENSUS, never a proof: the per-key
+    writers MEASURED are below, plus the one RESTORE that leans on the
+    no-cascade; a delegated child of a non-cascading revoke keeps
+    ``revoked_at IS NULL`` (an INVENTORY lie, not an authority hole —
+    ``key_lineage_live`` is the load-bearing half):
+      Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
+        recovery-cap claim, the ``session_key`` rotate branch, the REGISTRY arm
+        of the bootstrap-expiry sweep, and ``_force_revoke_key_row``'s REGISTRY
+        arm via ``sdk._registry_stamp_revoked`` (its Supabase arm DOES cascade);
+        ``sdk.py``: the key-cap eviction on mint, which has NO restore — the one
+        compensating ``SET k.revoked_at = NULL`` is the ``session_key``
+        recovery-cap RESTORE, correct only because that revoke cannot cascade.
+      SQL RPC — ``supabase/migrations/*_api_key_mint_serialization.sql``
+        (``session_key_mint``'s cap eviction) and
+        ``*_recover_team_key_expiry.sql`` (``recover_team_key``'s): pure SQL.
+    (ORG-WIDE, hence child-safe: ``revoke_org_api_keys`` here and
+    ``_soft_delete_registry_org`` in ``hosted_api.py`` stamp every live key of the org.)
+    Treat the list as a census of what was measured, not as a proof of
+    exhaustiveness — adding a writer makes it incomplete by construction.
+    Routing these through the same primitive is the follow-up.
+
+    The load-bearing half is still :func:`key_lineage_live` at resolution —
+    a stamp only keeps the INVENTORY truthful.
+
+    ⛔ NOT every revoke DOOR reaches this function: the SDK's ``revoke_key``
+    (supabase arm) and ``_apikey_revoke`` (registry arm) answer ``already: true``
+    on a row that is already revoked and return BEFORE the stamp, so a parent
+    revoked before this rule existed is converged only through the REST DELETE
+    lane (``hosted_api.revoke_api_key``), which re-sweeps on its already-revoked
+    arm. Those arms are no-ops for INVENTORY; authority does not depend on them,
+    because resolution refuses the children of a dead ancestor anyway.
+    """
+    stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    _stamp_key_revoked(cp, key_id, stamp)
+    # ⛔ BEST-EFFORT ON PURPOSE (the same choice as :func:`claim_api_key_revocation`,
+    # and for the same reason). The stamp above IS the revoke; the sweep only
+    # keeps the descendants' inventory truthful, and resolution is the
+    # load-bearing half. Letting a sweep failure escape would answer 500 to a
+    # caller about a row this very call just revoked, and a retry would then
+    # reply `already: true` — an operator told "could not revoke" holding a
+    # revoke that in fact happened.
+    #
+    # ⛔ On a swallowed failure this returns **None**, never `[]`: an empty list
+    # is the FACT "nothing was delegated", a failed sweep is the DIFFERENT fact
+    # "unknown", and a caller writing an audit trail must not record the first
+    # when it means the second.
+    try:
+        return revoke_key_descendants(cp, key_id, stamp)
+    except Exception:
+        _logger.exception(
+            "#8694: the revoke cascade for %s failed AFTER the stamp — the row "
+            "is revoked and the revoke stands; the descendants' inventory stamp "
+            "is stale (resolution still refuses them)",
+            key_id)
+        return None
 
 
 def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
@@ -1623,14 +1835,47 @@ def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
     whereas a rotate must be able to tell "I released this slot" from "someone
     else already did", so the loser can compensate and refuse. Never raises on
     a lost claim (only on a real transport failure, via the seam).
+
+    ⛔ The CLAIM is the single statement above; #8694's descendant sweep follows
+    it and is BEST-EFFORT (the ``try`` below). The two are deliberately not one
+    verdict: the claim decides ownership of the slot, while the sweep only keeps
+    the descendants' INVENTORY stamp truthful (authority is resolution's,
+    ``key_lineage_live``). A sweep failure therefore must never surface as a
+    LOST claim — that would make a rotate roll back a good replacement and 409
+    over a row this very call revoked.
     """
+    stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
     updated = cp.query(
         "api_keys",
         select=["id"],
         method="PATCH",
         filters=[("id", "eq", key_id), ("revoked_at", "is", None)],
-        json_body={"revoked_at": now or datetime.now(timezone.utc).isoformat()},  # noqa: UP017
+        json_body={"revoked_at": stamp},
     )
+    if updated:
+        # #8694: the claimant's victory cascades — a rotate (the primitive's
+        # only caller) destroys a credential, so whatever that credential had
+        # delegated dies with it. The WINNER only: the loser must not stamp
+        # anything it did not release.
+        #
+        # ⛔ BEST-EFFORT ON PURPOSE, and this is NOT the same choice as
+        # `revoke_api_key`. The claim's verdict is already decided by the PATCH
+        # above; the cascade only keeps the INVENTORY truthful (resolution is
+        # the load-bearing half — `key_lineage_live`). Letting a cascade raise
+        # escape this function would tell the caller "you LOST the claim"
+        # about a row this very call just revoked, and the rotate would then
+        # roll back its (good) replacement and 409 — leaving a key-auth caller
+        # with NO usable credential, the one thing the create-first contract
+        # forbids. A transient read failure on the cascade must not be able to
+        # do that.
+        try:
+            revoke_key_descendants(cp, key_id, stamp)
+        except Exception:
+            _logger.exception(
+                "#8694: the revoke cascade for %s failed AFTER the claim — the "
+                "row is revoked and the claim stands; the descendants' "
+                "inventory stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(updated)
 
 # ── #1879: durable multi-worker mint serialization ────────────────────────

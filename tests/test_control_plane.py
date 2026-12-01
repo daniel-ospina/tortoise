@@ -316,12 +316,20 @@ class TestAPIKeyC1Tenancy:
         # asserted directly above, off the node the create door wrote.
 
     def test_apikey_create_scoped_graph_key_stores_props(self, sdk, team):
-        """A C1-minted graph-bound key stores its tenancy props."""
+        """A C1-minted graph-bound key stores its tenancy props.
+
+        #8694: the child's LINEAGE must resolve, so the parent it names is a
+        real minted key. ``_apikey_verify`` now fails closed on a delegated
+        key whose ancestor attests nothing (a child is only as live as the key
+        that minted it), and a dangling ``created_by_key_id`` is not a shape
+        the mint can produce — the column is the MINTING CALLER's id.
+        """
+        parent = sdk._apikey_create(team["id"], "user-1")
         result = sdk._apikey_create(
             team["id"], "user-1",
             graph_id="g_abc123def4567890",
             scopes=["graphs:read", "graphs:write"],
-            created_by_key_id="key-parent-000",
+            created_by_key_id=parent["id"],
             delegation_depth=0,
         )
         reg = sdk._get_registry()
@@ -333,7 +341,7 @@ class TestAPIKeyC1Tenancy:
         assert rows[0][0] == "g_abc123def4567890"
         assert rows[0][1] == ["graphs:read", "graphs:write"]
         assert rows[0][2] == 0
-        assert rows[0][3] == "key-parent-000"
+        assert rows[0][3] == parent["id"]
         # #4282 deleted apikey_list; the props it projected are
         # asserted directly above, off the node the create door wrote.
         # Still authenticates (registry parity: hash path unchanged)

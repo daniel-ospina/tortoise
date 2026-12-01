@@ -5247,6 +5247,14 @@ async def run_control_plane_call(fn, *, op: str,
     into the ladder; offloading the helper pays ONE hop and keeps the ladder's
     ordering intact inside one thread.
 
+    ⛔ #8694 ADDS to that ladder rather than beside it: a DELEGATED key's
+    resolution also walks its ``created_by_key_id`` ancestry
+    (``supabase_control.key_lineage_live``), which is ONE point read per hop
+    (one hop today, bounded by ``auth.KEY_LINEAGE_MAX_DEPTH``). It runs INSIDE
+    the offloaded helper for the reason above — a per-hop ``to_thread`` would
+    pay a hop per ancestor and let unrelated requests interleave into a walk
+    whose whole point is that every level is asked in one ordered resolution.
+
     ``pool`` selects the worker: ``"auth"`` (default) for auth-critical
     resolutions, ``"telemetry"`` for best-effort work that must never consume
     auth capacity, ``"oauth"`` (#3669) for the attacker-reachable OAuth

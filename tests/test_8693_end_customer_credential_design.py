@@ -93,6 +93,28 @@ def _kwarg_true(call: ast.Call, name: str) -> bool:
     return False
 
 
+def _audit_detail(call: ast.Call) -> tuple[bool, set[str] | None, str]:
+    """``detail=`` on an ``_async_audit`` call: (present, keys, expression).
+
+    ``present`` is False when the call passes no ``detail=`` at all. When it
+    passes one that is NOT a dict literal (a hoisted name, a computed call) the
+    keys are ``None`` and ``expression`` carries ``ast.unparse`` of the value — so
+    the arm fails closed on an unread shape while naming the REAL cause instead
+    of claiming the keyword is missing.
+    """
+    for kw in call.keywords:
+        if kw.arg != "detail":
+            continue
+        if not isinstance(kw.value, ast.Dict):
+            return True, None, ast.unparse(kw.value)
+        return True, {
+            k.value
+            for k in kw.value.keys
+            if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        }, ""
+    return False, None, ""
+
+
 def _string_constants(node: ast.AST) -> list[str]:
     return [
         sub.value
@@ -524,18 +546,79 @@ def test_the_doc_cites_the_oauth_routes_as_the_decorators_they_are():
         )
 
 
-def test_revoke_writes_no_audit_row_until_the_doc_is_updated():
-    """Pins #9177's measured premise: no ``_async_audit`` in the DELETE handler.
+def test_revoke_audits_the_cascade_and_the_doc_says_so():
+    """Pins the POST-#8694 invariant: the DELETE handler audits, naming the cascade.
 
-    This is a doc pin, not a requirement: when somebody fixes #9177 the §8 row
-    ("Key revoke writes NO audit row") and §7 row 7 become false, and this
-    assertion is the reminder to update them in the same PR.
+    ⛔ THIS ARM WAS THE INVERSE UNTIL #8694. It used to assert *no* ``_async_audit``
+    in the handler, pinning #9177's measured premise ("Key revoke writes NO audit
+    row") and reminding whoever fixed it to update §8 / §7 row 7 / §10 precondition
+    4 in the same PR. #8694 fixed it FOR THIS HANDLER — the revoke now names the
+    children it took down — so the pin is flipped rather than deleted: a lane that
+    quietly drops the audit row again must red here, exactly as the old arm redded
+    the lane that added one.
+
+    ⚠️ Scoped on purpose. It grades the DELETE handler's action literal, never the
+    gap as a whole: the paths that revoke OUTSIDE this handler (graph-delete, the
+    recovery-cap auto-revoke, an out-of-band ``revoked_at`` UPDATE) still write no
+    audit row, which is why the doc keeps `#9177` open for them and §10's
+    precondition 4 is narrowed rather than closed.
     """
     revoke = _function("revoke_api_key")
-    assert not _calls(revoke, "_async_audit"), (
-        "revoke_api_key now writes an audit row — #9177 appears fixed. Update the design doc's "
-        "§8 row ('Key revoke writes NO audit row'), §7 row 7, and §10 precondition 4, then "
-        "delete this assertion (it exists so the doc cannot go stale silently)."
+    actions = _audit_actions(revoke)
+    assert actions, (
+        "revoke_api_key writes NO audit row — #8694's cascade audit was dropped, and §8's row "
+        "('Key revoke writes ONE audit row — naming the cascade'), §7 row 7 and §10 "
+        "precondition 4 are false without it. Restore the `api_key_revoke` call (with "
+        "`detail.cascaded`) or re-open the doc claim in the same commit."
+    )
+    assert set(actions) == {"api_key_revoke"}, (
+        f"revoke_api_key audits {actions!r} — the DELETE handler's action is exactly "
+        "`api_key_revoke` (§8 keeps the three audit action names apart: create, rotate, "
+        "mint; a fourth name here would conflate them). Two call sites, one action: the "
+        "Supabase lane and the registry lane each audit it, and neither may invent a name"
+    )
+    # ⛔ The action literal is HALF the claim. §8's row says the revoke audit row
+    # NAMES THE CASCADE, and `_audit_actions` cannot see that: it reads
+    # ``call.args[2]`` only. Strip `detail=` from both call sites and the arm
+    # above stays green while the row it pins becomes false — so the detail
+    # keys are pinned here too (mutation leg).
+    revoke_calls = [
+        call for call in _calls(revoke, "_async_audit")
+        if len(call.args) >= 3
+        and isinstance(call.args[2], ast.Constant)
+        and call.args[2].value == "api_key_revoke"
+    ]
+    assert len(revoke_calls) == 2, (
+        f"`api_key_revoke` is audited from {len(revoke_calls)} call site(s) — exactly two "
+        "lanes revoke (Supabase, registry); a third site would be a lane nobody named"
+    )
+    for idx, call in enumerate(revoke_calls, start=1):
+        present, keys, expr = _audit_detail(call)
+        assert present, (
+            f"`api_key_revoke` call site {idx} passes NO `detail=` — the audit row then "
+            "says a revoke happened but not that it cascaded, which §8's row "
+            "('naming the cascade') asserts it does"
+        )
+        assert keys is not None, (
+            f"`api_key_revoke` call site {idx} passes `detail={expr}` — not a dict "
+            "LITERAL, so this arm cannot read its keys. Spell the dict inline at the "
+            "two call sites (one lane each) or teach `_audit_detail` to follow it; do "
+            "not delete the pin"
+        )
+        assert {"cascaded", "cascaded_key_ids", "cascade_failed"} <= keys, (
+            f"`api_key_revoke` call site {idx} carries detail={sorted(keys)!r} — it must "
+            "name `cascaded` (the COUNT), `cascaded_key_ids` (WHICH rows) and "
+            "`cascade_failed` (None≠[]: a failed sweep is UNKNOWN, never 'nothing was "
+            "delegated')"
+        )
+    rows = _doc_lines_matching("api_key_revoke", "hosted_api.py")
+    assert rows, (
+        "§8/§7 must state that revoke IS audited (the `api_key_revoke` action) now that "
+        "#8694 writes the row — the doc cannot go stale silently in either direction"
+    )
+    assert not _doc_lines_matching("Key revoke writes NO audit row"), (
+        "§8 still carries the pre-#8694 row 'Key revoke writes NO audit row' — the DELETE "
+        "handler writes one now, naming the cascade"
     )
 
 

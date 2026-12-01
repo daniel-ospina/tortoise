@@ -52989,21 +52989,37 @@ class TortoiseSDK:
         """Revoke an API key (soft delete — sets revoked_at). Idempotent."""
         from datetime import datetime, timezone
         reg = self._get_registry()
-        rows = reg.query(
-            "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.org_id",
-            params={"id": key_id},
-        ).result_set
-        if not rows:
+        row = _registry_api_key_row(reg, key_id)
+        if row is None:
             return {"revoked": False, "reason": "not found"}
-        if rows[0][0] is not None:
+        if row["revoked_at"] is not None:
             return {"revoked": True, "already": True, "key_id": key_id}
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-        reg.query(
-            "MATCH (k:APIKey {id:$id}) SET k.revoked_at = $now",
-            params={"id": key_id, "now": now},
-        )
-        self._audit(rows[0][1], None, "apikey_revoke",
-                     resource_type="apikey", resource_id=key_id)
+        _registry_stamp_revoked(reg, key_id, now)
+        # #8694: revocation CASCADES to the delegated descendants — the audit
+        # below names the blast radius instead of leaving it reconstructible
+        # only from the child nodes. (The load-bearing half is the lineage gate
+        # in ``_apikey_verify``/``get_current_org``; this stamp keeps the
+        # inventory — ``_apikey_list``, the key counts, the dashboard — truthful.)
+        # ⛔ BEST-EFFORT: the stamp above IS the revoke; a sweep failure must not
+        # turn a completed revoke into an error at this door, and ``None`` keeps
+        # the audit from asserting "nothing was delegated" when the truth is
+        # "unknown". (Mirrors ``supabase_control.revoke_api_key``.)
+        try:
+            cascaded = _registry_revoke_key_descendants(reg, key_id, now)
+        except Exception:
+            logging.getLogger("tortoise.sdk").exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "stamp — the row is revoked and the revoke stands; the "
+                "descendants' inventory stamp is stale (resolution still "
+                "refuses them)", key_id)
+            cascaded = None
+        self._audit(row["org_id"], None, "apikey_revoke",
+                     resource_type="apikey", resource_id=key_id,
+                     detail={"cascaded_key_ids": cascaded,
+                             "cascaded": (None if cascaded is None
+                                          else len(cascaded)),
+                             "cascade_failed": cascaded is None})
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
     def _apikey_verify(self, key_plaintext: str) -> dict | None:
@@ -53040,6 +53056,14 @@ class TortoiseSDK:
         ]
         if matches:
             m = matches[0]
+            # #8694: a DELEGATED key's authority is inherited, not owned — it
+            # is only as live as the key that minted it. This is the MCP
+            # (selfhost) door and ``hosted_api.get_current_org``'s registry
+            # branch is the REST one; both must ask, or a revoked parent's
+            # children keep entering through the door that does not.
+            if not _registry_key_lineage_live(self._get_registry(),
+                                              m.get("created_by_key_id")):
+                return None
             delegation_depth = m.get("delegation_depth")
             scopes = m.get("scopes") or []
             # C5 #2114 (parity): REST's registry-lane resolution derives the
@@ -63878,3 +63902,177 @@ def _wire_vocabulary_gap_run_reader_10626() -> None:
 
 
 _wire_vocabulary_gap_run_reader_10626()
+
+
+# ── #8694: registry twin of the delegated-key lineage gate ──────────────────
+#
+# The registry (selfhost) lane keeps its keys as ``APIKey`` nodes, with the SAME
+# ``created_by_key_id`` lineage the Supabase lane records, and it resolves
+# through TWO different functions: ``TortoiseSDK._apikey_verify`` (the MCP
+# ``OrgResolutionMiddleware`` lane, ``mcp_auth.py``) and
+# ``hosted_api.get_current_org``'s registry branch (the REST lane). Both must
+# consult the ancestor's ``revoked_at`` or a revoked parent's children keep
+# authenticating on one of the two doors.
+#
+# ``supabase_control.key_lineage_live`` / ``revoke_key_descendants`` are the
+# siblings of these two, and both pairs read the SAME
+# ``tortoise.auth.KEY_LINEAGE_MAX_DEPTH`` bound so the lanes cannot disagree
+# about how far they look (the constant is declared once, in ``auth``).
+#
+# Deliberately module-level private functions, not SDK methods: adding a public
+# ``TortoiseSDK`` method is a SURFACE change that needs owner sign-off, and this
+# is lane plumbing, not a capability anyone consumes.
+
+
+def _registry_api_key_row(reg, key_id: str) -> dict | None:
+    """#8694: ONE ``APIKey`` node by id, as the three facts both lanes need.
+
+    Pulled out of ``_apikey_revoke`` (its own read) so the lineage walk, the
+    cascade and the revoke primitive read a row the SAME way — one shape, one
+    place, so a later column addition cannot be added to one and forgotten in
+    the other. ``created_by_key_id`` is the JOIN KEY the whole #8694 rule hangs
+    on; ``org_id`` is what the audit event names; ``revoked_at`` is liveness.
+
+    None = no such node. Deliberately NOT ``properties(k)``: the proplist is
+    unbounded and unbounded payloads on a per-hop resolve read are how a cheap
+    check becomes an expensive one.
+    """
+    rows = reg.query(
+        "MATCH (k:APIKey {id:$id}) "
+        "RETURN k.revoked_at, k.org_id, k.created_by_key_id",
+        params={"id": key_id},
+    ).result_set
+    if not rows:
+        return None
+    return {"revoked_at": rows[0][0], "org_id": rows[0][1],
+            "created_by_key_id": rows[0][2]}
+
+
+def _registry_stamp_revoked(reg, key_id: str, now: str, *,
+                            org_id: str | None = None) -> None:
+    """#8694: UNCONDITIONAL ``revoked_at`` stamp on one node.
+
+    The write half of :func:`_registry_api_key_row`, shared by
+    ``_apikey_revoke`` (the revoke primitive),
+    :func:`_registry_revoke_key_descendants` (the cascade) and ``hosted_api``'s
+    rotate compensation (``_force_revoke_key_row``), so a child is stamped by
+    exactly the function that stamps a parent — one PLACE for the write, so a
+    later change to it cannot be made in one branch and forgotten in another.
+
+    ⛔ The two statements are spelled out in FULL rather than assembled as
+    ``f"{match} SET k.revoked_at = $now"`` from a local. That is not
+    decoration: ``tests/tool_surface_capabilities.py`` reads a mutating
+    statement out of the SOURCE text, and a clause carried by a local name
+    unparses to a placeholder — the statement then reads as non-mutating, so
+    ``_apikey_revoke`` drops out of ``sdk_operator_only_mutators()`` (a
+    capability-model change: an operator-only registry write silently becoming
+    tenant-scoped). The `SET` clause also has to keep a Cypher hint in the same
+    literal (``_CYPHER_HINT``); both spellings below carry their own ``MATCH``.
+
+    ``org_id`` adds the org predicate the compensation lane carries (it writes
+    the row this process just minted, so it scopes the write rather than
+    trusting the id alone). Optional because the id IS the identity on the
+    revoke/cascade paths, where the caller has already resolved and
+    org-checked the row.
+    """
+    if org_id is None:
+        reg.query(
+            "MATCH (k:APIKey {id:$id}) "
+            "SET k.revoked_at = $now",
+            params={"id": key_id, "now": now},
+        )
+        return
+    reg.query(
+        "MATCH (k:APIKey {org_id:$tid, id:$id}) "
+        "SET k.revoked_at = $now",
+        params={"tid": org_id, "id": key_id, "now": now},
+    )
+
+
+def _registry_key_lineage_live(reg, parent_key_id: str | None) -> bool:
+    """#8694: registry twin of ``supabase_control.key_lineage_live``.
+
+    Walks ``created_by_key_id`` upward from ``parent_key_id`` and fails closed
+    on a revoked ancestor, a missing ancestor node, a cycle, or a chain deeper
+    than ``KEY_LINEAGE_MAX_DEPTH``. ``None`` = a directly-minted key (no
+    inherited authority) = trivially live, so the owner/session-mint lane pays
+    no extra query.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    seen: set[str] = set()
+    current = parent_key_id
+    depth = 0
+    while current:
+        if current in seen or depth >= KEY_LINEAGE_MAX_DEPTH:
+            return False
+        seen.add(current)
+        depth += 1
+        row = _registry_api_key_row(reg, current)
+        if row is None or row["revoked_at"] is not None:
+            return False
+        current = row["created_by_key_id"]
+    return True
+
+
+def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
+    """#8694: registry twin of ``supabase_control.revoke_key_descendants``.
+
+    Stamps ``revoked_at`` on ``key_id``'s live delegated descendants and
+    returns the ids, breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH``
+    (written for depths > 0 even though one level exists today).
+
+    ⛔ LIVENESS DECIDES THE STAMP, NEVER THE WALK. The frontier read returns
+    EVERY child, revoked or not, and ``revoked_at`` is only consulted when the
+    write is made, so an already revoked child is not re-stamped (re-running
+    is free) while its own children are still REACHED. Filtering the walk
+    instead (``WHERE k.revoked_at IS NULL`` on the frontier read) prunes the
+    whole subtree under a pre-revoked middle node, leaving the grandchild's
+    INVENTORY row live (``revoked_at IS NULL``) behind a revoked grandparent —
+    an inventory lie, not an authority hole, but still a divergence from the
+    Supabase twin, which builds the tree from ALL ``org_api_keys`` rows and
+    tests ``live`` only at its stamp. Authority never depended on this walk:
+    the lineage gate at resolution kills the grandchild at both doors either
+    way. ``tests/test_key_revocation_cascade_8694.py``
+    (``test_a_live_grandchild_behind_a_pre_revoked_middle_node_dies``) holds
+    that shape so the predicate cannot come back unnoticed.
+
+    ⚠️ THE ONE REMAINING DIVERGENCE FROM THE TWIN IS ORG SCOPE, and it is stated
+    here rather than silently shared: this walk is keyed on
+    ``created_by_key_id`` ALONE and carries no ``org_id`` predicate (the
+    signature has no org to carry), while the Supabase twin builds its tree
+    from ``org_api_keys(cp, row["org_id"])`` — so a descendant row minted into
+    a DIFFERENT org would be stamped here and not there. No shipped mint writes
+    a foreign ``org_id`` (both writers pass the caller's own), so the case is
+    UNREACHABLE today and the authority half is untouched either way —
+    ``_registry_key_lineage_live`` and ``key_lineage_live`` are both by-id and
+    org-agnostic. It is recorded because the INVENTORY count (``cascaded``)
+    would be the thing that lied if a future mint ever made it reachable.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    stamped: list[str] = []
+    seen = {key_id}
+    frontier = [key_id]
+    depth = 0
+    while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
+        depth += 1
+        nxt: list[tuple[str, bool]] = []
+        for parent in frontier:
+            rows = reg.query(
+                "MATCH (k:APIKey {created_by_key_id:$pid}) "
+                "RETURN k.id, k.revoked_at",
+                params={"pid": parent},
+            ).result_set
+            # A cycle cannot loop: an id is walked at most once, and one
+            # already seen is not walked again.
+            for r in rows:
+                if r[0] not in seen:
+                    seen.add(r[0])
+                    nxt.append((r[0], r[1] is None))
+        for child, live in nxt:
+            if live:
+                _registry_stamp_revoked(reg, child, now)
+                stamped.append(child)
+        frontier = [child for child, _ in nxt]
+    return stamped

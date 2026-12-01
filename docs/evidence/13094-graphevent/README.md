@@ -48,11 +48,11 @@ naming it (that scan's text occurs four times in `hosted_backup.py`; the two row
 | 5 | `ensure_event_schema` — unique constraint | `event_store.py:415` | DDL: uniqueness on `event_id` | maintenance |
 | 6 | `ensure_event_schema` — `seq` index | `event_store.py:421` | DDL: a range index | maintenance |
 | 7 | `_event_row_exists` (`#9208` loss discriminator) | `event_store.py:879` | key existence | maintenance |
-| 8 | `purge_expired` | `event_store.py:1029` | predicate delete | maintenance |
-| 9 | `purge_overflow` (count) | `event_store.py:1043` | whole-label count | maintenance |
-| 10 | `purge_overflow` (delete) | `event_store.py:1053` | ordered, limited delete | maintenance |
+| 8 | `purge_expired` | `event_store.py:1117` | predicate delete | maintenance |
+| 9 | `purge_overflow` (count) | `event_store.py:1131` | whole-label count | maintenance |
+| 10 | `purge_overflow` (delete) | `event_store.py:1141` | ordered, limited delete | maintenance |
 | 11 | `capture_watermark` | `event_store.py:645` | aggregate `max, min` | maintenance |
-| 12 | `_refresh_first_seq` | `event_store.py:1104` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
+| 12 | `_refresh_first_seq` | `event_store.py:1192` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
 | 13 | `webhook_delivery._head_seq` fallback | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
 | 14 | backup footprint | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
 | 15 | whole-graph scan (restore's dirty-target pre-check) | `hosted_backup.py:1382` | a label-agnostic read of the target graph | maintenance |
@@ -74,7 +74,7 @@ walk, no fulltext query, no EP walk, no vector query. Every one is a key lookup,
 an aggregate, a predicate delete, or the schema those depend on; those are SQL shapes paying RAM prices.
 The **serving** row is exactly one statement *in this table* — so a re-home re-points one censused read
 and not a family of them. ⚠️ That is a fact about the TABLE, not about the tree: the export endpoint's
-own whole-graph scan (`hosted_api.py:37463`) is a serving reader under this census's own class rule and
+own whole-graph scan (`hosted_api.py:37650`) is a serving reader under this census's own class rule and
 is deliberately **not censused** (`#14204`; the exclusion is stated in §7 step 4 and in the restore row's
 own `why`), so a re-point driven by this census alone would leave the export endpoint reading the old
 home. A re-home must re-point it too.
@@ -93,8 +93,8 @@ home. A re-home must re-point it too.
   say WHICH occurrence a row addresses — the `line` is that address and nothing grades it. ⚠️ Both of
   those rows are in `restore_graph`; **the export side is not censused at all** — the paged dump's node
   statement is `_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`) and the export endpoint's own
-  whole-graph scan is `hosted_api.py:37463` (`_export_graph_snapshot`; the `:GraphEvent` branch is
-  `:37493` and the append `:37501`), and no row carries either (`#14204`).
+  whole-graph scan is `hosted_api.py:37650` (`_export_graph_snapshot`; the `:GraphEvent` branch is
+  `:37680` and the append `:37688`), and no row carries either (`#14204`).
 * `…::test_the_census_covers_the_labels_schema_as_well_as_its_readers` — the three DDL rows exist and are
   `maintenance`; an earlier cut of this census omitted them, which is how a re-home ships a store with no
   indexes.
@@ -221,11 +221,11 @@ its text is in git history) refused to assume it and named the question. Here is
 answer, with the refutations executed rather than argued:
 
 1. **A payload-only emit writes NO journal record at all.** `_emit_event` returns before the JSONL
-   half when it carries no `point`, no `id`, and no `turns` (`sdk.py:16259`, the `return None` under the
-   comment at `:16257`, contract restated at `event_store.py:58` in its module docstring and again as a
+   half when it carries no `point`, no `id`, and no `turns` (`sdk.py:16367`, the `return None` under the
+   comment at `:16365`, contract restated at `event_store.py:58` in its module docstring and again as a
    comment at the append site (`:808`): *"a payload-only emit writes one with no JSONL record
    at all"*). This is not hypothetical: the turn hard-delete lane calls exactly that shape —
-   `sdk._emit_event("PointRetracted", _deleted_point_payload(tid))` (`sdk.py:3831`) — and the
+   `sdk._emit_event("PointRetracted", _deleted_point_payload(tid))` (`sdk.py:3905`) — and the
    surrounding comment states the split as a contract, *"Two stores, one meaning each"*.
    **Executed pin:** `tests/test_13094_graphevent_home.py::
    test_a_payload_only_emit_writes_the_store_and_no_journal_record` emits one, asserts the store holds
@@ -360,25 +360,21 @@ Both suites are re-run after this PR's last push; counts are in `WORKTREE-REPORT
 | `docs/evidence/13094-graphevent/readers.json` | the census table, as the verb emits it |
 
 **#13094 changed no product code. No graph write changed. No record read changed. Nothing deleted.**
-That is MEASURED, not restated, because the line counts move with every rebase. At THIS branch's head
-the tree carries four changed `tortoise/*.py` files and the same command prints `27` — `#13094`'s
-alone prints `0`, and the other three files are the product work of TWO PRs, only one of which is
-folded in here: `#13722`'s own stamp-chain submission (4 non-comment lines in
-`tortoise/hosted_api.py`), and `#14483`'s landing, which this branch carries because the `test (c)`
-reds it repairs are `main`'s own (`13` in `tortoise/embed_worker.py`, `10` in
-`tortoise/embed_writer_register.py`); `tortoise/activation_scorecard.py` is all-comment. None of that
-is a drift in this record, and none of it is reachable by `#13094`'s own claim — which is what the
-re-runnable form below scopes:
-`git diff origin/main -- 'tortoise/*.py' | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | grep -vc '#'`
-prints `0` at this PR's own head (`#13094`'s), so no changed body line in ITS diff is anything but a
-comment. ⛔ THAT IS A CLAIM ABOUT THIS PR, NOT ABOUT THE TREE: the command diffs against whatever
-`origin/main` is NOW, so a LATER PR's own product change under `tortoise/*.py` legitimately makes it
-print a non-zero count here — that is the `27` above, TWO PRs' behavioural work and not a drift in
-this record — and the graded figures below are re-derived by `--refresh` rather than by this
-sentence. The one figure here that NO `--refresh` row and no test grades is the `27` itself, which is
-why it names the PRs it comes from instead of standing alone. Each block carries a
+That is MEASURED, not restated, because the line counts move with every rebase. ⛔ THERE IS NO
+TREE-LEVEL FIGURE HERE, and typing one is the rot the D5 rule in
+`docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md` forbids (a citation set must name the head
+it was read at): this branch is a
+SHARED VESSEL and now also carries another PR's product work — `#8694`'s rotate/revoke cascade in
+`tortoise/hosted_api.py`, `tortoise/sdk.py`, `tortoise/supabase_control.py` and `tortoise/auth.py` —
+so the count over `tortoise/*.py` is that PR's behavioural work, not a drift in this record, and it
+is whatever the command prints at the head you merge. `#13094`'s OWN claim is scoped to its own
+paths and is read the same way, at the head you merge:
+`git diff origin/main -- 'tools/graphevent_home.py' 'tests/test_13094_graphevent_home.py' 'docs/evidence/13094-graphevent/'`
+no longer carries a typed count or a typed file list, which is why the earlier revision's figure
+(a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves
+were true of the head they were measured at and neither is a claim about the tree now. Each block carries a
 count this PR re-derived
-(`10` distinct cite targets above the pivot from `492` in all, over `210` citing files —
+(`10` distinct cite targets above the pivot from `491` in all, over `210` citing files —
 `uv run python tools/hosted_api_cite_census.py --json` prints every one of those three, and
 `--check` grades the two note blocks against the same measurement, so none of them is a hand
 count), not a
@@ -420,7 +416,7 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
    `read_after`: `_head_seq`'s fallback (`webhook_delivery.py:1049`), the backup footprint
    (`hosted_backup.py:892`), and the two restore-side scans (`:1382`/`:1583`). ⚠️ Neither is an
    export scan — both are in `restore_graph`, and the export side is NOT censused at all
-   (`hosted_backup.py:454` and `hosted_api.py:37463`, #14204), so a re-point driven by this census
+   (`hosted_backup.py:454` and `hosted_api.py:37650`, #14204), so a re-point driven by this census
    alone would leave the export endpoint reading the old home.
 5. **Prove it on a scratch tenant** with the `superset` verb before and after, and only then strip.
 6. **Falsifiers, stated up front:** (a) with the record short of the graph, the cutover REFUSES and
