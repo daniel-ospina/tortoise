@@ -843,6 +843,31 @@ def _quota_gated_call_sites(source: str | None = None):
     resolves to the wrapper is recorded, and a gated call whose callee cannot be
     attributed is recorded with `callee=None` — which property 0 REDS.
 
+    ⛔ …AND THE *FUNC* SIDE HAD THE SAME ASYMMETRY (#14891 review round 10, F2).
+    An unattributable CALLEE was recorded as `None` so property 0 red it, but an
+    unattributable FUNC was dropped in silence — the same fail-open, one layer in.
+    Measured against the shipped helper, FOUR spellings of a gated call produced
+    no row and no red: the wrapper through TWO alias hops (`_a = _quota_gated` /
+    `_b = _a` / `_b(…)`), the wrapper as a DEFAULT ARGUMENT (`def f(sdk,
+    gate=_quota_gated)`), a dispatch TABLE (`DOORS = {"qg": _quota_gated}` /
+    `DOORS["qg"](…)`) and `getattr(self, "_quota_gated")(…)`. Closing them is the
+    delta's own rule applied to `func`: aliases resolve to a FIXED POINT,
+    default-argument bindings are resolved per scope, and a call whose func cannot
+    be named AT ALL is recorded with `callee=None` rather than skipped. Property 0
+    then reds it — over-inclusiveness records a site that has to be graded (a loud
+    RED), which is the deliberate failure direction.
+
+    ⛔ STATED LIMIT, so this is not read as omniscience. What is still NOT
+    recorded is the NAME-BINDING family — a wrapper reached through a binding this
+    scan does not follow: `for g in [_quota_gated]: g(…)`, `g, = (_quota_gated,)`,
+    `g = _quota_gated if flag else other`, or `p = functools.partial(_quota_gated)`
+    then `p(…)`. (A `functools.partial(_quota_gated)(…)` called INLINE is
+    recorded — its func is a Call, which `callee=None` now reds — so the gap is
+    the BOUND form, not the module-level one.) These are statically visible but
+    are not a call through a name the resolver knows, so closing them is a
+    name-binding analysis, not a longer matcher. The deliberate failure direction
+    is still over-inclusion: a recorded site is a loud RED, a skipped one is silent.
+
     `source` is injectable so the totality of the scan can be graded on synthetic
     spellings, not only on the tree that happens to exist today.
     """
@@ -863,42 +888,95 @@ def _quota_gated_call_sites(source: str | None = None):
             return expr.id
         return None
 
+    def _getattr_const(expr):
+        """`getattr(x, "<literal>")` → the literal; anything else → None."""
+        if not isinstance(expr, ast.Call):
+            return None
+        if not (isinstance(expr.func, ast.Name) and expr.func.id == "getattr"):
+            return None
+        for arg in expr.args[1:2]:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                return arg.value
+        return None
+
+    def _is_wrapper_ref(expr, names):
+        """A REFERENCE to the wrapper, in any spelling the AST can resolve."""
+        name = _name(expr)
+        if name is not None:
+            return name in names
+        # The string spelling `getattr(x, "_quota_gated")` — an idiom this repo
+        # uses (`cypher_guard.py`), and the same reference.
+        return _getattr_const(expr) in names
+
+    def _param_aliases(fn, names):
+        """Names the wrapper is bound to by a DEFAULT ARGUMENT of `fn`.
+
+        `def _f(sdk, gate=_quota_gated)` makes `gate(…)` a gated call. Scoped to
+        this function on purpose: the binding does not escape it.
+        """
+        extra = set()
+        args = fn.args
+        positional = list(getattr(args, "posonlyargs", [])) + list(args.args)
+        bound = positional[len(positional) - len(args.defaults):]
+        for arg, default in zip(bound, args.defaults, strict=True):
+            if _is_wrapper_ref(default, names):
+                extra.add(arg.arg)
+        # `kw_defaults` carries one slot per kwonly arg (None when it has no
+        # default), so the two run in lockstep.
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+            if default is not None and _is_wrapper_ref(default, names):
+                extra.add(arg.arg)
+        return extra
+
     # `_qg = _quota_gated` makes `_qg(…)` a gated call too. Resolved over the
     # whole module on purpose: OVER-inclusiveness records a site that then has to
     # be graded (a loud RED), while the alternative — missing it — is the silent
-    # skip this function exists to abolish.
+    # skip this function exists to abolish. To a FIXED POINT, so a chain of
+    # bindings (`_a = _quota_gated` / `_b = _a`) resolves too (#14891 review F2).
     wrapper_names = {"_quota_gated"}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
-        if _name(getattr(node, "value", None)) != "_quota_gated":
-            continue
-        targets = (node.targets if isinstance(node, ast.Assign)
-                   else [node.target])
-        for target in targets:
-            if isinstance(target, ast.Name):
-                wrapper_names.add(target.id)
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            if not _is_wrapper_ref(getattr(node, "value", None), wrapper_names):
+                continue
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in wrapper_names:
+                    wrapper_names.add(target.id)
+                    changed = True
 
-    def _visit(node, owner):
+    def _visit(node, owner, names):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                _visit(child, child.name)
+                _visit(child, child.name, names | _param_aliases(child, names))
                 continue
-            if isinstance(child, ast.Call) and _name(child.func) in wrapper_names:
-                callee = _name(child.args[0]) if child.args else None
-                if callee is None:
+            if isinstance(child, ast.Call):
+                if _is_wrapper_ref(child.func, names):
+                    callee = _name(child.args[0]) if child.args else None
+                    if callee is None:
+                        for kw in child.keywords:
+                            if kw.arg == "fn":
+                                callee = _name(kw.value)
+                    truth = None
                     for kw in child.keywords:
-                        if kw.arg == "fn":
-                            callee = _name(kw.value)
-                truth = None
-                for kw in child.keywords:
-                    if kw.arg == "truth_carried":
-                        truth = (kw.value.id if isinstance(kw.value, ast.Name)
-                                 else repr(getattr(kw.value, "value", None)))
-                sites.append((owner, callee, truth))
-            _visit(child, owner)
+                        if kw.arg == "truth_carried":
+                            truth = (kw.value.id if isinstance(kw.value, ast.Name)
+                                     else repr(getattr(kw.value, "value", None)))
+                    sites.append((owner, callee, truth))
+                elif _name(child.func) is None:
+                    # ⛔ AN UNNAMEABLE FUNC IS NOT "NOT THE WRAPPER" (#14891 review
+                    #    F2). `DOORS["qg"](…)` and `getattr(self, x)(…)` are
+                    #    exactly the shapes this cannot name — dropping them was
+                    #    the silent skip, so they are RECORDED with `callee=None`
+                    #    and property 0 reds them.
+                    sites.append((owner, None, None))
+            _visit(child, owner, names)
 
-    _visit(tree, "<module>")
+    _visit(tree, "<module>", wrapper_names)
     return sites
 
 
@@ -908,12 +986,23 @@ def test_the_door_scan_itself_is_TOTAL_across_every_spelling_of_a_gated_call():
     Properties 0-4 can only grade what this scanner RECORDS, so the scanner's own
     totality is graded here rather than assumed. Each snippet below is a call the
     runtime serves identically; the earlier predicate — a bare `_quota_gated(...)`
-    name with a POSITIONAL callee — recorded only the first of them and let the
-    rest pass every property in silence.
+    name with a POSITIONAL callee — recorded FIVE of the nine below (`_direct`,
+    `_keyword`, `_aliased`, `_attribute`, `_unattributable`) and let the other four
+    pass every property in silence.
+
+    ⛔ THE FUNC SIDE IS GRADED TOO (#14891 review round 10, F2). The first cut of
+    this arm asserted set-equality over five hand-picked shapes and could not
+    discover a SIXTH — measured, FOUR more spellings produced no row and no red:
+    the wrapper through two alias hops, the wrapper as a default argument, a
+    dispatch table, and `getattr`. An arm that enumerates its own cases is only as
+    complete as the list; the four below are the ones that were actually dropped,
+    and each reds on the predicate this file shipped at `027142ab`.
     """
     from textwrap import dedent
 
     synthetic = dedent('''
+        DOORS = {"qg": _quota_gated}
+
         def _direct(sdk):
             return _quota_gated(sdk._create_point, "points", truth_carried=True)
 
@@ -929,6 +1018,20 @@ def test_the_door_scan_itself_is_TOTAL_across_every_spelling_of_a_gated_call():
 
         def _unattributable(sdk):
             return _quota_gated(pick("_create_point"), "points")
+
+        def _two_hop(sdk):
+            _a = _quota_gated
+            _b = _a
+            return _b(sdk._create_point, "points")
+
+        def _default_arg(sdk, gate=_quota_gated):
+            return gate(sdk._create_point, "points")
+
+        def _dispatch(sdk):
+            return DOORS["qg"](sdk._create_point, "points")
+
+        def _getattr_dispatch(sdk):
+            return getattr(_server, "_quota_gated")(sdk._create_point, "points")
     ''')
     sites = _quota_gated_call_sites(synthetic)
     by_owner = {(owner, callee) for owner, callee, _truth in sites}
@@ -939,11 +1042,17 @@ def test_the_door_scan_itself_is_TOTAL_across_every_spelling_of_a_gated_call():
         ("_attribute", "_create_point"),
         # Recorded with callee=None, NOT dropped: property 0 then REDS it.
         ("_unattributable", None),
+        # …and the four spellings the scan used to SKIP in silence (#14891 F2).
+        ("_two_hop", "_create_point"),
+        ("_default_arg", "_create_point"),
+        ("_dispatch", None),
+        ("_getattr_dispatch", "_create_point"),
     }, (
         "the `_quota_gated` scan is not total — a spelling it does not record is "
         f"a door every property below passes in silence (#14891 P1): {sorted(by_owner)}")
     assert {owner for owner, _callee, _truth in sites} == {
-        "_direct", "_keyword", "_aliased", "_attribute", "_unattributable"}, (
+        "_direct", "_keyword", "_aliased", "_attribute", "_unattributable",
+        "_two_hop", "_default_arg", "_dispatch", "_getattr_dispatch"}, (
         "the scan must attribute each site to its OWN function, or the proof row "
         "it is compared against names the wrong door")
 
@@ -1422,7 +1531,8 @@ def test_assess_source_has_one_write_one_consumer_and_the_sweep_is_not_a_consume
     writes = _calls_by_reference(source, "_create_point")
     assert len(writes) == 1, (
         f"`_assess_source` writes a Point {len(writes)} times (resolved calls at "
-        f"line(s) {writes}), and the declaration above it is ONE published "
+        f"METHOD-RELATIVE line(s) {writes}, not `sdk.py` line numbers), and the "
+        "declaration above it is ONE published "
         "verdict for ONE consumer — N writes behind one verdict is the batch "
         "shape `_DECLARED_EXCLUDED` refuses (#14891 review F2)")
     assert not _calls_by_reference(source, "_update_point"), (
