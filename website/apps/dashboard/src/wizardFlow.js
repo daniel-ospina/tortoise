@@ -162,7 +162,13 @@ export function wizardStageLabel(step, { hasOrg = false, paused = false, connect
 //     "You're set up in <org>…";
 //   - the done step (#3513 renumbered it from 3 to 4) without a server-observed
 //     connection: the <h1> already names the state (wizardStageLabel's
-//     not-connected / paused arms) and the body carries the recovery.
+//     not-connected arm — `Finish connecting`, or `Finish connecting in
+//     <harness>` when a pick was established) and the body carries the recovery.
+//     ⛔ #14918 review cycle 15: this said "not-connected / paused arms". There
+//     is NO paused arm — #14907 deleted the "Setup paused — no connection
+//     observed yet" phrase and the `paused` option now selects nothing (pinned
+//     by `wizardFlow.test.js`). Recorded here because this file asserted a paused
+//     arm twenty lines above the paragraph that says `paused` selects nothing.
 // #3725 adds the third: the done step on the BUILD fork WITH a connection. Its
 // body says "Connected" + "Keep calling the SDK from your app." — so the step's
 // own sub ("Your agent takes over from here.") names an agent the build-fork

@@ -249,11 +249,15 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // COVERED — re-use of the three key-derived bindings that PRE-DATE this pin and
   // are declared in this slice, each banned by name in brace position AND behind a
   // `Boolean(…)` wrapper below:
-  //   main.jsx:10086  const promptKeyMode  = harnessKey ? wizardKeyMode : 'separate'
-  //   main.jsx:10113  const keyRowVisible  = harnessKey && …
-  //   main.jsx:10115  const keyDisplayRow  = keyRowVisible ? (<div className="key-row">…) : null
+  //   `promptKeyMode`  = `harnessKey ? wizardKeyMode : 'separate'`
+  //   `keyRowVisible`  = `harnessKey && …`
+  //   `keyDisplayRow`  = `keyRowVisible ? (<div className="key-row">…) : null`
   // They add no `harnessKey` mention, so the census cannot see them — naming them
   // is the only thing that can.
+  // ⛔ #14918 review cycle 15: these three carried `main.jsx:<N>` line numbers, which
+  // were correct when written (`ef414111d9`) and wrong two commits later — this
+  // branch's own later edits moved every one. They are named by BINDING now, and
+  // the shape-not-number pin at the end of this file reds a reintroduced number.
   //
   // NOT COVERED (declared, NOT claimed fixed) — anything else that reaches a key:
   //   • OTHER key sources already in scope: `{wizardDurableKey && (…)}`,
@@ -2338,4 +2342,37 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
     logicalGates.some((g) => identifiersOf(g).includes('recordingCapable')),
     'the chain must carry `recordingCapable` — an ungated render offers a recorder to the three '
     + 'teach-human leaves that have none')
+})
+
+// ── #14918 review cycle 15 — the census audit trail must be SHAPE, not a number
+//
+// The key-derived-binding census above is the instruction a reviewer follows to
+// confirm the count of three honest gates. It carried `main.jsx:<N>` citations
+// that were correct when written and wrong two commits later (this branch's own
+// edits shifted `main.jsx`), so following them landed on unrelated code: the
+// numbers resolved to a curl heredoc and two prose comments while the three
+// bindings had moved +72 lines. Cycle 14 removed three other stale citations from
+// this same paragraph and claimed "the citations are gone" — they were not.
+//
+// This pin makes the recurrence mechanical instead of a reviewer's job:
+//   (1) no `main.jsx:<N>` citation may sit next to a quoted `const <name>` — the
+//       number is invalidated by the edit that writes it, so the citation names
+//       the binding instead; and
+//   (2) the census must still be ABOUT something — all three bindings must still
+//       be declared in `main.jsx`, so a rename reds here instead of leaving the
+//       census describing code that no longer exists.
+test('#14918: the key-derived-binding census cites bindings, never `main.jsx` line numbers', () => {
+  const selfSource = readFileSync(fileURLToPath(import.meta.url), 'utf8')
+  const numbered = [...selfSource.matchAll(/main\.jsx:(\d+)\s+const\s+(\w+)/g)]
+    .map((m) => `main.jsx:${m[1]} const ${m[2]}`)
+  assert.deepEqual(numbered, [],
+    'a `main.jsx:<N> const <name>` citation is stale by the next edit of main.jsx that lands above it '
+    + '(measured: the three this census carried were correct at ef414111d9 and wrong two commits later). '
+    + 'Name the binding — `promptKeyMode`, `keyRowVisible`, `keyDisplayRow` — not a line number')
+
+  for (const name of ['promptKeyMode', 'keyRowVisible', 'keyDisplayRow']) {
+    assert.match(mainJsx, new RegExp(`const\\s+${name}\\b`),
+      `${name} must still be declared in main.jsx — the census above is keyed on this binding, so a `
+      + 'rename or deletion has to red this pin rather than silently empty the census')
+  }
 })

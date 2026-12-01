@@ -2,6 +2,9 @@
 // module, no jsdom/React needed) (#1997 W1).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import {
   WIZARD_STEPS, WIZARD_FORK_OPTIONS, BUILD_CATALOG_PLACEHOLDER,
   resolveBuildCatalog, orgNameError, LEGACY_LABELS, forkStepState,
@@ -184,7 +187,7 @@ test('#3513: the sr-only announcement derives its count from WIZARD_STEPS — "o
     'Step 5 of 5: Finish connecting in Claude Code')
 })
 
-test('#2912 + #3428: wizardStageLabel names the stage, with org-holding, paused and not-connected overrides', () => {
+test('#2912 + #3428: wizardStageLabel names the stage, with org-holding and not-connected overrides', () => {
   // the plain case: the step's own label, for every step EXCEPT the done step,
   // whose own label is a connection CLAIM (asserted separately below).
   for (const [i, s] of WIZARD_STEPS.entries()) {
@@ -194,7 +197,7 @@ test('#2912 + #3428: wizardStageLabel names the stage, with org-holding, paused 
   // #3513: the new data-sources step is a plain step (no override).
   assert.equal(wizardStageLabel(3), WIZARD_STEPS[3].label)
   assert.equal(wizardStageLabel(3, { paused: true }), WIZARD_STEPS[3].label,
-    'the paused override is done-step-only and must not leak into data-sources')
+    '`paused` selects no string anywhere since #14907 — it must not leak into data-sources either')
   // step 0 on an org-holding account is a read-only summary
   assert.equal(wizardStageLabel(0, { hasOrg: true }), 'Your Organization')
   assert.equal(wizardStageLabel(0, { hasOrg: false }), WIZARD_STEPS[0].label)
@@ -221,10 +224,12 @@ test('#2912 + #3428: wizardStageLabel names the stage, with org-holding, paused 
   assert.equal(wizardStageLabel(4, { buildFork: true }), 'Finish connecting in your app')
   assert.equal(wizardStageLabel(4, { buildFork: true, harnessName: 'Claude Code' }),
     'Finish connecting in your app')
-  // `connected` outranks every fork/paused arm.
+  // `connected` outranks the build fork; `paused` selects nothing, so it cannot
+  // override anything (asserted below).
   assert.equal(wizardStageLabel(4, { buildFork: true, connected: true }), "You're all set")
   assert.equal(wizardStageLabel(4, { connected: true, paused: true }), "You're all set")
-  // paused only applies to the done step
+  // `paused` changes nothing anywhere — both readings agree (#14907 deleted the
+  // paused phrase; the option stays for call shape, pinned below).
   assert.equal(wizardStageLabel(2, { paused: true }), WIZARD_STEPS[2].label)
   // `connected` is likewise a done-step-only override
   assert.equal(wizardStageLabel(2, { connected: true }), WIZARD_STEPS[2].label)
@@ -313,4 +318,33 @@ test('#3725: the build-fork suppression does not leave the step-3 lede empty wit
   // self-fork header) or NEITHER (restoring the contradiction) reds here.
   assert.notEqual(wizardStepSub(4, { connected: true, buildFork: false }), null)
   assert.equal(wizardStepSub(4, { connected: true, buildFork: true }), null)
+})
+
+// ── #14918 review cycle 15 — "a paused arm" is a claim this module must not make
+//
+// `paused` stays in `wizardStageLabel` for call SHAPE (both call sites pass it;
+// `wizardArchived.test.js` pins that shape) and selects nothing: #14907 deleted
+// the "Setup paused — no connection observed yet" phrase. Three present-tense
+// claims in this file and `wizardFlow.js`'s own module doc still described a
+// paused ARM — the file contradicted itself twenty lines apart. The prose is
+// fixed; this is the mechanical half, so a reintroduced arm cannot leave the
+// docs quietly wrong again.
+test('#14907/#14918: wizardStageLabel SELECTS nothing on `paused` — the option is call shape only', () => {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const source = readFileSync(join(here, 'wizardFlow.js'), 'utf8')
+  const start = source.indexOf('export function wizardStageLabel')
+  assert.notEqual(start, -1,
+    'the `wizardStageLabel` declaration marker must exist — refusing to pass on a missing marker')
+  const end = source.indexOf('\nexport ', start + 1)
+  assert.ok(end > start,
+    'refusing to slice to EOF: the next top-level export must bound the function')
+  // Comment-stripped, so the narrative above the arms cannot satisfy or trip this.
+  const body = source.slice(start, end)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n').filter((line) => !line.trim().startsWith('//')).join('\n')
+  const mentions = body.match(/\bpaused\b/g) || []
+  assert.equal(mentions.length, 1,
+    'the ONLY mention of `paused` inside wizardStageLabel must be the destructured option. A second '
+    + 'mention means a paused ARM exists — which would make `wizardFlow.js` and this file\'s prose wrong '
+    + 'rather than right: delete this pin deliberately and update both, or drop the arm')
 })
