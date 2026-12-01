@@ -158,7 +158,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 50 tests (31 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 51 tests (32 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -167,9 +167,9 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `50 passed`.
+At the fix's head: `51 passed`.
 
-⛔ THE 31 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
+⛔ THE 32 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
 `_entry_validation_error`), so the base run would red on an `AttributeError` rather than on an
 assertion. The honest statement is that they pin the CURRENT behaviour and discriminate against the
@@ -230,8 +230,9 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
   ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
   `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry
-  naming a path must resolve to something that EXISTS — pi skips a missing path, so crediting the entry
-  alone credited a loader with nothing to load.
+  naming a path must resolve to something pi can LOAD — a missing path is skipped, and an existing
+  directory with no loader entry in it (or one level down) is skipped too. Crediting either alone
+  credited a loader with nothing to load, which wrote `.mcp.json` and greened it.
 * a PATH-FORM extension (`mcp-client`) is credited only when there is **no override token at all** in
   the settings. One `!`/`+`/`-` token anywhere and `tortoise onboard` targets the BUILT-IN loader
   instead — whose file pi reads unless its own token says otherwise. The install still works, through

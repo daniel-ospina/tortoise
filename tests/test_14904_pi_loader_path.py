@@ -1068,3 +1068,32 @@ def test_a_LOADABLE_extension_ROOT_shadows_the_nested_extension(
     assert mcp_selfcheck.pi_mcp_client_installed(project) is False
     assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
         "pi-builtin"]
+
+
+def test_a_NAMED_directory_with_no_loader_entry_is_not_credited(
+        project, tmp_path, monkeypatch):
+    """A settings entry must resolve to something pi can LOAD, not merely to something.
+
+    ⛔ THE FALSE GREEN THIS CLOSES, measured end-to-end: `extensions:
+    ["~/.pi/agent/vendor/mcp-client"]` over an EMPTY directory made `tortoise onboard`
+    write `<repo>/.mcp.json`, report `OK … 1 tools registered`, and write the MCP-first
+    instructions — while pi's resolver enabled only `builtin:mcp` and read
+    `~/.pi/agent/mcp.json`, which was never written.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    named = home / ".pi" / "agent" / "vendor" / "mcp-client"
+    named.mkdir(parents=True)
+    settings = home / ".pi" / "agent" / "settings.json"
+    settings.write_text(json.dumps({"extensions": [str(named)]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, "an empty dir loads nothing"
+
+    (named / "README.md").write_text("# docs only\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
+
+    # pi descends ONE level for a NAMED directory: `<dir>/src/index.ts` loads.
+    (named / "src").mkdir()
+    (named / "src" / "index.ts").write_text("// entry\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+    # …and the write then targets the extension's layer, not the built-in's.
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)][0] == "mcp-client"

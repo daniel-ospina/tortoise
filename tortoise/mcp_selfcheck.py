@@ -601,9 +601,7 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         if _pi_extension_dir_is_loadable(root):
             continue
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
-            if candidate.is_file():
-                return True
-            if candidate.is_dir() and _pi_extension_dir_is_loadable(candidate):
+            if _pi_extension_path_is_loadable(candidate):
                 return True
     # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
     # may point at a path outside its two extension roots; deciding "not installed"
@@ -621,9 +619,35 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         # there, so crediting a settings entry alone credited a loader with nothing to
         # load: `extensions: ["extensions/mcp-client"]` with an empty disk resolved
         # through `mcp-client` and greened `.mcp.json`.
-        if names_it and Path(entry.replace("~", str(Path.home()))).exists():
+        if names_it and _pi_extension_path_is_loadable(
+                Path(entry.replace("~", str(Path.home())))):
             return True
     return False
+
+
+def _pi_extension_path_is_loadable(path: Path) -> bool:
+    """Would pi resolve at least one LOADER ENTRY from this settings entry?
+
+    ⛔ EXISTS IS NOT LOADABLE. pi's collector needs an entry it can run: `index.ts` /
+    `index.js`, a `package.json` whose `pi.extensions` resolves, OR — for a NAMED
+    directory — an entry ONE LEVEL DOWN (`<dir>/src/index.ts`). Crediting a named
+    directory on `Path(entry).exists()` alone resolved through a loader with nothing to
+    load: measured, `extensions: ["~/.pi/agent/vendor/mcp-client"]` over an EMPTY
+    directory wrote `<repo>/.mcp.json`, reported `OK … 1 tools registered`, and wrote the
+    MCP-first instructions, while pi's resolver enabled only `builtin:mcp` and read
+    `~/.pi/agent/mcp.json` — #14904 verbatim, one path over from the roots scan.
+    """
+    if path.is_file():
+        return True
+    if not path.is_dir():
+        return False
+    if _pi_extension_dir_is_loadable(path):
+        return True
+    try:
+        children = [child for child in path.iterdir() if child.is_dir()]
+    except OSError:
+        return False
+    return any(_pi_extension_dir_is_loadable(child) for child in children)
 
 
 def _pi_extension_dir_is_loadable(directory: Path) -> bool:
