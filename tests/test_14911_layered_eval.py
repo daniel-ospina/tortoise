@@ -890,7 +890,7 @@ def test_row_19_reports_the_preregistered_ratio_beside_the_implemented_one():
     agg = {"written": 25, "planted": 5, "unplanted": 20, "found": 3,
            "precision": 0.2, "precision_preregistered": 0.12}
     rows = module.global_thresholds({"prompt_tokens": 1, "completion_tokens": 1}, agg)
-    row19 = [r for r in rows if r["ref"] == "19"][0]
+    row19 = next(r for r in rows if r["ref"] == "19")
     assert row19["value"] == 0.2 and row19["value_preregistered"] == 0.12
     assert row19["verdict"] == "FAIL" and row19["verdict_preregistered"] == "FAIL"
     doc = (module.global_thresholds.__doc__ or "").lower()
@@ -899,7 +899,7 @@ def test_row_19_reports_the_preregistered_ratio_beside_the_implemented_one():
 
 
 def test_the_committed_row_19_carries_both_precision_ratios():
-    row19 = [r for r in _score()["thresholds"] if r["ref"] == "19"][0]
+    row19 = next(r for r in _score()["thresholds"] if r["ref"] == "19")
     agg = _score()["aggregate_edges"]
     assert row19["value"] == agg["precision"]
     assert row19["value_preregistered"] == agg["precision_preregistered"]
