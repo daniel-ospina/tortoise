@@ -78,7 +78,8 @@ used it. §8 names the interrupt path as deliberately unbuilt.
 5. **Q2: ADOPT the computed support reading. Do NOT adapt the ontology.** An **adoption**, not a reopen:
    §3.3 runs the contradiction test row by row and crosses none of the six governing rulings.
 6. **The primary surface is the read, not a notification** (§4.5): any read of a commitment carries its current
-   support and what moved. That reaches the agent at the moment it acts, which is where the value is. A log and
+   support and what moved (as §4.5.1 proposes — whether it arrives automatically on every read or only on
+   request is **open**, §4.5.6 items 2–3). That reaches the agent at the moment it acts, which is where the value is. A log and
    an alert are secondary views over the same reading.
 7. Support movement is also emitted as **a new event type on the existing `:GraphEvent` stream**, carrying the
    commitment, the chain link that moved, both readings, and the evidence — which is what makes the on-demand
@@ -117,10 +118,10 @@ row.
 > (events), but decisions are NOT first-class Points."* — §2
 
 **(b) `option`, `criterion`, `evidence` are not kinds.** The point-kind vocabulary is `statement` plus legacy
-write kinds; the object-kind and event-kind vocabularies are closed lists (§5). There is no `option` kind in
+write kinds; the object-kind and event-kind vocabularies are closed lists (`docs/ONTOLOGY.md` §5). There is no `option` kind in
 any of them, and *"extraction emits `statement` only"*.
 
-**(c) `IMPL`/`NAND` are how competition is expressed, not how a selection is recorded.** §3.1: `IMPL` —
+**(c) `IMPL`/`NAND` are how competition is expressed, not how a selection is recorded.** `docs/ONTOLOGY.md` §3.1: `IMPL` —
 *"A supports/implies B"*; `NAND` —
 *"A contradicts B (logically mutual …)"*; `mutuallyExclusive` records `<->`, `refutes` records `->` (the
 directed attack, #753). ⚠️ **Neither operator encodes a selection** — that is the gap §3.4 names, and the
@@ -407,7 +408,7 @@ Why derived rather than stored:
 
 * A stored stance would be a **second belief mechanism** beside EP, wrong the moment a sweep ran without
   updating it — the failure the model already refuses for `Object.status` (*"status is a fold cache over
-  the events — never the truth itself"*, §2).
+  the events — never the truth itself"*, `docs/ONTOLOGY.md` §2).
 * A stored stance on the **decision Event** is forbidden outright by §1(g): *"a later Event does not rewrite
   an earlier one."*
 * A stored stance on a **new node** is a new kind — crosses ruling (b) — and buys nothing a read does not.
@@ -509,8 +510,9 @@ the judgement has not been made at write time; the reader makes it, or a later d
 
 Designing a *filter* here would be designing the notification product by the back door. So the split is:
 
-**Recording rule — inclusive, no relevance judgement.** A decision produces a log line whenever the sweep
-produced a **change** in at least one of its options' stored posterior pair. (A change means *the value
+**Recording rule — inclusive, no relevance judgement.** A commitment produces a log line whenever the sweep
+produced a **change** in at least one of its options' stored posterior pair — or, for a **chain**, in at least
+one link's `mean` against the baseline (§6). (A change means *the value
 differs*, not *the value is large* — a `Beta(1,1)` option produces no change and therefore no line, which is
 the only filtering, and it is arithmetic rather than judgement.) Membership changes in the option set produce
 a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
@@ -831,9 +833,11 @@ and §4.2 records that too, because the log is inclusive).
                                   //   null | "insufficient_measured_options" (§4.2)
                                   //   — when set, leader_now AND leader_prev are null.
                                   // ⚠️ §7 step 2's `decision_not_an_event` is NOT a value here: it
-                                  //    is the outcome of a measurement on the corpus, not a payload
-                                  //    (a decision that is not an :Event cannot supply this
-                                  //    payload's `commitment_id`/`commitment_node` — §3.1 absence 3).
+                                  //    is the outcome of a measurement on the corpus, not a payload.
+                                  //    The commitment fields are COMMITMENT-scoped and take an
+                                  //    `:Event`'s `eventId` or a `:Point`/`:Object` `id`; what a
+                                  //    non-`:Event` decision cannot supply is an OPTION SET (the
+                                  //    options are the Event's `about*` edges, §2.1 layer 2).
     "moved_by_withheld": null,    // EVIDENCE-LEVEL: why `moved_by` carries no causal word.
                                   //   TWO closed values, and neither touches the ranking —
                                   //   both leaders keep their values here:
@@ -948,8 +952,10 @@ decision is a `statement` Point, not an `:Event` with `eventKind: "decision"` �
 `reason` value on a payload**: after §6's split, `reason` carries exactly **one** runtime value
 (`insufficient_measured_options`) and `edge_messages_invalidated` lives on `moved_by_withheld` — so
 `decision_not_an_event` is neither field's value, and reading it back into either re-creates the collision
-the split ended. (A decision that is not an `:Event` cannot supply `commitment_id`/`commitment_node` at all,
-§3.1 absence 3; §8.11 governs the emit path it would take.) The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
+the split ended. (A decision that is not an `:Event` cannot supply an **option set** — the options are the
+Event's `about*` edges (§2.1 layer 2) — but its `commitment_id`/`commitment_node` are commitment-scoped and
+carry the `:Point`'s `id` (§6); §3.1 absence 3 is a measurement gap, not that impossibility. §8.11 governs the
+emit path it would take.) The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
   treats a `statement` Point with an 8-row / 6-operator `IMPL` expansion as a decision with options. It is not: those `IMPL` sources
   are **reasons** (`"ColdPath offers a 9pm cutoff"` ⇒ the decision; `"our own van needs 48k"` ⇒ the decision),
   not **alternatives** — which is exactly why the option set is not recoverable from `IMPL` and why ruling (c)
@@ -1127,10 +1133,10 @@ ruling — so deleting one here loses nothing and deleting the issue comment los
    same `OVERRIDES` line against the same default. The ruling is unchanged — what is computed is **support drift**,
    and the ranking case is one of two topologies, not the subject:
 
-> **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
-> `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
-> a later fact corrects an earlier one by *existing*, never by flipping a status on it; a **support movement** is
-> therefore a computed change in what the commitment rests on, never a state transition on the decision.
+   > **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
+   > `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
+   > a later fact corrects an earlier one by *existing*, never by flipping a status on it; a **support movement** is
+   > therefore a computed change in what the commitment rests on, never a state transition on the decision.
 
 1. **The departure from this issue's OWN contradiction-test row (a)** — `#14404` says *"a new event kind on the
    existing stream is not a surface change"*, and the frozenset edit **is** a tenant-visible widening. That line
