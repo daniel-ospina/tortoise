@@ -2992,6 +2992,15 @@ surfaces:
   # CLI-wiring regression still runs the install guard. See the core entry for
   # the mechanism half.
   - test_capture_install.py
+  # #14907 stage 5: `tortoise record on|off --harness <h>` — the CLI verb (in
+  # tortoise/__main__.py, an exact `api` SOURCE_PATTERNS entry) driving the new
+  # `capture_install.remove_capture`. The SAME dual registration as
+  # test_capture_install.py, for the same measured reason: a `__main__.py`-only
+  # diff selects `api` and nothing re-adds `core`, so without this leg the
+  # verb's own guards (idempotence, the symlink-escape refusal, the receipt, the
+  # per-artifact backup, the consent-gated claims) would not run on the change
+  # that breaks them. Mechanism half: the `core` entry.
+  - test_record_verb.py
   # #2119: the Pi per-turn READ seam is that same #3808/#3575/#3795 shape — the
   # artifact (`tortoise/pi-hooks/tortoise-volunteer.ts`) classifies `core`, but
   # the two behaviours this suite is the ONLY guard for live in
@@ -7648,6 +7657,11 @@ surfaces:
   # surface (the #3575/#3795 precedent: without that entry a CLI-wiring-only
   # change would run no guard for the very change it guards).
   - test_capture_install.py
+  # #14907 stage 5: the MERGE-INVERSE of that installer — `remove_capture` in
+  # tortoise/capture_install.py. That module matches no SOURCE_PATTERNS entry, so
+  # it classifies `core` via the `tortoise/` fallback, and this is the arm a
+  # mechanism-only diff selects. Dual-registered under `api` for the CLI half.
+  - test_record_verb.py
   # #3818: the Codex SessionEnd capture hook — the shipped artifact, its
   # detach/argv behavior, and the CLI install into $CODEX_HOME. Same dual
   # registration as test_capture_install.py (mechanism = core; CLI = api).
@@ -15669,6 +15683,7 @@ durations:
   test_capture_cost_measurement.py: 12.2  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 8.7
   test_capture_entity_attachment_3664.py: 15.0  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 7.0
   test_capture_install.py: 16.5  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 8.9
+  test_record_verb.py: 22.0  # #14907 stage 5: analogue estimate — 39 cases, most spawning `python -m tortoise record` (the subprocess count dominates); measured 6-27s locally under load. Refresh from the first post-merge junit artifact.
   test_cimd_ssrf.py: 2.1  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 1.8
   test_claude_hook_install_probe.py: 0.2  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.3
   test_client_cli_probe.py: 0.1
