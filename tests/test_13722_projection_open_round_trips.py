@@ -28,8 +28,10 @@ THE THREE THINGS THIS FILE PINS, each a way the fix could be defeated:
    coincidence of the current string.
 3. **The open's round-trip count is bounded** against a real store — #13722's
    own metric. One trivial read is 1 round trip; a steady-state open measured
-   10, of which 5 are protocol commands and 5 are `GRAPH.QUERY` (enumerated
-   below). A change that makes the open cost more fails here instead of after
+   11 on the docker lane, of which 6 are protocol commands (AUTH + the handshake)
+   and 5 are `GRAPH.QUERY` (enumerated below; a lane whose connection is already
+   authenticated sees the other 10). A change that makes the open cost more fails
+   here instead of after
    a deploy.
 
 HOW DISCRIMINATING A REVERT IS (measured, so a later reader inherits the real
@@ -49,7 +51,11 @@ lane — six arms run, the two live ones skip: `1 failed, 5 passed, 2 skipped`
 with the probe reverted and `6 passed, 2 skipped` as it stood. ⛔ THE LIVE
 COUNTS AT THIS HEAD ARE ONE HIGHER ON EACH LANE — `9 passed` and `7 passed, 2
 skipped`, re-run here — and both revert deltas are unchanged by that, because
-the attribution arm added below opens no store. Each figure names the
+the attribution arm added below opens no store. RE-MEASURED at the nine-arm
+head (review cycle 2, this lane): reverting the probe to `count(n)` gives STORE
+`3 failed, 6 passed` and NO-STORE `1 failed, 6 passed, 2 skipped` — the same
+failures the eight-arm figures name, plus the one new passing arm. Each figure
+names the
 lane it was taken on: a reader who re-runs the documented command without a
 store must get the SECOND pair, and treating the store lane's `8 passed` as
 this file's no-store result is how "1 of 7" outlived the arm it counted.)
@@ -111,16 +117,16 @@ def _aggregating_graph_sends(sends) -> list[str]:
             if name.upper().startswith("GRAPH.") and c and _aggregates(c)]
 
 
-#: Where a recorded send carries the connection POOL it went through. Set on the
+#: Where a recorded send carries the connection POOL OBJECT it went through. Set on the
 #: Connection object when the pool creates it (see the live arm), read back inside
 #: the `send_command` wrapper. The POOL OBJECT is stamped, never `id(pool)`: the
 #: window is sliced before the projection's own pool is known, so a foreign pool
 #: freed inside it could have its address reused by the measured pool and its
 #: commands re-attributed to the open — the false red this change removes.
-_POOL_ATTR = "_t13722_pool_id"
+_POOL_ATTR = "_t13722_pool"
 
 
-def _sends_on_pool(sends, pool_id):
+def _sends_on_pool(sends, pool):
     """The recorded sends that went through ONE connection pool.
 
     ⛔ WHY THE OPEN'S COUNT IS ATTRIBUTED AND NOT MERELY TIMED. The recorder
@@ -166,7 +172,7 @@ def _sends_on_pool(sends, pool_id):
     `AUTH` describes that actor.) A caller that genuinely observes two pools
     inside one open should widen this helper, not the bound.
     """
-    return [s for s in sends if s[2] is pool_id]
+    return [s for s in sends if s[2] is pool]
 
 
 class _SpyGraph:
@@ -300,7 +306,10 @@ def test_the_open_count_is_attributed_to_its_own_pool():
         "the attribution arm no longer reds on growth of the measured pool — "
         "the bound has been widened instead of the measurement isolated")
 
-    # (4) A pool-stamping failure is kept as unattributable, never dropped.
+    # (4) An unstamped send is DROPPED, never attributed: a stamping failure
+    #     cannot enter the measured count (the helper's docstring prices why that
+    #     is the safe direction), and it cannot disturb the own-pool rows beside
+    #     it.
     unstamped = [("GRAPH.QUERY", "MATCH (n) RETURN 1 LIMIT 1", None)]
     assert _sends_on_pool(unstamped, own) == []
     assert unstamped and _sends_on_pool(sends + unstamped, own) == measured
@@ -462,9 +471,9 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
 
     import redis.connection as rc
 
-    #: (command, argument, POOL id) — three elements because the open is
+    #: (command, argument, POOL OBJECT) — three elements because the open is
     #: attributed to its own pool; see `_sends_on_pool`.
-    sent: list[tuple[str, str, int | None]] = []
+    sent: list[tuple[str, str, object | None]] = []
     real = rc.Connection.send_command
     real_make = rc.ConnectionPool.make_connection
 
