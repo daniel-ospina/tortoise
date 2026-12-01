@@ -1371,6 +1371,47 @@ def test_a_drifted_check_never_prints_the_ok_token(tmp_path):
         f"a drifted --check still printed the OK token:\n{done.stdout}")
 
 
+def test_an_unknown_argument_never_reaches_the_write_path(tmp_path):
+    """⛔ THE WRITE MODE WAS REACHABLE FROM ANY ARGUMENT (review of 86a069dc, P3): `main` dispatched on
+    `if "--check" in argv`, so `--help`, a typo or any future flag SILENTLY rewrote the committed
+    population and still printed `OK`. Same family as the round-3 "a check that wrote what it checked"
+    fix, which guarded only `--check`.
+
+    ⛔ AND NOTHING PINNED THE FIX (review of 2ab43c3, P3): deleting the `if argv:` guard in a copy left
+    the suite green with the original defect fully restored. This test is that pin — it perturbs the
+    artifact first, so a write is OBSERVABLE as a byte change, and then requires the usage error.
+
+    Mutation that reds it: delete the `if argv:` block from `enumerate_nand.py`'s `main` (the unknown
+    argument rewrites the perturbed artifact and exits 0), or move it below `OUT.write_text`.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    bundle = REPO / "docs" / "evidence"
+    copy = tmp_path / "14911-nand-audit"
+    shutil.copytree(bundle / "14911-nand-audit", copy,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for sibling in ("14911-rerun-stages14", "14911-layered-eval"):
+        (tmp_path / sibling).symlink_to(bundle / sibling)
+    operators = copy / "nand-operators.json"
+    # perturb it: a write now RESTORES the committed bytes, so `--help` doing a write is visible
+    # as a byte change rather than as an invisible no-op.
+    operators.write_text(operators.read_text().replace(
+        '"tier_profiles_with_operators": 20', '"tier_profiles_with_operators": 19', 1))
+    perturbed = operators.read_bytes()
+
+    for argv in (["--help"], ["--chek"], ["--write"]):
+        done = subprocess.run([sys.executable, str(copy / "enumerate_nand.py"), *argv],
+                              capture_output=True, text=True)
+        assert done.returncode == 2, (
+            f"{argv} is an unknown argument and must be a usage error, not the write path: "
+            f"rc={done.returncode} stdout={done.stdout!r} stderr={done.stderr!r}")
+        assert operators.read_bytes() == perturbed, (
+            f"{argv} REWROTE the artifact it was not asked to write — the write mode is reachable "
+            f"from any argument")
+
+
 def _run_bundle_script(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     import sys
     return subprocess.run([sys.executable, str(script), *args],
@@ -1682,7 +1723,7 @@ def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(
     `bool(written)` — dropping `and not unmeasured` from `_nand_population_guard` left the whole file
     green. The PARTIAL bundle, where the term is the only thing that decides, is
     `test_row_24_is_unmeasured_when_some_artifacts_are_ok_and_some_graded_nothing` below; without it
-    that one-term revert ships a false PASS over a population that silently lost two rows.
+    that one-term revert grades a denominator that silently lost two rows (a false `population_ok`).
     """
     import json as _json
     import shutil
@@ -1725,10 +1766,12 @@ def test_row_24_is_unmeasured_when_some_artifacts_are_ok_and_some_graded_nothing
     already False via `bool(written)` and `and not unmeasured` never decides anything; dropping it
     left the whole file green.
 
-    With 2 of 26 artifacts `ok: false` and 24 healthy, `written` is ~59 — a population that GRADES.
-    Measured: the shipped scorer gives `population_ok: false / UNMEASURED`; a mutant that drops
-    `and not unmeasured` gives `population_ok: true / 0.2542 / FAIL` over a denominator that silently
-    lost two rows, i.e. exactly the false-PASS shape the round-5 fix exists to prevent.
+    With 2 of 26 artifacts `ok: false` and 24 healthy, `written` is **57** — a population that GRADES.
+    Measured on this fixture: the shipped scorer gives `population_ok: false` / `value: null` /
+    `UNMEASURED`; a mutant that drops `and not unmeasured` gives `population_ok: true` /
+    **0.2632 (15/57)** / `FAIL` over a denominator that silently lost two rows. The mutant is a graded
+    FAIL, not a PASS — what it manufactures is a FALSE `population_ok`, which is the admission that
+    lets a shrunken denominator be graded at all.
 
     Mutation that reds it: drop `and not unmeasured` from `_nand_population_guard`, or stop passing
     `unmeasured_rows` from `main` into `_aggregate_nand`.
