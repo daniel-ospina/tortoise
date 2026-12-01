@@ -73,10 +73,12 @@ refuse", and a mirror hole is not that.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 from .env_truthy import env_flag, env_flag_from_value
 
@@ -92,9 +94,9 @@ __all__ = [
     "REFUSED",
     "SHORT",
     "MirrorOutcome",
+    "clear_deficits",
     "compare",
     "deficits",
-    "clear_deficits",
     "mirror_armed",
     "mirror_event",
     "record_rows",
@@ -145,7 +147,7 @@ class MirrorOutcome:
     not write — the state a coverage census will show as a hole.
     """
 
-    __slots__ = ("status", "refusal", "detail")
+    __slots__ = ("detail", "refusal", "status")
 
     def __init__(self, status: str, refusal: str | None = None,
                  detail: str | None = None) -> None:
@@ -273,7 +275,7 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
 
     try:
         dsn = record_dsn()
-    except Exception as exc:  # noqa: BLE001 - a malformed DSN is a refusal here
+    except Exception as exc:
         return _refused(graph, "malformed_dsn", type_, event_id, str(exc))
     if not dsn:
         return _refused(graph, "unarmed", type_, event_id,
@@ -300,20 +302,16 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
             ))
             inserted = cur.rowcount
         conn.commit()
-    except Exception as exc:  # noqa: BLE001 - a mirror hole is a deficit, not a crash
+    except Exception as exc:
         if conn is not None:
-            try:
+            with contextlib.suppress(Exception):
                 conn.rollback()
-            except Exception:  # noqa: BLE001
-                pass
         return _refused(graph, "insert", type_, event_id,
                         f"{type(exc).__name__}: {exc}")
     finally:
         if conn is not None:
-            try:
+            with contextlib.suppress(Exception):
                 conn.close()
-            except Exception:  # noqa: BLE001
-                pass
     if inserted:
         return MirrorOutcome(MIRRORED)
     # The row is already there with this event_id: the store's own duplicate
@@ -368,7 +366,7 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
             f"WHERE {where} ORDER BY seq ASC, event_id ASC LIMIT %s",
             tuple(params),
         )
-        out = [dict(zip(cols, row)) for row in cur.fetchall()]
+        out = [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
     conn.rollback()                  # release the transaction the GUC lives in
     return out
 

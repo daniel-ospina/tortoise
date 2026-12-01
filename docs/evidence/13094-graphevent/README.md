@@ -440,3 +440,30 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
   and no `psycopg2` in the venv. Its logic, its deficit classes, its paging and its exit codes are
   pinned; the tenant run is the operator step, and the verb exits 2 (no verdict) without a DSN rather
   than guessing.
+
+---
+
+## 9. What has since LANDED — steps 1 and 2 (PR #14937)
+
+§7's route is now partially shipped, and the split is stated here so the next lane
+does not have to re-measure it:
+
+| step | state | where |
+|---|---|---|
+| 1. a record home that is NOT a projection | **landed** | `supabase/migrations/20261201000001_record_graph_event.sql` — `public.graph_event`, the node's five properties + the two tenancy columns, PK on the STORE's identity `(org_id, graph_id, event_id)`, plain indexes on `seq` (a UNIQUE `seq` would refuse a row the graph accepted, i.e. invent a coverage hole) |
+| 2. mirror the writes first, reads stay on the graph | **landed** | `tortoise/event_record.py` (`mirror_event`, armed by `TORTOISE_RECORD_GRAPH_EVENT_MIRROR`, default OFF) called from `event_store.append_event`'s success path — after the graph row lands and outside the `#9208` handler |
+| 3. backfill + cutover + strip, gated on a measured census | **the census half landed; the verb has not** | `event_record.compare()` — `covered` / `short` / `no_verdict`, with the empty-side, empty-graph and short-walk cases refused rather than reported as a shortfall. Nothing flips a read yet. |
+| 4. re-point the four maintenance readers | **open** | they must move TOGETHER, so the authority changes in one change and not in four places at different times |
+| 5. prove it on a scratch tenant | **open** | needs step 3's verb |
+| 6. the falsifiers | **(a) landed in the census; (b) and (c) still owed** | (a) a short record REFUSES and names both counts; (b) a payload-only emit after a cutover must still reach `poll_events`; (c) a post-cutover rebuild must still leave the store empty and carry the watermark (`#4664` unchanged) |
+
+⛔ **The measured RAM drop — the reason this issue exists — is NOT in this half.**
+The graph still holds every `:GraphEvent` row. What changed is that the copy now
+exists and can be measured, which is the precondition the rest of the route was
+missing.
+
+⚠️ Two defects the LIVE legs caught while building steps 1–2, recorded because
+each would have been a silent hole: a grant **without** the app-role RLS policy
+refuses the insert (`InsufficientPrivilege: new row violates row-level security
+policy`), and a mirror that does not install the tenant GUC before the INSERT
+reads it back as `''` and is refused by the same policy. Both are pinned.

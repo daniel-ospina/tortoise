@@ -76,7 +76,7 @@ class _FakeGraph:
     def __init__(self):
         self.queries: list[tuple[str, dict | None]] = []
 
-    def query(self, cypher, params=None, timeout=None):  # noqa: ARG002
+    def query(self, cypher, params=None, timeout=None):
         self.queries.append((cypher, params))
         if "RETURN count(e)" in cypher:
             return _Rows([[0]])
@@ -583,7 +583,8 @@ def test_the_record_home_is_not_on_the_projection_path():
     while `#4664` requires a rebuild to leave this shape EMPTY and carry only
     the watermark. The absence is therefore a correctness invariant.
     """
-    from tortoise import cache_projection, record_projection as rp
+    from tortoise import cache_projection
+    from tortoise import record_projection as rp
 
     assert "GraphEvent" not in rp.NODE_TABLES, (
         "the change feed's home is a STORE: a NODE_TABLES entry makes a "
@@ -671,8 +672,7 @@ pytest_live = pytest.mark.skipif(
 @pytest.fixture()
 def record_tenant():
     """A tenant pair no other test in this process has used, plus its schema."""
-    from tests.test_9078_record_written_by_production_path import (
-        _ensure_record_schema, _record_db)
+    from tests.test_9078_record_written_by_production_path import _ensure_record_schema, _record_db
 
     conn = _record_db()
     _ensure_record_schema(conn)
@@ -726,10 +726,9 @@ def test_a_live_mirror_row_round_trips_field_for_field(monkeypatch, record_tenan
     Run as the record's APP ROLE, because `scope_connection` refuses a
     superuser/owner connection — the same gate production passes through.
     """
-    from tests.test_9078_record_written_by_production_path import (
-        _app_role_dsn, RECORD_APP_ROLE)
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
 
-    conn, (org, graph) = record_tenant
+    _conn, (org, graph) = record_tenant
     dsn = os.environ["TEST_RECORD_DB_URI"]
     monkeypatch.setenv(er.MIRROR_ENV, "1")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(dsn))
@@ -752,12 +751,17 @@ def test_a_live_mirror_row_round_trips_field_for_field(monkeypatch, record_tenan
     assert row["event_id"] == "ev-live-1"
     assert row["payload"] == payload, "the payload is the graph's own dict, parsed"
     assert row["ts"].isoformat().startswith("2026-12-01T00:00:00")
-    assert RECORD_APP_ROLE in dsn or True  # the app role is asserted at connect
+    # The reader really is the record's boundary role — otherwise
+    # `scope_connection` would have refused, and this leg would be proving the
+    # read door against a connection production never uses.
+    with reader.cursor() as cur:
+        cur.execute("SELECT current_user")
+        assert cur.fetchone()[0] == "tortoise_record_app"
 
 
 @pytest_live
 def test_a_live_retried_event_id_writes_one_row(monkeypatch, record_tenant, reader):
-    conn, (org, graph) = record_tenant
+    _conn, (org, graph) = record_tenant
     from tests.test_9078_record_written_by_production_path import _app_role_dsn
 
     monkeypatch.setenv(er.MIRROR_ENV, "1")

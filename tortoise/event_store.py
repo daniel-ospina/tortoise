@@ -911,7 +911,7 @@ def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         event_record.mirror_event(
             seq, type_, event_id, payload, ts=ts, tenant=tenant,
             graph=str(getattr(proj, "graph_name", None) or ""))
-    except Exception as exc:  # noqa: BLE001 - the graph holds the row
+    except Exception as exc:
         logger.warning(
             "event_store: the change feed's record mirror could not run for "
             "event_id %r (%s: %s); the graph holds the row, so nothing is lost "
