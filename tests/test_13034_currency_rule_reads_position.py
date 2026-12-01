@@ -1241,8 +1241,13 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     A `status in TERMINAL_EXCLUDED_STATUSES` (or `not in`, or against an alias,
     or wrapped in `set(...)`) is a currency answer spelled inline. A call that
     PASSES the vocabulary as an argument (`_is_lifecycle_word(status, VOCAB)`)
-    is deliberately not this shape — that family is the keyword census' subject,
-    not this one's.
+    is deliberately not this shape — and ⛔ NO census in this repo grades that
+    family: the keyword census' `_PREDICATE_NAMES` holds only
+    `is_terminal_status`, so `_is_lifecycle_word` and `ending_axes` itself are
+    unwatched. Its live instances include `sdk._stored_ending` (:6769-6782) and
+    `indexer/github_indexer.py:372`, left unconverted deliberately (#13450
+    residual); an earlier cut of this docstring routed them to the keyword
+    census, which was FALSE.
 
     ⛔ WHAT NO CENSUS HERE CAN SEE, stated where the PR body points for it: a
     terminal vocabulary bound through a CYPHER QUERY PARAMETER
@@ -1433,8 +1438,10 @@ class TestNoModuleSpellsAVocabularyMembership:
 
         `_is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)` is a call whose
         SECOND ARGUMENT is the vocabulary; it is not a membership. Counting it
-        here would flood the register with rows this issue does not own (and the
-        keyword census is where that family belongs).
+        here would flood the register with rows this issue does not own. ⛔ It is
+        NOT graded elsewhere either — the keyword census' `_PREDICATE_NAMES` holds
+        `is_terminal_status` only — so this boundary is a STATED GAP, not a
+        hand-off (review round 4).
         """
         scratch = tmp_path / "scratch_lifecycle_call.py"
         scratch.write_text(

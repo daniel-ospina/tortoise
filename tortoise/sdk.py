@@ -39426,6 +39426,14 @@ class TortoiseSDK:
         # exists to forbid ("terminal claims … must surface as stale, never
         # contested"). The live-only allow-list is unchanged and still excludes
         # DRAFT endpoints, which the shared predicate alone would keep.
+        # ⛔ SCOPE, stated because the consequence is a SILENT LOSS rather than a
+        # wrong label: on a FALSY NON-BOOLEAN `isClosed` (`isClosed = 0`, the
+        # sibling of `live.ending_axes`' documented intake residual — reachable
+        # through the props passthrough) this Cypher arm DROPS the row while the
+        # `ending_axes` stale set calls it current, so a NAND-challenged endpoint
+        # whose only challenger is this leg is now reported by NEITHER arm. The
+        # fix is `bool()` normalisation at INTAKE, not a second reader here;
+        # restoring the word-only conjunct would bring back the double flag.
         rows = proj.g.query(
             "MATCH (op:Point {is_operator:true})-[r:NAND]->(n:Point) "
             "WHERE n.is_operator = false "
