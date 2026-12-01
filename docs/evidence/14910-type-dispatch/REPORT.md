@@ -185,14 +185,18 @@ the measured path. The only model rung is `jev`, which is unarmed on this box (s
 
 ## 7. What this does NOT do (named, not hidden)
 
-0. **⛔ The CAPTURE path is BAND-ONLY by default.** `extract_session_v2` passes
-   neither `decider` nor `escalate`, so on a live capture the `jev` and
-   `escalated` rungs do not run and every ambiguous decision is `held` (reported,
-   never guessed). The rung is wired — `TORTOISE_S3_DISPATCH_JEV=1` constructs the
-   seam's decider and passes it — but it is OFF by default because it is a network
-   call per ambiguous decision and no JEV credential resolves on this box. The
-   records still name the rung that answered, so "band-only" is readable from the
-   capture rather than inferred from this paragraph.
+0. **⛔ The CAPTURE path is BAND-ONLY by default, and the `escalated` rung has no
+   caller at all.** `extract_session_v2` passes no `decider` unless
+   `TORTOISE_S3_DISPATCH_JEV=1` (which constructs the seam's decider — OFF by
+   default, because it is a network call per ambiguous decision and no JEV
+   credential resolves on this box), and it passes **no `escalate`** in any
+   configuration: the LLM rung is reachable only by a caller that supplies one
+   (the tests do, through a stub). So on a live capture an ambiguous decision is
+   `jev` when the flag is armed and a credential resolves, and `held` otherwise —
+   reported, never guessed. The records name the rung that answered, so
+   "band-only" is readable from the capture rather than inferred from this
+   paragraph, and wiring `escalate` to the extractor's own LLM rung (as
+   `resolve_entities` phase 2 does for identity) is named work, not done here.
 1. **The `jev` rung is unmeasured** (no credential) — the stub proves wiring, not
    accuracy. `#14911`'s reliability row stays open.
 1a. **Demoted mentions are not journalled.** The evidence record (quote, source,
