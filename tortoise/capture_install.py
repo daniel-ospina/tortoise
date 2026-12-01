@@ -590,12 +590,22 @@ class InstallResult:
     #: review finding 1: the summary printed "Pi capture extension installed."
     #: for a run that wrote only the read seam).
     #:
+    #: ⛔ THE REMOVAL VERB POPULATES IT TOO, with what this run **REMOVED**
+    #: (#14935 review). The distinction is the whole point of the field there:
+    #: ``remove_capture`` can rewrite a registration/enablement document without
+    #: unlinking a single artifact — OpenClaw's enablement entry is exactly that
+    #: case — so a caller that keyed "the recorder was removed" on ``changed``
+    #: told the user about files that were never on disk. Any future removal
+    #: path must fill this in for the same reason; the positive-polarity tests in
+    #: ``tests/test_14907_record_toggle.py`` (one per removal shape) are what
+    #: keep that from regressing silently.
+    #:
     #: ⛔ EMPTY UNDER ``--dry-run``, by contract: `changed` keeps its
     #: would-change meaning there (a dry run reports what it *would* do), while
-    #: this field answers only "what did this run WRITE" — nothing. A caller
-    #: that prints an "installed" sentence must therefore key on THIS field and
-    #: get silence for a dry run, rather than relying on its own `dry_run`
-    #: check (which was the only guard until #11584 review round 9).
+    #: this field answers only "what did this run WRITE" (or REMOVE) — nothing.
+    #: A caller that prints an "installed" sentence must therefore key on THIS
+    #: field and get silence for a dry run, rather than relying on its own
+    #: `dry_run` check (which was the only guard until #11584 review round 9).
     changed_artifacts: tuple[str, ...] = ()
     #: Every path this run INSPECTED, present or absent, in the order it looked
     #: at them.  Populated by the removal verb (``record off``, #14907), which
@@ -3684,7 +3694,7 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
-def _removal_refusal(dst: Path, shipped: bytes) -> str:
+def _removal_refusal(dst: Path, shipped: bytes, harness: str) -> str:
     """Refusal when a deletion target is present but not provably ours.
 
     ⛔ A DELETE HAS NO UNDO, so this test is STRICTER than the one this module
@@ -3697,8 +3707,19 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     user's own hook that exports ``TORTOISE_API_KEY`` would be classified
     ours and removed, registration and all.  A delete requires POSITIVE proof
     of authorship: the exact shipped bytes, or our column-0
-    ``tortoise-hook-version: N`` marker (:func:`read_hook_version`), which is
-    what a genuinely old install carries.
+    ``tortoise-hook-version: N`` marker (:func:`read_hook_version`), which
+    every install FROM THE MARKER GENERATION ONWARD carries.
+
+    ⛔ THE PRE-MARKER POPULATION IS REFUSED, NOT RECOGNISED — deliberately.
+    An install that predates the marker (``hook_install``'s pre-#3795 note says
+    it plainly: "the pre-#3795 population has no marker") is, on disk,
+    indistinguishable from a foreign file, because the only thing that ever
+    told them apart was the sniff this gate exists to reject. The asymmetry is
+    the whole rule: a REFUSAL leaves the user a file and a next step, while a
+    DELETE on a guess has no undo — so the refusal message names the pre-marker
+    remedy (``tortoise record on --harness <h>``, whose replace path may lean
+    on the sniff BECAUSE it keeps a ``.bak``) instead of pretending the marker
+    covers that population.
 
     ``dst`` must also be a REGULAR file: a symlink is refused rather than
     unlinked — unlinking it would destroy a link the user made, and a link at
@@ -3724,8 +3745,12 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
         return ""
     return (f"Refusing: {dst} exists but carries neither the shipped bytes "
             "nor a Tortoise authorship marker, so it is not provably ours — "
-            "nothing was removed. Move it aside yourself, so another "
-            "product's hook is never deleted.")
+            "nothing was removed. If this is a Tortoise install from before "
+            f"the marker generation, `tortoise record on --harness {harness}` "
+            "re-writes ours with the marker (keeping a `.bak` of any local "
+            "edit) and this command can then take them back; otherwise move "
+            f"{dst} aside yourself, so a file this installer did not write is "
+            "never deleted.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
@@ -3820,7 +3845,7 @@ def _remove_hook_seam(harness: str, root: Path, *,
         if escape:
             return InstallResult(harness, checked=checked,
                                  error=f"Refusing: {escape}")
-        refusal = _removal_refusal(dst, payload)
+        refusal = _removal_refusal(dst, payload, harness)
         if refusal:
             return InstallResult(harness, checked=checked, error=refusal)
     escape = _symlink_escape(root, settings_path, label=f"{harness} config dir")
@@ -3908,7 +3933,7 @@ def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
             f"shipped artifact not found for {missing_src} — this install is "
             "incomplete (broken package?), so NOTHING was removed."))
     for dst, shipped in artifacts:
-        refusal = _removal_refusal(dst, shipped)
+        refusal = _removal_refusal(dst, shipped, harness)
         if refusal:
             return InstallResult(harness, checked=checked, error=refusal)
     if actions is None:
@@ -4315,7 +4340,7 @@ def _remove_openclaw(home: Path, *, dry_run: bool,
                     f"Refusing: {path} is not a file this installer writes — "
                     "the plugin directory holds something else, so nothing "
                     "was removed. Move that file out and re-run."))
-            refusal = _removal_refusal(path, shipped)
+            refusal = _removal_refusal(path, shipped, harness)
             if refusal:
                 return InstallResult(harness, checked=checked, error=refusal)
             present.append(path.name)

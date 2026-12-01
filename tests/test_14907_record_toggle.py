@@ -1114,3 +1114,69 @@ def test_a_removal_that_dies_mid_pass_still_reports_the_writes_that_landed(
     assert any("registration(s) from" in action for action in result.actions), (
         "the landed registration write must be rendered; got "
         f"{result.actions}")
+
+
+# ── The POSITIVE polarity of the removal sentence ───────────────────────
+# `changed` is the union and `changed_artifacts` is "what did this run
+# REMOVE". Only the negative direction (a config-only run must not claim a
+# removal) was pinned, so DROPPING the population of `changed_artifacts` from
+# a removal path left every suite green while `record off` told a user who
+# just lost three scripts "no recorder files were present to remove"
+# (#14935 review). One test per removal shape, because each shape is a
+# separate population site.
+
+
+def test_claude_off_says_the_recorder_was_removed_when_one_was(cli, root):
+    """The hook seam (`_remove_hook_seam`) must populate `changed_artifacts`,
+    and the sentence must follow it.
+
+    Mutation: drop `changed_artifacts=tuple(removed)` from `_remove_hook_seam`
+    — the run still exits 0 with the hooks dir empty, but the user is told
+    "no recorder files were present to remove" and this REDs."""
+    assert cli("record", "on", "--harness", "claude").returncode == 0
+
+    result = cli("record", "off", "--harness", "claude")
+
+    assert result.returncode == 0, result.stderr
+    assert "the recorder was removed" in result.stdout, (
+        "three scripts were unlinked, so the sentence must say the recorder "
+        f"went; got:\n{result.stdout}")
+    assert "no recorder files were present" not in result.stdout
+    assert not (root / ".claude" / "hooks" / "session-end.sh").exists(), (
+        "precondition for the sentence above: the artifact really went")
+
+
+def test_pi_off_says_the_recorder_was_removed_when_one_was(cli, home):
+    """The non-shell (artifact) seam (`_remove_artifact_seam`) is a SECOND
+    population site, so it gets its own assertion — a single site's coverage
+    would not have caught this one being omitted.
+
+    Mutation: drop `changed_artifacts=tuple(removed)` from
+    `_remove_artifact_seam` — the sentence claims nothing was present."""
+    assert cli("record", "on", "--harness", "pi").returncode == 0
+
+    result = cli("record", "off", "--harness", "pi")
+
+    assert result.returncode == 0, result.stderr
+    assert "the recorder was removed" in result.stdout, (
+        f"the Pi extensions were unlinked; got:\n{result.stdout}")
+    assert "no recorder files were present" not in result.stdout
+
+
+def test_openclaw_off_says_the_recorder_was_removed_when_one_was(cli, home):
+    """The OpenClaw seam (`_remove_openclaw`) is the third site, and the one the
+    false sentence was observed on: it writes the enablement document as well,
+    so it is also the seam where `changed` and `changed_artifacts` diverge.
+
+    Mutation: drop `changed_artifacts=tuple(removed)` from `_remove_openclaw`."""
+    assert cli("record", "on", "--harness", "openclaw").returncode == 0
+    plugin_dir = home / ".openclaw" / "extensions" / "tortoise"
+    assert plugin_dir.is_dir(), "precondition: the plugin dir was installed"
+
+    result = cli("record", "off", "--harness", "openclaw")
+
+    assert result.returncode == 0, result.stderr
+    assert "the recorder was removed" in result.stdout, (
+        f"the plugin directory was removed; got:\n{result.stdout}")
+    assert "no recorder files were present" not in result.stdout
+    assert not plugin_dir.exists()
