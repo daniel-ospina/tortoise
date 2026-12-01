@@ -16316,17 +16316,7 @@ class TortoiseSDK:
                 proj = self._get_proj()
                 ensure_event_schema(proj)
                 seq = next_seq(proj)
-                # #13094 (review finding 1): the CARRIED tenant travels with the
-                # append. The hosted REST lane binds its tenant BY VALUE and enters
-                # NO ambient scope by design (`_bind_record_tenant`), so an
-                # ambient-only resolution answers `no_tenant` there — the mirror
-                # would refuse 100% of appends on the one lane built for
-                # multi-tenancy while every other lane worked, which is `#10067`'s
-                # defect one level over. `record_tenant_effective` still lets the
-                # ambient scope / single-tenant env pair answer wherever this is
-                # `None`, so MCP and self-host are unchanged.
-                append_event(proj, seq, type_, graph_payload, self._ulid(),
-                             mirror_tenant=getattr(self, "_record_tenant", None) or None)
+                append_event(proj, seq, type_, graph_payload, self._ulid(), mirror_tenant=getattr(self, "_record_tenant", None) or None)  # #13094: the CARRIED tenant — the hosted REST lane carries it by value and enters no ambient scope, so an ambient-only resolution would answer `no_tenant` there (record_tenant_effective still lets the scope/env pair answer where this is None)
             except Exception as exc:  # noqa: BLE001, RUF100
                 # #9208: this leg stays BEST-EFFORT — `_emit_event` is the
                 # outbox's commit signal for the JSONL journal below, and a
