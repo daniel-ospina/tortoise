@@ -29,6 +29,18 @@ function statusRegionAt(from = 0) {
   return rel === -1 ? -1 : from + rel
 }
 
+// Comments are stripped before any STRUCTURAL match. Without this the pin reads comment
+// PROSE as code: a mutant that removed the child's `wizardHarness &&` condition but left a
+// comment quoting it satisfied the positive assert, and the negative one required `{`
+// adjacent to the identifier so `{ serverHarnessConnected && (` walked through — measured
+// 12 pass / 0 fail with #14907 P1 back. A pin that a comment can satisfy is not a pin.
+function stripComments(src) {
+  return src
+    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '')  // JSX comment { /* … */ } — braces included
+    .replace(/\/\*[\s\S]*?\*\//g, '')                // bare block comment
+    .replace(/\/\/[^\n]*/g, '')                      // line comment
+}
+
 function slice(startMarker, endMarker, label) {
   const start = mainJsx.indexOf(startMarker)
   assert.notEqual(start, -1, `${label}: start marker not found (${startMarker})`)
@@ -293,7 +305,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   assert.ok(gateClose > gateOpen, 'the picker gate close must follow its open')
   // ⛔ #14918 cycle 22 REVERSES the placement this pin first asserted. Cycle 16
   // fixed (b) by moving the REGION inside the picker gate, which broke the
-  // cycle-6 rule 20 lines above it in main.jsx: a region gated on the picker
+  // cycle-6 rule stated earlier in this same block of main.jsx: a region gated on the picker
   // mounts in the SAME paint frame as its child whenever the pick is already
   // known (an already-connected Organization → user picks a leaf), so the
   // announcement never fires — the exact case an always-mounted empty region
@@ -319,10 +331,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // regression. The message says both instead of blaming the pick gate for a wrapper that
   // has no gate on it.
   const between = mainJsx.slice(gateClose + '</>)}'.length, statusAt)
-  const betweenBare = between
-    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '')   // a JSX comment: {/* … */} — braces included
-    .replace(/\/\*[\s\S]*?\*\//g, '')             // a bare block comment
-    .replace(/\/\/[^\n]*/g, '')                   // a line comment
+  const betweenBare = stripComments(between)
   assert.match(betweenBare, /^\s*$/,
     'only whitespace or comments may sit between the picker gate and the live connection '
     + 'region. An element there means the region is no longer a direct child of '
@@ -337,28 +346,40 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // region is pick-gated again, in the same frame as its child (measured: 12 pass /
   // 0 fail). The container is the boundary that catches it: the FIRST pick gate inside
   // `.harness-connect` must be the picker gate itself.
-  // ⛔ THE LIMIT OF A TEXT PIN, STATED RATHER THAN OVERCLAIMED: this catches the shape
-  // written with `wizardHarness` as the condition. An outer gate spelled with a DIFFERENT
-  // identifier that means the same thing at this point (`{!!wizardHarness && (`, or
-  // `{harnessPickEstablished && (`) is textually a different gate and passes here
-  // (measured). Closing that needs an AST check of the JSX tree, which a file-text pin
-  // cannot do; the honest scope of this assertion is the literal spelling, and it says so
-  // rather than implying total coverage.
+  // ⛔ THE LIMIT OF A TEXT PIN, STATED RATHER THAN OVERCLAIMED — and it is ONE class, not a
+  // growing list: this reads a CONDITION, so `{wizardHarness &&`, `{(wizardHarness) &&`,
+  // `{!!wizardHarness &&` and whitespace variants are all caught (each measured red). What
+  // it cannot catch is a gate whose condition is a DIFFERENT EXPRESSION that happens to mean
+  // the same thing here — `{harnessPickEstablished && (`, the codebase's own derived flag,
+  // passes (measured 12/0). That is not a spelling of this condition, it is another
+  // condition: closing it needs an AST check of the JSX tree, which a file-text pin cannot
+  // do. Stating the class once is honest; enumerating spellings forever would not be.
   const connectAt = mainJsx.lastIndexOf('<div className="harness-connect">', gateOpen)
   assert.ok(connectAt !== -1 && connectAt < gateOpen,
     'the connect container must open before the picker gate — re-derive this pin')
-  assert.equal(mainJsx.indexOf('{wizardHarness &&', connectAt), gateOpen,
-    'the first `{wizardHarness &&` gate inside .harness-connect must be the picker gate '
+  // Match the gate by its CONDITION rather than by one exact spelling, so `{(wizardHarness)
+  // && (`, `{!!wizardHarness && (` and a whitespace variant are all read as gates; a literal
+  // `indexOf('{wizardHarness &&')` was defeated by a single closing paren (measured 12/0).
+  const PICK_GATE = /\{\s*\(*\s*!*\s*wizardHarness\s*\)*\s*&&/
+  const firstGateRel = mainJsx.slice(connectAt).search(PICK_GATE)
+  assert.equal(firstGateRel === -1 ? -1 : connectAt + firstGateRel, gateOpen,
+    'the first gate on `wizardHarness` inside .harness-connect must be the picker gate '
     + 'itself — an earlier one wraps the region together with the picker, which gates the '
     + 'region on the pick (same paint frame as its child, so no announcement) while the '
-    + 'window between the two stays whitespace-only. Scope: the literal spelling — a gate '
-    + 'written with an equivalent identifier is not caught by a text pin (see the comment)')
-  const region = mainJsx.slice(statusAt, navAt)
+    + 'window between the two stays whitespace-only. Scope: this reads the CONDITION, so '
+    + 'parens/negation/whitespace variants are caught; a gate written with a DIFFERENT '
+    + 'identifier is a different expression and is not caught (see the comment above)')
+  // ⛔ COMMENTS STRIPPED. `region` is source TEXT: left raw, a JSX comment sitting inside
+  // the region that merely QUOTES the required condition satisfied the positive assert while
+  // the shipped code needed only the connection (measured 12 pass / 0 fail with #14907 P1
+  // back). The negative assert below likewise has to tolerate whitespace between `{` and the
+  // identifier, or `{ serverHarnessConnected && (` escapes it by one space.
+  const region = stripComments(mainJsx.slice(statusAt, navAt))
   assert.match(region, /\{\s*(?:wizardHarness\s*&&\s*serverHarnessConnected|serverHarnessConnected\s*&&\s*wizardHarness)\s*&&\s*\(/,
     'the caption inside the always-mounted region must itself require a picked harness AND '
     + 'the connection (either operand order) — otherwise #14907 P1 returns and the sentence '
     + 'prints on a page where no harness has been picked')
-  assert.doesNotMatch(region, /\{serverHarnessConnected && \(/,
+  assert.doesNotMatch(region, /\{\s*serverHarnessConnected\s*&&\s*\(/,
     'a bare connection gate must not return — it prints the sentence with no harness picked, '
     + 'which is the #14907 P1 bug rather than its fix')
 })
