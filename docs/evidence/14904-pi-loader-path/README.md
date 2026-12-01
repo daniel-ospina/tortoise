@@ -142,15 +142,22 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 19 tests. Run against the **base commit** (a throwaway worktree
-at `c83f59b67d` with only the new test file copied in):
+`tests/test_14904_pi_loader_path.py` — 28 tests. The **base-commit** run (a throwaway worktree at
+`c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
+written against:
 
 ```text
 18 failed, 1 passed
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `19 passed`.
+At the fix's head: `28 passed`.
+
+⛔ THE NINE TESTS ADDED SINCE ARE THE TRUST ARMS, AND THEY ARE RED ON THE BASE BY CONSTRUCTION:
+they call `mcp_selfcheck.pi_project_trust`, which does not exist at `c83f59b67d`, so the base run reds
+on an `AttributeError` rather than on an assertion — the honest statement is that they pin the
+CURRENT behaviour and discriminate against the PRE-FIX VERDICT, not that they were part of the
+measured 18/1 run. Re-measure both sides rather than reading the 18/1 as covering them.
 
 ⛔ THE TRUST CLASS IS PROVEN THE SAME WAY, because it was the one place the first cut could not
 answer its own question: `pi_project_trust` reads `~/.pi/agent/trust.json`, so a repo `pi mcp list`

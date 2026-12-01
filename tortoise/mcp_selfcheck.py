@@ -317,15 +317,25 @@ def pi_saved_project_trust(project_dir: Path | None) -> bool | None:
     """pi's SAVED trust decision for this directory, or `None` when it has none.
 
     The NEAREST ancestor wins, exactly as pi's own `findNearestTrustEntry` resolves
-    it, so a decision saved for a parent folder covers the repo beneath it. An
-    unreadable or malformed store answers `None` — an ABSENCE of evidence, never a
-    decision, so the fail-closed direction is preserved.
+    it, so a decision saved for a parent folder covers the repo beneath it (a `null`
+    value — how pi stores "Trust parent folder" — is skipped, not a decision). An
+    unreadable, malformed or INVALID store answers `None` — an ABSENCE of evidence,
+    never a decision, so the fail-closed direction is preserved.
     """
     try:
         data = json.loads(_pi_trust_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict):
+        return None
+    # ⛔ VALIDATE THE WHOLE STORE, as pi's `readTrustFile` does: it THROWS if any
+    # value is not `true`/`false`/`null`, and `ProjectTrustStore.get()` propagates
+    # that error — pi reads NOTHING from a store it rejects, so a sibling key with a
+    # bad value must not leave a `true` for this directory usable here. Skipping bad
+    # KEYS (the first cut) reported proven trust on a store `pi mcp list` refuses
+    # with `Invalid trust store …: value for "…" must be true, false, or null`.
+    if any(value is not True and value is not False and value is not None
+           for value in data.values()):
         return None
     try:
         base = Path(project_dir or Path.cwd()).resolve()
@@ -353,9 +363,15 @@ def pi_default_project_trust() -> str | None:
     if not isinstance(data, dict):
         return None
     value = data.get("defaultProjectTrust")
-    if isinstance(value, bool):
-        return "always" if value else "never"
-    return value if isinstance(value, str) else None
+    # ⛔ ONLY THE TWO STRINGS ARE DECISIONS. pi's schema types this as
+    # `"ask" | "always" | "never"` (`settings-schema.js`) and its reader is
+    # `value === "always" || value === "never" ? value : DEFAULT`
+    # (`settings-manager.js::getDefaultProjectTrust`) — so a `true`/`false` in a
+    # hand-edited settings file means `"ask"` to pi. Reading the JSON type instead
+    # made `defaultProjectTrust: true` a PROVEN trust here and `ask` there, i.e. a
+    # false green on the exact class this branch exists to keep green only when pi
+    # would really load the layer.
+    return value if value in ("always", "never") else None
 
 
 def pi_project_trust(project_dir: Path | None) -> bool | None:

@@ -492,8 +492,10 @@ def _config_path(harness: str, project_dir: Path, *,
         depends on a trust decision the user has not made yet.
 
     An explicit `--scope project` is still honoured exactly: the caller asked for
-    that layer, and the VERDICT then reports `project-not-trusted` instead of
-    greening a file the loader ignores.
+    that layer, and the verdict then reports what that layer actually does — a
+    TRUSTED project greens it (pi's own `~/.pi/agent/trust.json` decision is read),
+    and an untrusted or undecided one abstains with `project-not-trusted` instead of
+    greening a file the loader skips.
 
     ⛔ THE PROMISE IS "WITHIN THE PROJECT", NOT "INSIDE `project_dir`". Inside a git
     work tree `project` resolves to the layer the HARNESS loads, which is the

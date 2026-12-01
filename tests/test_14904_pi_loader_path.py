@@ -318,18 +318,23 @@ def test_a_SAVED_trust_decision_greens_the_project_layer(
 
 def test_a_saved_trust_decision_on_a_PARENT_covers_the_repo(
         project, tmp_path, monkeypatch):
-    """Nearest-ancestor, as pi resolves it — a decision on the parent is a decision."""
+    """Nearest-ancestor, as pi resolves it — a decision on the parent is a decision.
+
+    ⛔ THE CHILD DELIBERATELY HAS NO `.git` OF ITS OWN. With one, `_project_layer`
+    stops there, the entry under `project/.pi` is never resolved and the trust gate
+    never runs — the first cut of this test did exactly that and passed on pre-fix
+    code, i.e. it pinned nothing.
+    """
     home = _home_without_extension(tmp_path, monkeypatch)
     child = project / "nested" / "deeper"
     child.mkdir(parents=True)
-    (child / ".git").mkdir()
-    (project / ".pi").mkdir()
-    (project / ".pi" / "mcp.json").write_text(json.dumps(
-        {"mcpServers": {"tortoise": harness_onboard.bridge_entry(
-            harness="pi", loader="pi-builtin")}}), encoding="utf-8")
+    _write_project_layer(project)
     _trust_store(home, {str(project.resolve()): True})
     verdict = mcp_selfcheck.classify("pi", project_dir=child)
     assert verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, verdict.line()
+    assert verdict.loader == "pi-builtin", (
+        "the entry must be RESOLVED (through the repo-root layer this loader reads) "
+        f"for this test to exercise the ancestor lookup at all: {verdict.line()}")
 
 
 def test_a_DENIED_trust_decision_says_DENIED_and_names_the_remedy_that_clears_it(
@@ -379,14 +384,15 @@ def test_ASK_and_an_unreadable_store_both_stay_ABSTENTIONS(
         "decide trust in either direction")
 
 
-def test_project_scope_writes_the_instructions_once_the_project_is_trusted(
+def test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box(
         project, tmp_path, monkeypatch):
-    """The end the finding measured: `--scope project` on a TRUSTED box must deliver.
+    """`--scope project` used to be REFUSED by the trust class on a trusted box.
 
-    Before this, the trust class made `out.verdict.ok` false BY CONSTRUCTION, so the
-    MCP-first sentences were never written and the command exited 3 on a correct
-    install. The live probe is opted out (`live=False`), so the remaining abstention
-    is `resolves-unprobed` — NOT the trust class, which is what this pins.
+    ⛔ THIS PINS THE REFUSAL CLASS, NOT THE INSTRUCTION WRITE. The live probe is
+    opted out (`live=False`), so the verdict stays `resolves-unprobed` and the
+    instructions are still withheld — by THAT class, which is the honest one. What
+    the finding measured was the trust class making `verdict.ok` false by
+    construction, so the two are told apart here rather than conflated.
     """
     home = _home_without_extension(tmp_path, monkeypatch)
     _trust_store(home, {str(project.resolve()): True})
@@ -395,3 +401,56 @@ def test_project_scope_writes_the_instructions_once_the_project_is_trusted(
         instructions=True)
     assert out.verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, out.verdict.line()
     assert "project-not-trusted" not in json.dumps(out.refusals), out.refusals
+
+
+def test_a_BOOLEAN_defaultProjectTrust_is_NOT_a_decision(
+        project, tmp_path, monkeypatch):
+    """⛔ pi reads `true` as `"ask"`, so reading the JSON type would FALSE-GREEN.
+
+    pi's schema types this setting as `"ask" | "always" | "never"` and its reader
+    is `value === "always" || value === "never" ? value : DEFAULT` — a `true` is
+    therefore `"ask"` to pi, and a verdict that treated it as PROVEN trust would
+    green a project layer pi then skips (the #14904 class, in this branch's own
+    code).
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    for bad in (True, False):
+        (home / ".pi" / "agent" / "settings.json").write_text(
+            json.dumps({"defaultProjectTrust": bad}), encoding="utf-8")
+        assert mcp_selfcheck.pi_default_project_trust() is None, (
+            f"`defaultProjectTrust: {bad}` means `ask` to pi — read it as a decision "
+            "and the project layer greens on a box where pi asks")
+        assert mcp_selfcheck.pi_project_trust(project) is None
+        assert mcp_selfcheck.classify(
+            "pi", project_dir=project).status == mcp_selfcheck.PROJECT_NOT_TRUSTED
+
+
+def test_a_store_pi_would_REJECT_cannot_give_proven_trust(
+        project, tmp_path, monkeypatch):
+    """pi THROWS on a store with any non-bool value and reads nothing from it.
+
+    `readTrustFile` validates EVERY value (`true`/`false`/`null`) before returning,
+    and `ProjectTrustStore.get()` propagates the error — measured: `pi mcp list`
+    prints `Invalid trust store … must be true, false, or null`. Skipping bad KEYS
+    left this directory's `true` usable, so a corrupt store read as proven trust.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    _trust_store(home, {str(project.resolve()): True, "/some/other": "yes"})
+    assert mcp_selfcheck.pi_saved_project_trust(project) is None, (
+        "pi rejects the WHOLE store it cannot validate, so no key in it is evidence")
+    assert mcp_selfcheck.classify(
+        "pi", project_dir=project).status == mcp_selfcheck.PROJECT_NOT_TRUSTED
+
+
+def test_a_NULL_entry_is_skipped_not_treated_as_a_decision(
+        project, tmp_path, monkeypatch):
+    """pi's "Trust parent folder" writes `null` for the child — that is not a denial."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    _trust_store(home, {str(project.resolve()): None,
+                        str(project.parent.resolve()): True})
+    assert mcp_selfcheck.pi_saved_project_trust(project) is True, (
+        "a `null` child entry defers to its ancestor, as pi's nearest-ancestor walk "
+        "skips a value that is not a decision")
