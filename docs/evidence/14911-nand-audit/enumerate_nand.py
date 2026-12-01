@@ -1,0 +1,345 @@
+#!/usr/bin/env python
+"""#14911 — enumerate EVERY NAND operator written by the two after runs.
+
+Reads the committed artifacts of `docs/evidence/14911-rerun-stages14/after-run{1,2}/`
+and answers one question exhaustively: **which NAND operators did the write path
+actually put in the graph, between which two statements, and by which rung?**
+
+Why this file exists. `REPORT.md` §6 of the re-run bundle reported "NAND goes
+over-firing: 0 -> 44-50, in 10 of 13 tiers" from TWO representative examples and a
+counter. That is an inference, not a rate, and the counter is not the graph — see
+`stats.nand_contradictions` (a `connection_dispatch` figure) versus the operator
+points the read-back actually holds. This tool builds the population so a
+classification can be exhaustive rather than illustrative.
+
+TWO POPULATIONS, both reported, because they are different and only one of them
+is what the re-run's number meant:
+
+  * `dispatch`   — the operator writes the stage-3 NAND arm attributes to a
+                   decision (`connection_dispatch.nand[]`, `verdict ==
+                   "contradiction"`). THIS is the 44 / 50 in the report, and it
+                   is what `stats.nand_contradictions` counts.
+  * `graph_only` — NAND operator points the read-back holds that NO dispatch
+                   decision accounts for: the extraction arm's own emitted
+                   NANDs. They move EP exactly like the counted ones, and the
+                   counter the report reads cannot see them.
+
+Nothing here calls a model, a socket or the graph: it is a pure function of the
+committed artifacts, so a reviewer can recompute every row.
+
+Usage:
+    python enumerate_nand.py               # writes nand-operators.json + prints a census
+    python enumerate_nand.py --check       # structural self-check, non-zero on a broken artifact
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RUNS = HERE.parent / "14911-rerun-stages14"
+CORPUS = HERE.parent / "14911-layered-eval" / "corpus" / "corpus.json"
+OUT = HERE / "nand-operators.json"
+
+RUN_NAMES = ("after-run1", "after-run2")
+
+_WORD = re.compile(r"[a-z0-9][a-z0-9'\-]*")
+
+
+def tokens(text) -> list[str]:
+    return _WORD.findall(str(text or "").lower())
+
+
+def norm(text) -> str:
+    return " ".join(tokens(text))
+
+
+def tier_artifacts(run: str) -> list[dict]:
+    paths = sorted((RUNS / run).glob("tier-*.json"))
+    out = []
+    for path in paths:
+        if path.name == "scores.json":
+            continue
+        out.append(json.loads(path.read_text()))
+    return out
+
+
+def point_texts(artifact: dict) -> dict:
+    """id -> statement text, through the read doors only.
+
+    Three sources, in order of authority, because an operator endpoint is not
+    always a point the receipt listed:
+
+    1. `neighbours[id].get_entity.reply.content` — the product's own get_entity
+       door, which resolves ANY node id (point, entity, event) the read-back named;
+    2. `related_content` on a relationship row — the read-back's own rendering of
+       an endpoint, used only where get_entity did not run for that id;
+    3. the write receipt's `points[].text` — the text the run minted, which is what
+       a stage-3 decision quotes.
+    """
+    texts: dict = {}
+    for node_id, entry in (artifact.get("neighbours") or {}).items():
+        reply = (entry or {}).get("get_entity") or {}
+        content = (reply.get("reply") or {}).get("content")
+        if reply.get("ok") and content:
+            texts[node_id] = content
+    for rows in (artifact.get("expanded") or {}).values():
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            other = row.get("related_id")
+            if other and other not in texts and row.get("related_content"):
+                texts[other] = row["related_content"]
+    for receipt in artifact.get("receipts") or []:
+        result = receipt.get("result") or {}
+        for point in result.get("points") or []:
+            pid = point.get("id") or point.get("point_id")
+            if pid and pid not in texts:
+                texts[pid] = point.get("text") or point.get("content") or ""
+    return texts
+
+
+def graph_nand_operators(artifact: dict) -> list[dict]:
+    """Every NAND operator the read-back holds, one row per (operator, endpoint pair).
+
+    The door is `explore_connections` (`artifact["expanded"]`), which returns one
+    relationship row per (endpoint, mechanism). An operator between A and B is
+    therefore reported twice — once from each side — so rows are de-duplicated on
+    (operator_id, sorted endpoint pair). An operator whose endpoints both live in
+    the read-back is thus counted ONCE.
+
+    ⚠️ `expanded` is capped at 80 ids per artifact (`run_tiers.py`), so this is a
+    LOWER BOUND on the graph population. It is compared against
+    `overview.structure.operators` (all mechanisms) for a sanity check — a NAND
+    count above that total would be a read-back defect.
+    """
+    texts = point_texts(artifact)
+    seen: dict = {}
+    for pid, rows in (artifact.get("expanded") or {}).items():
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if str(row.get("mechanism") or "").upper() != "NAND":
+                continue
+            other = row.get("related_id")
+            if not other:
+                continue
+            key = (row.get("operator_id"), tuple(sorted((pid, other))))
+            if key in seen:
+                continue
+            seen[key] = {
+                "operator_id": row.get("operator_id"),
+                "endpoint_ids": list(key[1]),
+                "a": texts.get(key[1][0]) or "",
+                "b": texts.get(key[1][1]) or "",
+            }
+    return list(seen.values())
+
+
+def dispatch_nand_rows(artifact: dict, verdict: str | None = "contradiction") -> list[dict]:
+    """The stage-3 NAND decisions the receipt recorded.
+
+    `verdict="contradiction"` is the population `stats.nand_contradictions` counts.
+    `verdict=None` returns EVERY decision (held / neutral / contradiction), which is
+    what lets a graph-only operator be joined to the triage that saw it — a pair the
+    mechanism HELD and wrote anyway is a different defect from a pair it never saw.
+    """
+    rows = []
+    for receipt in artifact.get("receipts") or []:
+        dispatch = (receipt.get("result") or {}).get("connection_dispatch") or {}
+        for decision in dispatch.get("nand") or []:
+            if verdict is not None and decision.get("verdict") != verdict:
+                continue
+            rows.append({
+                "doc_id": receipt.get("doc_id"),
+                "a": decision.get("a"),
+                "b": decision.get("b"),
+                "verdict": decision.get("verdict"),
+                "rung": decision.get("rung"),
+                "band": decision.get("band"),
+                "cosine": decision.get("cosine"),
+                "subject": decision.get("subject"),
+                "answer_overlap": decision.get("answer_overlap"),
+                "evidence": decision.get("evidence"),
+            })
+    return rows
+
+
+def same_pair(x: str, y: str) -> bool:
+    """Is statement `x` the statement stage 3 decided about, restated as `y`?
+
+    Deliberately tight: identical after normalisation, or one contains the other
+    as a whole-token substring. Stage 3 hands the endpoint statement straight to
+    the mint, so an inexact match is a re-rendering, not a different pair — and a
+    loose rule here would join an operator to a decision it never made.
+    """
+    nx, ny = norm(x), norm(y)
+    if not nx or not ny:
+        return False
+    return nx == ny or nx in ny or ny in nx
+
+
+def pair_in_graph(row: dict, ops: list[dict]) -> list[dict]:
+    hits = []
+    for op in ops:
+        if ((same_pair(row["a"], op["a"]) and same_pair(row["b"], op["b"]))
+                or (same_pair(row["a"], op["b"]) and same_pair(row["b"], op["a"]))):
+            hits.append(op)
+    return hits
+
+
+def build() -> dict:
+    corpus = json.loads(CORPUS.read_text())
+    tiers = {t["tier"]: t for t in corpus["tiers"]}
+    operators: list[dict] = []
+    per_artifact: list[dict] = []
+
+    for run in RUN_NAMES:
+        for artifact in tier_artifacts(run):
+            tier_name = artifact.get("tier")
+            profile = artifact.get("profile")
+            graph_ops = graph_nand_operators(artifact)
+            dispatch_rows = dispatch_nand_rows(artifact)
+            all_decisions = dispatch_nand_rows(artifact, verdict=None)
+            used: set = set()
+
+            for index, row in enumerate(dispatch_rows):
+                hits = pair_in_graph(row, graph_ops)
+                for hit in hits:
+                    used.add(hit["operator_id"])
+                operators.append({
+                    "run": run, "tier": tier_name, "profile": profile,
+                    "source": "dispatch",
+                    "dispatch_index": index,
+                    "operator_ids": sorted({h["operator_id"] for h in hits}),
+                    "in_graph": bool(hits),
+                    "a": row["a"], "b": row["b"],
+                    "rung": row["rung"], "band": row["band"], "cosine": row["cosine"],
+                    "subject": row["subject"], "answer_overlap": row["answer_overlap"],
+                    "evidence": row["evidence"], "doc_id": row["doc_id"],
+                })
+
+            for op in graph_ops:
+                if op["operator_id"] in used:
+                    continue
+                # did the triage SEE this pair at all, and what did it say? A pair it
+                # HELD and wrote anyway is a different defect from one it never saw.
+                seen_verdicts = sorted({d["verdict"] for d in all_decisions
+                                        if pair_in_graph(d, [op])})
+                operators.append({
+                    "run": run, "tier": tier_name, "profile": profile,
+                    "source": "graph_only",
+                    "dispatch_index": None,
+                    "operator_ids": [op["operator_id"]],
+                    "in_graph": True,
+                    "a": op["a"], "b": op["b"],
+                    "rung": None, "band": None, "cosine": None,
+                    "subject": [], "answer_overlap": None,
+                    "evidence": None, "doc_id": None,
+                    "dispatch_verdicts": seen_verdicts,
+                })
+
+            stat_nand_contradictions = sum(
+                int(((r.get("result") or {}).get("stats") or {}).get("nand_contradictions") or 0)
+                for r in artifact.get("receipts") or [])
+            per_artifact.append({
+                "run": run, "tier": tier_name, "profile": profile,
+                "graph_nand_operators": len(graph_ops),
+                "dispatch_contradictions": len(dispatch_rows),
+                "stats_nand_contradictions": stat_nand_contradictions,
+                "structure_operators": ((artifact.get("overview") or {})
+                                        .get("structure") or {}).get("operators"),
+                "declares_nand_pairs": len(((tiers.get(tier_name) or {})
+                                            .get("expect") or {}).get("nand_pairs") or []),
+                "declares_negative_pairs": len(((tiers.get(tier_name) or {})
+                                                .get("expect") or {}).get("paraphrase_pairs") or []),
+            })
+
+    # a duplicate pair written twice is TWO operator writes, and the counter counts
+    # writes — so duplicates are surfaced rather than collapsed away.
+    dupes = []
+    seen_pairs: dict = {}
+    for row in operators:
+        if row["source"] != "dispatch":
+            continue
+        key = (row["run"], row["tier"], row["profile"], norm(row["a"]), norm(row["b"]))
+        seen_pairs.setdefault(key, []).append(row["dispatch_index"])
+    for key, indexes in seen_pairs.items():
+        if len(indexes) > 1:
+            dupes.append({"run": key[0], "tier": key[1], "profile": key[2],
+                          "a": key[3], "b": key[4], "writes": len(indexes),
+                          "dispatch_indexes": indexes})
+
+    census = {}
+    for run in RUN_NAMES:
+        rows = [r for r in operators if r["run"] == run]
+        distinct = {oid for r in rows if r["in_graph"] for oid in r["operator_ids"]}
+        census[run] = {
+            "dispatch_rows": sum(1 for r in rows if r["source"] == "dispatch"),
+            "dispatch_rows_in_graph": sum(1 for r in rows if r["source"] == "dispatch" and r["in_graph"]),
+            "graph_only_rows": sum(1 for r in rows if r["source"] == "graph_only"),
+            "graph_only_held_by_triage": sum(
+                1 for r in rows if r["source"] == "graph_only"
+                and r.get("dispatch_verdicts") and "contradiction" not in r["dispatch_verdicts"]),
+            "distinct_graph_operators": len(distinct),
+            "attributed_graph_operator_slots": sum(len(r["operator_ids"]) for r in rows if r["in_graph"]),
+            "tiers_with_operators": len({(r["tier"], r["profile"]) for r in rows}),
+        }
+
+    return {
+        "issue": 14911,
+        "about": ("every NAND operator the after runs wrote, from the committed artifacts "
+                  "only — no graph, no model call"),
+        "populations": {
+            "dispatch": ("`connection_dispatch.nand[]` with verdict=='contradiction' — "
+                         "the population `stats.nand_contradictions` counts, i.e. the "
+                         "44 / 50 the re-run report quotes"),
+            "graph_only": ("NAND operator points the read-back holds that NO dispatch "
+                           "decision accounts for (the extraction arm's emitted NANDs) "
+                           "— invisible to the counter the report reads"),
+        },
+        "census": census,
+        "duplicate_writes": dupes,
+        "per_artifact": per_artifact,
+        "operators": operators,
+    }
+
+
+def check(report: dict) -> int:
+    """Structural self-check. Exit 0 = every artifact consistent, 1 = a broken claim."""
+    bad = 0
+    for row in report["per_artifact"]:
+        if row["graph_nand_operators"] > (row["structure_operators"] or 0):
+            print(f"READ-BACK DEFECT {row['run']}/{row['tier']}/{row['profile']}: "
+                  f"{row['graph_nand_operators']} NAND operators > "
+                  f"{row['structure_operators']} total operators")
+            bad += 1
+        if row["dispatch_contradictions"] != row["stats_nand_contradictions"]:
+            print(f"COUNTER DEFECT {row['run']}/{row['tier']}/{row['profile']}: "
+                  f"{row['dispatch_contradictions']} decision rows vs "
+                  f"stats.nand_contradictions {row['stats_nand_contradictions']}")
+            bad += 1
+    for run, row in report["census"].items():
+        if row["dispatch_rows"] == 0 and row["graph_only_rows"] == 0:
+            continue
+        print(f"{run}: dispatch={row['dispatch_rows']} "
+              f"(in graph {row['dispatch_rows_in_graph']}) "
+              f"graph_only={row['graph_only_rows']} "
+              f"distinct_graph_ops={row['distinct_graph_operators']} held_by_triage={row['graph_only_held_by_triage']} "
+              f"tier-profiles={row['tiers_with_operators']}")
+    print("OK" if not bad else f"{bad} defect(s)")
+    return 0 if not bad else 1
+
+
+def main(argv: list[str]) -> int:
+    report = build()
+    OUT.write_text(json.dumps(report, indent=1))
+    print(f"wrote {OUT.relative_to(HERE.parent.parent.parent.parent)}")
+    return check(report)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

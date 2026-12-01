@@ -1,0 +1,3636 @@
+{
+ "issue": 14911,
+ "about": "every NAND operator the after runs wrote, from the committed artifacts only \u2014 no graph, no model call",
+ "populations": {
+  "dispatch": "`connection_dispatch.nand[]` with verdict=='contradiction' \u2014 the population `stats.nand_contradictions` counts, i.e. the 44 / 50 the re-run report quotes",
+  "graph_only": "NAND operator points the read-back holds that NO dispatch decision accounts for (the extraction arm's emitted NANDs) \u2014 invisible to the counter the report reads"
+ },
+ "census": {
+  "after-run1": {
+   "dispatch_rows": 50,
+   "dispatch_rows_in_graph": 40,
+   "graph_only_rows": 22,
+   "graph_only_held_by_triage": 3,
+   "distinct_graph_operators": 63,
+   "attributed_graph_operator_slots": 70,
+   "tiers_with_operators": 20
+  },
+  "after-run2": {
+   "dispatch_rows": 44,
+   "dispatch_rows_in_graph": 37,
+   "graph_only_rows": 15,
+   "graph_only_held_by_triage": 1,
+   "distinct_graph_operators": 52,
+   "attributed_graph_operator_slots": 55,
+   "tiers_with_operators": 17
+  }
+ },
+ "duplicate_writes": [
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "a": "acme corp signed its renewal in march at the same seat count",
+   "b": "the acme corp renewal contract is registered to acme corp rather than to the trading name",
+   "writes": 2,
+   "dispatch_indexes": [
+    0,
+    1
+   ]
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "a": "acme corp signed its renewal in march at the same seat count",
+   "b": "the acme corp renewal contract is registered to acme corp rather than to the trading name",
+   "writes": 2,
+   "dispatch_indexes": [
+    1,
+    2
+   ]
+  }
+ ],
+ "per_artifact": [
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 2,
+   "stats_nand_contradictions": 2,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 8,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "graph_nand_operators": 8,
+   "dispatch_contradictions": 6,
+   "stats_nand_contradictions": 6,
+   "structure_operators": 9,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 4,
+   "stats_nand_contradictions": 4,
+   "structure_operators": 6,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-easy",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 2,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "core",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 4,
+   "stats_nand_contradictions": 4,
+   "structure_operators": 5,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 3,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-minutiae",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 5,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "graph_nand_operators": 9,
+   "dispatch_contradictions": 9,
+   "stats_nand_contradictions": 9,
+   "structure_operators": 10,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 2
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-noop",
+   "profile": "core",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 2,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 1
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 6,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 5,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 2,
+   "stats_nand_contradictions": 2,
+   "structure_operators": 6,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 1,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 3,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 2,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "graph_nand_operators": 1,
+   "dispatch_contradictions": 2,
+   "stats_nand_contradictions": 2,
+   "structure_operators": 2,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 3,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-minutiae",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 4,
+   "stats_nand_contradictions": 4,
+   "structure_operators": 5,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 4,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 2
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-noop",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 1
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "graph_nand_operators": 1,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 3,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 4,
+   "stats_nand_contradictions": 4,
+   "structure_operators": 6,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "core",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 2,
+   "stats_nand_contradictions": 2,
+   "structure_operators": 6,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "graph_nand_operators": 6,
+   "dispatch_contradictions": 6,
+   "stats_nand_contradictions": 6,
+   "structure_operators": 9,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "graph_nand_operators": 1,
+   "dispatch_contradictions": 2,
+   "stats_nand_contradictions": 2,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 3,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-easy",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 2,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-enrich",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 1,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 3,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-minutiae",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 5,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "graph_nand_operators": 7,
+   "dispatch_contradictions": 7,
+   "stats_nand_contradictions": 7,
+   "structure_operators": 8,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 2
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-noop",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 1
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 6,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 2,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 4,
+   "stats_nand_contradictions": 4,
+   "structure_operators": 7,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 7,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 3,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "graph_nand_operators": 2,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "graph_nand_operators": 3,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 4,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-minutiae",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 1,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 3,
+   "stats_nand_contradictions": 3,
+   "structure_operators": 4,
+   "declares_nand_pairs": 1,
+   "declares_negative_pairs": 2
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-noop",
+   "profile": "product-strategy",
+   "graph_nand_operators": 0,
+   "dispatch_contradictions": 0,
+   "stats_nand_contradictions": 0,
+   "structure_operators": 0,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 1
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "graph_nand_operators": 4,
+   "dispatch_contradictions": 2,
+   "stats_nand_contradictions": 2,
+   "structure_operators": 5,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "graph_nand_operators": 1,
+   "dispatch_contradictions": 1,
+   "stats_nand_contradictions": 1,
+   "structure_operators": 4,
+   "declares_nand_pairs": 0,
+   "declares_negative_pairs": 0
+  }
+ ],
+ "operators": [
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c84702-21da382ebc8b"
+   ],
+   "in_graph": true,
+   "a": "Acme Corp signed its renewal in March at the same seat count",
+   "b": "The Acme Corp renewal contract is registered to Acme Corp rather than to the trading name",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.378,
+   "subject": [
+    "acme corp"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231c84702-21da382ebc8b"
+   ],
+   "in_graph": true,
+   "a": "Acme Corp signed its renewal in March at the same seat count",
+   "b": "The Acme Corp renewal contract is registered to Acme Corp rather than to the trading name",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.378,
+   "subject": [
+    "acme corp"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c82fd5-222ed6651aaf"
+   ],
+   "in_graph": true,
+   "a": "Acme requires a private deployment in their own region",
+   "b": "The launch path was believed to be a standard rollout",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c82ffb-81b130f1693f"
+   ],
+   "in_graph": true,
+   "a": "Acme requires the schema to be frozen for a year",
+   "b": "The launch path was believed to be a standard rollout",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c8301c-9ea33f43f75c"
+   ],
+   "in_graph": true,
+   "a": "The private regional deployment and the one-year schema freeze are the chosen target state for the launch, not options to weigh",
+   "b": "The launch path was believed to be a standard rollout",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c7ff22-6c55e3f90d49"
+   ],
+   "in_graph": true,
+   "a": "The nightly job is a capability called hot-region compaction, not routine maintenance.",
+   "b": "The nightly job rewrites the hot region of the store, and that rewrite is what holds the read latency target.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.201,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['called', 'capability', 'maintenance', 'not', 'routine'] vs ['holds', 'hot', 'latency', 'read', 'region', 'rewrite', 'rewrites', 'store', 'target']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The nightly job is a capability called hot-region compaction, not routine maintenance.",
+   "b": "The 50 ms read-path bound is the thing the nightly job exists to protect, not an incidental side effect.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2774,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [
+    "not"
+   ],
+   "evidence": "competing answers to one question (['called', 'capability', 'maintenance', 'not', 'routine'] vs ['50', 'bound', 'effect', 'exists', 'incidental', 'ms', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231c7ff58-ddadbfaf6925"
+   ],
+   "in_graph": true,
+   "a": "The nightly job rewrites the hot region of the store, and that rewrite is what holds the read latency target.",
+   "b": "The 50 ms read-path bound is the thing the nightly job exists to protect, not an incidental side effect.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1672,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['holds', 'hot', 'latency', 'read', 'region', 'rewrite', 'rewrites', 'store', 'target'] vs ['50', 'bound', 'effect', 'exists', 'incidental', 'ms', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c7a917-383e18916d7c",
+    "1a231c7a936-46b48ffa1157"
+   ],
+   "in_graph": true,
+   "a": "The session revealed that graph compaction accounts for most of this quarter's support load",
+   "b": "The support load is concentrated in one known, nightly, rewrite-shaped failure mode, which points at the compaction path rather than at breadth of usage or onboarding",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2425,
+   "subject": [
+    "graph compaction",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['accounts', 'most', \"quarter's\", 'revealed', 'session'] vs ['breadth', 'concentrated', 'failure', 'known', 'mode', 'nightly', 'onboarding', 'one', 'path', 'points', 'rather', 'rewrite-shaped', 'than', 'usage']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231c7a917-383e18916d7c",
+    "1a231c7a936-46b48ffa1157"
+   ],
+   "in_graph": true,
+   "a": "Graph compaction accounts for most of this quarter's support load",
+   "b": "The support load is concentrated in one known, nightly, rewrite-shaped failure mode, which points at the compaction path rather than at breadth of usage or onboarding",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.275,
+   "subject": [
+    "graph compaction",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['accounts', 'most', \"quarter's\"] vs ['breadth', 'concentrated', 'failure', 'known', 'mode', 'nightly', 'onboarding', 'one', 'path', 'points', 'rather', 'rewrite-shaped', 'than', 'usage']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231c7a95c-1521401ba442"
+   ],
+   "in_graph": true,
+   "a": "The session fixed the list price and the anniversary-renewal rule as the canonical recorded position for Tortoise's commercials",
+   "b": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.8182,
+   "subject": [
+    "tortoise"
+   ],
+   "answer_overlap": [
+    "anniversary-renewal",
+    "canonical",
+    "commercials",
+    "list",
+    "position",
+    "price",
+    "recorded",
+    "rule",
+    "tortoise's"
+   ],
+   "evidence": "competing answers to one question (['anniversary-renewal', 'canonical', 'commercials', 'fixed', 'list', 'position', 'price', 'recorded', 'rule', 'session', \"tortoise's\"] vs ['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"]) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [
+    "1a231c7a982-2216ea1c96dd"
+   ],
+   "in_graph": true,
+   "a": "The list price for Tortoise is 240 pounds per seat per year",
+   "b": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2132,
+   "subject": [
+    "tortoise"
+   ],
+   "answer_overlap": [
+    "list",
+    "price"
+   ],
+   "evidence": "competing answers to one question (['240', 'list', 'per', 'pounds', 'price', 'seat', 'year'] vs ['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"]) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 4,
+   "operator_ids": [
+    "1a231c7a9a8-3c1a4f54bacc"
+   ],
+   "in_graph": true,
+   "a": "Tortoise renewals run on the anniversary of the first paid seat",
+   "b": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['anniversary', 'first', 'paid', 'renewals', 'run', 'seat'] vs ['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"]) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 5,
+   "operator_ids": [
+    "1a231c7a9d1-7f43c62375c9"
+   ],
+   "in_graph": true,
+   "a": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+   "b": "The support load is diffuse or customer-education-driven",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"] vs ['customer-education-driven', 'diffuse', 'load', 'support']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c7a8f8-a951b36ccf00"
+   ],
+   "in_graph": true,
+   "a": "Graph compaction accounts for most of this quarter's support load",
+   "b": "The support load is diffuse or customer-education-driven",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c7a8da-c7636e90ae9b"
+   ],
+   "in_graph": true,
+   "a": "The support load is concentrated in one known, nightly, rewrite-shaped failure mode, which points at the compaction path rather than at breadth of usage or onboarding",
+   "b": "The support load is diffuse or customer-education-driven",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Salience decay lowers a claim's weight when nothing references it for a full quarter",
+   "b": "The quarter-long unreferenced window is the chosen threshold for salience decay, not an incidental detail",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2108,
+   "subject": [
+    "salience decay"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question ([\"claim's\", 'full', 'lowers', 'nothing', 'quarter', 'references', 'weight'] vs ['chosen', 'detail', 'incidental', 'not', 'quarter-long', 'threshold', 'unreferenced', 'window']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xsent-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231c769e4-322339c29f7e"
+   ],
+   "in_graph": true,
+   "a": "The product story for next quarter was clarified: what is landing is salience decay inside Tortoise, not a generic product reference",
+   "b": "Salience decay is the newest capability inside Tortoise",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.4529,
+   "subject": [
+    "salience decay",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['clarified', 'generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference', 'story'] vs ['capability', 'newest']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xsent-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231c76a04-42cd6c571352"
+   ],
+   "in_graph": true,
+   "a": "The product story for next quarter was clarified: what is landing is salience decay inside Tortoise, not a generic product reference",
+   "b": "What is landing next quarter is salience decay inside Tortoise, not a generic product reference",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.9199,
+   "subject": [
+    "salience decay",
+    "tortoise"
+   ],
+   "answer_overlap": [
+    "generic",
+    "landing",
+    "next",
+    "not",
+    "product",
+    "quarter",
+    "reference"
+   ],
+   "evidence": "competing answers to one question (['clarified', 'generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference', 'story'] vs ['generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xsent-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [
+    "1a231c76a29-7466cdb7ee0a"
+   ],
+   "in_graph": true,
+   "a": "Salience decay is the newest capability inside Tortoise",
+   "b": "What is landing next quarter is salience decay inside Tortoise, not a generic product reference",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.4924,
+   "subject": [
+    "salience decay",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['capability', 'newest'] vs ['generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xsent-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c96dbd-4b1fc0fc64c6"
+   ],
+   "in_graph": true,
+   "a": "The support target for this quarter is a 4-hour first response on every paid seat.",
+   "b": "The 4-hour first response on every paid seat remains the standing commitment for the quarter, with no change in state.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.6472,
+   "subject": [
+    "support target"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question ([] vs ['change', 'commitment', 'no', 'remains', 'standing', 'state']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231c9998e-af42ace8c31f"
+   ],
+   "in_graph": true,
+   "a": "The support target is a 4-hour first response on every paid seat",
+   "b": "The target value is unchanged, so delivery obligations do not shift; what changes is the epistemic status of the commitment, from our stated target to a buyer-confirmed one",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0913,
+   "subject": [
+    "the support target of a 4-hour first response on every paid seat"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question ([] vs ['buyer-confirmed', 'changes', 'commitment', 'delivery', 'epistemic', 'not', 'obligations', 'one', 'shift', 'stated', 'status', 'unchanged', 'value']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231c999ad-d7061b14db99"
+   ],
+   "in_graph": true,
+   "a": "The support target is a 4-hour first response on every paid seat",
+   "b": "A buyer-confirmed target is the version we can be held to, which tempers future ambiguity about whether the 4-hour first response was ever agreed rather than merely proposed",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3333,
+   "subject": [
+    "the support target of a 4-hour first response on every paid seat"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question ([] vs ['about', 'agreed', 'ambiguity', 'buyer-confirmed', 'ever', 'future', 'held', 'merely', 'proposed', 'rather', 'tempers', 'than', 'version', 'whether']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The target value is unchanged, so delivery obligations do not shift; what changes is the epistemic status of the commitment, from our stated target to a buyer-confirmed one",
+   "b": "A buyer-confirmed target is the version we can be held to, which tempers future ambiguity about whether the 4-hour first response was ever agreed rather than merely proposed",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1217,
+   "subject": [
+    "the support target of a 4-hour first response on every paid seat"
+   ],
+   "answer_overlap": [
+    "buyer-confirmed"
+   ],
+   "evidence": "competing answers to one question (['buyer-confirmed', 'changes', 'commitment', 'delivery', 'epistemic', 'not', 'obligations', 'one', 'shift', 'stated', 'status', 'unchanged', 'value'] vs ['about', 'agreed', 'ambiguity', 'buyer-confirmed', 'ever', 'future', 'held', 'merely', 'proposed', 'rather', 'tempers', 'than', 'version', 'whether']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c9c821-30f9cc9d9db0",
+    "1a231c9c83f-ce372d76bda6"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette is red",
+   "b": "Red was never confirmed by anyone",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2887,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question ([] vs ['anyone', 'confirmed', 'never']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "ep-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c9c7ff-894af721d3f6"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette is blue, confirmed by Kimmy in the 12 March design review",
+   "b": "The dashboard palette is red",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c91088-89aa250ff0e4",
+    "1a231c910a6-e6acd45bb399"
+   ],
+   "in_graph": true,
+   "a": "The session revealed that the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2462,
+   "subject": [
+    "customer churn",
+    "the first-quarter churn figure",
+    "the migrated cohort"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'only', 'revealed', 'session'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231c91088-89aa250ff0e4",
+    "1a231c910a6-e6acd45bb399",
+    "1a231c910cb-6c824e5e3343"
+   ],
+   "in_graph": true,
+   "a": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2697,
+   "subject": [
+    "customer churn",
+    "the first-quarter churn figure",
+    "the migrated cohort"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'only'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231c910a6-e6acd45bb399",
+    "1a231c910cb-6c824e5e3343"
+   ],
+   "in_graph": true,
+   "a": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2132,
+   "subject": [
+    "customer churn",
+    "the first-quarter churn figure",
+    "the migrated cohort"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'first', 'onboarding-causes-churn', 'only', 'sounds', 'than', 'weaker'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c91066-9f6dc04bb1fb"
+   ],
+   "in_graph": true,
+   "a": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c8dd11-88f9cc9366a2"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+   "b": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3814,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "red",
+    "right"
+   ],
+   "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231c8dd35-2bd4b4d61995"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+   "b": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0778,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "red"
+   ],
+   "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231c8dd5e-f985f2355042"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+   "b": "Blue is the right palette for the dashboard",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.603,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "blue",
+    "right"
+   ],
+   "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['blue', 'right']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [
+    "1a231c8dd88-fd489622e53b"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+   "b": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0754,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 4,
+   "operator_ids": [
+    "1a231c8dc9e-8246dfc92c12"
+   ],
+   "in_graph": true,
+   "a": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+   "b": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3266,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "alerting",
+    "red",
+    "surface"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 5,
+   "operator_ids": [
+    "1a231c8dccb-82a54d507921",
+    "1a231c8ddb5-c72252eb4051"
+   ],
+   "in_graph": true,
+   "a": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+   "b": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3162,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "alerting",
+    "surface",
+    "urgent"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 6,
+   "operator_ids": [
+    "1a231c8dddf-4f71da3b89cd"
+   ],
+   "in_graph": true,
+   "a": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "b": "Blue is the right palette for the dashboard",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['blue', 'right']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 7,
+   "operator_ids": [
+    "1a231c8de06-2c0f0e1b37f0"
+   ],
+   "in_graph": true,
+   "a": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "b": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2582,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "alerting",
+    "not",
+    "surface"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 8,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Blue is the right palette for the dashboard",
+   "b": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.125,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['blue', 'right'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-noop",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c95249-f60e2be844b5"
+   ],
+   "in_graph": true,
+   "a": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+   "b": "Acme's renewal is worth 40,000 pounds a year",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": [
+    "held"
+   ]
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-noop",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c95270-638a747466c2"
+   ],
+   "in_graph": true,
+   "a": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+   "b": "Acme's renewal term runs for twelve months from the first of April",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": [
+    "held"
+   ]
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c8b8a6-5c791e4e6afd"
+   ],
+   "in_graph": true,
+   "a": "A fix to the audit-log module ships to both Alpha and Beta",
+   "b": "A defect or fix in the audit-log module is not scoped to one product but propagates to both Alpha and Beta, so change risk and release coupling between the two products must be reasoned about jointly",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.4256,
+   "subject": [
+    "alpha",
+    "beta",
+    "the audit-log module"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['ships'] vs ['about', 'between', 'change', 'coupling', 'defect', 'jointly', 'must', 'not', 'one', 'product', 'products', 'propagates', 'reasoned', 'release', 'risk', 'scoped', 'two']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "reuse-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c8b7db-fcb68c1bde34"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products",
+   "b": "Alpha and Beta were believed to be separate products with separate codebases",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c8b808-285851cf2cd6"
+   ],
+   "in_graph": true,
+   "a": "A defect or fix in the audit-log module is not scoped to one product but propagates to both Alpha and Beta, so change risk and release coupling between the two products must be reasoned about jointly",
+   "b": "Alpha and Beta were believed to be separate products with separate codebases",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231c886f0-98fb20fa3fc3"
+   ],
+   "in_graph": true,
+   "a": "Beta being sold into regulated buyers undermines any move to unify the two sign-in approaches.",
+   "b": "The regulated-buyer fact tempers how much the divergence should be treated as inconsistency rather than intent.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "alpha",
+    "beta",
+    "regulated buyers"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['any', 'approaches', 'being', 'move', 'sign-in', 'sold', 'two', 'undermines', 'unify'] vs ['divergence', 'fact', 'inconsistency', 'intent', 'much', 'rather', 'regulated-buyer', 'should', 'tempers', 'than', 'treated']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "samename-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c88679-577f551bc3d8"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta were believed to be comparable sign-in surfaces that could be reasoned about together.",
+   "b": "Alpha and Beta are two separate products with separate roadmaps.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": [
+    "held"
+   ]
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231c886c3-16a91afc5e4e"
+   ],
+   "in_graph": true,
+   "a": "Beta being sold into regulated buyers undermines any move to unify the two sign-in approaches.",
+   "b": "Alpha and Beta were believed to be comparable sign-in surfaces that could be reasoned about together.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231cb1a9f-29237361d479"
+   ],
+   "in_graph": true,
+   "a": "The Acme Corp contract is registered under the legal entity Acme Corp, not the trading name",
+   "b": "How the Acme Corp account is papered under the legal entity rather than the trading name is relevant to any future billing, contracting, or entity-matching work",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.5217,
+   "subject": [
+    "acme corp"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['contract', 'not', 'registered'] vs ['account', 'any', 'billing', 'contracting', 'entity-matching', 'future', 'papered', 'rather', 'relevant', 'than', 'work']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cafbb8-119c9dfb1436"
+   ],
+   "in_graph": true,
+   "a": "Acme requires a private deployment in their own region",
+   "b": "The launch path was believed to be a standard rollout",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cafbd9-386aec41b0a5"
+   ],
+   "in_graph": true,
+   "a": "Acme requires the schema to be frozen for a year",
+   "b": "The launch path was believed to be a standard rollout",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231caa252-0ba4c7c9d8c2"
+   ],
+   "in_graph": true,
+   "a": "Tortoise is aimed at teams operating agents in production rather than teams still experimenting.",
+   "b": "No new evidence was introduced to support, undermine, or temper the positioning that Tortoise's buyer is the platform team running agents in production.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1633,
+   "subject": [
+    "platform teams running agents in production",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['aimed', 'experimenting', 'operating', 'rather', 'still', 'than'] vs ['buyer', 'evidence', 'introduced', 'new', 'no', 'positioning', 'support', 'team', 'temper', \"tortoise's\", 'undermine']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-a"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The nightly job performs hot-region compaction, which exists specifically to keep the read path under 50 milliseconds.",
+   "b": "The nightly job is a performance-critical capability with a stated threshold, not a background chore that can be casually rescheduled or skipped.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1601,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['50', 'exists', 'keep', 'milliseconds', 'path', 'performs', 'read', 'specifically', 'under'] vs ['background', 'capability', 'casually', 'chore', 'not', 'performance-critical', 'rescheduled', 'skipped', 'stated', 'threshold']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cacb92-217c343c28fb"
+   ],
+   "in_graph": true,
+   "a": "The nightly job performs hot-region compaction, which exists specifically to keep the read path under 50 milliseconds.",
+   "b": "The nightly job was believed to be just routine maintenance.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Salience decay is defined by its trigger and effect: no reference for a full quarter \u2192 reduced claim weight.",
+   "b": "The quarter-long unreferenced window is the chosen threshold for salience decay and is the substance of the feature.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1925,
+   "subject": [
+    "salience decay"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['claim', 'defined', 'effect', 'full', 'no', 'quarter', 'reduced', 'reference', 'trigger', 'weight'] vs ['chosen', 'feature', 'quarter-long', 'substance', 'threshold', 'unreferenced', 'window']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xsent-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231cc54e1-7a035276d3bd"
+   ],
+   "in_graph": true,
+   "a": "Kimmy confirmed the support target of a 4-hour first response on every paid seat in her 12 March email",
+   "b": "The support target is unchanged in substance but now carries the buyer's own explicit confirmation, making it a committed agreed term rather than an internal assumption",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.126,
+   "subject": [
+    "kimmy",
+    "the support target"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['12', '4-hour', 'confirmed', 'email', 'every', 'first', 'her', 'march', 'paid', 'response', 'seat'] vs ['agreed', 'assumption', \"buyer's\", 'carries', 'committed', 'confirmation', 'explicit', 'internal', 'making', 'now', 'own', 'rather', 'substance', 'term', 'than', 'unchanged']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The buyer Kimmy confirmed the 4-hour first response on every paid seat target in her 12 March email",
+   "b": "The support target is unchanged in substance but now carries the buyer's own explicit confirmation, making it a committed agreed term rather than an internal assumption",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.063,
+   "subject": [
+    "kimmy",
+    "the support target"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['12', '4-hour', 'buyer', 'confirmed', 'email', 'every', 'first', 'her', 'march', 'paid', 'response', 'seat'] vs ['agreed', 'assumption', \"buyer's\", 'carries', 'committed', 'confirmation', 'explicit', 'internal', 'making', 'now', 'own', 'rather', 'substance', 'term', 'than', 'unchanged']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cc821d-648ee2cec82d"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette was believed to be red, but no one had recorded why",
+   "b": "The dashboard palette is blue, per Kimmy's note from the 12 March design review",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cc8245-53b4a351d821"
+   ],
+   "in_graph": true,
+   "a": "Red was never confirmed by anyone",
+   "b": "The dashboard palette was believed to be red, but no one had recorded why",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+   "b": "The week-vs-month renewal pattern supports the onboarding hypothesis",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1054,
+   "subject": [
+    "customer churn",
+    "slow onboarding"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['account', 'every', 'inside', 'month', 'not', 'reached', 'renewed', 'took', 'value', 'week'] vs ['hypothesis', 'pattern', 'renewal', 'supports', 'week-vs-month']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231cbe053-d3b944a23057"
+   ],
+   "in_graph": true,
+   "a": "A session review found the onboarding-causes-churn claim weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "Onboarding speed is a plausible but not yet established driver of customer churn, and any decision resting on it should account for the excluded migrated cohort and the single-quarter scope",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1579,
+   "subject": [
+    "customer churn",
+    "slow onboarding",
+    "the migrated cohort"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'figure', 'first', 'found', 'onboarding-causes-churn', 'only', 'quarter', 'review', 'session', 'sounds', 'than', 'weaker'] vs ['account', 'any', 'decision', 'driver', 'established', 'excluded', 'not', 'plausible', 'resting', 'scope', 'should', 'single-quarter', 'speed', 'yet']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231cbe077-6c899489caaf"
+   ],
+   "in_graph": true,
+   "a": "The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding-causes-churn claim is weaker than the sentence suggests",
+   "b": "Onboarding speed is a plausible but not yet established driver of customer churn, and any decision resting on it should account for the excluded migrated cohort and the single-quarter scope",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1669,
+   "subject": [
+    "customer churn",
+    "slow onboarding",
+    "the migrated cohort"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'figure', 'first', 'onboarding-causes-churn', 'only', 'quarter', 'sentence', 'suggests', 'than', 'weaker'] vs ['account', 'any', 'decision', 'driver', 'established', 'excluded', 'not', 'plausible', 'resting', 'scope', 'should', 'single-quarter', 'speed', 'yet']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [
+    "1a231cbe09f-48b5f73440f0"
+   ],
+   "in_graph": true,
+   "a": "The narrow, non-representative measurement window undermines how far the onboarding-causes-churn claim can be generalized, which tempers confidence in acting on it as a settled cause",
+   "b": "Onboarding speed is a plausible but not yet established driver of customer churn, and any decision resting on it should account for the excluded migrated cohort and the single-quarter scope",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "customer churn",
+    "slow onboarding",
+    "the migrated cohort"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['acting', 'cause', 'claim', 'confidence', 'far', 'generalized', 'measurement', 'narrow', 'non-representative', 'onboarding-causes-churn', 'settled', 'tempers', 'undermines', 'window'] vs ['account', 'any', 'decision', 'driver', 'established', 'excluded', 'not', 'plausible', 'resting', 'scope', 'should', 'single-quarter', 'speed', 'yet']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cbdff6-2a309a409b7d"
+   ],
+   "in_graph": true,
+   "a": "The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding-causes-churn claim is weaker than the sentence suggests",
+   "b": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231cbaa70-bfa3f6c57752"
+   ],
+   "in_graph": true,
+   "a": "Kimmy's review revealed that red was wrong for an alerting surface because it makes every tile look critical",
+   "b": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.7412,
+   "subject": [
+    "kimmy"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question ([\"kimmy's\", 'revealed', 'review'] vs ['not', 'ship', 'should']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cbaa09-a6b90d74f4ac"
+   ],
+   "in_graph": true,
+   "a": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+   "b": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cbaa2f-47d5e0313d19"
+   ],
+   "in_graph": true,
+   "a": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+   "b": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "A fix to the shared audit-log module ships to both Alpha and Beta",
+   "b": "Alpha and Beta are not independent \u2014 the shared audit-log module is a single point of maintenance and a single point of blast radius for changes to it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.5241,
+   "subject": [
+    "alpha",
+    "beta",
+    "the audit-log module"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['fix', 'ships'] vs ['blast', 'changes', 'independent', 'maintenance', 'not', 'point', 'radius', 'single']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "reuse-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cb7d62-f3f19cd2318c"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products",
+   "b": "Alpha and Beta were believed to be separate products with separate codebases",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231cb4d83-014f24e224f0"
+   ],
+   "in_graph": true,
+   "a": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+   "b": "Alpha's passwordless model stands on its own track",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2722,
+   "subject": [
+    "alpha",
+    "alpha's passwordless login"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['link', 'magic', 'never', 'password', 'sends', 'stores'] vs ['model', 'own', 'stands', 'track']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "samename-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231cb4da1-3ac4ad218d5f"
+   ],
+   "in_graph": true,
+   "a": "The session clarified that Alpha and Beta are two separate products with separate roadmaps and deliberately divergent authentication models",
+   "b": "Alpha and Beta are two separate products with separate roadmaps, not one sign-in story",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.5477,
+   "subject": [
+    "alpha",
+    "beta"
+   ],
+   "answer_overlap": [
+    "products",
+    "roadmaps",
+    "separate",
+    "two"
+   ],
+   "evidence": "competing answers to one question (['authentication', 'clarified', 'deliberately', 'divergent', 'models', 'products', 'roadmaps', 'separate', 'session', 'two'] vs ['not', 'one', 'products', 'roadmaps', 'separate', 'sign-in', 'story', 'two']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "samename-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231cb4dc1-1dd8827484e6"
+   ],
+   "in_graph": true,
+   "a": "The session clarified that Alpha and Beta are two separate products with separate roadmaps and deliberately divergent authentication models",
+   "b": "The Alpha/Beta authentication divergence is a positioning decision, not an inconsistency to reconcile",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2887,
+   "subject": [
+    "alpha",
+    "beta"
+   ],
+   "answer_overlap": [
+    "authentication"
+   ],
+   "evidence": "competing answers to one question (['authentication', 'clarified', 'deliberately', 'divergent', 'models', 'products', 'roadmaps', 'separate', 'session', 'two'] vs ['authentication', 'decision', 'divergence', 'inconsistency', 'not', 'positioning', 'reconcile']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "samename-01"
+  },
+  {
+   "run": "after-run1",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Alpha and Beta are two separate products with separate roadmaps, not one sign-in story",
+   "b": "The Alpha/Beta authentication divergence is a positioning decision, not an inconsistency to reconcile",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3162,
+   "subject": [
+    "alpha",
+    "beta"
+   ],
+   "answer_overlap": [
+    "not"
+   ],
+   "evidence": "competing answers to one question (['not', 'one', 'products', 'roadmaps', 'separate', 'sign-in', 'story', 'two'] vs ['authentication', 'decision', 'divergence', 'inconsistency', 'not', 'positioning', 'reconcile']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "samename-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231cff5c1-267abf84077b"
+   ],
+   "in_graph": true,
+   "a": "Acme Corp signed the renewal in March at the same seat count as before",
+   "b": "The Acme Corp contract is registered under the legal entity Acme Corp, not the trading name",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2236,
+   "subject": [
+    "acme corp",
+    "acme corp renewal"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['before', 'count', 'march', 'seat', 'signed'] vs ['contract', 'entity', 'legal', 'name', 'not', 'registered', 'trading', 'under']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231cff5f0-4b8a870605a5"
+   ],
+   "in_graph": true,
+   "a": "The renewal with Acme Corp landed: they signed in March at the same seat count as before",
+   "b": "The Acme Corp contract is registered under the legal entity Acme Corp, not the trading name",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2108,
+   "subject": [
+    "acme corp",
+    "acme corp renewal"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['before', 'count', 'landed', 'march', 'seat', 'signed'] vs ['contract', 'entity', 'legal', 'name', 'not', 'registered', 'trading', 'under']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cfd173-c1f35119fe23"
+   ],
+   "in_graph": true,
+   "a": "The launch path was believed to be a standard rollout.",
+   "b": "Acme requires a private deployment in their own region.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231cfd1c1-fe264d7199a9"
+   ],
+   "in_graph": true,
+   "a": "The launch path was believed to be a standard rollout.",
+   "b": "Acme requires the schema to be frozen for a year.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231cf6ce3-0f80eb0f283d"
+   ],
+   "in_graph": true,
+   "a": "Tortoise is aimed at teams operating agents in production rather than teams still experimenting.",
+   "b": "No new evidence was introduced to support, undermine, or temper the positioning that Tortoise's buyer is the platform team running agents in production.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1633,
+   "subject": [
+    "platform teams running agents in production",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['aimed', 'experimenting', 'operating', 'rather', 'still', 'than'] vs ['buyer', 'evidence', 'introduced', 'new', 'no', 'positioning', 'support', 'team', 'temper', \"tortoise's\", 'undermine']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-a"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231cf8e40-a5a62180bcac"
+   ],
+   "in_graph": true,
+   "a": "The nightly job is a capability called hot-region compaction, not routine maintenance.",
+   "b": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2222,
+   "subject": [
+    "hot-region compaction"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['called', 'capability', 'job', 'maintenance', 'nightly', 'not', 'routine'] vs ['50', 'exists', 'keep', 'milliseconds', 'path', 'read', 'under']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231cf8e9d-b35d1f7cc70d"
+   ],
+   "in_graph": true,
+   "a": "The nightly job is a capability called hot-region compaction, not routine maintenance.",
+   "b": "The nightly job rewrites the hot region of the store every night, and that rewrite is what holds the 50-millisecond read-path bound.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1849,
+   "subject": [
+    "hot-region compaction"
+   ],
+   "answer_overlap": [
+    "job",
+    "nightly"
+   ],
+   "evidence": "competing answers to one question (['called', 'capability', 'job', 'maintenance', 'nightly', 'not', 'routine'] vs ['50-millisecond', 'bound', 'every', 'holds', 'hot', 'job', 'night', 'nightly', 'read-path', 'region', 'rewrite', 'rewrites', 'store']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [
+    "1a231cf8eed-cfc9c59ea8df"
+   ],
+   "in_graph": true,
+   "a": "The nightly job is a capability called hot-region compaction, not routine maintenance.",
+   "b": "The 50-millisecond read-path bound is the thing the nightly job exists to protect, not an incidental side effect.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2887,
+   "subject": [
+    "hot-region compaction"
+   ],
+   "answer_overlap": [
+    "job",
+    "nightly",
+    "not"
+   ],
+   "evidence": "competing answers to one question (['called', 'capability', 'job', 'maintenance', 'nightly', 'not', 'routine'] vs ['50-millisecond', 'bound', 'effect', 'exists', 'incidental', 'job', 'nightly', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 4,
+   "operator_ids": [
+    "1a231cf8f3c-194955185b20"
+   ],
+   "in_graph": true,
+   "a": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+   "b": "The 50-millisecond read-path bound is the thing the nightly job exists to protect, not an incidental side effect.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0962,
+   "subject": [
+    "hot-region compaction"
+   ],
+   "answer_overlap": [
+    "exists"
+   ],
+   "evidence": "competing answers to one question (['50', 'exists', 'keep', 'milliseconds', 'path', 'read', 'under'] vs ['50-millisecond', 'bound', 'effect', 'exists', 'incidental', 'job', 'nightly', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 5,
+   "operator_ids": [
+    "1a231cf8f87-e3d45899865a"
+   ],
+   "in_graph": true,
+   "a": "The nightly job rewrites the hot region of the store every night, and that rewrite is what holds the 50-millisecond read-path bound.",
+   "b": "The 50-millisecond read-path bound is the thing the nightly job exists to protect, not an incidental side effect.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.4003,
+   "subject": [
+    "hot-region compaction"
+   ],
+   "answer_overlap": [
+    "50-millisecond",
+    "bound",
+    "job",
+    "nightly",
+    "read-path"
+   ],
+   "evidence": "competing answers to one question (['50-millisecond', 'bound', 'every', 'holds', 'hot', 'job', 'night', 'nightly', 'read-path', 'region', 'rewrite', 'rewrites', 'store'] vs ['50-millisecond', 'bound', 'effect', 'exists', 'incidental', 'job', 'nightly', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Graph compaction is the single capability driving most of this quarter's support load",
+   "b": "Support load is not spread evenly across capabilities",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.252,
+   "subject": [
+    "graph compaction",
+    "tortoise"
+   ],
+   "answer_overlap": [
+    "load",
+    "support"
+   ],
+   "evidence": "competing answers to one question (['capability', 'driving', 'load', 'most', \"quarter's\", 'single', 'support'] vs ['across', 'capabilities', 'evenly', 'load', 'not', 'spread', 'support']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231cf35ff-37daaf5abe68"
+   ],
+   "in_graph": true,
+   "a": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+   "b": "Support load is not spread evenly across capabilities",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "graph compaction",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['any', 'hardening', 'liability', 'likely', 'reliability', 'support-reduction', 'target', 'work'] vs ['across', 'capabilities', 'evenly', 'load', 'not', 'spread', 'support']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+   "b": "Salience decay's defining behavior is time-and-reference-based: a claim's weight decays only after a full quarter with no references to it.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.5345,
+   "subject": [
+    "salience decay"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['lowers', 'nothing'] vs ['after', 'behavior', \"decay's\", 'decays', 'defining', 'no', 'only', 'time-and-reference-based']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xsent-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d1a858-4aaf15cfa22a"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette was believed to be red, but no one had recorded why",
+   "b": "The dashboard palette is blue, per Kimmy's note from the 12 March design review",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d1a886-b1cc6e7654f4"
+   ],
+   "in_graph": true,
+   "a": "The red dashboard palette was never confirmed by anyone",
+   "b": "The dashboard palette was believed to be red, but no one had recorded why",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d0ebb2-35dc898f1ace",
+    "1a231d0ebcf-afb005edcb2c"
+   ],
+   "in_graph": true,
+   "a": "The session revealed that the onboarding-causes-churn causal story rests on a partial evidence base: the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "The onboarding-churn link is now a hypothesis with a known evidence gap, not a settled fact, and any decision resting on it should account for the missing migrated cohort and the single-quarter window",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1539,
+   "subject": [
+    "customer churn",
+    "the first-quarter churn figure"
+   ],
+   "answer_overlap": [
+    "evidence",
+    "migrated"
+   ],
+   "evidence": "competing answers to one question (['base', 'causal', 'covers', 'entirely', 'evidence', 'excludes', 'first', 'migrated', 'onboarding-causes-churn', 'only', 'partial', 'quarter', 'rests', 'revealed', 'session', 'story'] vs ['account', 'any', 'decision', 'evidence', 'fact', 'gap', 'hypothesis', 'known', 'link', 'migrated', 'missing', 'not', 'now', 'onboarding-churn', 'resting', 'settled', 'should', 'single-quarter', 'window']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d0ebb2-35dc898f1ace",
+    "1a231d0ebcf-afb005edcb2c"
+   ],
+   "in_graph": true,
+   "a": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "b": "The onboarding-churn link is now a hypothesis with a known evidence gap, not a settled fact, and any decision resting on it should account for the missing migrated cohort and the single-quarter window",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1414,
+   "subject": [
+    "customer churn",
+    "the first-quarter churn figure"
+   ],
+   "answer_overlap": [
+    "migrated"
+   ],
+   "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'migrated', 'only', 'quarter'] vs ['account', 'any', 'decision', 'evidence', 'fact', 'gap', 'hypothesis', 'known', 'link', 'migrated', 'missing', 'not', 'now', 'onboarding-churn', 'resting', 'settled', 'should', 'single-quarter', 'window']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231d0ebf5-7a8e2ccf6088"
+   ],
+   "in_graph": true,
+   "a": "The onboarding-causes-churn claim is weaker than the sentence suggests because the evidence base is partial \u2014 one quarter, one cohort excluded",
+   "b": "The onboarding-churn link is now a hypothesis with a known evidence gap, not a settled fact, and any decision resting on it should account for the missing migrated cohort and the single-quarter window",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1195,
+   "subject": [
+    "customer churn",
+    "the first-quarter churn figure"
+   ],
+   "answer_overlap": [
+    "evidence"
+   ],
+   "evidence": "competing answers to one question (['base', 'claim', 'evidence', 'excluded', 'onboarding-causes-churn', 'one', 'partial', 'quarter', 'sentence', 'suggests', 'than', 'weaker'] vs ['account', 'any', 'decision', 'evidence', 'fact', 'gap', 'hypothesis', 'known', 'link', 'migrated', 'missing', 'not', 'now', 'onboarding-churn', 'resting', 'settled', 'should', 'single-quarter', 'window']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "mitig-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d0eb83-5976fd1168bf"
+   ],
+   "in_graph": true,
+   "a": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+   "b": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d0adc9-f60557d739d2"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed from red to blue",
+   "b": "Red was wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1054,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "red"
+   ],
+   "evidence": "competing answers to one question (['blue', 'decision', 'red', 'reversed'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d0adf4-178e3b069e48"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed from red to blue",
+   "b": "Urgency-signaling color is counterproductive on a surface where everything is already an alert \u2014 it flattens the signal instead of sharpening it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['blue', 'decision', 'red', 'reversed'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231d0ad43-3242b4b6b399"
+   ],
+   "in_graph": true,
+   "a": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+   "b": "Red was wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3266,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "alerting",
+    "red",
+    "surface"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [
+    "1a231d0ad7c-09a078186469",
+    "1a231d0ae1f-cbced82d8bdc"
+   ],
+   "in_graph": true,
+   "a": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+   "b": "Urgency-signaling color is counterproductive on a surface where everything is already an alert \u2014 it flattens the signal instead of sharpening it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0913,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "surface"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 4,
+   "operator_ids": [
+    "1a231d0ae4f-0cb33c62d71c"
+   ],
+   "in_graph": true,
+   "a": "Red was wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "b": "Blue is the right palette for the dashboard",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['blue', 'right']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 5,
+   "operator_ids": [
+    "1a231d0ae72-c97960349a9c"
+   ],
+   "in_graph": true,
+   "a": "Red was wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "b": "Urgency-signaling color is counterproductive on a surface where everything is already an alert \u2014 it flattens the signal instead of sharpening it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0745,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "surface"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 6,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Blue is the right palette for the dashboard",
+   "b": "Urgency-signaling color is counterproductive on a surface where everything is already an alert \u2014 it flattens the signal instead of sharpening it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['blue', 'right'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d07990-ffa13052c70a"
+   ],
+   "in_graph": true,
+   "a": "A defect or fix in the audit-log module is not contained to one product, and any change to it must be assessed against both Alpha and Beta as consumers",
+   "b": "Alpha and Beta cannot be reasoned about, versioned, or released in isolation where audit logging is concerned",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1443,
+   "subject": [
+    "alpha",
+    "beta",
+    "the audit-log module"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['against', 'any', 'assessed', 'change', 'consumers', 'contained', 'defect', 'fix', 'must', 'not', 'one', 'product'] vs ['about', 'audit', 'cannot', 'concerned', 'isolation', 'logging', 'reasoned', 'released', 'versioned', 'where']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "reuse-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d0788f-8bd9b356652f"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+   "b": "Alpha and Beta were believed to be separate products with independent codebases",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d33aed-e4168ab2ae0b"
+   ],
+   "in_graph": true,
+   "a": "The private, region-local deployment and the one-year schema freeze are chosen constraints the delivery chain must be steered toward, not open options.",
+   "b": "Nothing in the session weighs Acme's asks against cost or feasibility, so they stand as recorded requirements rather than validated commitments.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "one-year schema freeze",
+    "private deployment in acme's own region"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['chain', 'chosen', 'constraints', 'delivery', 'must', 'not', 'open', 'options', 'region-local', 'steered', 'toward'] vs ['against', 'asks', 'commitments', 'cost', 'feasibility', 'nothing', 'rather', 'recorded', 'requirements', 'session', 'stand', 'than', 'validated', 'weighs']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d35799-83ad6262c5d6"
+   ],
+   "in_graph": true,
+   "a": "Acme Corp signed its renewal in March at the same seat count",
+   "b": "The Acme Corp renewal contract is registered to Acme Corp rather than to the trading name",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.378,
+   "subject": [
+    "acme corp"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231d35799-83ad6262c5d6"
+   ],
+   "in_graph": true,
+   "a": "Acme Corp signed its renewal in March at the same seat count",
+   "b": "The Acme Corp renewal contract is registered to Acme Corp rather than to the trading name",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.378,
+   "subject": [
+    "acme corp"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "alias-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d2d56a-51e801dfde7e"
+   ],
+   "in_graph": true,
+   "a": "Tortoise is an agent-memory product.",
+   "b": "No competing option, objection, or new market fact surfaced, so the Tortoise positioning stands as recorded rather than being revised.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.14,
+   "subject": [
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['agent-memory', 'product'] vs ['being', 'competing', 'fact', 'market', 'new', 'no', 'objection', 'option', 'positioning', 'rather', 'recorded', 'revised', 'stands', 'surfaced', 'than']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-a"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d2ff4a-c8ba020dbabe"
+   ],
+   "in_graph": true,
+   "a": "The nightly job performs hot-region compaction, and that capability exists specifically to keep the read path under 50 milliseconds.",
+   "b": "The 50 ms read-path target is the thing being fixed \u2014 it is the reason the nightly job exists at all, not an incidental performance readout.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2673,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [
+    "exists"
+   ],
+   "evidence": "competing answers to one question (['capability', 'exists', 'keep', 'milliseconds', 'path', 'performs', 'read', 'specifically', 'under'] vs ['all', 'being', 'exists', 'fixed', 'incidental', 'ms', 'not', 'performance', 'read-path', 'readout', 'target', 'thing']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The nightly job performs hot-region compaction, and that capability exists specifically to keep the read path under 50 milliseconds.",
+   "b": "The nightly job is a load-bearing mechanism for a stated latency commitment, not background housekeeping; any change to its schedule or scope should be evaluated against whether the read path stays under 50 milliseconds.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3819,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [
+    "milliseconds",
+    "path",
+    "read",
+    "under"
+   ],
+   "evidence": "competing answers to one question (['capability', 'exists', 'keep', 'milliseconds', 'path', 'performs', 'read', 'specifically', 'under'] vs ['against', 'any', 'background', 'change', 'commitment', 'evaluated', 'housekeeping', 'latency', 'load-bearing', 'mechanism', 'milliseconds', 'not', 'path', 'read', 'schedule', 'scope', 'should', 'stated', 'stays', 'under', 'whether']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 3,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The 50 ms read-path target is the thing being fixed \u2014 it is the reason the nightly job exists at all, not an incidental performance readout.",
+   "b": "The nightly job is a load-bearing mechanism for a stated latency commitment, not background housekeeping; any change to its schedule or scope should be evaluated against whether the read path stays under 50 milliseconds.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2041,
+   "subject": [
+    "hot-region compaction",
+    "the nightly job"
+   ],
+   "answer_overlap": [
+    "not"
+   ],
+   "evidence": "competing answers to one question (['all', 'being', 'exists', 'fixed', 'incidental', 'ms', 'not', 'performance', 'read-path', 'readout', 'target', 'thing'] vs ['against', 'any', 'background', 'change', 'commitment', 'evaluated', 'housekeeping', 'latency', 'load-bearing', 'mechanism', 'milliseconds', 'not', 'path', 'read', 'schedule', 'scope', 'should', 'stated', 'stays', 'under', 'whether']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xdoc-b"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d2feb6-1683cfa6d9e6"
+   ],
+   "in_graph": true,
+   "a": "The nightly job performs hot-region compaction, and that capability exists specifically to keep the read path under 50 milliseconds.",
+   "b": "The nightly job was believed to be just routine maintenance.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d2fed5-38667dce4c1c"
+   ],
+   "in_graph": true,
+   "a": "The 50 ms read-path target is the thing being fixed \u2014 it is the reason the nightly job exists at all, not an incidental performance readout.",
+   "b": "The nightly job was believed to be just routine maintenance.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d29bf0-0e43ac3ca81f"
+   ],
+   "in_graph": true,
+   "a": "Graph compaction rewrites the hot region of the graph every night",
+   "b": "Graph compaction is a known source of customer-visible breakage, not merely an internal maintenance detail, and must be weighed against its performance benefit in any decision to keep, gate, or rework it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.165,
+   "subject": [
+    "graph compaction"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['every', 'hot', 'night', 'region', 'rewrites'] vs ['against', 'any', 'benefit', 'breakage', 'customer-visible', 'decision', 'detail', 'gate', 'internal', 'keep', 'known', 'maintenance', 'merely', 'must', 'not', 'performance', 'rework', 'source', 'weighed']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d29c24-9ca33d28b2fd"
+   ],
+   "in_graph": true,
+   "a": "Graph compaction occasionally drops a cached embedding",
+   "b": "Graph compaction is a known source of customer-visible breakage, not merely an internal maintenance detail, and must be weighed against its performance benefit in any decision to keep, gate, or rework it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1782,
+   "subject": [
+    "graph compaction"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['cached', 'drops', 'embedding', 'occasionally'] vs ['against', 'any', 'benefit', 'breakage', 'customer-visible', 'decision', 'detail', 'gate', 'internal', 'keep', 'known', 'maintenance', 'merely', 'must', 'not', 'performance', 'rework', 'source', 'weighed']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231d29c56-c4d56d310a98"
+   ],
+   "in_graph": true,
+   "a": "The nightly hot-region rewrite is the mechanism and the dropped cached embedding is the failure mode behind the support load",
+   "b": "Graph compaction is a known source of customer-visible breakage, not merely an internal maintenance detail, and must be weighed against its performance benefit in any decision to keep, gate, or rework it",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "graph compaction"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['behind', 'cached', 'dropped', 'embedding', 'failure', 'hot-region', 'load', 'mechanism', 'mode', 'nightly', 'rewrite', 'support'] vs ['against', 'any', 'benefit', 'breakage', 'customer-visible', 'decision', 'detail', 'gate', 'internal', 'keep', 'known', 'maintenance', 'merely', 'must', 'not', 'performance', 'rework', 'source', 'weighed']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "xpara-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d21768-5ddc9c898b72"
+   ],
+   "in_graph": true,
+   "a": "Tortoise ships memory re-injection, which re-surfaces a past decision when a related question is asked later",
+   "b": "Memory re-injection is why renewal conversations start with the graph rather than with a search box",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1818,
+   "subject": [
+    "memory re-injection",
+    "tortoise"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['asked', 'decision', 'later', 'past', 'question', 're-surfaces', 'related', 'ships'] vs ['box', 'conversations', 'graph', 'rather', 'renewal', 'search', 'start', 'than', 'why']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "easy-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d2178f-172b62517a92"
+   ],
+   "in_graph": true,
+   "a": "Tortoise ships memory re-injection, which re-surfaces a past decision when a related question is asked later",
+   "b": "The positioning decision is that the graph, not search, is the entry point to the product in a customer's mind",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0953,
+   "subject": [
+    "memory re-injection",
+    "tortoise"
+   ],
+   "answer_overlap": [
+    "decision"
+   ],
+   "evidence": "competing answers to one question (['asked', 'decision', 'later', 'past', 'question', 're-surfaces', 'related', 'ships'] vs [\"customer's\", 'decision', 'entry', 'graph', 'mind', 'not', 'point', 'positioning', 'product', 'search']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "easy-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "Memory re-injection is why renewal conversations start with the graph rather than with a search box",
+   "b": "The positioning decision is that the graph, not search, is the entry point to the product in a customer's mind",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1907,
+   "subject": [
+    "memory re-injection",
+    "tortoise"
+   ],
+   "answer_overlap": [
+    "graph",
+    "search"
+   ],
+   "evidence": "competing answers to one question (['box', 'conversations', 'graph', 'rather', 'renewal', 'search', 'start', 'than', 'why'] vs [\"customer's\", 'decision', 'entry', 'graph', 'mind', 'not', 'point', 'positioning', 'product', 'search']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "easy-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d4f392-5ebd2495c792"
+   ],
+   "in_graph": true,
+   "a": "The buyer confirmed the 4-hour first-response support target in Kimmy's 12 March email",
+   "b": "The 4-hour first-response support target is now a buyer-confirmed contractual obligation, not an internally-held commitment pending sign-off",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3508,
+   "subject": [
+    "4-hour first-response support target",
+    "kimmy",
+    "the buyer"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['12', 'confirmed', 'email', \"kimmy's\", 'march'] vs ['buyer-confirmed', 'commitment', 'contractual', 'internally-held', 'not', 'now', 'obligation', 'pending', 'sign-off']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d4f3c3-3d2d41d3210a"
+   ],
+   "in_graph": true,
+   "a": "The 4-hour first-response support target was previously treated as our own commitment, pending buyer sign-off",
+   "b": "The buyer's own confirmation stands behind the same number, hardening it as a contractual expectation rather than a proposal we were still defending",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0806,
+   "subject": [
+    "4-hour first-response support target",
+    "the buyer"
+   ],
+   "answer_overlap": [
+    "own"
+   ],
+   "evidence": "competing answers to one question (['commitment', 'own', 'pending', 'previously', 'sign-off', 'treated'] vs ['behind', \"buyer's\", 'confirmation', 'contractual', 'defending', 'expectation', 'hardening', 'number', 'own', 'proposal', 'rather', 'stands', 'still', 'than']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [],
+   "in_graph": false,
+   "a": "The support target's status changed from internally-held commitment to buyer-confirmed obligation, while the target value itself is unchanged",
+   "b": "The buyer's own confirmation stands behind the same number, hardening it as a contractual expectation rather than a proposal we were still defending",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "4-hour first-response support target",
+    "the buyer"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['buyer-confirmed', 'changed', 'commitment', 'internally-held', 'itself', 'obligation', 'status', \"target's\", 'unchanged', 'value', 'while'] vs ['behind', \"buyer's\", 'confirmation', 'contractual', 'defending', 'expectation', 'hardening', 'number', 'own', 'proposal', 'rather', 'stands', 'still', 'than']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "enrich-02"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d4f351-ea4b295c036d"
+   ],
+   "in_graph": true,
+   "a": "[assistant] The support target is a 4-hour first response on every paid seat.",
+   "b": "The 4-hour first-response support target was previously treated as our own commitment, pending buyer sign-off",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d5301f-a0c5dc783584"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+   "b": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d53059-9cecbe2f777a"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+   "b": "Red was never confirmed by anyone.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d5309e-195906c56b8d"
+   ],
+   "in_graph": true,
+   "a": "The absence of any confirmation undermines the red palette claim.",
+   "b": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d41564-eaa927340e75"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision was reversed from red to blue",
+   "b": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.1054,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "red"
+   ],
+   "evidence": "competing answers to one question (['blue', 'decision', 'red', 'reversed'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d41522-40179f22daba"
+   ],
+   "in_graph": true,
+   "a": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+   "b": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.3266,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [
+    "alerting",
+    "red",
+    "surface"
+   ],
+   "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 2,
+   "operator_ids": [
+    "1a231d4158b-fa0825d2ba5f"
+   ],
+   "in_graph": true,
+   "a": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+   "b": "The dashboard palette decision is now blue",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.0,
+   "subject": [
+    "dashboard palette"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['blue', 'decision', 'now']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "nand-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d41540-c0d85a7638bd"
+   ],
+   "in_graph": true,
+   "a": "The dashboard palette decision is now blue",
+   "b": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": [
+    "held"
+   ]
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d3e420-d1287c8ad9cb"
+   ],
+   "in_graph": true,
+   "a": "A fix to the shared audit-log module ships to both Alpha and Beta.",
+   "b": "Alpha and Beta are not fully independent; the shared audit-log module is a single point of change whose fixes propagate to both.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.5051,
+   "subject": [
+    "alpha",
+    "audit-log module",
+    "beta"
+   ],
+   "answer_overlap": [
+    "shared"
+   ],
+   "evidence": "competing answers to one question (['fix', 'shared', 'ships'] vs ['change', 'fixes', 'fully', 'independent', 'not', 'point', 'propagate', 'shared', 'single', 'whose']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "reuse-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 1,
+   "operator_ids": [
+    "1a231d3e454-721e9e5ed60d"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta are not fully independent; the shared audit-log module is a single point of change whose fixes propagate to both.",
+   "b": "Because a fix to the audit-log module ships to both products, any change to it carries blast radius across both Alpha and Beta, which tempers how localized audit-log work can be treated.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.315,
+   "subject": [
+    "alpha",
+    "audit-log module",
+    "beta"
+   ],
+   "answer_overlap": [
+    "change"
+   ],
+   "evidence": "competing answers to one question (['change', 'fixes', 'fully', 'independent', 'not', 'point', 'propagate', 'shared', 'single', 'whose'] vs ['across', 'any', 'blast', 'carries', 'change', 'fix', 'localized', 'products', 'radius', 'ships', 'tempers', 'treated', 'work']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "reuse-01"
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d3e383-3f8b8e5c9cae"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta were believed to be separate products with independent codebases.",
+   "b": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "source": "graph_only",
+   "dispatch_index": null,
+   "operator_ids": [
+    "1a231d3e3b5-45bda2be5106"
+   ],
+   "in_graph": true,
+   "a": "Alpha and Beta are not fully independent; the shared audit-log module is a single point of change whose fixes propagate to both.",
+   "b": "Alpha and Beta were believed to be separate products with independent codebases.",
+   "rung": null,
+   "band": null,
+   "cosine": null,
+   "subject": [],
+   "answer_overlap": null,
+   "evidence": null,
+   "doc_id": null,
+   "dispatch_verdicts": []
+  },
+  {
+   "run": "after-run2",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "source": "dispatch",
+   "dispatch_index": 0,
+   "operator_ids": [
+    "1a231d39c04-6b6c4235700e"
+   ],
+   "in_graph": true,
+   "a": "Alpha's login is passwordless: it sends a magic link and never stores a password.",
+   "b": "Alpha's passwordless model stands on its own track, independent of Beta's auth model.",
+   "rung": "scope",
+   "band": "scope",
+   "cosine": 0.2222,
+   "subject": [
+    "alpha",
+    "alpha's passwordless login"
+   ],
+   "answer_overlap": [],
+   "evidence": "competing answers to one question (['link', 'magic', 'never', 'password', 'sends', 'stores'] vs ['auth', \"beta's\", 'independent', 'model', 'own', 'stands', 'track']) with a refutation cue \u2014 mutually exclusive",
+   "doc_id": "samename-01"
+  }
+ ]
+}
