@@ -2019,7 +2019,13 @@ STUB_DIFF_FILE="$RELOC_REVIEWED" STUB_BASE_SHA="$BASE_SHA" \
 assert_rc 0 "(t20) and the UNRELOCATED change still carries — so the refusal above is the relocation, not a dead rule"
 
 
-# ── (t22) A REWRITTEN BRANCH IS NOT A CARRY (fresh review of #4255, P1) ────
+# ── (t22) A REWRITTEN BRANCH CARRIES ON THE PATCH (#14926; one edited byte still refuses) ──
+# ⛔ THE BANNER USED TO READ "A REWRITTEN BRANCH IS NOT A CARRY", WHICH IS NOW THE OPPOSITE OF THE
+# ROW 60 LINES BELOW. #4255 refused the shape; #14926 (owner ruling 2026-11-30) made the PATCH decide
+# instead. A banner is what a reader — or a `grep 'NOT A CARRY'` looking for coverage — hits BEFORE
+# the rows, and it is the line that would justify "restoring" the ancestry bound to make the section
+# true again. (Found by the cycle-2 review of #14930, which is also why the same wording in the
+# guard→row index at the top of this file was re-derived rather than deleted.)
 # ⛔ THE HOLE THIS EXPOSES, MEASURED. The projection keeps the enclosing-scope heading,
 # so a relocation into ANOTHER scope is refused ((t20)). But a relocation WITHIN one
 # scope — the same `+`/`-` bytes, moved from after an early `return` to the end of the
@@ -2174,7 +2180,10 @@ else
 fi
 
 
-# ── (t23) A NEW AUTHORED COMMIT IS NOT A CARRY EITHER (review cycle 2, P1) ──
+# ── (t23) A LATER AUTHORED COMMIT CARRIES ON THE PATCH EITHER (one edited byte still refuses) ──
+# ⛔ SAME STALE BANNER AS (t22)'s — "A NEW AUTHORED COMMIT IS NOT A CARRY EITHER" (review cycle 2 of
+# #4255). #14926 removed the merge-commits-only precondition, so row (a) below asserts `assert_rc 0`
+# on a NON-MERGE commit whose patch projection is identical. The banner names what is enforced.
 # ⛔ REACHABILITY WAS NOT ENOUGH — AND SINCE #14926 NEITHER OF THEM IS A PRECONDITION.
 # Measured by the cycle-2 review of #4255: reviewed `if not ok: return` then `+audit()`,
 # live `+audit()` then `if not ok: return` — the same `+`/`-` lines relocated ACROSS an
