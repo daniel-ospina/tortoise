@@ -369,11 +369,13 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // condition steps through a COMPARISON before its `&&` — `wizardHarness !== null &&`,
   // `typeof wizardHarness !== 'undefined' &&`, `wizardHarness === null ? null : ( … )`. A
   // text pin cannot tell that comparison from the file's own legitimate ones: add `===`/
-  // `!==` to the detector and its FIRST match moves to an earlier `wizardHarness === s.id`
-  // idiom (verified: match index 41112 vs the picker gate at 46918 in the stripped text) —
-  // i.e. the pin would red CORRECT code. Nor is a gate on a DIFFERENT EXPRESSION caught
-  // (`{harnessPickEstablished && (`, the codebase's own derived flag, 12/0 measured), nor a
-  // compound condition longer than the 64-char span the detector allows.
+  // `!==` to the detector and its first match inside `.harness-connect` moves onto the
+  // file's own legitimate `wizardHarness === s.id` idiom, 752 chars BEFORE the picker gate
+  // (verified on the stripped text: augmented first match 46166, container 44183, picker gate
+  // 46918) — so `firstGate === gateOpen` fails and the pin reds CORRECT code. Nor is a gate
+  // on a DIFFERENT EXPRESSION caught (`{harnessPickEstablished && (`, the codebase's own
+  // derived flag, 12/0 measured), nor a compound condition longer than the 64-char span the
+  // detector allows.
   // → Closing these needs a JSX AST, not a better regex; filed as #14941 rather than papered
   // over here. This pin stays a tripwire, and it now says so instead of implying a proof.
   const connectAt = code.lastIndexOf('<div className="harness-connect">', gateOpen)
