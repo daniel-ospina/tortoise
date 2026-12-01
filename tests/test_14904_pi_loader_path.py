@@ -1130,3 +1130,50 @@ def test_the_AUTO_SCANNED_extension_is_not_descended_but_a_NAMED_one_is(
     nested.rename(moved)
     settings.write_text(json.dumps({"extensions": [str(moved)]}), encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_the_shapes_pi_RESOLVER_drops_are_not_credited(project, tmp_path, monkeypatch):
+    """Three more credit-direction shapes found at review round 15.
+
+    ⛔ Each was measured end-to-end as a false green — installer writes, verdict says
+    `OK … 26 tools registered`, and pi loads none of it:
+
+    * an IGNORED extension: pi applies `.gitignore`/`.ignore`/`.fdignore` in the
+      extensions root, so a checkout that ignores a vendored extension loads none of it;
+    * a SUFFIX-LESS auto-scanned file: pi auto-loads only `.ts`/`.js`;
+    * a `pi.extensions` MANIFEST that is a bare STRING: `readPiManifest` requires an
+      array of strings and otherwise falls through to `index.ts`/`index.js`.
+
+    All three are decided here in the fail-closed direction (not credited), which is a
+    visible DOWN, never a green.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    root = home / ".pi" / "agent" / "extensions"
+
+    # (1) ignored child
+    ext = root / "mcp-client"
+    ext.mkdir(parents=True)
+    (ext / "index.ts").write_text("// entry\n", encoding="utf-8")
+    (root / ".gitignore").write_text("mcp-client/\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, "ignored by .gitignore"
+    (root / ".gitignore").unlink()
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+    # (2) suffix-less auto-scanned FILE
+    (ext / "index.ts").unlink()
+    ext.rmdir()
+    (root / "mcp-client").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, "pi loads only .ts/.js"
+    (root / "mcp-client").unlink()
+
+    # (3) string-form manifest
+    ext.mkdir()
+    (ext / "package.json").write_text(
+        json.dumps({"pi": {"extensions": "src/entry.ts"}}), encoding="utf-8")
+    (ext / "src").mkdir()
+    (ext / "src" / "entry.ts").write_text("// entry\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
+        "pi requires an ARRAY of strings for pi.extensions")
+    (ext / "package.json").write_text(
+        json.dumps({"pi": {"extensions": ["src/entry.ts"]}}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True

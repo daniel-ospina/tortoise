@@ -158,7 +158,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 52 tests (33 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 53 tests (34 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -167,9 +167,9 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `52 passed`.
+At the fix's head: `53 passed`.
 
-⛔ THE 33 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
+⛔ THE 34 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
 `_entry_validation_error`), so the base run would red on an `AttributeError` rather than on an
 assertion. The honest statement is that they pin the CURRENT behaviour and discriminate against the
@@ -226,7 +226,10 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   next construct it misses, so ANY `!` token leaves the builtin UNDECIDED and an undecided loader is
   not credited — the box then has no creditable loader and the installer refuses to write, rather
   than writing and greening a file nothing reads.
-* an extension is credited only when pi would actually LOAD it: a directory needs an entry file
+* an extension is credited only when pi would actually LOAD it — the extensions root's
+  `.gitignore`/`.ignore`/`.fdignore` are read (an ignored child is not loaded), an auto-scanned FILE must
+  be a `.ts`/`.js` module, and `pi.extensions` must be an ARRAY of strings (pi's `readPiManifest`
+  requires it) — and: a directory needs an entry file
   (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
   ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
   `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry

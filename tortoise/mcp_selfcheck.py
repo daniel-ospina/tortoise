@@ -41,6 +41,7 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 import re
@@ -601,9 +602,16 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         if _pi_extension_dir_is_loadable(root):
             continue
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
+            # ⛔ IGNORE RULES COME FIRST: pi filters the auto-scanned set through the
+            # root's ignore files, so an ignored child is not loaded even when it is
+            # perfectly loadable.
+            if _pi_child_is_ignored(root, candidate.name):
+                break
             # ⛔ NO DESCENT IN THE ROOTS SCAN: these are pi's AUTO-DISCOVERED children.
-            if _pi_extension_path_is_loadable(candidate, descend=False):
+            if _pi_extension_path_is_loadable(candidate, descend=False,
+                                              module_file_only=True):
                 return True
+
     # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
     # may point at a path outside its two extension roots; deciding "not installed"
     # from the directory listing alone would then write the BUILT-IN's file while the
@@ -626,7 +634,29 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     return False
 
 
-def _pi_extension_path_is_loadable(path: Path, *, descend: bool = True) -> bool:
+def _pi_child_is_ignored(root: Path, child_name: str) -> bool:
+    """Does an ignore file in `root` exclude `child_name`? Over-match is fail-closed."""
+    for ignore_name in (".gitignore", ".ignore", ".fdignore"):
+        try:
+            lines = (root / ignore_name).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            pattern = line.lstrip("!").strip().rstrip("/")
+            if not pattern:
+                continue
+            if fnmatch.fnmatchcase(child_name, pattern) or pattern == child_name:
+                return True
+            if pattern.startswith("/") and pattern.lstrip("/") == child_name:
+                return True
+    return False
+
+
+def _pi_extension_path_is_loadable(path: Path, *, descend: bool = True,
+                                   module_file_only: bool = False) -> bool:
     """Would pi resolve at least one LOADER ENTRY from this settings entry?
 
     ⛔ EXISTS IS NOT LOADABLE. pi's collector needs an entry it can run: `index.ts` /
@@ -644,6 +674,11 @@ def _pi_extension_path_is_loadable(path: Path, *, descend: bool = True) -> bool:
     `~/.pi/agent/mcp.json` — #14904 verbatim, one path over from the roots scan.
     """
     if path.is_file():
+        # ⛔ AN AUTO-SCANNED FILE MUST BE A MODULE. pi auto-loads only `.ts`/`.js`; a
+        # suffix-less file with the extension's name credited a loader pi skips
+        # (measured: file written, `OK … 26 tools registered`, pi loaded nothing).
+        if module_file_only and path.suffix not in (".ts", ".js"):
+            return False
         return True
     if not path.is_dir():
         return False
@@ -669,11 +704,14 @@ def _pi_extension_dir_is_loadable(directory: Path) -> bool:
         return False
     declared = package.get("pi") if isinstance(package, dict) else None
     entries = declared.get("extensions") if isinstance(declared, dict) else None
-    if isinstance(entries, str):
-        entries = [entries]
-    if not isinstance(entries, list):
+    # ⛔ ARRAY OF STRINGS ONLY — pi's `readPiManifest` requires `Array.isArray` with every
+    # entry a string and falls through to `index.ts`/`index.js` otherwise. Coercing a
+    # bare string credited an extension pi loads nothing from (measured: `{"pi":
+    # {"extensions": "src/entry.ts"}}` → file written, `OK … 26 tools registered`, pi
+    # loaded no extension).
+    if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
         return False
-    return any((directory / str(item)).exists() for item in entries)
+    return any((directory / item).exists() for item in entries)
 
 
 def pi_builtin_mcp_enabled(project_dir: Path | None = None) -> bool:
