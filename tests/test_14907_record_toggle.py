@@ -1245,9 +1245,10 @@ def test_the_refusal_prescribes_no_command_at_all(cli, root):
     cwd-scoped, and only `install`, not `record on`, merges claude's read half).
 
     Mutation: restore ANY printed command as the remedy — the banned loop REDs;
-    describe the re-install's directory or its read half — the "same way you
-    first installed it" assert REDs; drop the diagnosis/escape and the first
-    assert does."""
+    promise a re-install (the installer REFUSES to replace a foreign file, so
+    the promise is impossible on every seam — measured `off` refuse, `install`
+    refuse, `off` refuse again) — the banned loop REDs; drop the
+    diagnosis/escape and the first assert does."""
     assert cli("record", "on", "--harness", "claude").returncode == 0
     hooks = root / ".claude" / "hooks"
     mine = hooks / "session-end.sh"
@@ -1263,14 +1264,14 @@ def test_the_refusal_prescribes_no_command_at_all(cli, root):
     assert "move it aside yourself and re-run" in result.stderr, (
         "the refusal carries the escape that is true for every seam; got:\n"
         f"{result.stderr}")
-    assert "the same way you first installed it" in result.stderr, (
-        "the re-install is described without naming a directory or a half, "
-        "because both differ per seam; got:\n"
-        f"{result.stderr}")
-    assert "current directory" not in result.stderr and (
-        "read half" not in result.stderr), (
-        "the message may not describe a re-install shape: only the claude seam "
-        "is cwd-scoped, and `record on` does not add claude's read half")
+    for banned in ("re-install", "reinstall", "current directory",
+                   "read half"):
+        assert banned not in result.stderr, (
+            f"the message may not promise a RE-INSTALL (`{banned}`): for a "
+            "genuinely foreign file the installer refuses to replace it, so the "
+            "promise is impossible on every seam — and describing its shape is "
+            "wrong somewhere too (only claude is cwd-scoped, and `record on` "
+            f"does not add claude's read half); got:\n{result.stderr}")
     for banned in ("record on", "hooks status", "hooks upgrade"):
         assert banned not in result.stderr, (
             f"the refusal may not prescribe `{banned}`: every candidate is "

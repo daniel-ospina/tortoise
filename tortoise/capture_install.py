@@ -3749,12 +3749,20 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
       message therefore says "the same way you first installed it", which is
       true for every seam, instead of naming a directory or a half.
 
+    * AND THE RE-INSTALL IS NOT AN ESCAPE EITHER (#14935 review). For a
+      genuinely FOREIGN file — another product's hook at our path, or one that
+      overwrote ours — the installer REFUSES to replace it
+      (:func:`_foreign_install_refusal`), so "re-install it and this command can
+      then take it back" was a promise no seam can keep: measured on all five,
+      `off` -> refusal, `install`/`record on` -> a different refusal, `off` ->
+      the SAME refusal. It held only for the pre-marker and edited-ours
+      populations, i.e. exactly where the "move it aside" clause already works.
+
     So the message gives the DIAGNOSIS (a pre-marker Tortoise artifact looks
     exactly like a foreign one, which is why the answer is a refusal rather
-    than a delete) and the universally-true escape (move it aside and re-run,
-    or re-install it the way it was installed) — without printing a command
-    whose scope and blast radius this function cannot know, and without
-    describing that re-install's shape, which differs per seam.
+    than a delete) and the ONE escape measured to work for every population on
+    every seam: move it aside yourself and re-run. Nothing else — no command
+    (their scope is unknowable here) and no promise about re-installing.
 
     ``dst`` must also be a REGULAR file: a symlink is refused rather than
     unlinked — unlinking it would destroy a link the user made, and a link at
@@ -3782,9 +3790,7 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
             "nor a Tortoise authorship marker, so it is not provably ours — "
             "nothing was removed. That is also exactly how a Tortoise artifact "
             "from BEFORE the marker generation looks, which is why this is a "
-            "refusal and not a delete: move it aside yourself and re-run, or "
-            "re-install that harness's recorder the same way you first "
-            "installed it, and this command can then take it back.")
+            "refusal and not a delete: move it aside yourself and re-run.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
