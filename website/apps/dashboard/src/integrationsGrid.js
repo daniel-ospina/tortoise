@@ -281,10 +281,11 @@ export function tileAriaLabel(tile, inputs) {
   return `${tile.name} — ${tileStatusWord(tile, inputs)}`
 }
 
-// The logo slot's content. No logo assets exist today, so every tile renders
-// its monogram — the fallback is the NORMAL path, not an error path, and it can
-// never produce a broken <img>. If a partner brand kit lands, `logo` is added
-// to the tile and this returns the image descriptor instead.
+// The logo slot's content. A tile that declares `logo` renders the vendored
+// brand mark shipped under `public/marks/`; every other tile renders its
+// monogram. The monogram is the FALLBACK here, not the normal path —
+// `agent_sessions` is the one tile without a mark, and the fallback can never
+// produce a broken <img> for a tile that names no asset.
 export function tileMark(tile) {
   if (!tile) return { kind: 'monogram', text: '?' }
   if (tile.logo) return { kind: 'logo', src: tile.logo }

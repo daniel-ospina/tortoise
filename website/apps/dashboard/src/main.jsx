@@ -10657,14 +10657,25 @@ function claimIntentInFlight() {
                                   (reachable: resume → done → Back → Back renders
                                   this line with nothing having called). The
                                   recency word is gone.
-                              (b) the region sat AFTER the picker gate's `</>)}`,
-                                  so on that same Back path — where `wizardHarness`
-                                  is null — the page printed the sentence with NO
-                                  harness picked, against "nothing below the picker
-                                  until a harness is picked". It is INSIDE the gate
-                                  now, at the end of it. */}
+                              (b) the sentence printed with NO harness picked on
+                                  that same Back path — `wizardHarness` is null
+                                  there and the region sat AFTER the picker gate.
+                              ⛔ #14918 cycle 22 (post-merge review): (b) is fixed
+                              on the CHILD, not the region. Cycle 16 moved the
+                              region itself inside the picker gate, which silently
+                              broke the cycle-6 rule stated above: a gated region
+                              mounts in the SAME frame as its child when the edge
+                              is already known (an already-connected org → user
+                              picks a leaf), so the announcement never fires — the
+                              exact case the empty region exists for. The REGION
+                              is outside the gate again (always mounted, empty);
+                              the picker requirement moved onto the CHILD condition
+                              below, so no sentence prints without a harness
+                              picked AND the child still arrives in a later frame
+                              than the region's mount. */}
+                          </>)}
                           <div role="status">
-                            {serverHarnessConnected && (
+                            {wizardHarness && serverHarnessConnected && (
                               <p className="wizard-caption">
                                 {/* cycles 9-10: the subject is the ORGANIZATION's
                                     observation, so it is the neutral one — see the
@@ -10674,7 +10685,6 @@ function claimIntentInFlight() {
                               </p>
                             )}
                           </div>
-                          </>)}
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
