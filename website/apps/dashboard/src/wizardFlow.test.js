@@ -6,10 +6,20 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
-  WIZARD_STEPS, WIZARD_FORK_OPTIONS, BUILD_CATALOG_PLACEHOLDER,
-  resolveBuildCatalog, orgNameError, LEGACY_LABELS, forkStepState,
+  BUILD_CATALOG_PLACEHOLDER,
+  LEGACY_LABELS,
+  WIZARD_FORK_OPTIONS,
+  WIZARD_STEPS,
   durableKeyName,
-  wizardStageLabel, wizardStepSub, wizardStepAnnouncement,
+  forkAnswerLocked,
+  forkChangeabilityNote,
+  forkChoiceClause,
+  forkStepState,
+  orgNameError,
+  resolveBuildCatalog,
+  wizardStageLabel,
+  wizardStepAnnouncement,
+  wizardStepSub,
 } from './wizardFlow.js'
 
 test('#3513: FIVE human steps — data-sources at index 3, done at index 4', () => {
@@ -58,10 +68,17 @@ test('#3218: fork copy is first-person, names the SDK on the build branch, and n
   // as one self-contradicting sentence (the reported defect).
   assert.match(unsure.description, /any time/i, 'the deferral path names the later answer')
   assert.doesNotMatch(unsure.description, /pick once|once per/i,
-    'the set-once consequence belongs on the step sub, not on the deferral option')
-  // the step sub keeps the TRUE set-once fact (server: 409 fork_already_set)
-  assert.match(WIZARD_STEPS[1].sub, /once per Organization/i,
-    'the step states the set-once consequence — it is the only place it can be said')
+    'the permanence wording belongs on the step sub, not on the deferral option')
+  // #14907: the step sub states the BOUND, not a permanence. The server now
+  // accepts a different answer while onboarding is incomplete and still refuses
+  // one once it is complete (state.py SET_UNTIL_COMPLETE), so any copy promising
+  // "once per Organization" would be false — that is the assertion here, and it
+  // guards the OTHER direction too (a sub that drops the bound entirely tells
+  // the user the answer is frozen only after they are refused).
+  assert.match(WIZARD_STEPS[1].sub, /until setup is finished/i,
+    'the step states the bound: the answer can change until setup is finished')
+  assert.doesNotMatch(WIZARD_STEPS[1].sub, /once per Organization/i,
+    'the set-once claim is false since #14907 — the server accepts a changed answer while setup is open')
 })
 
 test('offline fallback mirrors the 3 canonical catalog module names (W8 #2004 endpoint contract)', () => {
@@ -347,4 +364,47 @@ test('#14907/#14918: wizardStageLabel SELECTS nothing on `paused` — the option
     'the ONLY mention of `paused` inside wizardStageLabel must be the destructured option. A second '
     + 'mention means a paused ARM exists — which would make `wizardFlow.js` and this file\'s prose wrong '
     + 'rather than right: delete this pin deliberately and update both, or drop the arm')
+})
+
+// ── #14907: the fork answer is changeable until setup finishes ───────────
+test('#14907: the changeability note is claimed ONLY while setup is unfinished', () => {
+  // The server bound is `state.py` SET_UNTIL_COMPLETE: a different answer is
+  // accepted while onboarding is incomplete and refused once it is complete. The
+  // copy must state exactly that bound and nothing wider — a note that keeps
+  // promising a change after completion is a false instruction the user will hit
+  // as a 409.
+  assert.match(forkChangeabilityNote(false), /until setup is finished/,
+    'an unfinished setup says the answer can still change')
+  assert.equal(forkChangeabilityNote(true), '',
+    'a FINISHED setup must not claim the answer can change')
+  // an unreadable projection ('unavailable', graph down) is not evidence of
+  // completion — claiming permanence there would be a false claim, and claiming
+  // changeability is the harmlessly optimistic direction (the server refuses a
+  // real change with a 409, which the card renders).
+  assert.match(forkChangeabilityNote('unavailable'), /until setup is finished/)
+  assert.match(forkChangeabilityNote(undefined), /until setup is finished/)
+})
+
+test('#14907: the choice clause names what was chosen, and nothing for an open card', () => {
+  assert.equal(forkChoiceClause('self'), 'internal setup')
+  assert.equal(forkChoiceClause('build'), 'to build an application on top')
+  assert.equal(forkChoiceClause(null), '', 'an unanswered card states no choice')
+  assert.equal(forkChoiceClause('unsure'), '',
+    "'unsure' is a deferral, not a fork value — it has no chosen-state clause")
+})
+
+test('#14907: the options lock on completion, never on "an answer exists"', () => {
+  // The reported defect: after one click every option was disabled, so a
+  // misclick could only be corrected by being refused. The gate and the copy are
+  // two surfaces of ONE fact, and they must agree.
+  assert.equal(forkAnswerLocked(false), false)
+  assert.equal(forkAnswerLocked(true), true)
+  assert.equal(forkAnswerLocked('unavailable'), false,
+    'an unreadable projection must not render dead controls')
+  for (const complete of [false, true, 'unavailable', undefined]) {
+    assert.equal(forkAnswerLocked(complete),
+      forkChangeabilityNote(complete) === '' ,
+      'the disabled state and the "you can change this" sentence must be the same fact — ' +
+      'a control that forbids what the copy promises is the defect this change removes')
+  }
 })

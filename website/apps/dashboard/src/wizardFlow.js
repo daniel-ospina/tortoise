@@ -47,11 +47,16 @@ export const WIZARD_STEPS = Object.freeze([
   {
     id: 'fork',
     label: "Choose how you'll use Tortoise",
-    // #3218: "you pick once per organization" stays — the fork IS set-once
-    // (state.py _SEMANTICS['fork'] = SET_ONCE; a changed value is a 409
-    // fork_already_set). Only the `unsure` answer leaves fork NULL, so the
-    // "answer any time" affordance belongs on THAT option, never here.
-    sub: 'This tells your agent what to set up — you choose once per Organization.',
+    // ⛔ #14907 REOPENED THIS. The sub used to read "you choose once per
+    // Organization", which was true of the server (`state.py`
+    // PER_KEY_SEMANTICS['fork'] was SET_ONCE; a changed value was a 409
+    // fork_already_set) and is now FALSE: the fork is SET-UNTIL-COMPLETE — a
+    // different answer is accepted while onboarding is incomplete and refused
+    // once it is finished. The recorded `OVERRIDES:` marker on #14907 carries
+    // the reason (a permanent answer to a question that changes ONE checklist
+    // item, presented as two buttons, is too costly to lock on a misclick).
+    // The step sub therefore states the BOUND and no longer the permanence.
+    sub: 'This tells your agent what to set up — you can change it until setup is finished.',
   },
   {
     id: 'connect',
@@ -197,6 +202,43 @@ export function wizardStepAnnouncement(step, opts = {}) {
   return `Step ${step + 1} of ${WIZARD_STEPS.length}: ${wizardStageLabel(step, opts)}`
 }
 
+// ── #14907: the fork card's ANSWERED state ────────────────────────────────
+//
+// The card renders three things after an answer exists: WHAT was chosen, whether
+// the answer can still change, and whether the options are clickable. All three
+// are the SAME fact — onboarding completion — and it lives on the server
+// (`state.py` PER_KEY_SEMANTICS['fork'] = SET_UNTIL_COMPLETE): a different answer
+// is accepted while onboarding is incomplete and refused once it is complete.
+//
+// These are pure helpers rather than inline JSX so the bound is UNIT-tested
+// instead of pinned by a source grep: the sentence and the disabled attribute
+// must never disagree (copy promising a change the control forbids is the defect
+// this whole change removes, wearing a new surface).
+
+//: The clause that names the choice, or `''` for an unanswered/invalid fork.
+export function forkChoiceClause(fork) {
+  if (fork === 'build') return 'to build an application on top'
+  if (fork === 'self') return 'internal setup'
+  return ''
+}
+
+//: The sentence appended while the answer can still change. `onboardingComplete`
+//: is the projection's field and is deliberately compared to `true` — an
+//: `'unavailable'` read (graph down) must not claim permanence, and the server
+//: remains the authority in that window.
+export function forkChangeabilityNote(onboardingComplete) {
+  return onboardingComplete === true
+    ? ''
+    : ' You can change this until setup is finished.'
+}
+
+//: Whether the fork card's options are dead. ONLY a completed setup locks them:
+//: the pre-#14907 gate was "a fork value exists", which made a misclick
+//: uncorrectable from the card that caused it.
+export function forkAnswerLocked(onboardingComplete) {
+  return onboardingComplete === true
+}
+
 // The fork card (epic plan P4 / I-4): presentation fork, once per org,
 // nudge-not-force — NEVER a billing gate. Fork SEMANTICS are W2-owned;
 // W1 renders the shell + persists the set-once fork via the checkpoint.
@@ -222,10 +264,11 @@ export const WIZARD_FORK_OPTIONS = Object.freeze([
   {
     id: 'unsure',
     label: 'Not sure yet — decide later',
-    // #3218: 'unsure' is the ONLY path that does not consume the set-once
-    // fork (it writes fork_unsure_at; fork stays NULL) — so the deferral
-    // affordance is stated here and the set-once consequence is stated on the
-    // step sub, instead of one sentence asserting both.
+    // #2407/#14907: 'unsure' writes fork_unsure_at and leaves fork NULL, so the
+    // card keeps asking and a later explicit pick is a fresh answer (never a
+    // 409). Since #14907 the explicit answers are re-answerable too while setup
+    // is open, so this option promises the deferral and the step sub states the
+    // bound — neither sentence claims a permanence the server no longer has.
     description: 'Skip for now — nothing is locked in. Answer any time from Settings → Setup guide.',
   },
 ])

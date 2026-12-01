@@ -27,7 +27,7 @@ import { WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizard
 // removed with the consent gate (default-ON, ToS-covered).
 import { captureClaimForHarness, captureStatusLabelForHarness } from './captureStatus.js'
 // #4915: the per-harness status rows are their own module so the DOM lane
-// (harnessDisclosureDom.test.jsx) can render them; main.jsx cannot be imported
+// (harnessRowsDom.test.jsx) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
 import { feedStateOf } from './securityAlerts.js'
@@ -67,7 +67,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
   GRAPH_MISSING_BUILD_LEAD_IN, GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
-import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement } from './wizardFlow.js'
+import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkChoiceClause, forkChangeabilityNote, forkAnswerLocked } from './wizardFlow.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -9414,6 +9414,17 @@ function claimIntentInFlight() {
   // showed them, and promise an owner a fresh key for a recipe that may have no
   // command at all. Without an established pick the neutral arm names the one
   // surface every branch can reach.
+  // #14907: the fork card's options lock ONLY when setup is FINISHED. The old
+  // gate was `!!onboarding.fork`, i.e. once an answer existed the card was dead —
+  // which is the reported defect (a misclick could only be corrected by being
+  // refused). The server now accepts a changed answer while onboarding is
+  // incomplete (state.py PER_KEY_SEMANTICS['fork'] = SET_UNTIL_COMPLETE) and still
+  // refuses one on a complete org, so the client mirrors that bound and nothing
+  // wider. `onboarding_complete === true` is the ONLY state that locks: an
+  // 'unavailable' projection must not render dead controls for a transient read
+  // failure, and a stale client can never outvote the server (a refused change
+  // lands in `handleWizardFork`'s 409 arm, which says so).
+  const wizardForkLocked = forkAnswerLocked(onboarding && onboarding.onboarding_complete)
   const doneHarnessForRemedy = harnessPickEstablished ? wizardHarness : null
   const doneKeylessLeaf = doneHarnessForRemedy !== null && HARNESS_OAUTH.includes(doneHarnessForRemedy)
   const doneCanMintFresh = isOwnerAdmin && !capNotice && !wizardDurableCapped
@@ -9989,9 +10000,18 @@ function claimIntentInFlight() {
                       {wizardForkError && (
                         <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardForkError}</p>
                       )}
-                      {onboarding && onboarding.fork && (
+                      {/* #14907: an answered fork states WHAT was chosen and, while
+                          setup is open, that it can still change. The old sentence
+                          ("This Organization is set to …") read as a ruling, and the
+                          card's buttons were disabled with it — so the only way to
+                          correct a misclick was to be refused. `onboarding_complete
+                          === true` is the ONLY state that claims permanence; when
+                          the projection cannot say (graph down → 'unavailable') the
+                          copy states no bound, and the server remains the authority
+                          (a refused change lands in the 409 arm below). */}
+                      {onboarding && forkChoiceClause(onboarding.fork) && (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                          This Organization is set to <strong>{onboarding.fork === 'build' ? 'build an application on top' : 'use Tortoise for internal setup'}</strong>.
+                          You chose <strong>{forkChoiceClause(onboarding.fork)}</strong>.{forkChangeabilityNote(onboarding.onboarding_complete)}
                         </p>
                       )}
                       {onboarding && !onboarding.fork && onboarding.fork_unsure_at && (
@@ -10006,9 +10026,9 @@ function claimIntentInFlight() {
                             type="button"
                             className={(wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)) ? 'fork-option active' : 'fork-option'}
                             aria-pressed={wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)}
-                            disabled={wizardForkBusy || !!wizardForkChosen || (onboarding && !!onboarding.fork)}
+                            disabled={wizardForkBusy || wizardForkLocked}
                             onClick={() => handleWizardFork(opt.id)}
-                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: wizardForkBusy || !!wizardForkChosen || (onboarding && !!onboarding.fork) ? 'default' : 'pointer' }}
+                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: wizardForkBusy || wizardForkLocked ? 'default' : 'pointer' }}
                           >
                             <strong>{opt.label}</strong>
                             <span className="dim small">{opt.description}</span>
@@ -10032,7 +10052,10 @@ function claimIntentInFlight() {
                           {wizardForkChosen || (onboarding && onboarding.fork) ? (
                             <button type="button" className="btn-primary" onClick={() => setWizardStep(2)}>Continue →</button>
                           ) : (
-                            <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise — you choose once per Organization.</p>
+                            // #14907: the hint no longer promises a permanent
+                            // choice — an unanswered card simply asks. The bound
+                            // ("until setup is finished") is on the step sub.
+                            <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise.</p>
                           )}
                         </div>
                       </div>
@@ -14262,11 +14285,15 @@ function MemorySources(props) {
               render them. The #4915 EXTRACTION was byte-identical to the block
               that used to sit inline here — one import, nothing a user could
               see. That is no longer true of the output: #3513 §2 made the card
-              render from `surface` (status + the pointer on every mount, plus
-              the collapsed manual-install disclosure on Settings), which is why
-              the prop is forwarded below. See `harnessStatusCard.jsx` for why
-              the extraction exists and what the two surfaces render. */}
-          <HarnessStatusCard state={state} sessionsOn={sessionsOn} wizardHarness={wizardHarness} surface={surface} />
+              render from `surface`, and #14907 REWROTE the row itself (the
+              attribution is deleted; the state words are `Recording` /
+              `No sessions yet` / `Off`; each recordable row carries the one real
+              action as a sentence to hand the agent, with a Copy control).
+              `sessionsOn` is no longer passed: the switch's effect on the row is
+              inside the ONE status derivation, and a prop nothing reads is a
+              second, silently ignored input to a claim about recording. See
+              `harnessStatusCard.jsx` for what each surface renders. */}
+          <HarnessStatusCard state={state} wizardHarness={wizardHarness} surface={surface} />
         </div>
       </div>
 

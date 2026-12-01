@@ -2058,6 +2058,57 @@ def test_resume_door_lands_on_the_fork_card_instead_of_org_create(page: Page) ->
     expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
 
 
+def test_answered_fork_stays_changeable_until_setup_finishes(page: Page) -> None:
+    """#14907: an ANSWERED fork is changeable while setup is unfinished.
+
+    The recorded `OVERRIDES:` marker on #14907 reopens the server rule
+    (`_SEMANTICS['fork']` was SET_ONCE; it is now SET_UNTIL_COMPLETE): a
+    different answer is accepted while onboarding is incomplete and refused once
+    it is complete. This is the browser half — the CARD a user returning to it
+    actually gets, which the unit tests cannot see:
+
+      * the sentence states the bound ("You can change this until setup is
+        finished") — not the deleted "This Organization is set to …" ruling;
+      * the OTHER option is ENABLED, so correcting a misclick is a click rather
+        than a refusal (the reported defect: one answer disabled every button);
+      * the click really posts the new answer (`{"fork": "build"}`).
+
+    The complete-setup arm is NOT walked here — a completed org never shows the
+    setup entry door, so the card is unreachable at that state — and the copy's
+    completion bound is pinned by `forkChangeabilityNote` / `forkAnswerLocked`
+    in `wizardFlow.test.js` plus `test_fork_reanswerable_until_complete_then_frozen`
+    on the server."""
+    _seed_cookie(page, "u-fork-reanswer")
+    cap = _wire(page, role="owner", onboarding_projection={
+        "org_id": "team_o", "status": "active", "onboarding_complete": False,
+        "completed_steps": ["team-named"], "fork": "self",
+        "session_recording": True})
+    _goto_local_dashboard(page)
+    expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
+    page.get_by_role("button", name="Continue setup").click()
+    # a projection carrying a fork resumes PAST the card, so this user reaches it
+    # the way they would: from the connect step's Back control.
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Connect your agent harness", timeout=10_000)
+    page.get_by_role("button", name="← Back").click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Choose how you'll use Tortoise", timeout=10_000)
+
+    body = page.locator("body")
+    expect(body).to_contain_text(
+        "You chose internal setup. You can change this until setup is finished.",
+        timeout=10_000)
+    assert "This Organization is set to" not in body.inner_text(), \
+        "the old ruling sentence promised nothing about changing it (#14907)"
+    build = page.get_by_role("button", name="Build an application on top")
+    expect(build).to_be_enabled(timeout=5_000)
+    build.click()
+    # the change is a real checkpoint write, and it is the NEW answer
+    expect(page.locator(".catalog-placeholder")).to_be_visible(timeout=10_000)
+    forks = [c.get("fork") for c in cap["checkpoint"] if c.get("fork")]
+    assert forks[-1] == "build", f"the re-answer must post the new fork: {forks}"
+
+
 # ── #3428/#2937 (lane B3, review cycle 2 P2-2): runtime coverage for the ──
 # Connected branch and its derived capture tense. Before this seam the GET
 # /v1/onboarding/state call was unmocked and 401'd, so `serverHarnessConnected`
