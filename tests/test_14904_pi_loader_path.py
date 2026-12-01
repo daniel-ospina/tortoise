@@ -595,7 +595,7 @@ def test_a_SUBDIRECTORY_install_writes_where_that_session_READS(
     _trust_store(home, {str(project.resolve()): True})
     result = harness_onboard.write_config("pi", sub, scope="project")
     wrote = " ".join(result.wrote)
-    assert str((project / ".pi" / "mcp.json")) not in wrote, (
+    assert str(project / ".pi" / "mcp.json") not in wrote, (
         f"the repo-root layer is NOT read from `sub` by this loader: {result.wrote}")
     assert (sub / ".pi" / "mcp.json").exists(), (
         f"the install must write the cwd's own layer: wrote={result.wrote}")
