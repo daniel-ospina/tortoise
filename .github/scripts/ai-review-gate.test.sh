@@ -2409,26 +2409,27 @@ index 3333333..4444444 100644
 +AUDIT()
      a4
 DIFFEOF
-# ⛔ AND THE BOUNDARY OF THE RESIDUAL, PINNED FROM THE OTHER SIDE — a relocation ACROSS
-# TWO HUNKS is REFUSED, even when both hunks carry the SAME heading text. The projection
-# emits each hunk's frame followed by its own `+`/`-` lines, so moving an authored line
-# from hunk 1 into hunk 2 changes the ORDER of the kept output and the digests diverge
-# (measured). Without this row, the "between two scopes" over-claim that an earlier
-# version of the docs made would be unfalsifiable — and a future widening to the
-# cross-hunk case would still show green.
+# ⛔ AND THE RESIDUAL'S REAL BOUNDARY, WHICH IS THE HEADING TEXT — NOT THE HUNK. A
+# relocation BETWEEN TWO SCOPES whose heading TEXT is equal CARRIES: each side renders ONE
+# hunk (its own line range), each hunk's frame is the heading STRING, and the context lines
+# between the old and new position are dropped, so both sides project to the SAME digest.
+# This is the shape #4255's ancestry precondition existed to bound, and the shape the docs
+# declared all along. ⛔ MEASURED, NOT ASSUMED: an earlier revision of this row put TWO
+# hunks in ONE diff and moved the line between them — that is a REORDERING, which refuses,
+# and it is NOT what a relocation produces (a real one has one hunk per side). Reasoning
+# from that fixture to "the residual is scoped to one hunk" was a FALSE CORRECTION, caught
+# by the next review and re-measured with `patch_projection_review_diff`. The row below
+# therefore pins the CARRY, and the differently-named counter-direction right after it.
 DUP_HUNK_REVIEWED="$T/dup-hunk-reviewed.diff"
 cat > "$DUP_HUNK_REVIEWED" <<'DIFFEOF'
 diff --git a/h.py b/h.py
 index 1111111..2222222 100644
 --- a/h.py
 +++ b/h.py
-@@ -2,3 +2,4 @@ def handler(event):
+@@ -8,6 +8,7 @@ def handler(event):
      a1
 +AUDIT()
      a2
-@@ -20,3 +21,3 @@ def handler(event):
-     b1
-     b2
 DIFFEOF
 DUP_HUNK_LIVE="$T/dup-hunk-live.diff"
 cat > "$DUP_HUNK_LIVE" <<'DIFFEOF'
@@ -2436,10 +2437,21 @@ diff --git a/h.py b/h.py
 index 3333333..4444444 100644
 --- a/h.py
 +++ b/h.py
-@@ -40,3 +40,3 @@ def handler(event):
-     a1
-     a2
-@@ -60,3 +60,4 @@ def handler(event):
+@@ -18,3 +18,4 @@ def handler(event):
+     b1
++AUDIT()
+     b2
+DIFFEOF
+# The counter-direction ON THE SAME PAIR: the same authored line landing under a heading
+# whose TEXT differs is a DIFFERENT frame, so it refuses. (t20) pins this more broadly;
+# here it is the control that stops the carry below from reading as "any relocation".
+DUP_HUNK_OTHER="$T/dup-hunk-other.diff"
+cat > "$DUP_HUNK_OTHER" <<'DIFFEOF'
+diff --git a/h.py b/h.py
+index 3333333..4444444 100644
+--- a/h.py
++++ b/h.py
+@@ -18,3 +18,4 @@ def other_handler(event):
      b1
 +AUDIT()
      b2
@@ -2494,25 +2506,33 @@ STUB_DIFF_FILE="$T/dup-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
 assert_rc 1 "(t20b) …but ONE edited authored byte on that same rewritten branch still REFUSES — the widened residual still cannot approve a changed line"
 assert_not_contains "(t20b) …and claims no patch match" "passed via PATCH match"
 
-# ── (t20e) THE RESIDUAL DOES NOT CROSS A HUNK BOUNDARY ──────────────────────
-# ⛔ PINS THE EDGE THE DOCS DESCRIBE. The declared residual is a relocation WITHIN one
-# scope; an earlier version of `docs/ai-review-gate.md` and of the workflow header called
-# it "a relocation between two scopes whose heading TEXT is equal", which the projection
-# does NOT carry — it emits each hunk's frame then that hunk's lines, so a move into a
-# second hunk reorders the output and the digests diverge (measured: refuse). Asserting
-# the refusal keeps the record honest in the direction that fails CLOSED.
+# ── (t20e) THE RESIDUAL'S BOUNDARY IS THE HEADING TEXT, NOT THE HUNK ────────
+# ⛔ PINS THE SHAPE THE DOCS DECLARE, IN THE DIRECTION THAT CARRIES. The residual is a
+# relocation into a scope whose heading TEXT is unchanged: one hunk per side, at DIFFERENT
+# line ranges, same heading string -> identical projection -> the gate CARRIES.
 _hunk_r="$(patch_projection_review_diff < "$DUP_HUNK_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
 _hunk_l="$(patch_projection_review_diff < "$DUP_HUNK_LIVE" | openssl dgst -sha256 | awk '{print $NF}')"
-if [ "$_hunk_r" != "$_hunk_l" ]; then
-    ok "(t20e) a relocation ACROSS two hunks with the SAME heading TEXT projects DIFFERENTLY — the residual is scoped to ONE hunk, as the docs now say"
+_hunk_o="$(patch_projection_review_diff < "$DUP_HUNK_OTHER" | openssl dgst -sha256 | awk '{print $NF}')"
+if [ "$_hunk_r" = "$_hunk_l" ]; then
+    ok "(t20e) a relocation into a SECOND scope whose heading TEXT is equal projects IDENTICALLY — the frame is a string, and this is the declared residual"
 else
-    bad "(t20e) a cross-hunk relocation now projects IDENTICALLY — the residual has WIDENED past the boundary the docs declare; widen the record and this row deliberately, never silently"
+    bad "(t20e) a same-heading cross-scope relocation now projects DIFFERENTLY — the residual has NARROWED; correct the docs bullet and this row together (never leave the record claiming a limit the code no longer has)"
+fi
+if [ "$_hunk_o" != "$_hunk_r" ]; then
+    ok "(t20e) …and the SAME move under a DIFFERENTLY-NAMED scope projects differently — the boundary is the heading TEXT, not the hunk"
+else
+    bad "(t20e) a differently-named scope now projects IDENTICALLY — the projection has lost the heading, which is the only thing keeping a relocation into another scope refused"
 fi
 DUP_HUNK_ANCHOR="$(normalize_review_diff < "$DUP_HUNK_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
 printf '%s\n' "$(diff_marker "$STALE" "$DUP_HUNK_ANCHOR")" > "$T/body-t20e"
 STUB_DIFF_FILE="$DUP_HUNK_LIVE" STUB_BASE_SHA="$BASE_SHA" \
-    STUB_COMPARE_FILE="$DUP_HUNK_REVIEWED" run_gate "$T/body-t20e"
-assert_rc 1 "(t20e) …and the GATE refuses that cross-hunk move end to end"
+    STUB_COMPARE_FILE="$DUP_HUNK_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t20e"
+assert_rc 0 "(t20e) …and on a REWRITTEN branch the cross-scope relocation CARRIES end to end — the residual #14926 widened, asserted rather than hoped"
+assert_contains "(t20e) …via the PATCH arm" "passed via PATCH match"
+# …and the counter-direction ON THE SAME PAIR, so the carry is not "any relocation".
+STUB_DIFF_FILE="$DUP_HUNK_OTHER" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$DUP_HUNK_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t20e"
+assert_rc 1 "(t20e) …but the same authored line under a DIFFERENTLY-NAMED scope still REFUSES"
 assert_not_contains "(t20e) …claiming no patch match" "passed via PATCH match"
 
 

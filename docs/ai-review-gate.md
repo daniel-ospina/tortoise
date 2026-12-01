@@ -199,21 +199,20 @@ entry condition closes that path.
   **What the patch arm does NOT do.** Its residual is narrower than "position
   blind" but it is not zero, and it is declared rather than hidden:
 
-  - **A relocation WITHIN one scope**, across context lines the projection drops. The
-    authored `+`/`-` lines keep their order and their hunk's heading STRING, and every
-    context line between them is discarded, so moving an already-reviewed line past an
-    unchanged context line projects identically. (The heading examples — a function
-    signature that also appears on another scope, two duplicate markdown headings, two
-    letter-initial lines in a driverless text file — matter only because the frame is a
-    STRING: the heading is compared as text, never as a position.) It cannot approve a
-    new, edited, deleted or renamed line; it can carry a relocation of already-reviewed
-    lines inside one hunk. ⛔ **The residual does NOT cross a HUNK boundary** — not even
-    when both hunks carry the same heading text. The projection emits each hunk's frame
-    followed by that hunk's own lines, so a move into a second hunk reorders the kept
-    output and the digests diverge; `(t20e)` pins that refusal end to end, and `(t20b)`
-    pins the within-hunk carry. An earlier version of this bullet said "between two
-    scopes whose heading text is equal", which the projection does not carry — measured,
-    and now pinned from both sides. ⛔ **"Unchanged change" does NOT mean "no authored
+  - **A relocation into a scope whose heading TEXT is unchanged** (a second function whose
+    signature text is identical, two duplicate markdown headings, two letter-initial lines
+    in a driverless text file) still projects identically — the frame is a STRING, not a
+    position, and every context line between the old and new position is dropped. It
+    cannot approve a new, edited, deleted or renamed line; it can carry a relocation of
+    already-reviewed lines WITHIN a scope **or BETWEEN two scopes whose heading text is
+    equal**. ⛔ Meaured and pinned from both sides: one hunk per side at DIFFERENT line
+    ranges with the SAME heading text projects identically and carries end to end
+    (`(t20e)`), while the same move into a differently-NAMED scope refuses (`(t20)`).
+    ⛔ The boundary is the heading TEXT, not the hunk — an earlier revision of this bullet
+    narrowed it to "within one hunk" on the strength of a fixture that put TWO hunks in
+    ONE diff (a reordering, which refuses); a real relocation renders one hunk per side
+    and CARRIES, which is what the bullet above originally said. Do not re-narrow this
+    without re-measuring that shape. ⛔ **"Unchanged change" does NOT mean "no authored
     lines moved".** The projection keeps every `+`/`-` line of the WHOLE PR diff
     byte-exact, so a commit that ADDS one — including a comment line, or a reformat that
     produces its own hunk — is a change and refuses. The shapes that carry are the
@@ -224,7 +223,9 @@ entry condition closes that path.
     well as a merge-forward whose conflict resolution moved the author's own lines.
     `(t20b)` asserts that it DOES carry rather than claiming it does not, and pins the
     counter-direction (one edited authored byte on the same pair still refuses); `(t20e)`
-    pins the boundary in the other direction (a cross-hunk move refuses).
+    pins the shape the docs describe — one hunk on each side at DIFFERENT line ranges with
+    the SAME heading text carries end to end on a rewritten branch — plus its
+    counter-direction (the same line under a DIFFERENTLY-NAMED scope refuses).
   - **A relocation whose hunk LINE NUMBERS are the only thing that moved** is carried
     by **rule (b)**, not by this arm — the normalized binding digest drops hunk
     numbers by design (#1362), so such a pair is diff-identical and rule (c) is never

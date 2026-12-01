@@ -160,12 +160,15 @@ name: ai-review-gate
 #     must never fail in. It refuses a relocation whenever the heading TEXT changes
 #     (`(t20)`) and not when it does not (`(t20b)`). ⛔ `(t20b)` USED TO SAY THE SHAPE
 #     PRECONDITIONS BOUNDED THAT CASE; #14926 removed them (see below), so it now pins the
-#     residual in the direction that must hold: an authored line RELOCATED within its own
-#     hunk, across context the projection drops, CARRIES — while a relocation into a
-#     differently-headed scope (`(t20)`) and a relocation ACROSS a hunk boundary, even with
-#     the same heading TEXT (`(t20e)`), are REFUSED. The residual is scoped to ONE hunk; an
-#     earlier version of this paragraph said "two scopes sharing one heading TEXT carry a
-#     relocation", which the projection does not carry (measured). The same sub-class
+#     residual in the direction that must hold: an authored line RELOCATED to a different
+#     position with the same heading TEXT — within its scope, or into a SECOND scope whose
+#     heading text is identical — CARRIES, while a relocation into a differently-NAMED scope
+#     is REFUSED (`(t20)`). ⛔ The boundary is the heading TEXT, not the hunk. An earlier
+#     revision of this paragraph narrowed it to "one hunk" on the strength of a fixture that
+#     put TWO hunks in ONE diff (a reordering, which refuses); a real relocation renders one
+#     hunk per side and CARRIES — measured with `patch_projection_review_diff` and pinned by
+#     `(t20b)` (within-scope) and `(t20e)` (cross-scope, identical heading text). The same
+#     sub-class
 #     remains unreachable by ANY rule-(c) frame — where the hunk's LINE NUMBERS are the
 #     only thing that moved, the BINDING digest is unchanged too (#1362 drops them), so
 #     rule (b) carries it before rule (c) is consulted. Both are stated in
