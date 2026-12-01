@@ -3508,7 +3508,27 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # measurement and is kept as history. ⛔ The FOUR figures below were re-derived BY CONTENT at
     # #13450's head (`grep -n`), not carried forward: that lane added +129 net lines to `sdk.py`
     # below `:28716` and +26 in the `:18k-:23k` region, so every address here moved.
-    ("sdk.py", 56970, 56972): (
+    # ⛔ AND THAT INCLUDES THE PARAGRAPH ABOVE AND THE
+    # ADDRESSES IN IT: `56841`-`56843` / `56993`-`57002` / `57508` and its `210  12` are the
+    # merge's own head, read BEFORE #11609 lane P12 rotated every `sdk.py` address above
+    # `:31288` by +39 (next paragraph) — and `40  1` is what
+    # `git diff --numstat origin/main...HEAD -- tortoise/sdk.py` reads on THIS tree. Recorded,
+    # not renumbered: they are the measurement that made the merge's arithmetic checkable, not
+    # a claim about this head.
+    # ⛔ AND +39 AT #11609 LANE P12, for a cause in a DIFFERENT file's concern: archiving
+    # `tortoise_query` moved its #13034 terminal-status predicate INTO
+    # `TortoiseSDK.search_knowledge`'s `tag=` arm (`+40/-1` at `:31211`-`:31288`), so every
+    # `sdk.py` address ABOVE `:31288` rotated together — `56841`-`56843` → `56880`-`56882`,
+    # `56993`-`57002` → `57032`-`57041` (the arm's second start-text occurrence `57032` →
+    # `57071`), `57508` → `57547`. `23269`-`23444` did NOT move: it is BELOW the insert.
+    # Spans still 3/10/176/1. Re-derived by CONTENT on this tree (each statement grepped,
+    # never an offset added), and every citation in `github_indexer.py` and this module
+    # moved WITH it — a pin this row updates and a docstring that keeps the old number is
+    # the "unpinned citation" red, not a smaller diff. The `210  12` figures above are an
+    # EARLIER head's measurement (`git diff --numstat origin/main...HEAD -- tortoise/sdk.py`
+    # reads `40  1` here, because most of that delta is `main`'s now); they are kept as
+    # history and are NOT a claim about this tree.
+    ("sdk.py", 56880, 56882): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
     ("sdk.py", 57122, 57131): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
     ("sdk.py", 23295, 23470): (
