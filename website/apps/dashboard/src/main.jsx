@@ -2154,10 +2154,11 @@ function claimIntentInFlight() {
   // with no observed edge. The guard that a graph-down `'unavailable'` string
   // never reads as connected lives in the helper.
   const serverHarnessConnected = harnessConnectionObserved(onboarding)
-  // `wizardPaused` is set ONLY by a live Skip escape — the connect step's THREE
-  // "Skip for now" navs (the keyless/owner nav, the cap-remedy nav, and the
-  // main per-harness nav) PLUS the Data-sources step's own Skip
-  // (`setWizardPaused(true)` has exactly FOUR call sites, #3513) — so it means
+  // `wizardPaused` is set ONLY by a live Skip escape — the connect step's TWO
+  // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
+  // the picker's own nav was DELETED by #14907) PLUS the Data-sources step's own
+  // Skip (`setWizardPaused(true)` has exactly THREE call sites, #3513/#14907) —
+  // so it means
   // "the user skipped PAST an optional setup step". `effectivelyPaused` below
   // combines it with the server observation, so a skipped-but-connected user
   // still reads as connected (connect → Back → Skip must not read as paused)
@@ -9305,11 +9306,12 @@ function claimIntentInFlight() {
   // reach step 3 without one: the 'unsure' fork answer (handleWizardFork
   // advances straight to step 3, so step 2's chooser never rendered) and the
   // capped owner/admin re-entry (capNotice replaces the chooser with the
-  // mint-cap remedy). On both, `wizardHarness` still holds its untouched
-  // 'claude' default, so naming Claude there is the same defect class the build
-  // fork was fixed for: "names a harness the branch never offered". A pick is
-  // ESTABLISHED only when a self fork was chosen or persisted AND no cap remedy
-  // is standing in for the chooser.
+  // mint-cap remedy). Since #14907 `wizardHarness` starts as `null` on both, a
+  // harness name there would be one the branch never offered — the same defect
+  // class the build fork was fixed for ("names a harness the branch never
+  // offered") — and `harnessPickEstablished` is the gate that keeps the done
+  // step from naming anything. A pick is ESTABLISHED only when a self fork was
+  // chosen or persisted AND no cap remedy is standing in for the chooser.
   // #14907: `harnessPickEstablished` and `doneHarnessName` are derived ABOVE the
   // step-announcement effect (they decide the done step's <h1>). Both done-step
   // claims key on that gate: the name falls back to the neutral 'your agent',
@@ -9330,8 +9332,9 @@ function claimIntentInFlight() {
   // wizard is not promised a fresh key either. Where the clause is false it is
   // dropped rather than asserted.
   // review cycle 4 (item 12): the remedy derives from the harness ONLY where a
-  // pick was established. `wizardHarness` keeps its untouched 'claude' default
-  // on the 'unsure' fork and the capped re-entry, so with no pick the arms below
+  // pick was established. `wizardHarness` starts `null` on the 'unsure' fork
+  // and the capped re-entry (since #14907 nothing is pre-selected), so with no
+  // established pick the arms below
   // would tell a member to ask for an API key for a surface the branch never
   // showed them, and promise an owner a fresh key for a recipe that may have no
   // command at all. Without an established pick the neutral arm names the one
@@ -10503,12 +10506,21 @@ function claimIntentInFlight() {
                                      goes to (the data-sources step), not the dashboard. */
                                   : 'Done — continue to data sources')}
                               </button>
-                              {/* ⛔ #14907 — "Skip for now" is REMOVED
-                                  (spec). The advance button is the only
-                                  forward control; Back still leaves the step.
-                                  A skip used to set `wizardPaused` and jump to
-                                  the pages after this one, which is the state
-                                  whose heading the spec deletes. */}
+                              {/* ⛔ #14907 — "Skip for now" is REMOVED from THIS
+                                  arm (the picker/procedure arm). The advance
+                                  button is the only forward control here; Back
+                                  still leaves the step. A skip used to set
+                                  `wizardPaused` and jump to the pages after this
+                                  one, which is the state whose heading the spec
+                                  deletes.
+                                  ⛔ DELIBERATE DEPARTURE (recorded in PR #14918's
+                                  OVERRIDES): the OTHER two connect-step navs —
+                                  the build fork below and the mint-cap remedy
+                                  after it — KEEP their skip, because in both the
+                                  skip is the ONLY forward control (neither arm
+                                  offers an advance button). Deleting it there
+                                  would strand a build-fork user and a capped
+                                  owner/admin with nothing but "← Back". */}
                             </div>
                           </div>
                         </div>
@@ -10580,10 +10592,11 @@ function claimIntentInFlight() {
                         // call (`POST /v1/points`). The self-fork body is
                         // therefore false twice here: "hasn't filed anything" is
                         // false the moment the user runs the wizard's own curl,
-                        // and the harness name is the untouched 'claude' default
-                        // on a branch that never offered Claude. This body names
-                        // the SDK call the user actually has and asserts nothing
-                        // about filing.
+                        // and a harness name would be one the branch never
+                        // offered (since #14907 `wizardHarness` starts `null` on
+                        // the build fork rather than defaulting to 'claude').
+                        // This body names the SDK call the user actually has and
+                        // asserts nothing about filing.
                         //
                         // #5378: the rationale that used to sit here ("no REST
                         // route reaches `_maybe_onboarding_auto_complete()` —
