@@ -352,11 +352,14 @@ def test_the_record_append_precedes_the_cache_write():
     holds on ``origin/main`` (``_emit_event`` at 1604 vs
     ``_live_write_scope("create_point")`` at 1618 of the same slice), so no
     mutation of this diff can move it. The opt-in's actual proof is the
-    BEHAVIOURAL pair below —
-    ``test_the_door_serves_the_write_the_record_holds`` and
-    ``test_the_door_serves_the_write_the_cache_declined`` — plus
-    ``test_the_default_dedup_arm_honours_the_same_verdict`` (PR #13835 review, P3:
-    presenting this assertion as proof was what misled).
+    BEHAVIOURAL proof below — ``test_the_door_serves_the_write_the_record_holds``
+    (which asserts BOTH halves of it: the journal row IS there and the derived
+    cache is EMPTY) — plus ``test_the_default_dedup_arm_honours_the_same_verdict``
+    (PR #13835 review, P3: presenting this assertion as proof was what misled).
+    ⛔ It names ONE test on purpose: an earlier draft named a second
+    (``…_cache_declined``) that was never written, and a docstring that cites a
+    proof which does not exist is the same defect this file exists to catch
+    (#14891 review round 9, P2).
     """
     from tortoise.sdk import TortoiseSDK
 
@@ -756,14 +759,32 @@ def _relays_to_the_chokepoint(callee: str | None) -> bool:
     return False
 
 
-def _quota_gated_call_sites():
-    """Every `_quota_gated(...)` call in `mcp_server`, as (owner, callee, truth)."""
+def _quota_gated_call_sites(source: str | None = None):
+    """Every `_quota_gated(...)` call, as (owner, callee, truth).
+
+    ⛔ THE SCAN MUST BE TOTAL (#14891 review round 9, P1). The predicate used to
+    demand a POSITIONAL callee on a bare `_quota_gated(...)` name, so THREE
+    spellings were never RECORDED at all — the callee passed as `fn=`, the wrapper
+    aliased (`_qg = _quota_gated`), and the wrapper reached as an attribute
+    (`_server._quota_gated(...)`) — and a site that is never recorded is invisible
+    to properties 0-4 alike, INCLUDING the exclusion pin. Measured: a
+    `_quota_gated(fn=sdk._create_point, …)` door with no proof row left
+    `test_every_door_that_writes_a_point_through_the_chokepoint_declares_it`
+    GREEN. A scan that can SKIP a site is not a guard, so every call whose func
+    resolves to the wrapper is recorded, and a gated call whose callee cannot be
+    attributed is recorded with `callee=None` — which property 0 REDS.
+
+    `source` is injectable so the totality of the scan can be graded on synthetic
+    spellings, not only on the tree that happens to exist today.
+    """
     import ast
     from pathlib import Path
 
-    from tortoise import mcp_server
+    if source is None:
+        from tortoise import mcp_server
 
-    source = Path(inspect.getsourcefile(mcp_server)).read_text()
+        source = Path(inspect.getsourcefile(mcp_server)).read_text()
+    tree = ast.parse(source)
     sites = []
 
     def _name(expr):
@@ -773,24 +794,89 @@ def _quota_gated_call_sites():
             return expr.id
         return None
 
+    # `_qg = _quota_gated` makes `_qg(…)` a gated call too. Resolved over the
+    # whole module on purpose: OVER-inclusiveness records a site that then has to
+    # be graded (a loud RED), while the alternative — missing it — is the silent
+    # skip this function exists to abolish.
+    wrapper_names = {"_quota_gated"}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        if _name(getattr(node, "value", None)) != "_quota_gated":
+            continue
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target])
+        for target in targets:
+            if isinstance(target, ast.Name):
+                wrapper_names.add(target.id)
+
     def _visit(node, owner):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 _visit(child, child.name)
                 continue
-            if (isinstance(child, ast.Call)
-                    and isinstance(child.func, ast.Name)
-                    and child.func.id == "_quota_gated" and child.args):
+            if isinstance(child, ast.Call) and _name(child.func) in wrapper_names:
+                callee = _name(child.args[0]) if child.args else None
+                if callee is None:
+                    for kw in child.keywords:
+                        if kw.arg == "fn":
+                            callee = _name(kw.value)
                 truth = None
                 for kw in child.keywords:
                     if kw.arg == "truth_carried":
                         truth = (kw.value.id if isinstance(kw.value, ast.Name)
                                  else repr(getattr(kw.value, "value", None)))
-                sites.append((owner, _name(child.args[0]), truth))
+                sites.append((owner, callee, truth))
             _visit(child, owner)
 
-    _visit(ast.parse(source), "<module>")
+    _visit(tree, "<module>")
     return sites
+
+
+def test_the_door_scan_itself_is_TOTAL_across_every_spelling_of_a_gated_call():
+    """MUTANT: a scan that SKIPS a spelling is a guard with a hole (#14891 P1).
+
+    Properties 0-4 can only grade what this scanner RECORDS, so the scanner's own
+    totality is graded here rather than assumed. Each snippet below is a call the
+    runtime serves identically; the earlier predicate — a bare `_quota_gated(...)`
+    name with a POSITIONAL callee — recorded only the first of them and let the
+    rest pass every property in silence.
+    """
+    from textwrap import dedent
+
+    synthetic = dedent('''
+        def _direct(sdk):
+            return _quota_gated(sdk._create_point, "points", truth_carried=True)
+
+        def _keyword(sdk):
+            return _quota_gated(fn=sdk._create_point, resource="points")
+
+        def _aliased(sdk):
+            _qg = _quota_gated
+            return _qg(sdk._create_point, "points")
+
+        def _attribute(sdk):
+            return _server._quota_gated(sdk._create_point, "points")
+
+        def _unattributable(sdk):
+            return _quota_gated(pick("_create_point"), "points")
+    ''')
+    sites = _quota_gated_call_sites(synthetic)
+    by_owner = {(owner, callee) for owner, callee, _truth in sites}
+    assert by_owner == {
+        ("_direct", "_create_point"),
+        ("_keyword", "_create_point"),
+        ("_aliased", "_create_point"),
+        ("_attribute", "_create_point"),
+        # Recorded with callee=None, NOT dropped: property 0 then REDS it.
+        ("_unattributable", None),
+    }, (
+        "the `_quota_gated` scan is not total — a spelling it does not record is "
+        f"a door every property below passes in silence (#14891 P1): {sorted(by_owner)}")
+    assert {owner for owner, _callee, _truth in sites} == {
+        "_direct", "_keyword", "_aliased", "_attribute", "_unattributable"}, (
+        "the scan must attribute each site to its OWN function, or the proof row "
+        "it is compared against names the wrong door")
 
 
 def test_every_door_that_writes_a_point_through_the_chokepoint_declares_it():
