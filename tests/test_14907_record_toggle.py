@@ -868,3 +868,76 @@ def test_cursor_off_says_the_read_half_went_when_it_did(cli, home):
     assert start_script.name in accounting[0], (
         f"the sentence must name the script that actually went; got: {accounting[0]}")
     assert not start_script.exists()
+
+
+def test_openclaw_off_says_the_read_half_went_when_it_did(cli, home):
+    """OpenClaw's read half is a hook INSIDE the plugin entry the removal takes.
+
+    Its seam is a plugin DIRECTORY, and the per-turn memory injection is
+    `before_prompt_build` -> `prependContext` in the same shipped `index.mjs`
+    that `_remove_openclaw` unlinks. So a real `record off --harness openclaw`
+    takes the injection with the recorder, and the user must be TOLD — the
+    blanket "Left in place" sentence alone would leave a memory read seam gone
+    and unmentioned, which is the mis-report this accounting exists to prevent
+    (#14935 review round 7, P1).
+
+    Mutation: drop the `elif harness == "openclaw"` arm — a removed plugin
+    directory then reports only what was LEFT in place."""
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(
+        json.dumps({"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    assert plugin_dir.is_dir(), "precondition: the plugin directory landed"
+
+    result = cli("record", "off", "--harness", "openclaw")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    # SCOPE to the sentence, for the reason the Pi/Cursor twins record: the
+    # action echo also names the directory, so an unscoped match pins nothing.
+    accounting = [ln for ln in result.stdout.splitlines()
+                  if ln.startswith("Also removed")]
+    assert accounting, (
+        "the plugin directory (and the injection inside it) went — the run "
+        f"must say so; got:\n{combined}")
+    assert "before_prompt_build" in accounting[0], (
+        "the sentence must name the hook that went with the plugin; got: "
+        f"{accounting[0]}")
+    assert not plugin_dir.exists()
+
+
+def test_openclaw_off_does_not_claim_the_read_half_when_the_plugin_was_absent(
+        cli, home):
+    """The other polarity: an enablement-only removal must not claim the read
+    half went.
+
+    A box whose plugin directory is already gone still has our
+    `plugins.entries.tortoise` block, so `remove_capture` reports `changed` —
+    but nothing was unlinked, so no injection went. Asserting the sentence from
+    the harness NAME would tell that user an injection was removed and point
+    them at `record on`, which would INSTALL a seam they do not have; the arm is
+    derived from `result.actions` for exactly that reason.
+
+    Mutation: print the OpenClaw sentence unconditionally, or derive it from
+    `changed` rather than from the removed directory."""
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(
+        json.dumps({"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    # Peel the install back to "enablement present, plugin gone": remove every
+    # file the install wrote, then the (now empty) directory itself.
+    for path in sorted(plugin_dir.iterdir()):
+        path.unlink()
+    plugin_dir.rmdir()
+    assert not plugin_dir.exists()
+
+    result = cli("record", "off", "--harness", "openclaw")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "Also removed" not in combined, (
+        "no plugin was present, so no read half was removed — claiming it is "
+        "the false direction of the accounting")
+    assert "not installed here" in combined

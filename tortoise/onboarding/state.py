@@ -1010,8 +1010,7 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
     if fork not in FORK_VALUES:
         raise ValueError(f"invalid fork: {fork!r}")
     status = STATUS_COMPLETE if status_from_mirror is True else STATUS_ACTIVE
-    params = {"org_id": org_id, "fork": fork, "os_status": status,
-              "os_complete": STATUS_COMPLETE, "os_active": STATUS_ACTIVE}
+    params = {"org_id": org_id, "fork": fork, "os_status": status}
     params.update(_node_init_params(compact=compact))
     with _org_lock(org_id):
         # Read + decide under the SAME lock the write takes, so the guard cannot

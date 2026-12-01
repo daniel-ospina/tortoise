@@ -8795,7 +8795,15 @@ def _cmd_record(args) -> int:
     #     directory and goes with the recorder, but only if it was installed
     #     (`hooks upgrade` and a capture-only install write it conditionally),
     #     so the sentence is conditioned on the artifact actually being removed
-    #     rather than asserted from the harness name.
+    #     rather than asserted from the harness name;
+    #   * openclaw — the seam IS a plugin DIRECTORY, and the per-turn
+    #     memory-read half is a hook inside the SAME `index.mjs` it ships
+    #     (`before_prompt_build` -> `prependContext`), so the removal that takes
+    #     the recorder takes the injection with it. Conditioned on the directory
+    #     actually being removed for the same reason as the Pi arm: an OpenClaw
+    #     box that never installed the plugin still reports `off`, and telling
+    #     that user an injection was removed would be the other-direction
+    #     mis-report.
     if harness in ("claude", "codex"):
         where = ("volunteer-turn.sh" if harness == "claude"
                  else "registered outside this seam's layout")
@@ -8837,6 +8845,28 @@ def _cmd_record(args) -> int:
             print("Nothing else to remove: the per-turn memory READ "
                   f"extension ({read_name}) was not installed here, so only "
                   "the recorder was removed.")
+    elif harness == "openclaw":
+        # Derived from what was actually REMOVED, not from the harness name —
+        # the same rule as the Pi and Cursor arms above. OpenClaw has NO
+        # shell-hook read seam: its per-turn injection is
+        # `before_prompt_build` inside the plugin's own entry file, which is the
+        # artifact `_remove_openclaw` unlinks, so a removed plugin directory
+        # means the read half went WITH the recorder. An OpenClaw box that never
+        # installed the plugin reports `off` with an empty action list, and
+        # claiming a removal there would point the user at `record on` for a
+        # seam they never had.
+        from tortoise.capture_install import openclaw_home
+        plugin_dir = str(openclaw_home(Path.home()))
+        if any(plugin_dir in str(action) for action in result.actions):
+            print("Also removed: the per-turn memory READ half "
+                  "(`before_prompt_build` -> `prependContext`, in the same "
+                  "plugin entry as the recorder). OpenClaw loads both from "
+                  "one plugin directory, so it went with the recorder — run "
+                  "`tortoise record on --harness openclaw` to put both back.")
+        else:
+            print("Nothing else to remove: the per-turn memory READ half "
+                  "(`before_prompt_build`) ships in the plugin entry that was "
+                  "not installed here, so only the recorder was removed.")
     return 0
 
 
