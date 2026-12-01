@@ -267,13 +267,15 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // The gate's close is the LAST fragment terminator before the nav. Taking the last
   // one keeps the pin off a `</>)}` that sits INSIDE the gate, above its own close (a
   // nested fragment, or the prose above) — the direction a first-match read is exposed
-  // to. The residual is the opposite direction: a terminator introduced AFTER the close
-  // and before the nav, which this read WOULD take instead, leaving both asserts green
-  // while `gateClose` names a decoy. At this head the literal occurs exactly ONCE in
-  // that window — the close itself — so there is nothing there to confuse it; that
-  // unique count is the invariant to re-check before adding a sibling fragment beside
-  // the region. Since #14932 the terminator is followed by the always-mounted status
-  // region, and only then by the nav.
+  // to. The residual is the narrow window BETWEEN the close and the region: a terminator
+  // introduced there would be taken instead, and both asserts would stay green while
+  // `gateClose` names a decoy (measured: 12/0 with one inserted, and the pin only reds
+  // once the decoy lands AFTER the region, where `statusAt > gateClose` fails loudly).
+  // At this head the literal occurs exactly ONCE in the whole window — the close itself —
+  // so there is nothing there to confuse it; that unique count is the invariant to
+  // re-check before adding anything between the close and the region. Since #14932 the
+  // terminator is followed by the always-mounted status region, and only then by the
+  // nav.
   const navAt = mainJsx.indexOf('<div className="wizard-nav">', statusAt)
   assert.notEqual(navAt, -1, 'the connect nav moved — re-derive this pin')
   const gateClose = mainJsx.lastIndexOf('</>)}', navAt)

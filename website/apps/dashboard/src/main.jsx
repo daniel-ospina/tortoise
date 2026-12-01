@@ -10650,8 +10650,9 @@ function claimIntentInFlight() {
                               page) it is already in the tree and only its CHILD
                               arrives when the edge lands — which is what makes the
                               announcement fire. The region does not survive the
-                              step, though, so on a RE-ENTRY path it remounts
-                              rather than transitions; see below.
+                              step, though — it is scoped to it — so a re-entry
+                              path remounts it rather than transitioning it; see
+                              below.
                               ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
                               corrections, both measured:
                               (a) "just called" asserted RECENCY this input cannot
@@ -10679,15 +10680,16 @@ function claimIntentInFlight() {
                               onto the CHILD condition below, so no sentence prints
                               without a harness picked. On a RE-ENTRY path the
                               whole connect subtree remounts (it is scoped to
-                              `wizardStep === 2`), so region and child commit in
-                              the SAME frame there — the rule above buys that path
-                              nothing, and this fix does not claim it does: where
-                              the pick is known the success line is simply part of
-                              the page the user lands on, and where it is null
-                              (resume, or "Skip for now" — note (b) above records
-                              that same Back path) no child renders at all. What
-                              the rule protects is the case this page cannot give
-                              up: the edge landing while the user is on it. */}
+                              `wizardStep === 2`), so what happens there is the
+                              same test as on first arrival, not a special case:
+                              edge not landed yet → the remounted region is EMPTY
+                              and the child arrives later, so it is announced
+                              (the case this fix exists for); edge landed while
+                              the user was away → region and child commit in one
+                              frame, not announced, and nothing was waiting to
+                              be; no harness picked (resume, or "Skip for now" —
+                              note (b) above records that same Back path) → no
+                              child renders at all. */}
                           </>)}
                           <div role="status">
                             {wizardHarness && serverHarnessConnected && (
