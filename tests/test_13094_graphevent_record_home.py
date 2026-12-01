@@ -863,10 +863,19 @@ def test_read_after_still_reads_the_graph_and_not_the_record():
 
 
 def test_the_mirror_is_the_only_record_caller_in_the_event_store():
-    """One boundary, so "does the feed write the record" has one answer."""
+    """One boundary, so "does the feed write the record" has one answer.
+
+    ⛔ BOTH SPELLINGS ARE READ (review round 5's note): the outer handler binds the
+    module as `_er` (`from . import event_record as _er`) and calls
+    `_er.record_refusal(...)`, which an `event_record\.(\w+)\(` scan cannot see — so
+    the guard would have missed exactly the third verb it was extended for. The
+    alias is part of the pattern now, and `record_refusal` is in the expected set:
+    it does not WRITE the record, but it is a boundary call, and a guard that cannot
+    see it cannot say "only these".
+    """
     src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
-    calls = re.findall(r"event_record\.(\w+)\(", src)
-    assert sorted(set(calls)) == ["mirror_armed", "mirror_event"], calls
+    calls = re.findall(r"\b(?:event_record|_er)\.(\w+)\(", src)
+    assert sorted(set(calls)) == ["mirror_armed", "mirror_event", "record_refusal"], calls
 
 
 # ════════════════════════════════════════════════════════════════════════════

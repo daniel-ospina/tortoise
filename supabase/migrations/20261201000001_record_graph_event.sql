@@ -53,7 +53,7 @@
 -- THE GRAPH REMAINS THE AUTHORITY AT THIS MIGRATION'S HEAD. Nothing reads this
 -- table on the serving path yet: `event_store.read_after` still reads the graph,
 -- and the cutover that flips it is steps 3–5 of the route, gated on
--- `event_record.coverage()` proving the record covers the graph's whole range in
+-- `event_record.compare()` proving the record covers the graph's whole range in
 -- the same process. This file creates the home; it moves no bytes.
 --
 -- ⛔ OUT OF SCOPE AND UNTOUCHED: no cap and no retention change (#13084), no
