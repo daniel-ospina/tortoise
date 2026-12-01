@@ -439,3 +439,31 @@ test('#14907: the fork card reads the MERGED derivation, so a re-answer never re
   assert.ok(!main.includes("aria-pressed={wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)}"),
     'the OR-ed pressed state is the defect this pin exists for')
 })
+
+// ── #14907: the DEFERRAL option is not offered on an ANSWERED card ───────
+test('#14907: "Not sure yet" is gated on an UNANSWERED card, or it can only 409', () => {
+  // 'unsure' is not a fork VALUE — it posts `fork_unsure_at` and leaves `fork`
+  // NULL, and the server refuses that once a fork exists ("never asked /
+  // already answered"). Before #14907 every option was disabled after an
+  // answer; now that re-answering is the point, an ungated deferral renders a
+  // control whose only outcome is a 409 whose message ("This organization
+  // already chose…") contradicts the "you can change this until setup is
+  // finished" sentence directly above it.
+  //
+  // Source-level pin: the gate is in `main.jsx`'s option map, which the pure
+  // helpers cannot see. Revert it and this reds.
+  const here = dirname(fileURLToPath(import.meta.url))
+  const main = readFileSync(join(here, 'main.jsx'), 'utf8')
+
+  assert.ok(main.includes("(opt.id === 'unsure' && !!wizardFork)"),
+    'the deferral option must be gated on the card being UNANSWERED `wizardFork`')
+
+  const optDisabledAt = main.indexOf('const optDisabled')
+  assert.notEqual(optDisabledAt, -1,
+    'the disabled derivation must be named once so `disabled` and the cursor cannot disagree')
+  const disabledBlock = main.slice(optDisabledAt, main.indexOf('return (', optDisabledAt))
+  assert.ok(disabledBlock.includes("opt.id === 'unsure' && !!wizardFork"),
+    'the `unsure` gate must live in the ONE `optDisabled` derivation, not beside it')
+  assert.ok(main.includes('disabled={optDisabled}'),
+    'the button must read the derivation rather than re-spelling the condition')
+})
