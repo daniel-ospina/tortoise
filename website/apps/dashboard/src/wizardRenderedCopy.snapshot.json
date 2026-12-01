@@ -43,10 +43,6 @@
       "\"Claude Code\"",
       "\"your agent\""
     ],
-    "doneHarnessSentenceName": [
-      "\"Claude Code\"",
-      "\"Your agent\""
-    ],
     "harnessKey": [
       "\"tk_snapshot\""
     ],

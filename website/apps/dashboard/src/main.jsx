@@ -2436,15 +2436,12 @@ function claimIntentInFlight() {
   const doneHarnessName = harnessPickEstablished
     ? (knownHarnessName(wizardHarness) || 'your agent')
     : 'your agent'
-  // #14918 review: the live line OPENS a sentence ("Success. <name> just called
-  // Tortoise."), so it needs the sentence-initial form. The neutral fallback is
-  // lowercase on purpose — the "Head back to {doneHarnessName}" and "We haven't
-  // seen {doneHarnessName}" lines use it mid-sentence — so capitalising
-  // `doneHarnessName` itself would break those two. A separate derivation keeps
-  // each call site's form honest, and stops the rendered-copy snapshot pinning
-  // "Success. your agent just called Tortoise." as shipped copy.
-  const doneHarnessSentenceName =
-    doneHarnessName.charAt(0).toUpperCase() + doneHarnessName.slice(1)
+  // A sentence-INITIAL form of `doneHarnessName` lived here until review cycle 10
+  // (918bb3fb15). Its only reader was the connect page's live line, and that line
+  // no longer names a harness at all — the observation it reports is
+  // Organization-wide, so a per-harness subject cannot be supported. The two
+  // remaining readers below interpolate mid-sentence, which is why
+  // `doneHarnessName` stays lowercase.
   // The heading arm names a harness ONLY when one was really chosen — a
   // 'Finish connecting in your agent' title would be worse than no name at all,
   // so the null arm drops the suffix (`wizardStageLabel`).

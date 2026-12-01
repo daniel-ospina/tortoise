@@ -37,10 +37,12 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
   FAMILIES,
+  LOCAL_LITERAL_NAMES,
   WORLD,
   describeNodes,
   extractNodes,
   localLiteralSource,
+  nodeIdentifiersRead,
   parseModule,
   pinnable,
   renderNodes,
@@ -176,6 +178,52 @@ test('#4885: the pin records the same world it was rendered in', () => {
   // arms the pin covers; if it is not compared it can drift from the code silently.
   assert.deepEqual(snapshot.world, WORLD,
     'the pin names a different world than the one it was rendered in — regenerate it')
+})
+
+// ── The projection census ──────────────────────────────────────────────────
+// `armsFor` filters the world by what a node READS, so a world entry NOTHING
+// reads selects no arm at all — it is a projection over nothing, and the
+// snapshot goes on carrying it as though it were covered.
+//
+// ⛔ #14918 review cycle 11: exactly that happened. Review cycle 10
+// (`918bb3fb15`) deleted the connect page's per-harness success line, and with it
+// the LAST read of `doneHarnessSentenceName` — the world entry stayed, along with
+// its comment claiming "the live line OPENS a sentence, so it reads
+// `doneHarnessSentenceName`", and the snapshot kept enumerating its two arms. Two
+// commits, two reviews and a green suite later, nothing had noticed. So the class
+// is closed here: a world entry with no enumerated reader REDS, unless it is
+// declared below with the reader that makes it live.
+//
+// A declaration is not an escape hatch: the equality below holds in BOTH
+// directions, so a declared entry that IS read (or that leaves the world) reds
+// too, and the message names the offender.
+const WORLD_READ_OUTSIDE_THE_POPULATION = {
+  // The capture row's loop variable. Its node moved out of main.jsx into
+  // `harnessStatusCard.jsx` (#4915); the remaining `h` reader is the archived
+  // block's `<button className="harness-tab">` row, which is not one of the
+  // anchored prose families. Documented rather than deleted because the world is
+  // also the record of the derivations main.jsx carries.
+  h: 'the harness tab row (a `button.harness-tab`, not an anchored prose family)',
+  // Read by the done step's `<p className="dim">` body — `Head back to
+  // {doneHarnessName}.` and `We haven't seen {doneHarnessName} call Tortoise
+  // yet` — i.e. by the product, but not by anything this gate enumerates.
+  doneHarnessName: 'the done step body (`p.dim`, not an anchored prose family)',
+}
+
+test('#14918: every world projection is READ by an enumerated node, or declared with its reader', () => {
+  const localSources = {}
+  for (const name of LOCAL_LITERAL_NAMES) {
+    localSources[name] = localLiteralSource(mainJsxSrc, name, base.ast)
+  }
+  const read = new Set()
+  for (const node of base.nodes) {
+    for (const name of nodeIdentifiersRead(node, localSources)) read.add(name)
+  }
+  const unread = Object.keys(WORLD).filter((name) => !read.has(name)).sort()
+  assert.deepEqual(unread, Object.keys(WORLD_READ_OUTSIDE_THE_POPULATION).sort(),
+    'a world entry selects no arm: nothing this gate enumerates reads it, so it pins nothing. '
+    + 'Delete it (and its rendered-copy arms) if the read is gone, or declare it in '
+    + 'WORLD_READ_OUTSIDE_THE_POPULATION with the reader that keeps it live')
 })
 
 // ── Falsifiability ─────────────────────────────────────────────────────────
