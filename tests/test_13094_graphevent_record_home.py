@@ -678,6 +678,27 @@ def test_a_non_numeric_seq_cannot_be_coerced_into_agreement():
     # `event_store.read_after` names for its own `limit`.
     assert er.compare([{"seq": True, "event_id": "a", "type": "T"}],
                       [{"seq": True, "event_id": "a", "type": "T"}])["verdict"] == er.NO_VERDICT
+    # ⛔ A NON-FINITE FLOAT IS A NO-VERDICT, NOT A TRACEBACK (review round 3,
+    # finding 1a). `int(float("inf"))` raises `OverflowError`, which is neither a
+    # `TypeError` nor a `ValueError` — it escaped this module and crashed the census.
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        row = [{"seq": bad, "event_id": "a", "type": "T"}]
+        assert er.compare(row, [dict(r) for r in row])["verdict"] == er.NO_VERDICT, bad
+    # ⛔ A FRACTIONAL COORDINATE IS NOT FLOORED (review round 3, finding 1b).
+    # `int(3.5) == 3`, so the two populations below used to compare EQUAL and
+    # certify `covered` across a 0.5 mismatch — a subscriber parked at 3.4 is
+    # served the 3.5 row by the graph and skipped by the record. The shape is
+    # MEASURED in this repo: `tests/test_8098_webhook_retry_sweep.py` seeds
+    # `e.seq = 3.5` deliberately and rules it must never be floored.
+    fractional = er.compare([{"seq": 3.5, "event_id": "a", "type": "T"}],
+                            [{"seq": 3, "event_id": "a", "type": "T"}])
+    assert fractional["verdict"] == er.NO_VERDICT, (
+        "a 0.5 coordinate mismatch was truncated into agreement")
+    assert fractional["unorderable_seqs"] == 1
+    # …and an INTEGRAL float names the same cursor as the integer it spells, the
+    # same rule a numeric string gets.
+    assert er.compare([{"seq": 4.0, "event_id": "a", "type": "T"}],
+                      [{"seq": 4, "event_id": "a", "type": "T"}])["verdict"] == er.COVERED
     numeric = [{"seq": "5", "event_id": "a", "type": "T"}]
     assert er.compare(numeric, [{"seq": 5, "event_id": "a", "type": "T"}])["verdict"] == er.COVERED, (
         "a numeric string names the same cursor as the integer it spells")

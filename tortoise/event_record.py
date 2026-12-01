@@ -76,6 +76,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -536,19 +537,44 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
 def _seq(row: Mapping[str, Any]) -> int | None:
     """The row's `seq` as an integer, or ``None`` when it cannot be one.
 
-    ⛔ A NON-INTEGER COORDINATE IS NOT COERCED AND NOT ORDERED (review finding 3).
-    Coercing it to `0` would merge it into the FRONT of the order and could make a
-    short record read as covered; returning the RAW value (this module's first
-    cut) made `max()` over a mixed population raise `TypeError`. `None` fails
-    closed to `no_verdict` at the one caller, which is the only answer a feed whose
-    coordinates cannot all be ordered supports.
+    ⛔ A NON-INTEGER COORDINATE IS NOT COERCED AND NOT ORDERED (review findings 3
+    and 4). Coercing it to `0` would merge it into the FRONT of the order and could
+    make a short record read as covered; returning the RAW value (this module's
+    first cut) made `max()` over a mixed population raise `TypeError`; and a bare
+    `int(value)` — the second cut — was wrong in the two ways `event_store`'s own
+    bound parser (`#8447`) already paid to learn:
+
+    * `int(float("inf"))` raises ``OverflowError``, which is NEITHER a ``TypeError``
+      nor a ``ValueError``, so it escaped this function and the comprehension around
+      it and CRASHED the census that gates the cutover;
+    * `int(3.5) == 3` TRUNCATES, so two populations whose coordinates differ by 0.5
+      compared EQUAL and the census certified ``covered`` across a coordinate
+      mismatch — a subscriber parked at 3.4 is served the 3.5 row by the graph and
+      skipped by the record, i.e. the silent subscriber gap this route is ordered
+      around. A fractional `seq` is a MEASURED shape here, not a hypothetical one:
+      `tests/test_8098_webhook_retry_sweep.py` seeds `e.seq = 3.5` deliberately and
+      rules that such a coordinate must never be floored.
+
+    So the accepted domain is explicit: a ``bool`` is refused (it is an ``int``
+    subclass, so `True` would order as 1); an ``int`` is itself; a ``float`` is
+    accepted ONLY when it is finite AND integral (4.0 names the same cursor as 4);
+    a ``str`` is accepted only when it parses as an integer (a numeric string names
+    the same cursor as the integer it spells); anything else — ``Decimal``, a
+    fractional float, an infinity, `None` — is ``None``, which fails closed to
+    ``no_verdict`` at the one caller.
     """
     value = row.get("seq")
     if isinstance(value, bool):
-        # `bool` IS an `int` subclass, so `True` would otherwise order as 1 — the
-        # same trap `event_store.read_after` names for its own `limit`.
         return None
-    try:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
         return int(value)
-    except (TypeError, ValueError):
-        return None
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
