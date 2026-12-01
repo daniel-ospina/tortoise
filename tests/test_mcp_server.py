@@ -514,8 +514,19 @@ class TestToolIntegration:
             # ⛔ #11609 lane P12: the read that used to be `tortoise_query` is now the
             # container arm its retired pointers name; `mode="full_text"` is the exact,
             # bounded read (not the ranked hybrid one), so the answer keeps its shape.
+            # ⛔ AND "ITS SHAPE" IS THE ENVELOPE, which this conversion first got wrong
+            # (measured: `test (j)` red at `e176006e70`, "1 failed"): the archived door
+            # answered a BARE LIST and this arm answers `{results, total, hasMore}`,
+            # because the bound it must report is part of the answer (#10602). Asserting
+            # `isinstance(result, list)` therefore pinned a shape the arm never had, and
+            # the test could only pass on the `error` branch. The property is ROWS
+            # ARRIVING — a list, or the envelope's `results` — or a legible refusal.
             result = tortoise_search_knowledge(mode="full_text", kind="observation")
-            assert isinstance(result, list) or isinstance(result.get("error"), str), result
+            rows = result if isinstance(result, list) else (
+                result.get("results") if isinstance(result, dict) else None)
+            assert isinstance(rows, list) or (
+                isinstance(result, dict)
+                and isinstance(result.get("error"), str)), result
         finally:
             if point_id:
                 tortoise_delete_point(point_id)
