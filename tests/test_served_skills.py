@@ -151,6 +151,20 @@ KNOWN_STALE_TOOL_NAMES = {
         "tortoise_search",              # → tortoise_search_knowledge(query=...)
         "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
         "tortoise_suggest_entry_points",  # → tortoise_search_knowledge(mode="entry_points", ...)
+        # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
+        # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
+        # shim), so the mirror's two uses of it are BROKEN rather than redirected, unlike
+        # every other row in this map. RATCHETED anyway, and for the reason the map exists:
+        # `how-to-use-tortoise` is sha-pinned in `config/served-skills-upstream.yml`, so
+        # re-pointing it HERE drifts the mirror (`tools/served_skills_parity.py
+        # --check-local` -> DRIFT) and the next `--sync` reverts the fix. The destination
+        # the archived door's own retired pointers name is
+        # `tortoise_search_knowledge(mode="full_text"|"tag")`; re-cutting the mirror
+        # upstream shrinks this row out. ⚠️ THE FRONTMATTER'S `allowed-tools:` LINE IS THE
+        # WORSE HALF — a client honouring it is granted a name its `tools/list` does not
+        # carry; tracked upstream in `daniel-ospina/tortoise-skills-and-integrations#10`
+        # (measured: #10 is this skill's row, #9 is the `tortoise-file-finding` sibling).
+        "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
     },
     "research-domain": {
         # #4282 → tortoise_graph_overview(section=...) — see the note above.
@@ -196,6 +210,13 @@ KNOWN_STALE_TOOL_NAMES = {
         # → tortoise_create_entity(type="point", ...); see the note above.
         "tortoise_create_point",
         "tortoise_list_sources",
+        # #11609 lane P12 ARCHIVED `tortoise_query`, so the reference here is BROKEN, not
+        # redirected (an archive resolves nowhere). Sha-pinned mirror, so RATCHETED for the
+        # reason stated at the top of this map; the destination is
+        # `tortoise_search_knowledge(mode="full_text", kind="statement")`. This one is in
+        # the skill's `allowed-tools:` frontmatter as well as its prose, which is the
+        # worse half of the row — see the note on the mirror above.
+        "tortoise_query",
     },
     # #4282: `tortoise/onboarding/SKILL.md` is the ONE served skill authored in THIS repo
     # (not the external mirror), so its `check_structure`/`overview` references were

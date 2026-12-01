@@ -1187,7 +1187,7 @@ class TestSearchReturnsSeededClaim:
         `results` means the argument was silently dropped again.
         """
         door, _s, _ = seeded
-        status, out = door.call("tortoise_search_knowledge",
+        _status, out = door.call("tortoise_search_knowledge",
                                 {"mode": "full_text", "kind": "statement",
                                  argument: value})
         error = str(out.get("error") if isinstance(out, dict) else out)
