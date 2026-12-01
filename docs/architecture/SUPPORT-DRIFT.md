@@ -563,13 +563,17 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   is `7e-12`, so the pair "converged" at `n=16` and returned a value `2e8` times too small — a step
   from nothing to nothing is not convergence. `MIN_REFINEMENTS = 3` doublings must pass first, which
   costs three extra grids and takes that pair to the true `1.4983e-3` at `n=512`.
-  ⛔ **And the floor alone does not close it: a value at or below the `1e-11` scale is accepted only
-  if ONE FURTHER refinement confirms it.** The absolute test cannot see a sequence still climbing
-  from a plateau near zero, because every step of that climb is itself smaller than `1e-11`: on
-  `(3,2)` against `(30000,1)` the estimates go `2.9e-40 → 1.5e-16 → 1.4e-9 → 1.3e-8`, and the floor
-  was satisfied at `n=64` on a value 9e7 times too small (`1.486618e-16` against the exact
-  `1.3330223e-8`). The confirming refinement turns the false plateau into a refusal, and a true zero
-  (where the next refinement agrees) still returns.
+  ⛔ **And the floor alone does not close it: a value at or below the `1e-11` scale is REFUSED, not
+  reported.** The absolute test cannot see a sequence still climbing from a plateau near zero,
+  because every step of that climb is itself smaller than `1e-11` — and no finite confirmation fixes
+  that, since a TEMPORARY plateau satisfies even a relative confirmation. On `candidate=Beta(3,2)`
+  against `baseline=Beta(N,1)`, whose truth is `12/((N+3)(N+4))` exactly, the sequence climbs
+  `1.2e-151 → 7.6e-46 → 1.5e-16 → 1.4e-9 → 1.3e-8` and the floor was satisfied at `n=64` on
+  `1.486618e-16` — 9e7 times too small. `tol` is the instrument's RESOLUTION: a probability that
+  cannot be shown to exceed it is not reported at all, which also refuses the deeper climbs
+  (`N=60000` returned `2.08e-12` for a truth of `3.33e-9`, `N=300000` returned `4.8e-35` for
+  `1.33e-10`). An exactly symmetric pair is still answered `0.5` by the identity, before any grid is
+  built, so the refusal never swallows a certainty.
   ⛔ The steep `Beta(0.5,0.5)` pair does **not**
   converge and is not assigned a residual: it refuses in BOTH orientations (no `n ≤ 512` certifies it),
   which is why the cap is paired with a refusal rather than with a number.

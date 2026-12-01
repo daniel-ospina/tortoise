@@ -236,23 +236,21 @@ def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float
         ):
             if abs(current) > tol:
                 return current, n
-            # ⛔ A value INDISTINGUISHABLE FROM ZERO has one failure mode the absolute
-            # test cannot see (trap 6): the sequence may still be CLIMBING from a
-            # plateau near zero, since every step of a slow climb is itself smaller
-            # than `tol`. Measured: `(3,2)` against `(30000,1)` "converged" at n=64 on
-            # `1.4866e-16` where the truth is `1.333e-8` — 9e7 too small. One
-            # CONFIRMING refinement separates a true zero from a climb, and a plateau
-            # that does not survive it is not an answer.
-            confirm_n = min(n * 2, max_nodes)
-            confirm = _at(weight_side, cdf_side, confirm_n) if confirm_n > n else None
-            if confirm is not None and abs(confirm - current) <= tol:
-                return confirm, confirm_n
-            if confirm is None:
-                return None, n
-            previous = current
-            n = confirm_n
-            refinements += 1
-            continue
+            # ⛔ NO ANSWER AT OR BELOW THE RESOLUTION LIMIT. A converged value that is
+            # itself `<= tol` cannot be certified, and no finite confirmation can rescue
+            # it: a sequence climbing from a plateau satisfies the absolute test at every
+            # step (each step is smaller than `tol`), and a TEMPORARY plateau can satisfy
+            # even a relative confirmation. Measured on `candidate=(3,2)` against
+            # `baseline=(N,1)`, whose truth is `12/((N+3)(N+4))` exactly:
+            #   N=30000   returned 1.4866e-16   (truth 1.333e-8,  9e7 too small)
+            #   N=60000   returned 2.0789e-12   (truth 3.3329e-9, 1600x too small)
+            #   N=300000  returned 4.76e-35     (truth 1.3333e-10)
+            # Every returned figure is an unjustified number by this module's own
+            # tolerance standard, i.e. exactly what the module exists to refuse. So the
+            # answer is a REFUSAL: `tol` is the resolution of the instrument, and a
+            # probability that cannot be shown to exceed it is not reported. (An exactly
+            # symmetric pair is still answered `0.5` by the identity, before any grid.)
+            return None, n
         if current is not None:
             previous = current
         if n >= max_nodes:
@@ -316,7 +314,9 @@ def probability_of_superiority(
     Two identities hold to ``tol`` on a pair that converges: identical beliefs give
     ``0.5``, and ``P(B>A) + P(A>B) = 1``.
 
-    Raises ``ValueError`` for a belief that is not a Beta posterior.
+    Raises ``ValueError`` for a belief that is not a Beta posterior, and for a
+    ``max_nodes`` below the minimum cap that lets the refinement test fire (a cap
+    that small is not a tight budget, it is a silent disable).
     """
     cand = _validate(candidate, "candidate")
     base = _validate(baseline, "baseline")
@@ -349,14 +349,12 @@ def probability_of_superiority(
         cand,
         base,
         tol=tol,
-        # ⛔ A cap below the point where the convergence test can first fire makes the
-        # refinement loop refuse EVERY distinct pair — a dead zone that looks like a
-        # numerical refusal rather than a misconfigured bound (measured: at the old
-        # `max_nodes=32` this answered `None` for the doc fixture that `max_nodes=48`
-        # resolves, while the coupled form answered normally at 32). The floor is the
-        # node count reached after `MIN_REFINEMENTS` doublings, so `max_nodes` can
-        # only ever make the estimator STRICTER than that, never silently dead.
-        max_nodes=max(max_nodes, MIN_NODES * 2**MIN_REFINEMENTS),
+        # ⛔ HONOURED EXACTLY — no widening. `max_nodes` is validated above against the
+        # minimum cap at which the refinement test can fire, so a cap in that range is a
+        # legitimate budget and silently raising it to a larger one would make the
+        # documented and the effective cap disagree (and would implement a different
+        # policy than the coupled form, which honours its floors exactly).
+        max_nodes=max_nodes,
     )
     if value is None:
         if strict:
@@ -542,18 +540,11 @@ def _coupled_one(
         ):
             if abs(current) > tol:
                 return float(min(1.0, max(0.0, current)))
-            # Same near-zero plateau rule as `_refine` (trap 6): a zero in this form
-            # is only an answer if a further refinement confirms it.
-            confirm_n = min(n * 2, max_nodes)
-            confirm = outer_and_inner(confirm_n, min(m * 2, max_inner)) if confirm_n > n else None
-            if confirm is not None and abs(confirm - current) <= tol:
-                return float(min(1.0, max(0.0, confirm)))
-            if confirm is None:
-                return None
-            previous = current
-            n, m = confirm_n, min(m * 2, max_inner)
-            refinements += 1
-            continue
+            # Same resolution-limit rule as `_refine`: a converged value at or below
+            # `tol` cannot be certified (a climb from a plateau satisfies the absolute
+            # test at every step), so this form refuses it too rather than reporting an
+            # unjustified number.
+            return None
         if current is not None:
             previous = current
         if n >= max_nodes and m >= max_inner:
