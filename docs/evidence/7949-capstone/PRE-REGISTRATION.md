@@ -221,6 +221,7 @@ or relocated function reds that suite.
 | `TORTOISE_VET` | `extractor_v2._vet_enabled` | **off** | yes |
 | `TORTOISE_CLASSIFY_LATER` | `extractor_v2._classify_later_enabled` | **off** | yes |
 | `TORTOISE_S2_DECISION_SEAM` | `s2_decision_seam.seam_enabled` | **off** | yes |
+| `TORTOISE_S3_DISPATCH_JEV` | `extractor_v2._s3_dispatch_jev_enabled` | **off** | yes (the ambiguous band's JEV rung; off ⇒ band-only, ambiguous ⇒ `held`) |
 | `TORTOISE_VALUE_GATE` | `value_gate.value_gate_enabled` | **ON** ⚠️ | yes |
 | `TORTOISE_S4_DELTA` | `extractor_v2._s4_delta_enabled` | **ON** | yes |
 | `TORTOISE_LABEL_ORDER` | `extractor_v2._label_order_rng` | off (render diagnostic) | **no** |
