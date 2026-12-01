@@ -1104,7 +1104,7 @@ def test_an_unqualified_read_is_never_labelled_default(monkeypatch, tmp_path):
     mod = _tool_module()
 
     def call(name, args):  # a graph-bound surface: everything answers, nothing writes
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if name == "tortoise_graph_overview" and args.get("section") == "sources":
             return {"result": [{"url": "https://x/y", "sourceKind": "article"}]}
@@ -1523,7 +1523,7 @@ def test_the_plan_can_emit_row_level_reasons(monkeypatch, tmp_path):
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "we ship"},
                                {"id": "p2", "kind": "statement", "content": "narration"}],
                     "total": 2}
@@ -1601,7 +1601,7 @@ def test_inventory_writes_the_row_artifact_it_advertises(monkeypatch, tmp_path):
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "we ship"}],
                     "total": 1}
         if args.get("section") == "status":
@@ -1818,7 +1818,7 @@ def test_a_disarmed_run_is_not_reported_as_a_failure(monkeypatch, tmp_path, caps
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "status":
             return {"counts": {"Source": 0}}
@@ -1932,7 +1932,7 @@ def test_the_cli_exit_codes_pin_every_failure_arm(monkeypatch, tmp_path, capsys)
             return {"result": state["graphs"]}       # the identity rows the guard reads
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         return {"result": []}
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
@@ -2163,7 +2163,11 @@ def test_every_tool_the_curation_code_names_is_on_the_registry():
     used.add(C.IngestWriter.TOOL)
     # NON-VACUITY: the extraction must have found the real call sites, or this
     # test would pass over an empty set the moment a helper is renamed.
-    assert {"tortoise_query", "tortoise_graph_overview", "tortoise_ingest"} <= used, used
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; the census reads through the
+    # approved container now (`mode="full_text"`, the SAME `_paginated_query`
+    # accessor), so the dependency this pin tracks moved with it.
+    assert {"tortoise_search_knowledge", "tortoise_graph_overview",
+            "tortoise_ingest"} <= used, used
     served = {t.name for t in TOOL_REGISTRY}
     assert used <= served, f"not on the served surface: {sorted(used - served)}"
 
@@ -2510,7 +2514,7 @@ def test_a_zero_source_census_with_nothing_to_reconcile_it_is_refused(monkeypatc
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "sources":
             return {"result": []}                     # an empty, perfectly readable listing
@@ -2532,7 +2536,7 @@ def test_a_genuinely_empty_source_population_still_passes(monkeypatch, tmp_path)
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "status":
             return {"counts": {"Source": 0}}
@@ -2617,7 +2621,7 @@ def test_a_disarmed_run_over_an_unmeasurable_census_still_exits_zero(monkeypatch
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "sources":
             return {"result": []}
@@ -2652,7 +2656,7 @@ def test_the_cli_hands_the_graph_rows_to_the_ledger_scope(monkeypatch, tmp_path)
             return {"result": rows}
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
         if name == "tortoise_ingest":
@@ -2731,7 +2735,7 @@ def test_a_disarmed_run_over_an_unmeasurable_points_read_exits_zero(monkeypatch,
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [], "total": 0}       # an unmeasurable points read
         return {"result": []}
     monkeypatch.setattr(mod, "_live_call_tool", call)
@@ -2756,7 +2760,7 @@ def test_an_armed_run_over_an_unmeasurable_points_read_still_fails(monkeypatch, 
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [], "total": 0}
         return {"result": []}
     monkeypatch.setattr(mod, "_live_call_tool", call)
@@ -2783,7 +2787,7 @@ def test_the_cli_refuses_a_target_spelling_the_graphs_surface_cannot_resolve(
             return {"result": ["org_x_g_old", "org_x_g_new"]}   # the REAL payload shape
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
         if name == "tortoise_ingest":
@@ -2862,7 +2866,7 @@ def test_an_applying_run_with_no_identity_rows_is_refused(monkeypatch, capsys, t
             return {"result": []}                                # empty, non-erroring
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if name == "tortoise_ingest":
             wire.append(args["graph"])
@@ -2893,7 +2897,7 @@ def test_a_disarmed_run_over_a_damaged_ledger_still_exits_zero(monkeypatch, tmp_
     def call(name, args):
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         return {"result": []}
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
@@ -2938,7 +2942,7 @@ def test_every_plan_payload_says_whether_the_census_was_measured(monkeypatch, tm
     def call(name, args):
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         return {"result": []}
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
@@ -2965,7 +2969,7 @@ def test_the_disarmed_unreconciled_arm_says_the_sources_were_not_measured(monkey
     mod = _tool_module()
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "sources":
             return {"result": []}
@@ -3002,7 +3006,7 @@ def test_a_disarmed_run_over_a_damaged_ledger_reports_what_it_still_owes(monkeyp
     def call(name, args):
         if name == "tortoise_graph_overview" and args.get("section") == "status":
             return {"counts": {"Source": 0}}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "a"},
                                {"id": "p2", "kind": "decision", "content": "b"}],
                     "total": 2}
@@ -3076,7 +3080,7 @@ def test_a_disarmed_run_over_a_damaged_ledger_keeps_the_unmeasured_source_fact(
     led.write_text("null\n")                       # a damaged ledger line
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "sources":
             return {"result": []}
@@ -3110,7 +3114,7 @@ def test_the_disarmed_operator_line_agrees_with_the_artifact_it_accompanies(monk
     led.write_text("null\n")
 
     def call(name, args):
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "sources":
             return {"result": []}
@@ -3177,7 +3181,15 @@ def _with_operator_count(call, operators=(), events=()):
     """
     def wrapped(name, args):
         args = args or {}
-        if name == "tortoise_search_knowledge":
+        # ⛔ The DISCRIMINATOR, not the tool name (#11609 lane P12). BOTH reads now travel
+        # on `tortoise_search_knowledge`: the operator layer always did (`entity_type="operator"`,
+        # since P11 retired `tortoise_search`), and the archived `tortoise_query`'s census
+        # walk joined it on `mode="full_text"`. Keying this arm on the NAME alone answered
+        # the census with the OPERATOR rows — a fake graph that reads as empty and a
+        # `read returned 0 points` refusal for every wrapped test — so the name is only
+        # half the test and the argument that selects the arm is the other half.
+        if (name == "tortoise_search_knowledge"
+                and args.get("entity_type") == "operator"):
             return {"result": list(operators)}
         if name == "tortoise_get_entity" and args.get("type") == "events":
             return {"result": list(events)}
@@ -3215,14 +3227,16 @@ def _operator_surface(operators=None, *, reported=_UNSET, points=None, events=()
 
     def call(name, args):
         args = args or {}
+        # ⛔ #11609 lane P12: the census walk and the operator layer are now TWO ARMS OF
+        # ONE TOOL (`tortoise_search_knowledge` — the archived `tortoise_query`'s walk
+        # moved onto `mode="full_text"`), so `entity_type` is what selects between them.
+        # Two name-keyed branches would have made this fake answer the census with `[]`.
         if name == "tortoise_search_knowledge":
             if args.get("entity_type") == "operator":
                 return {"result": list(operators)}
-            return {"result": []}
+            return {"result": list(points), "total": len(points)}
         if name == "tortoise_get_entity" and args.get("type") == "events":
             return {"result": list(events)}
-        if name == "tortoise_query":
-            return {"result": list(points), "total": len(points)}
         if args.get("section") == "structure":
             structure = {"total": len(points)}
             if reported is not None:
@@ -3358,14 +3372,18 @@ def test_an_operator_layer_beyond_one_call_is_refused_not_truncated(monkeypatch,
     surface = _operator_surface(operators=OPERATOR_ROWS, reported=ceiling + 1)
 
     def call(name, args):
-        calls.append(name)
+        # ⛔ Record the ARM, not the name: since #11609 lane P12 the census walk and the
+        # operator layer are two arms of ONE tool (`mode="full_text"` vs
+        # `entity_type="operator"`), so `"tortoise_search_knowledge" not in calls` would be
+        # red on every correct run — the census always calls it.
+        calls.append((name, (args or {}).get("entity_type")))
         return surface(name, args)
 
     monkeypatch.setattr(mod, "_live_call_tool", call)
     rc = mod.main(["inventory", "--out", str(tmp_path / "inv.json"), "--no-verify-read"])
     assert rc == 3, (rc, capsys.readouterr())
     assert "offset" in capsys.readouterr().err.lower()
-    assert "tortoise_search_knowledge" not in calls, (
+    assert not [c for c in calls if c[1] == "operator"], (
         "a layer above the single-call ceiling must be refused BEFORE the read is spent"
     )
 
@@ -3416,7 +3434,8 @@ def test_an_operator_layer_at_the_bound_is_refused_before_the_read(
                                 reported=mod.OPERATOR_READ_CEILING)
 
     def call(name, args):
-        calls.append(name)
+        # ⛔ The ARM again, not the name (#11609 lane P12): see the sibling test above.
+        calls.append((name, (args or {}).get("entity_type")))
         return surface(name, args)
 
     monkeypatch.setattr(mod, "_live_call_tool", call)
@@ -3424,7 +3443,7 @@ def test_an_operator_layer_at_the_bound_is_refused_before_the_read(
     assert rc == 3, (rc, capsys.readouterr())
     assert "RESPONSE BOUND" in capsys.readouterr().err, (
         "the refusal must be the bound gate's, not the disagreement arm's")
-    assert "tortoise_search_knowledge" not in calls, (
+    assert not [c for c in calls if c[1] == "operator"], (
         "a count at the bound must refuse BEFORE the read is spent")
 
 
@@ -3497,7 +3516,12 @@ def test_the_operator_read_is_routed_to_the_graph_and_falls_back_on_a_binding_re
 
     def call(name, args):
         args = args or {}
-        if name == "tortoise_search_knowledge":
+        # ⛔ Both reads are ARM OF ONE TOOL now (#11609 lane P12 archived `tortoise_query`
+        # and its census walk moved onto `tortoise_search_knowledge(mode="full_text")`),
+        # so `entity_type` is what tells the operator layer from the census. Only the
+        # OPERATOR read is recorded here: this test is about its `graph` routing.
+        if (name == "tortoise_search_knowledge"
+                and args.get("entity_type") == "operator"):
             seen.append(dict(args))
             # A graph-BOUND credential refuses ANY graph argument, and the layer is
             # then read from the credential's own graph — recorded, never silent.
@@ -3510,7 +3534,7 @@ def test_the_operator_read_is_routed_to_the_graph_and_falls_back_on_a_binding_re
             # now (#12378), and an unmentioned layer would refuse the run for a reason
             # this test is not about.
             return {"result": []}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision", "content": "c"}], "total": 1}
         if args.get("section") == "structure":
             return {"total": 1, "operators": len(OPERATOR_ROWS)}
@@ -3788,7 +3812,9 @@ def test_every_census_read_answers_the_designed_refusal(
         args = args or {}
         section = args.get("section")
         if failing == "points":
-            if name == "tortoise_query":
+            # the CENSUS arm only — the operator arm is a different read of the same tool
+            if (name == "tortoise_search_knowledge"
+                    and args.get("entity_type") != "operator"):
                 return boom
         elif section == failing:
             return boom
@@ -3800,7 +3826,7 @@ def test_every_census_read_answers_the_designed_refusal(
             return {"result": [], "total": 0}
         if section == "graphs":
             return {"result": [{"namespace": "org_x_g_old"}]}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
         return {"result": []}
@@ -3882,8 +3908,15 @@ def test_an_operator_payload_that_is_not_a_row_listing_is_refused(monkeypatch, c
 
     def call(name, args):
         args = args or {}
+        # ⛔ ONE tool, two arms (#11609 lane P12): the malformed payload belongs to the
+        # OPERATOR arm (`read_operators` is what this test mutates the guard of), and the
+        # CENSUS arm still has to answer a valid page or the refusal fires one read earlier
+        # for an unrelated reason.
         if name == "tortoise_search_knowledge":
-            return {"unexpected": "shape"}
+            if args.get("entity_type") == "operator":
+                return {"unexpected": "shape"}
+            return {"result": [{"id": "p1", "kind": "decision",
+                                "content": "a durable claim"}], "total": 1}
         if args.get("section") == "structure":
             return {"total": 1, "operators": 0}
         if args.get("section") == "status":
@@ -3892,9 +3925,6 @@ def test_an_operator_payload_that_is_not_a_row_listing_is_refused(monkeypatch, c
             return {"result": [], "total": 0}
         if args.get("section") == "graphs":
             return {"result": [{"namespace": "org_x_g_old"}]}
-        if name == "tortoise_query":
-            return {"result": [{"id": "p1", "kind": "decision",
-                                "content": "a durable claim"}], "total": 1}
         return {"result": []}
 
     monkeypatch.setattr(mod, "_live_call_tool", call)
@@ -3962,12 +3992,14 @@ def test_a_disarmed_census_failure_carries_the_sections_fallback_note(
                 return {"error": "500 Internal Server Error"}
             return {"result": [{"namespace": "org_x_g_old"},
                                {"namespace": "org_x_g_new"}]}
-        if name == "tortoise_query":
+        if name == "tortoise_search_knowledge":
+            # ⛔ ONE tool, two arms (#11609 lane P12) — the census walk and the operator
+            # read are told apart by `entity_type`, not by the tool name.
+            if args.get("entity_type") == "operator":
+                return {"result": list(OPERATOR_ROWS)}
             if failure == "raised":
                 return {"result": [], "total": 0}      # the unmeasurable points read
             return {"result": [{"id": "p1", "kind": "decision", "content": "a"}], "total": 1}
-        if name == "tortoise_search_knowledge":
-            return {"result": list(OPERATOR_ROWS)}
         return {"result": []}
 
     monkeypatch.setattr(mod, "_live_call_tool", call)
@@ -4063,9 +4095,17 @@ def test_both_verbs_take_the_count_and_the_layer_in_one_window(monkeypatch, tmp_
     # whole-layer request has already returned.
     layer_done = [False]
 
+    # ⛔ The operator read's INDEX in `seen`, recorded by ARM (#11609 lane P12): the
+    # census walk now travels on the same tool name, so `next(name == …)` would bind to the
+    # first census page instead of the layer read — a false red on a correct run.
+    operator_at: list[int] = []
+
     def recording(name, args=None):
         args = args or {}
         seen.append((name, args.get("section")))
+        if (name == "tortoise_search_knowledge"
+                and args.get("entity_type") == "operator"):
+            operator_at.append(len(seen) - 1)
         typed.append((name, args.get("type")))
         limited.append((name, args.get("limit")))
         payload = surface(name, args)
@@ -4100,6 +4140,7 @@ def test_both_verbs_take_the_count_and_the_layer_in_one_window(monkeypatch, tmp_
         seen.clear()
         typed.clear()
         limited.clear()
+        operator_at.clear()
         status_calls[0] = 0
         layer_done[0] = False
         monkeypatch.setattr(mod, "_live_call_tool", recording)
@@ -4110,7 +4151,8 @@ def test_both_verbs_take_the_count_and_the_layer_in_one_window(monkeypatch, tmp_
         assert mod.main(argv) == 0, verb
         count_at = seen.index(("tortoise_graph_overview", "structure"))
         # the layer read is the ONLY `tortoise_search` this run makes
-        layer_at = next(i for i, (name, _) in enumerate(seen) if name == "tortoise_search_knowledge")
+        assert operator_at, (verb, seen)
+        layer_at = operator_at[0]
         assert layer_at == count_at + 1, (verb, seen)
         # ⛔ THE EVENT LAYER'S OWN FRESH COUNT (review cycle 13, measured UNPINNED). The
         # operator pair above was pinned, but the Event layer — added OVER it — was not,
@@ -4259,9 +4301,13 @@ def _event_surface(events=None, *, reported=_UNSET, points=None, operators=None)
         args = args or {}
         if name == "tortoise_get_entity" and args.get("type") == "events":
             return {"result": list(events)}
+        # ⛔ ONE TOOL, TWO ARMS (#11609 lane P12): the census walk and the operator layer
+        # are both `tortoise_search_knowledge` now — `entity_type` is what separates them.
+        # Two `name ==` branches made the SECOND unreachable, so the census read answered
+        # the operator list and every event/points assertion failed with `0 points`.
         if name == "tortoise_search_knowledge":
-            return {"result": list(operators or [])}
-        if name == "tortoise_query":
+            if args.get("entity_type") == "operator":
+                return {"result": list(operators or [])}
             pts = ([{"id": "p1", "kind": "decision", "content": "a durable claim"}]
                    if points is None else points)
             return {"result": list(pts), "total": len(pts)}
