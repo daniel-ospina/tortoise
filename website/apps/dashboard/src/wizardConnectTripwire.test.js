@@ -209,8 +209,8 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // NEGATED form outright.
   //
   // The three that legitimately exist in the owner connect branch are two
-  // `codexDesktop` gates (`main.jsx:10361` a title ternary, `:10362` a body gate)
-  // and one SHARED key-block gate (`:10380`); any FOURTH is a new gate, in
+  // `codexDesktop` gates (a `title` ternary and a body gate) and one SHARED
+  // key-block gate; any FOURTH is a new gate, in
   // whatever spelling, and one of the assertions below reds it — the positive
   // census when the wrapper is a shape it can see, assertion (2)/(3) when it is
   // not (measured: `{Boolean(harnessKey) ? (…) : null}` leaves the census at 3 and
@@ -1642,7 +1642,11 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
   // the procedure split. It was a second literal list — `['pi','cursor']` — so
   // when Claude Code / Codex gained the restart/verify block they kept the
   // single-prompt "I've set it up" label while rendering three blocks.
-  // MUTATION: re-introducing a literal list here fails the second assertion.
+  // MUTATION: re-introducing a literal leaf list here reds the
+  // `doesNotMatch(/\['pi', 'cursor'\]…/)` assertion below; re-keying the label on
+  // a GROUP ternary instead reds the destination-literal assertion above it.
+  // (Named by property, not by ordinal — "the second assertion" stops being
+  // true as soon as anything is inserted, which is the class #14918 c13 closed.)
   // #14907: the advance label names the DESTINATION the wizard actually goes to
   // (the data-sources step), not the dashboard.
   assert.match(owner, /: 'Done — continue to data sources'\)\}/,

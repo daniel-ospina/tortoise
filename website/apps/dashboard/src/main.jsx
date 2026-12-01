@@ -9651,24 +9651,26 @@ function claimIntentInFlight() {
   // ship order) — the component must not rely on the inventory array literal's
   // incidental order.
   //
-  // `wizardHarness: null` is the SETTINGS default, and since #14907 it is the
-  // value EVERY live mount resolves: Settings never knows the user's harness,
-  // and the wizard mount still passes `harnessPickEstablished ? wizardHarness
-  // : null` but no longer DISPLAYS it — the seven harness rows left the wizard
-  // for the harness page, so `HarnessStatusCard` (the prop's only reader) now
-  // renders Settings-only, behind `surface !== DEMAND_SURFACE_WIZARD`.
+  // `wizardHarness: null` is the SETTINGS default, and it is the value the
+  // Settings bundle RESOLVES. The wizard mount still passes the pick
+  // (`harnessPickEstablished ? wizardHarness : null`) but nothing on that mount
+  // READS it — the seven harness rows left the wizard for the harness page, so
+  // `HarnessStatusCard` (the prop's only reader) now renders Settings-only,
+  // behind `surface !== DEMAND_SURFACE_WIZARD`.
   //
-  // ⛔ #14918 review cycle 13: this paragraph used to say "the wizard is the one
-  // mount that knows it", which is true of the VALUE and false of the READ —
-  // the value is computed and nothing on that mount consumes it. It is kept
-  // (rather than deleted) because the archived legacy wizard block still passes
-  // a real value, and deleting the prop would move the world-projection census
-  // and its generated snapshot for no behavioural gain. Stated here so the next
-  // reader does not re-derive the wiring and mistake it for live.
+  // ⛔ #14918 review cycles 13-14: this paragraph has now been wrong in BOTH
+  // directions. It first said "the wizard is the one mount that knows it" (true
+  // of the VALUE, false of the READ); the cycle-13 fix then said the Settings
+  // null was "the value EVERY live mount resolves", and its own inline comment
+  // said "no live mount PASSES a non-null value" — both false, because the
+  // wizard mount does pass one. The true statement is the narrow one: the value
+  // is computed there and consumed nowhere. The prop is kept (deleting it moves
+  // the world-projection census and its generated snapshot for no behavioural
+  // gain); the archived legacy wizard block is the only other pass and is dead.
   const memorySourcesProps = {
     state: onboarding,
     loading: onboardingLoading,
-    wizardHarness: null,  // Settings default; no live mount passes a non-null value (#14918 c13)
+    wizardHarness: null,  // Settings default; the wizard passes the pick, nothing there READS it (#14918 c14)
     github: wizardGithub,
     issuesWantOn,
     docsWantOn,
@@ -9780,7 +9782,7 @@ function claimIntentInFlight() {
                     // whose body already says "You're set up in <org>…" — a
                     // second line here would repeat it. Same for step 4 (done)
                     // without an observed connection: its <h1> already names the state
-                    // (wizardStageLabel's paused / not-connected arms) and
+                    // (wizardStageLabel's not-connected arm) and
                     // the body carries the recovery (PR-gate UX: the old paused
                     // lede restated both). Review cycle 1 P1-1: keying this on
                     // `effectivelyPaused` left the DIRECT Continue path
@@ -10641,11 +10643,15 @@ function claimIntentInFlight() {
                               <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy || !wizardHarness}>
                                 {wizardConnectBusy ? 'Checking…' : (wizardKeyless
                                   ? (HARNESS_CONTINUE_LABEL[wizardHarness] || "I've connected it — Continue →")
-                                  /* #3232: the group is the SAME derivation as the procedure split —
-                                     a second literal leaf list here left the newly two-block Claude
-                                     Code / Codex reading the single-prompt label.
-                                     #14907: the label names the DESTINATION the wizard actually
-                                     goes to (the data-sources step), not the dashboard. */
+                                  /* #3232 HISTORY: the group USED to be keyed on the
+                                     same derivation as the procedure split (`agentDriven2Step`),
+                                     so a second literal leaf list here left the newly two-block
+                                     Claude Code / Codex reading the single-prompt label.
+                                     #14907 made every non-keyless leaf read ONE destination
+                                     literal (`agentDriven2Step` is now read for the procedure
+                                     split only), so the coupling this comment described no longer
+                                     exists — the property that must survive is the destination
+                                     literal, not a shared group key. */
                                   : 'Done — continue to data sources')}
                               </button>
                               {/* ⛔ #14907 — "Skip for now" is REMOVED from THIS
