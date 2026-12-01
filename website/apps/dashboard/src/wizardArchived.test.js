@@ -1677,7 +1677,12 @@ const COPY_READ_CENSUS = Object.freeze({
   CAPTURE_OPT_IN_LINE: [4, 0],
   HARNESS_CAPTURE_INSTALL: [1, 0],
   HARNESS_CAPTURE_REASON: [1, 0],
-  HARNESS_CAPTURE_REQUIRES_OPT_IN: [1, 0],
+  // #14918 c16: 1 → 2. Block 4 now names the extra opt-in for the leaves that
+  // require it (`HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardConnectHarness]`), which is
+  // a SECOND live read alongside the done step's `doneCaptureClaim` clause. This
+  // is the deliberate update the census's own message asks for — the constant is
+  // still read live on both sites, so nothing became reference-only.
+  HARNESS_CAPTURE_REQUIRES_OPT_IN: [2, 0],
   HARNESS_CAPTURE_SUPPORT: [1, 0],
   HARNESS_CONTINUE_LABEL: [1, 1],
   HARNESS_COPY_LABEL: [1, 1],

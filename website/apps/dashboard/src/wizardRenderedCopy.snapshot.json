@@ -363,7 +363,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Success. Your agent just called Tortoise.",
+          "text": "Success. Your agent called Tortoise.",
           "tags": []
         }
       ]

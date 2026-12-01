@@ -10580,10 +10580,24 @@ function claimIntentInFlight() {
                                   disabled={memoryBusy === 'sessions'}
                                 />
                                 <div className="toggle-body">
+                                  {/* ⛔ #14907 open P1, applied at #14918 cycle 16: this
+                                      paragraph asserted filing as a PRESENT FACT ("Tortoise
+                                      files the sessions …"), which the same page
+                                      contradicts two blocks above — for `claude`, `codex`
+                                      and `cursor` the setup prompt says filing is OFF
+                                      until `export TORTOISE_CAPTURE=1`
+                                      (`harnesses.js` HARNESS_CAPTURE_REQUIRES_OPT_IN), and
+                                      nothing is filed for ANY leaf until the recorder in
+                                      blocks 2/3 is installed. It describes the SETTING
+                                      now, and names the extra opt-in only for the leaves
+                                      that need it — a claim the page can support. */}
                                   <p>
-                                    Tortoise files the sessions {displayName} records on this machine into
-                                    your Organization's memory, and extracts the decisions and findings
-                                    from them.
+                                    When on, sessions this machine records are filed to your
+                                    Organization&apos;s graph and extracted into memory.
+                                    {HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardConnectHarness] && (
+                                      <> For {displayName} that also requires{' '}
+                                        <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
+                                    )}
                                   </p>
                                   <p>
                                     This is the Organization-wide setting, not a per-machine one: off
@@ -10608,7 +10622,6 @@ function claimIntentInFlight() {
                               </div>
                             </WizardBlock>
                           )}
-                          </>)}
 
                           {/* #14907: the live connection line. `serverHarnessConnected`
                               is the SERVER-observed edge (never a click), and it can
@@ -10622,9 +10635,22 @@ function claimIntentInFlight() {
                               #3428/#2937 note above). The REGION is therefore
                               always mounted and empty; only its CHILD arrives when
                               the edge lands, which is what makes the announcement
-                              fire. The caption node inside it is byte-identical to
-                              before, so the prose census and its snapshot are
-                              unaffected. */}
+                              fire.
+                              ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
+                              corrections, both measured:
+                              (a) "just called" asserted RECENCY this input cannot
+                                  support. `serverHarnessConnected` is the standing
+                                  Organization-wide edge, so an org that connected
+                                  weeks ago was told its agent called *just now*
+                                  (reachable: resume → done → Back → Back renders
+                                  this line with nothing having called). The
+                                  recency word is gone.
+                              (b) the region sat AFTER the picker gate's `</>)}`,
+                                  so on that same Back path — where `wizardHarness`
+                                  is null — the page printed the sentence with NO
+                                  harness picked, against "nothing below the picker
+                                  until a harness is picked". It is INSIDE the gate
+                                  now, at the end of it. */}
                           <div role="status">
                             {serverHarnessConnected && (
                               <p className="wizard-caption">
@@ -10632,10 +10658,11 @@ function claimIntentInFlight() {
                                     observation, so it is the neutral one — see the
                                     derivation above. Naming a harness here is the
                                     per-harness upgrade the server cannot support. */}
-                                Success. Your agent just called Tortoise.
+                                Success. Your agent called Tortoise.
                               </p>
                             )}
                           </div>
+                          </>)}
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>

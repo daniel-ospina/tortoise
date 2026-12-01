@@ -161,7 +161,7 @@ test('#14918: the connect page states the ORG-scope observation, never a harness
     mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1),
     mainJsx.indexOf('</div>', mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1)),
   )
-  assert.match(caption, /Success\. Your agent just called Tortoise\./,
+  assert.match(caption, /Success\. Your agent called Tortoise\./,
     'the success line is the org-scope sentence')
   assert.doesNotMatch(caption, /doneHarnessSentenceName|doneHarnessName/,
     'no per-harness subject may appear on a page whose fact is Organization-wide')
@@ -209,4 +209,59 @@ test('#14918 c11: block 4 does not call "not yet loaded" a LOAD FAILURE', () => 
     slice('{recordingCapable && recordingStateKnown && (', '</WizardBlock>', 'recording block (known arm)'),
     /onboardingLoading/,
     'the KNOWN arm needs no loading gate: a known projection is already loaded')
+})
+
+test('#14907 open P1 (applied at #14918 c16): block 4 describes the SETTING, never filing as a fact', () => {
+  // ⛔ The block-4 paragraph asserted filing as a PRESENT FACT ("Tortoise files
+  // the sessions … records on this machine …"), which the SAME page contradicts:
+  // for claude/codex/cursor the setup prompt says filing is OFF until
+  // `export TORTOISE_CAPTURE=1` (`HARNESS_CAPTURE_REQUIRES_OPT_IN`), and nothing
+  // is filed for ANY leaf until the recorder in blocks 2/3 is installed — yet
+  // block 4 renders where neither has happened. A stale Organization is also
+  // told this on a page it reached without connecting anything.
+  //
+  // Falsifiable three ways: restore the present-fact sentence, drop the `When on`
+  // conditional, or drop the per-leaf opt-in clause.
+  // TWO arms carry this title (the unknown/error arm and the known arm). The COPY
+  // lives in the known arm, so take the SECOND occurrence — slicing from the first
+  // silently tested the error line and would assert against the wrong block.
+  const firstTitle = mainJsx.indexOf('title="Extract agent sessions into memory"')
+  assert.notEqual(firstTitle, -1, 'block 4 moved — re-derive this pin')
+  const at = mainJsx.indexOf('title="Extract agent sessions into memory"', firstTitle + 1)
+  assert.notEqual(at, -1, 'block 4 no longer has two arms — re-derive this pin')
+  const block4 = mainJsx.slice(at, mainJsx.indexOf('</WizardBlock>', at))
+  assert.match(block4, /When on, sessions this machine records are filed/,
+    'block 4 must describe the SETTING ("When on …"), not assert an observed filing')
+  assert.doesNotMatch(block4, /Tortoise files the sessions/,
+    'the present-fact sentence claimed filing that has not happened — it must not return')
+  assert.match(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[wizardConnectHarness\]/,
+    'the extra opt-in must be named for the leaves that require it, and only those')
+  assert.match(block4, /TORTOISE_CAPTURE=1/,
+    'the per-leaf clause names the actual opt-in — a vague "opt in" is not the instruction')
+})
+
+test('#14907 open P1 (applied at #14918 c16): the success line claims no recency and sits inside the picker gate', () => {
+  // (a) "just called" asserted recency the standing Organization-wide edge cannot
+  //     support: resume → done → Back → Back renders it with nothing having called.
+  // (b) the region sat AFTER the picker gate's `</>)}` , so that same path printed
+  //     it with `wizardHarness === null` — against "nothing below the picker until
+  //     a harness is picked".
+  assert.doesNotMatch(mainJsx, /Success\. Your agent just called Tortoise\./,
+    'the recency word is unsupportable by a standing edge — it must not return')
+  assert.match(mainJsx, /Success\. Your agent called Tortoise\./,
+    'the neutral, non-recency sentence is the shipped one')
+  const gateOpen = mainJsx.indexOf("{wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (")
+  assert.notEqual(gateOpen, -1, 'the picker gate moved — re-derive this pin')
+  const statusAt = mainJsx.indexOf('<div role="status">', gateOpen)
+  assert.notEqual(statusAt, -1, 'the status region vanished — re-derive this pin')
+  // The gate's close is the fragment terminator that immediately precedes its next
+  // sibling (`<div className="wizard-nav">`) — NOT the first `</>)}` after the gate,
+  // which is matched inside prose/comment text and would make this pin lie.
+  const navAt = mainJsx.indexOf('<div className="wizard-nav">', statusAt)
+  assert.notEqual(navAt, -1, 'the connect nav moved — re-derive this pin')
+  const gateClose = mainJsx.lastIndexOf('</>)}', navAt)
+  assert.ok(gateClose > gateOpen, 'the picker gate close must follow its open')
+  assert.ok(statusAt < gateClose,
+    'the live connection line must render INSIDE the picker gate — outside it, it '
+    + 'prints on a page where no harness has been picked (#14907 P1)')
 })
