@@ -347,6 +347,23 @@ SCENARIOS: list[Scenario] = [
         bug_class_catcher=True,
     ),
     Scenario(
+        name="identical-options-overflowing-weights",
+        candidate=(1500.0, 1.0),
+        baseline=(1500.0, 1.0),
+        expected=0.5,
+        derivation="analytic-symmetry",
+        note=(
+            "the same identity in the regime where the raw weights are themselves `inf` "
+            "(2**1499/1500 = 1.6e446). Trap (iv)'s grid check marks the orientation "
+            "unusable, and with BOTH sides unusable the estimator used to answer `None` "
+            "— 'cannot tell' for a certainty that is exactly one half. The symmetry "
+            "short-circuit answers it before any weights are built; a grid must never "
+            "get a vote on an identity."
+        ),
+        tol=0.0,
+        bug_class_catcher=True,
+    ),
+    Scenario(
         name="identical-options-uniform",
         candidate=(1.0, 1.0),
         baseline=(1.0, 1.0),
@@ -589,7 +606,27 @@ SCENARIOS: list[Scenario] = [
         tol=1e-7,
         bug_class_catcher=True,
     ),
-    # ── trap 5: high-order grids go non-finite, silently ─────────────────────
+    Scenario(
+        name="premature-convergence-small-answer",
+        candidate=(3.0, 1.0),
+        baseline=(6000.0, 3.0),
+        expected=exact_sum((3, 1), (6000, 3)),
+        derivation="analytic-exact-sum",
+        note=(
+            "⛔ THE TOLERANCE-FLOOR TRAP, and it is why the two rows above are not enough: "
+            "both of them have an expected value of ~7e-9 at tol 1e-7, so returning 0.0 "
+            "passes them. Here the exact answer is O(1e-3). The doubling rule compared "
+            "only two CONSECUTIVE estimates, and on this pair n=8 gives ~3e-40 while "
+            "n=16 gives ~7e-12 — a difference of 7e-12, which satisfies the absolute "
+            "1e-11 test, so the loop stopped at n=16 and returned a value 2e8 times too "
+            "small while the module's contract said it refuses rather than guessing. "
+            "A step from nothing to nothing is not convergence: `MIN_REFINEMENTS` now "
+            "requires three doublings first. Reference is an exact rational "
+            "(`exact_sum`), not another estimate."
+        ),
+        tol=1e-12,
+        bug_class_catcher=True,
+    ),
     Scenario(
         name="non-finite-grid-large-beta",
         candidate=(1.998, 997.002),
