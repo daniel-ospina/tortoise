@@ -1180,3 +1180,81 @@ def test_openclaw_off_says_the_recorder_was_removed_when_one_was(cli, home):
         f"the plugin directory was removed; got:\n{result.stdout}")
     assert "no recorder files were present" not in result.stdout
     assert not plugin_dir.exists()
+
+
+# ── The refusal MESSAGE: what it may and may not claim ──────────────────
+
+
+def test_the_refusal_names_the_repair_surface_and_no_scoped_command(cli, root):
+    """The refusal must not prescribe a command it cannot scope.
+
+    `_remove_hook_seam` is reached with the PROJECT root (`record off --dir`),
+    so a printed `tortoise record on --harness claude` would write into the
+    caller's cwd when the user runs the refusal's own advice from elsewhere —
+    leaving the project unmarked and a recorder installed where they did not ask
+    for one (measured: the loop is unbreakable, every `off --dir` re-refuses).
+    And `record on` is not inert: for Cursor and Pi it also installs the
+    per-turn READ half, which `__main__` already records as a reason not to
+    point a pre-#2122 install at it.
+
+    So the message names the surface that OWNS the repair (`tortoise hooks
+    status`, whose unversioned-artifact finding prints that seam's own repair)
+    and the escape that is true for every seam. Both directions are pinned here
+    so neither can be dropped silently.
+
+    Mutation: restore a printed `record on --harness …` remedy (it is wrong for
+    `--dir` and wider than the sentence says) — this REDs on the first assert;
+    or drop the repair surface — the second."""
+    assert cli("record", "on", "--harness", "claude").returncode == 0
+    hooks = root / ".claude" / "hooks"
+    mine = hooks / "session-end.sh"
+    mine.write_text("#!/bin/sh\nexport TORTOISE_API_KEY=abc\nmy-tool\n",
+                    encoding="utf-8")
+
+    result = cli("record", "off", "--harness", "claude")
+
+    assert result.returncode == 1
+    assert "tortoise hooks status" in result.stderr, (
+        "the refusal must name the surface that owns the repair; got:\n"
+        f"{result.stderr}")
+    assert "record on" not in result.stderr, (
+        "the refusal may not prescribe a command whose SCOPE it cannot see — "
+        f"`record on` would default to the caller's cwd; got:\n{result.stderr}")
+    assert str(mine) in result.stderr
+    assert mine.read_text(encoding="utf-8").endswith("my-tool\n")
+
+
+def test_openclaw_off_refuses_a_locally_edited_data_file(home):
+    """The OpenClaw plugin dir holds files a version MARKER CANNOT LIVE IN.
+
+    `_removal_refusal` runs over every file in the directory, and the marker is
+    a column-0 `//`/`#` line — which `openclaw.plugin.json` / `package.json`
+    cannot carry. So for those, authorship IS byte-equality: a local edit is
+    refused, not absorbed, and the refusal must not imply the file is from an
+    older generation. Refusing is the fail-closed direction and the message
+    offers the way out; this pins BOTH, because the alternative — deleting a
+    JSON the user edited because its bytes differ — is the P0 this gate exists
+    to prevent.
+
+    Mutation: let a byte-different data file through `_removal_refusal` (or key
+    authorship on the directory) — the user's edit is deleted and this REDs."""
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = home / ".openclaw" / "extensions" / "tortoise"
+    data_file = plugin_dir / "openclaw.plugin.json"
+    mine = json.loads(data_file.read_text(encoding="utf-8"))
+    mine["userNote"] = "my own note"
+    data_file.write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
+    edited = data_file.read_text(encoding="utf-8")
+
+    result = remove_capture("openclaw", home=home)
+
+    assert not result.ok, "an edited data file is not provably ours"
+    assert "Refusing" in result.error and str(data_file) in result.error
+    assert "tortoise hooks status" in result.error, (
+        "the message names the surface that owns the repair")
+    assert "record on" not in result.error, (
+        "and not a command whose scope/blast radius it cannot see")
+    assert data_file.read_text(encoding="utf-8") == edited, (
+        "the user's edit is untouched")
+    assert (plugin_dir / "index.mjs").is_file(), (
+        "a refusal on the third target removes nothing — pass 1 runs first")

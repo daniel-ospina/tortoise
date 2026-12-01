@@ -3694,7 +3694,7 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
-def _removal_refusal(dst: Path, shipped: bytes, harness: str) -> str:
+def _removal_refusal(dst: Path, shipped: bytes) -> str:
     """Refusal when a deletion target is present but not provably ours.
 
     ⛔ A DELETE HAS NO UNDO, so this test is STRICTER than the one this module
@@ -3707,8 +3707,14 @@ def _removal_refusal(dst: Path, shipped: bytes, harness: str) -> str:
     user's own hook that exports ``TORTOISE_API_KEY`` would be classified
     ours and removed, registration and all.  A delete requires POSITIVE proof
     of authorship: the exact shipped bytes, or our column-0
-    ``tortoise-hook-version: N`` marker (:func:`read_hook_version`), which
-    every install FROM THE MARKER GENERATION ONWARD carries.
+    ``tortoise-hook-version: N`` marker (:func:`read_hook_version`) — and that
+    second proof only exists for artifacts a COMMENT can live in. The hook
+    scripts and the Pi/OpenClaw ``.mjs``/``.ts`` entries carry the marker; the
+    OpenClaw DATA files (``openclaw.plugin.json``, ``package.json``,
+    ``README.md``) cannot, because the marker is a column-0 ``#`` / ``//``
+    line, so for those the shipped bytes are the only proof and a local edit is
+    REFUSED rather than absorbed (#14935 review). Do not "fix" that by adding
+    markers to JSON — the reader cannot see them.
 
     ⛔ THE PRE-MARKER POPULATION IS REFUSED, NOT RECOGNISED — deliberately.
     An install that predates the marker (``hook_install``'s pre-#3795 note says
@@ -3716,10 +3722,20 @@ def _removal_refusal(dst: Path, shipped: bytes, harness: str) -> str:
     indistinguishable from a foreign file, because the only thing that ever
     told them apart was the sniff this gate exists to reject. The asymmetry is
     the whole rule: a REFUSAL leaves the user a file and a next step, while a
-    DELETE on a guess has no undo — so the refusal message names the pre-marker
-    remedy (``tortoise record on --harness <h>``, whose replace path may lean
-    on the sniff BECAUSE it keeps a ``.bak``) instead of pretending the marker
-    covers that population.
+    DELETE on a guess has no undo.
+
+    ⛔ AND THE REFUSAL DOES NOT PRESCRIBE ITS OWN REPAIR (#14935 review). This
+    gate cannot see the seam's SCOPE: ``_remove_hook_seam`` is reached with the
+    project root, so a printed ``record on --harness claude`` would write into
+    the CALLER's cwd when the user ran ``record off --dir <proj>`` elsewhere —
+    leaving their project unmarked and a recorder installed somewhere they
+    never asked for. Nor is the installer inert: for Cursor and Pi it also
+    installs the per-turn READ half, and ``__main__`` already records that
+    pointing a pre-#2122 install at ``record on`` for that reason is wrong. So
+    the message names the surface that owns the repair (``tortoise hooks
+    status`` reports the file as ``unversioned-artifact`` and prints that
+    seam's own repair) plus the escape that is true for every seam: move it
+    aside.
 
     ``dst`` must also be a REGULAR file: a symlink is refused rather than
     unlinked — unlinking it would destroy a link the user made, and a link at
@@ -3745,12 +3761,11 @@ def _removal_refusal(dst: Path, shipped: bytes, harness: str) -> str:
         return ""
     return (f"Refusing: {dst} exists but carries neither the shipped bytes "
             "nor a Tortoise authorship marker, so it is not provably ours — "
-            "nothing was removed. If this is a Tortoise install from before "
-            f"the marker generation, `tortoise record on --harness {harness}` "
-            "re-writes ours with the marker (keeping a `.bak` of any local "
-            "edit) and this command can then take them back; otherwise move "
-            f"{dst} aside yourself, so a file this installer did not write is "
-            "never deleted.")
+            "nothing was removed. If it is a Tortoise install from before the "
+            "marker generation, `tortoise hooks status` reports it as an "
+            "unversioned artifact and prints that seam's repair; otherwise "
+            f"move {dst} aside yourself, so a file this installer did not "
+            "write is never deleted.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
@@ -3845,7 +3860,7 @@ def _remove_hook_seam(harness: str, root: Path, *,
         if escape:
             return InstallResult(harness, checked=checked,
                                  error=f"Refusing: {escape}")
-        refusal = _removal_refusal(dst, payload, harness)
+        refusal = _removal_refusal(dst, payload)
         if refusal:
             return InstallResult(harness, checked=checked, error=refusal)
     escape = _symlink_escape(root, settings_path, label=f"{harness} config dir")
@@ -3933,7 +3948,7 @@ def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
             f"shipped artifact not found for {missing_src} — this install is "
             "incomplete (broken package?), so NOTHING was removed."))
     for dst, shipped in artifacts:
-        refusal = _removal_refusal(dst, shipped, harness)
+        refusal = _removal_refusal(dst, shipped)
         if refusal:
             return InstallResult(harness, checked=checked, error=refusal)
     if actions is None:
@@ -4340,7 +4355,7 @@ def _remove_openclaw(home: Path, *, dry_run: bool,
                     f"Refusing: {path} is not a file this installer writes — "
                     "the plugin directory holds something else, so nothing "
                     "was removed. Move that file out and re-run."))
-            refusal = _removal_refusal(path, shipped, harness)
+            refusal = _removal_refusal(path, shipped)
             if refusal:
                 return InstallResult(harness, checked=checked, error=refusal)
             present.append(path.name)
