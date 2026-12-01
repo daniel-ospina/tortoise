@@ -211,7 +211,10 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // The three that legitimately exist in the owner connect branch are two
   // `codexDesktop` gates (`main.jsx:10361` a title ternary, `:10362` a body gate)
   // and one SHARED key-block gate (`:10380`); any FOURTH is a new gate, in
-  // whatever spelling, and the positive census below is what reds it.
+  // whatever spelling, and one of the assertions below reds it — the positive
+  // census when the wrapper is a shape it can see, assertion (2)/(3) when it is
+  // not (measured: `{Boolean(harnessKey) ? (…) : null}` leaves the census at 3 and
+  // reds (2) instead, which is exactly why (2) and (3) exist).
   //
   // ⛔ SHAPE-BLIND is the whole claim, and it took four review cycles to get
   // there. Each earlier form was keyed on a SHAPE and each was measured green
