@@ -334,13 +334,15 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //   · `aria-hidden="true"` / `aria-hidden={!x}` — removes the region from the a11y tree;
   //   · `aria-live="off"` — silences the region while leaving it perfectly visible.
   // Only a DYNAMIC key can change, so `key={` is what is forbidden and a constant
-  // `key="connect-status"` stays green; `aria-hidden="false"` / `aria-hidden={false}` likewise
-  // keep the element in the tree and stay green (both measured). `aria-live="polite"` /
-  // `aria-atomic` stay green — that is the tolerated improvement.
-  // (`(?<![\w-])` keeps `data-key={…}` out of the key check.)
+  // `key="connect-status"` stays green. `aria-hidden` is forbidden unless the expression is
+  // provably non-hiding (`false`, `null`, `undefined` — React omits the attribute for those), so
+  // `aria-hidden="false"` / `{false}` / `{"false"}` / `{null}` stay green, while a BARE
+  // `aria-hidden` (JSX boolean shorthand ⇒ true) and `aria-hidden = "true"` (spaces around `=`)
+  // red — both measured green before this arm was widened. `(?<![\w-])` keeps `data-key` /
+  // `data-hidden` out of the check; `aria-live` matches either quote style and no quotes.
   assert.doesNotMatch(
     regionTag,
-    /(?<![\w-])key=\{|aria-hidden=(?!["']?false|\{false\})|aria-live="off"|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
+    /(?<![\w-])key\s*=\s*\{|(?<![\w-])aria-hidden\b(?!\s*=\s*(?:["']?false["']?|\{\s*(?:["']?false["']?|null|undefined)\s*\}))|(?<![\w-])(?:hidden|inert)\b|aria-live\s*=\s*["']?off|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
     'the live connection region TAG must not depend on the pick OR the connection, must not be '
     + 'remounted by a changing `key`, must not be `aria-hidden`, and must not silence itself with '
     + 'aria-live="off" — a pick- or connection-dependent attribute, or a key that changes on the '
@@ -358,16 +360,25 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // matching declaration, so a later rule that hides the region would win while a `match(...)[0]`
   // check read the earlier, harmless one. Both appended shapes below were measured GREEN against
   // a first-match pin (each now red): a second `:empty` rule, and a dual selector that needs no
-  // `:empty` at all.
+  // `:empty` at all. Comments are STRIPPED for the scan — they are inert CSS, so a comment that
+  // merely mentions `display: none` must not red, and stripping also closes the
+  // `display /*x*/: none` spelling. The selector tolerates an unquoted attribute and a missing
+  // `div`, both of which are real spellings of a rule that hides this element.
+  // ⛔ NOT caught, and this is the declared residual: a selector that matches the region WITHOUT
+  // naming `role` at all (`.harness-connect > div:empty`, `div[role]`, `div:not(.wizard-nav)`).
+  // Deciding those needs a cascade-aware matcher (jsdom `matches()`), which cannot be run in a
+  // checkout with no `node_modules` — so it is #14941's structural work, not something this text
+  // pin should pretend to do.
   const emptyRegionRule = (indexCss.match(/\.harness-connect > div\[role="status"\]:empty \{[^}]*\}/)
     || [''])[0]
+  const indexCssNoComments = indexCss.replace(/\/\*[\s\S]*?\*\//g, '')
   assert.ok(emptyRegionRule,
     'the `.harness-connect > div[role="status"]:empty` gap rule is gone — re-derive this pin: '
     + 'it is the only CSS that touches the empty live region, and the region must stay mounted '
     + 'and EMPTY (a region mounted with its child is announced by nothing)')
   assert.doesNotMatch(
-    indexCss,
-    /div\[role="status"\][^{]*\{[^}]*(display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)/,
+    indexCssNoComments,
+    /(?:div)?\[role=["']?status["']?\][^{]*\{[^}]*(display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)/,
     'the live region must stay in the accessibility tree in EVERY rule that targets it — hiding it '
     + 'with display:none / visibility:hidden / content-visibility:hidden (the LAST matching rule '
     + 'wins, so a later override is the dangerous one) makes the region and its child enter the a11y '
