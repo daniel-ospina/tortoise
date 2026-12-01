@@ -301,6 +301,24 @@ def _ident_rejects_non_beta() -> tuple[float, float, float]:
     return 0.0, 1.0, 0.0
 
 
+def _ident_bar_policy(candidate, baseline) -> tuple[float, float, float]:
+    """``leader_credible`` must honour the CALLER's bar, not a baked-in one.
+
+    The pair's value is ~0.9173 — far enough from either bar that no ulp can decide
+    the answer — so this asserts the POLICY rather than the float. A mutant that
+    ignores ``bar``, hardcodes it, or inverts ``>=`` into ``<`` reddens it; the eval
+    previously passed no ``bar`` at all, so none of those were visible.
+
+    ⛔ The exact-equality case (``P == bar``) is deliberately NOT asserted: the pair
+    tuned to the bar computes ``0.8999999999999999``, and which side of ``0.90`` that
+    falls on is the last bit of the quadrature rather than a claim about policy. What
+    is asserted here is that the label MOVES with the caller's bar.
+    """
+    honoured = int(leader_credible(candidate, baseline, bar=0.91) is True)
+    honoured += int(leader_credible(candidate, baseline, bar=0.92) is False)
+    return float(honoured), 2.0, 0.0
+
+
 SCENARIOS: list[Scenario] = [
     # ── the shapes that break naive implementations ──────────────────────────
     Scenario(
@@ -447,6 +465,23 @@ SCENARIOS: list[Scenario] = [
         note="P(B>A) + P(A>B) must be 1: the two are complementary over a continuous pair.",
         identity=lambda: _ident_complement((8.1, 1.9), (5.4, 4.6)),
         tol=1e-9,
+    ),
+    Scenario(
+        name="bar-policy-is-the-callers",
+        candidate=(8.1, 1.9),
+        baseline=(5.4, 4.6),
+        expected=None,
+        derivation="metamorphic-identity",
+        note=(
+            "the doc-fixture value (~0.9173) judged against TWO bars it straddles: "
+            "`P >= 0.91` must be True and `P >= 0.92` must be False. The label must "
+            "move with the caller's bar (§4.2's `superiority_min` is a policy value), "
+            "so a constant bar — or an inverted comparison — cannot pass."
+        ),
+        identity=lambda: _ident_bar_policy((8.1, 1.9), (5.4, 4.6)),
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
     ),
     Scenario(
         name="large-effective-n-complement",

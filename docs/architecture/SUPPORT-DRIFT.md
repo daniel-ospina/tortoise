@@ -528,9 +528,11 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   `quadrature.gauss_jacobi_01(n, alpha, beta)` — **its** parameter is `n`; `n_quad` is
   `tilted_moments`' parameter and is where EP's own edge projection calls it, so `n_quad=8` names the
   *convention*, not an evaluator. ⛔ **Three traps, all measured, and the "a few lines" summary below is
-  wrong without them** (the arithmetic is `tortoise/confidence_comparison.py`; every number here is
-  re-proven by `eval/confidence-comparison/run.py`, which derives each expected value independently of
-  that module):
+  wrong without them** (the arithmetic is `tortoise/confidence_comparison.py`; every **probability**
+  here is re-proven by `eval/confidence-comparison/run.py`, which derives each expected value
+  independently of that module — ⛔ the grid's own **weight sums** (`Σw`) are stated arithmetic, not
+  among the eval's expectations, because a weight sum is not a probability and no scenario can
+  assert it as one):
   **(i) the weights are UN-NORMALISED.** `gauss_jacobi_01` returns weights for the raw Beta kernel, so
   `Σw = 2^(α+β−2)·B(α,β)` — for `Beta(8.1, 1.9)` that is `Σw = 4.186035`. A plain weighted sum is **not**
   a probability: on the fixture's own pair it returns `3.84…` instead of `0.917`, and the error is
