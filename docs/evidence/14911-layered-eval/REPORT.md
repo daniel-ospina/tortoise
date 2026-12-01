@@ -191,6 +191,16 @@ The `+1 Source` is expected and not counted as noise. The Point/Object growth is
 failure reproduced at tier granularity: `noop_correct` 0.000 on both profiles, against a
 pre-registered bar of 0.90.
 
+⛔ **WHAT THE BAR GATES, stated because §2.4 and §3 row 15 are not the same sentence** (#14913
+round 3, P2): §2.4 defines the POPULATION as Point/Subject/Object/Event counts and says `Event` is
+not noise, while row 15 fixes the BAR as `ΔPoint == 0 and ΔObject == 0` — so the gate is Point and
+Object, exactly as pre-registered, and `ΔSubject` is computed and reported but NOT gated. That is
+reachable rather than theoretical: `T-enrich` shows `ΔSubject +2` on both profiles (§3.5 below), and
+a run invariant in Point/Object but growing Subjects would still score 1.0. It is disclosed rather
+than fixed because changing the check to cover Subject would move a pre-registered bar after the
+results were seen — the one thing this report's method forbids; the change belongs in a new
+pre-registration.
+
 `T-enrich` fails its second leg in the same direction: the restated fact becomes **3 points on core
 and 2 on the business pack** (`fact_points`), and BOTH profiles grew entities — core `ΔObject 0`,
 `ΔSubject +2`, the business pack `ΔObject +1`, `ΔSubject +2` — so "the same fact, a new source"
@@ -249,19 +259,30 @@ source text** — the invention axis the issue's T5 asked about. The table names
 because an edge can carry one phrase the text does contain and one it does not, and calling the
 whole edge "invented" would be the wrong claim.
 
-⛔ **This paragraph has now been wrong twice, in both directions, and the count is re-measured from
-`corpus/corpus.json` rather than asserted.** The first spelling said "6 … the tier's own text does
-not contain" and listed six rows while the corpus yields **9**. A round-2 correction then restated
-the criterion as "not a declared entity of that tier" and kept the number 6 — but measured against
-the tiers' `expect.entities`, **all 20 unplanted edges carry a non-declared endpoint**, so that
-criterion selects everything and discriminates nothing. The criterion that is both stated and true
-is textual: an endpoint that does not appear in the tier's own turns. Two of the nine also contain
-a phrase the text DOES contain (`the launch`, `slow onboarding`) — they qualify on their *other*
-endpoint, so "the launch is invented" would be false while "this edge names something absent" is
-not. The three endpoints that belong to no tier's text at all — `durable memory across redeploys`,
-`agent-memory for production agents`, `customer churn` — are the strongest invention signal;
-absence from the text is not by itself proof of fabrication, because the extractor RENARRATES (§6,
-G6).
+⛔ **BOTH THE COUNT AND THE CRITERION HAVE BEEN WRONG ONCE, so this version is a measurement
+rather than a restatement.** Re-read from `corpus/corpus.json`, per tier:
+
+- the criterion that is STATED and TRUE is textual — an unplanted edge naming at least one endpoint
+  whose string does not occur in that tier's own turns. It selects **9** edges, which is the table
+  below; the earlier "6" was short by the three `T-nand` rows;
+- the round-2 restatement — "an endpoint that is not a DECLARED entity of that tier" — selects
+  **all 20** unplanted edges, every one of them, so it discriminates nothing and cannot support any
+  count attached to it. That is why it is withdrawn rather than defended;
+- and "absent verbatim" is NOT "fabricated", because the corpus holds the sentences the extractor
+  rendered: `private deployment in Acme's own region` renders *"Acme asked for a private deployment
+  in their own region…"*, `one-year schema freeze` renders *"…and they want the schema frozen for a
+  year"*, `blue` / `red dashboard palette` build on `dashboard palette`, and `customer churn` on
+  *"Customers churn because onboarding is slow."* Two of the nine edges therefore also contain an
+  endpoint the tier's text DOES have (`the launch`, `slow onboarding`) — which is why the table names
+  the ABSENT endpoint instead of calling the edge invented.
+
+The nine rows carry **8 distinct absent strings**, and the split is what keeps this honest: five
+are near-misses of something the tier DOES contain (the two `T-alias` paraphrases, the two
+`… dashboard palette` compounds, and `customer churn` ← *"Customers churn…"*), and **three appear
+nowhere in the tier's text in any form** — `platform teams running agents in production`,
+`durable memory across redeploys`, `agent-memory for production agents`, all three in the two
+`T-cross-document` rows. Those two rows are the actual invention signal. The extractor also
+RENARRATES (§6, G6), so absence from the text is not on its own proof of fabrication.
 
 | tier | profile | predicate | endpoints | absent from the tier's text |
 |---|---|---|---|---|
@@ -275,11 +296,13 @@ G6).
 | T-nand | core | related | `red dashboard palette` → `dashboard palette` | `red dashboard palette` |
 | T-nand | product-strategy | related | `blue dashboard palette` → `the dashboard` | `blue dashboard palette` |
 
-The other **11** carry both endpoints verbatim in the tier's text — they are *stated but unplanted*,
-real phrases that connect entities the tier's ground truth does not plant (`Kimmy → 12 March design
-review`, `hot-region compaction → the read path`). **The 0.200 is therefore a floor, not a verdict on
-invention**: the precision rule is deliberately conservative (it credits only the tier's planted
-pair).
+The other **11** carry both endpoints verbatim in the tier's text — they are *stated but
+unplanted*: real phrases that connect entities the tier's ground truth does not plant (`Kimmy → 12
+March design review`, `hot-region compaction → the read path`). **The 0.200 is therefore a floor, not
+a verdict on invention**: the precision rule is deliberately conservative (it credits only the
+tier's planted pair). Five of the eight absent strings are near-misses rather than fabrications
+(two paraphrases, two present-head compounds, one inflection), so the report does not upgrade
+"absent" to "invented" anywhere.
 
 ## 5. The two baselines, and what they can and cannot support
 

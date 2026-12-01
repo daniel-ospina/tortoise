@@ -689,9 +689,12 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         # ⛔ THE POPULATION THE `<=` BAR IS A CLAIM ABOUT, counted so the threshold can
         # refuse to PASS over an empty one. A count of 0 FLAGGED pairs is a PASS whether
         # the negatives were tested or merely absent, and the difference is the whole
-        # claim. `undisputed` excludes pairs a reviewer has declared mislabelled,
-        # because a pair whose label is conceded cannot testify that the mechanism was
-        # right to stay silent.
+        # claim: `test_noop_cannot_pass_over_an_empty_taxonomy_series` and
+        # `test_the_negative_bar_cannot_pass_without_a_resolved_undisputed_negative`
+        # (tests/test_14911_layered_eval.py) pin that a tier with no comparability, or with
+        # no resolved, undisputed negative, reports UNMEASURED rather than a clean zero.
+        # `undisputed` excludes pairs a reviewer has declared mislabelled, because a pair
+        # whose label is conceded cannot testify that the mechanism was right to stay silent.
         result["measured"]["nand_negatives_resolved"] = sum(
             1 for r in para_rows if r["resolved"])
         result["measured"]["nand_negatives_undisputed"] = sum(
