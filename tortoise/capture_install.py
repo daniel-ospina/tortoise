@@ -3701,11 +3701,21 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
     as ``[]``: an empty event list is a shape we never wrote.
     """
     hooks = data.get("hooks")
+    if hooks is None:
+        return False           # no hooks block at all: nothing of ours to remove
     if not isinstance(hooks, dict):
-        return False
+        # ⛔ REFUSE, DO NOT SKIP (#14907 stage 5 review round 6, P2). The
+        # installer refuses this shape loudly (`_merge_capture_hooks` raises
+        # `'"hooks" is not a JSON object'`); returning False here made
+        # `_remove_layout_seam` see no settings diff, delete the SCRIPTS anyway,
+        # and leave a registration pointing at a deleted file — the exact state
+        # the "registrations first, artifacts second" order exists to prevent.
+        raise ValueError('"hooks" is not a JSON object')
     entries = hooks.get(event)
+    if entries is None:
+        return False           # this event has no registrations of ours
     if not isinstance(entries, list):
-        return False
+        raise ValueError(f'"{event}" entries are not a list')
     kept: list = []
     removed = False
     for entry in entries:
@@ -3841,10 +3851,24 @@ def _remove_layout_seam(harness: str, root: Path, *,
             "it. Remove the registrations manually."))
 
     before = json.dumps(data, sort_keys=True)
+    #: Only the events a registration was really REMOVED from — the action line
+    #: used to name every event in the layout, so a pre-#8110 Cursor install
+    #: (sessionEnd only) was told its sessionStart registration was removed too
+    #: (#14907 stage 5 review round 6, P2).
+    removed_events: list[str] = []
     for spec in layout.scripts:
-        _remove_capture_registration(
-            data, script_name=spec.name, event=spec.event, root=root,
-            hooks_dir=layout.hooks_dir, flat=layout.flat_entry)
+        try:
+            if _remove_capture_registration(
+                    data, script_name=spec.name, event=spec.event, root=root,
+                    hooks_dir=layout.hooks_dir, flat=layout.flat_entry):
+                removed_events.append(spec.event)
+        except ValueError as e:
+            # The document is shaped in a way this verb cannot invert safely.
+            # Refuse BEFORE anything is deleted (see the helper's docstring).
+            return InstallResult(harness, error=(
+                f"Refusing: {settings_path} has {e} — refusing to touch it, "
+                "so no registration is left pointing at a deleted script. "
+                "Merge manually."))
 
     actions: list[str] = []
     changed = False
@@ -3853,7 +3877,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
     # harness log a missing-hook error on every session; the other order merely
     # leaves an orphan script, which files nothing.
     if before != json.dumps(data, sort_keys=True):
-        events = "/".join(spec.event for spec in layout.scripts)
+        events = "/".join(removed_events)
         if dry_run:
             actions.append(f"[dry-run] would remove our {events} hook "
                            f"registrations from {settings_path}")
@@ -3967,7 +3991,13 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
             f"⚠️ {path} still loads and may capture — it is not part of the "
             "recorder this verb removes; inspect it before reporting that this "
             "machine stopped recording")
-    return InstallResult(harness, changed=changed, actions=tuple(actions))
+    # The same contract `_remove_layout_seam` keeps: the caller asking "did THIS
+    # artifact go?" must get an answer, and for Pi that is the whole seam
+    # (#14907 stage 5 review round 6, P2).
+    return InstallResult(
+        harness, changed=changed, actions=tuple(actions),
+        changed_artifacts=((PI_EXTENSION_NAME,) if changed and not dry_run
+                           else ()))
 
 
 def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
