@@ -2226,9 +2226,10 @@ def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page
     """#3782: the live defect. `harness-connected` (a real server-observed
     connection) with recording ON but NEITHER an install probe NOR a capture
     receipt must not promise a capture the server never observed. The screen
-    states the honest "not yet observed" — the identical string Settings
-    renders for the same state — and neither the present- nor the future-tense
-    sentence."""
+    states the honest "not yet observed" — Settings words the same FACT as
+    "No sessions yet" (`CAPTURE_ROW_STATE_WORD['install-pending']`), and this
+    sentence keeps its own grammatical shape — and neither the present- nor the
+    future-tense sentence."""
     _seed_cookie(page, "u-b3-no-probe-no-receipt")
     _wire(page, role="owner", onboarding_projection=_connected_projection())
     _walk_to_connect(page)

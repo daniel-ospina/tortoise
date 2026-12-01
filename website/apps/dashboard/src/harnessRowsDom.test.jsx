@@ -54,6 +54,7 @@ import {
   HARNESS_ORDER,
 } from './harnesses.js'
 import {
+  CAPTURE_MANUAL_INSTALL_LABEL,
   CAPTURE_RECORD_COPY_LABEL,
   CAPTURE_RECORD_START_SENTENCE,
   CAPTURE_RECORD_STOP_SENTENCE,
@@ -378,6 +379,65 @@ test('#3513 §2 (retained): the WIZARD mount never carries the manual install re
   assert.equal(details.hasAttribute('open'), false, 'collapsed at first paint')
   assert.equal(details.querySelector('pre.snippet').textContent,
     HARNESS_CAPTURE_INSTALL[SUPPORTED], 'the disclosure holds THIS row\'s command')
+})
+
+test('#3513 §2: each Settings summary NAMES its harness — four rows must not announce the same control', () => {
+  // Retained from the deleted `harnessDisclosureDom.test.jsx` (#14935 review):
+  // that file was the only RENDER-level guard on the FOUR `details.manual-install`
+  // summaries, and deleting it left only the tripwire's literal pin of the
+  // attribute TEXT — which never RESOLVES the ids it points at. A rename or a
+  // dropped `aria-labelledby` target then makes all four controls announce
+  // "Install manually" (the #3700 / WCAG 2.5.3 defect) with both suites green.
+  //
+  // The ambiguity and the label are TWO claims and only the join satisfies both:
+  // naming from author REPLACES name-from-content (HTML-AAM), so referencing the
+  // row group ALONE makes the four distinct by silently dropping what they DO.
+  //
+  // Mutation: drop the note id from the summary's `aria-labelledby` (REDs on the
+  // label half), or point all four at one shared label (REDs on distinctness).
+  const { container } = render(
+    <HarnessStatusCard state={{ session_recording: true }} wizardHarness={null}
+                       surface="settings" />)
+  const supported = HARNESS_ORDER.filter((h) => HARNESS_CAPTURE_SUPPORT[h])
+  assert.ok(supported.length > 1,
+    'precondition: more than one supported row renders a summary — otherwise the ambiguity cannot exist')
+  const names = supported.map((h) => {
+    const summary = rowOf(container, h).querySelector('details.manual-install summary')
+    assert.ok(summary, `${h}: the Settings row renders its disclosure summary`)
+    return accessibleName(summary, container)
+  })
+  supported.forEach((h, i) => {
+    assert.equal(names[i].includes(HARNESS_NAMES[h]), true,
+      `the ${h} summary must name ITS harness — announced "${names[i]}", which does not ` +
+      'identify which row the disclosure installs')
+    assert.equal(names[i].includes(CAPTURE_MANUAL_INSTALL_LABEL), true,
+      `the ${h} summary must announce its VISIBLE label too — announced "${names[i]}", ` +
+      `which drops "${CAPTURE_MANUAL_INSTALL_LABEL}": the control no longer says what it does`)
+  })
+  assert.equal(new Set(names).size, names.length,
+    `the supported rows must have DISTINCT accessible names — got ${JSON.stringify(names)}`)
+})
+
+test('#14907: the Off row still offers the machine-level START sentence', () => {
+  // The Organization switch being off is NOT a reason to withhold the local act:
+  // "stop/start recording on THIS machine" is the only thing these rows can do,
+  // and the switch that refuses the captures is rendered directly above them.
+  // Without this leg a re-added `st !== 'off'` gate would silently drop the Off
+  // row's action and Copy control with every suite green (#14935 review).
+  //
+  // Mutation: gate the action on `captureRowStateWordForHarness(...) !== 'Off'`.
+  const off = { session_recording: false }
+  assert.equal(captureRecordSentenceForHarness(off, SUPPORTED),
+    CAPTURE_RECORD_START_SENTENCE(SUPPORTED),
+    'the Off row must still be offered the local START verb')
+  const { container } = render(
+    <HarnessStatusCard state={off} wizardHarness={null} />)
+  const action = actionOf(container, SUPPORTED)
+  assert.ok(action, 'the Off row renders its action line')
+  assert.equal(norm(action.textContent).includes(CAPTURE_RECORD_START_SENTENCE(SUPPORTED)), true,
+    'the Off row renders the start sentence verbatim')
+  assert.ok(action.querySelector('button'),
+    'the Off row carries its Copy control — no row claims a state while offering no act')
 })
 
 // ── the failure line (retained from the deleted file) ───────────────────

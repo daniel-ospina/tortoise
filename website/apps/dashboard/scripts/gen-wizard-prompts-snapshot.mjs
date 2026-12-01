@@ -24,8 +24,10 @@
 //   * HARNESS_CAPTURE_INSTALL — rendered live in the SETTINGS mount's collapsed
 //     manual-install disclosure (`harnessStatusCard.jsx`). It is pinned because it
 //     is still shipped copy a user can open; `main.jsx` has ZERO reads of it since
-//     #3513 §2 moved the recipe out of the shared capture row, which now renders
-//     `CAPTURE_INSTALL_POINTER` on every surface;
+//     #3513 §2 moved the recipe out of the shared capture row, and since #14907 the
+//     row itself renders the ACTION SENTENCE (`captureRecordSentenceForHarness`)
+//     instead of any install pointer — that pointer constant was deleted with the
+//     #14907 status-word rewrite;
 //   * PI_CAPTURE_INSTALL — the shared Pi recipe (`HARNESS_CAPTURE_INSTALL.pi`, and
 //     the Pi leg of `HARNESS_INSTALL.pi`), pinned for the same reason.
 // HARNESS_SKILLS is DELIBERATELY absent: its only consumers are inside

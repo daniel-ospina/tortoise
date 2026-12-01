@@ -331,7 +331,10 @@ test('#3802: the reference-only block names the LIVE carrier of HARNESS_CAPTURE_
   // recipe's carrier is the Settings mount's collapsed disclosure in
   // `harnessStatusCard.jsx` — NOT a row in `main.jsx` (zero reads of
   // `HARNESS_CAPTURE_INSTALL` there) and NOT "the copy a user actually pastes"
-  // (the wizard renders the pointer; the agent prompt installs the recorder).
+  // (the agent prompt installs the recorder). ⚠️ Since #14907 the row renders the
+  // ACTION SENTENCE (`captureRecordSentenceForHarness`) and the
+  // `CAPTURE_INSTALL_POINTER` constant is DELETED — never describe that row as
+  // rendering a pointer.
   //
   // Pre-fix the bullet read "the Memory-sources capture row in `main.jsx`, the
   // copy a user actually pastes for session capture", so all three arms fail on
@@ -349,8 +352,8 @@ test('#3802: the reference-only block names the LIVE carrier of HARNESS_CAPTURE_
   assert.doesNotMatch(carrier, /capture row in `main\.jsx`/,
     'the carrier still points at a row in main.jsx, which has no read of this constant')
   assert.doesNotMatch(carrier, /the copy a user actually pastes/,
-    'the carrier still calls this "the copy a user actually pastes" — the wizard renders ' +
-    'the pointer and the agent prompt installs the recorder (#3513 §2 / #3517)')
+    'the carrier still calls this "the copy a user actually pastes" — the agent prompt ' +
+    'installs the recorder and the row renders the action sentence (#3513 §2 / #3517)')
 })
 
 test('#3513 §2: no source still names `main.jsx` as the capture recipe\'s render site', () => {
@@ -385,7 +388,7 @@ test('#3513 §2: no source still names `main.jsx` as the capture recipe\'s rende
     'zero reads of it since #3513 §2')
   assert.doesNotMatch(rationale, /the capture row a user receives/,
     'the failure message still calls this "the capture row a user receives" — the row renders ' +
-    'the pointer; what renders the recipe is the Settings disclosure')
+    'the action sentence; what renders the recipe is the Settings disclosure')
 
   // (b) captureStatus.js — the row-vocabulary note that replaced the attribution
   // note (#14907). It must still point at the module that renders the row, and
@@ -418,5 +421,8 @@ test('#3513 §2: no source still names `main.jsx` as the capture recipe\'s rende
   assert.doesNotMatch(coverage, /main\.jsx:10025/,
     'the coverage list still points at main.jsx:10025, where this constant is never read')
   assert.doesNotMatch(coverage, /the Pi capture row/,
-    'the coverage list still calls the Pi capture row a live render site — it renders the pointer')
+    'the coverage list still calls the Pi capture row a live render site — it renders the action sentence')
+  assert.doesNotMatch(coverage, /CAPTURE_INSTALL_POINTER/,
+    'the coverage list still names CAPTURE_INSTALL_POINTER — that constant was DELETED in #14907, '
+    + 'so a note pointing at it sends an editor to code that no longer exists')
 })

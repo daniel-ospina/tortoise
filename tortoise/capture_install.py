@@ -663,6 +663,26 @@ def _refuse_non_regular(dst: Path) -> str:
             "aside and re-run")
 
 
+def _is_own_backup_name(name: str, payloads: dict[str, bytes]) -> bool:
+    """Whether ``name`` is a ``.bak`` THIS module wrote beside a shipped file.
+
+    ``_backup_path`` preserves a locally edited artifact as ``<name>.bak``
+    (then ``<name>.bak.N``) in the SAME directory, and the OpenClaw removal
+    deliberately leaves that directory standing while such a backup lives in
+    it. The next ``record off`` must therefore treat it as inert-ours — skip,
+    never delete — or the declarative no-op contract fails on the tool's OWN
+    output: the second run refused with "not a file this installer writes" and
+    told the user to move aside a file the tool had just created.
+    """
+    for shipped_name in payloads:
+        if name == f"{shipped_name}.bak":
+            return True
+        prefix = f"{shipped_name}.bak."
+        if name.startswith(prefix) and name[len(prefix):].isdigit():
+            return True
+    return False
+
+
 def _backup_path(dst: Path) -> Path:
     """The ``<name>.bak`` path a differing install target is preserved to.
 
@@ -4145,6 +4165,15 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
                     f"Refusing: {path} is not a file, so it is not something "
                     "this installer wrote — nothing was removed. Remove it "
                     "yourself if you are sure it is not yours."))
+            # ⛔ A ``.bak`` this module itself wrote into this directory is OURS
+            # and INERT: `_backup_path` puts ``<name>.bak`` beside the file, and
+            # the directory is deliberately left in place while a backup lives in
+            # it. Refusing it made a SECOND `record off` after a local edit exit
+            # non-zero and tell the user to move aside a file the tool created —
+            # while the verb is documented as declarative and idempotent. Skip it;
+            # never delete it (it is the user's only copy of that edit).
+            if _is_own_backup_name(path.name, payloads):
+                continue
             shipped = payloads.get(path.name)
             if shipped is None:
                 return InstallResult(harness, checked=checked, error=(

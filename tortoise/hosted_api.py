@@ -7697,7 +7697,8 @@ async def provision_tenant(request: Request):
         _minted_here = not (_seen and _seen[0][0])
         # #2001 (W5): eager OnboardingState init in the SAME statement as
         # TeamMeta (graph-side atomicity) — first-org semantics here
-        # (selfhost single-tenant mint; fork card asked once, set-once).
+        # (selfhost single-tenant mint; the fork card is asked here and stays
+        # re-answerable until setup completes — #14907).
         from tortoise.onboarding import state as _os
         _init_q, _init_p = _os.eager_init_query(
             "CREATE (:TeamMeta {name: $name, created: $now})",
@@ -34297,10 +34298,14 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
     * ``fork`` — never NULL once answered and copied forward, so a snapshot
       carrying one is strictly later than a snapshot that has none. ⚠️ #14907
       changed the WRITE rule (set-until-complete: a different answer replaces
-      the value while onboarding is open) but NOT this ordering property: the
-      rank reads presence (None → a value), never which value it is, so it stays
-      monotonic along a chain. Do not "fix" this into a value comparison — one
-      answer is not later than another;
+      the value while onboarding is open), and that DOES weaken what this key
+      can order: two snapshots that both carry a fork now tie, where under
+      set-once they could not differ. The rank still reads presence (None → a
+      value), never which value it is — do NOT "fix" this into a value
+      comparison, because one answer is not later than another. The residual is
+      that a carry between two snapshots which both hold an answer falls back to
+      candidate order, which is the shape #10452 records; a durable fix is a
+      server-stamped per-answer marker ranked after presence, tracked there;
     * ``fork_unsure_at`` — LWW while the fork is unset, and CLEARED when the fork
       is answered, so among snapshots still awaiting a choice a later stamp is a
       later state;
@@ -45223,7 +45228,8 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
 
 
 # #2001 (W5): agent/internal checkpoint — the ONLY surface for the agent
-# steps + fork/compact set-once + last_decide_attempt LWW + member_progress.
+# steps + fork set-until-complete / compact set-once + last_decide_attempt LWW
+# + member_progress.
 # Per-step write-surface ownership (scope pin 8): the PATCH surface accepts
 # operational keys + catalog-presented (no dashboard path has sent the latter
 # since #3913); agents checkpoint everything else.
@@ -45259,8 +45265,8 @@ class OnboardingCheckpointRequest(BaseModel):
     member_progress: dict | None = None
     status: str | None = None
     # #2407: "not sure yet — decide later" fork-card answer — a MARKER
-    # (true) that records fork_unsure_at server-side WITHOUT consuming the
-    # fork value. Never a timestamp from the client (server-stamped).
+    # (true) that records fork_unsure_at server-side WITHOUT writing a fork
+    # value. Never a timestamp from the client (server-stamped).
     fork_unsure_at: bool | None = None
     model_config = {"extra": "forbid"}
 
@@ -45284,11 +45290,17 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
       path has sent a step since the #3913 owner ruling; see
       ``_DASHBOARD_WRITABLE_STEPS``); the non-step FLOW ops below keep the
       dual-auth lane.
-    - fork/compact → set-once (first write wins; same-value replay 200;
-      changed → 409).
+    - fork → SET-UNTIL-COMPLETE (#14907): first write wins, same-value replay
+      200, a DIFFERENT answer replaces the value with 200 while the node's
+      `status` is not `complete` — and is 409 once it is (the answer stays
+      frozen from then on; a node with no `status` reads as ACTIVE, because
+      the absence of the server-owned status is not evidence of completion).
+    - compact → set-once (first write wins; same-value replay 200; changed →
+      409): it is computed from real memberships, not asked, so there is no
+      condition under which a different value would be a correction.
     - fork_unsure_at (true) → #2407 "not sure yet — decide later": records
       the fork-card deferral (server-stamped ISO timestamp) WITHOUT
-      consuming the set-once fork — fork stays NULL so the card stays
+      writing the fork — fork stays NULL so the card stays
       answerable; repeat → 200 (re-stamp); fork already set or compact org
       → 409 (never asked / already answered).
     - last_decide_attempt → LWW; 'failed' is SKIPPED once decide-completed
