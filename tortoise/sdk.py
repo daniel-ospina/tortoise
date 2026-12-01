@@ -31245,6 +31245,32 @@ class TortoiseSDK:
             raise ValueError(
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
+        # ⛔ #12500 CARRIED HERE FROM THE ARCHIVED `tortoise_query` (#11609 lane P12).
+        # `min_confidence` and `order_by` are consumed by the HYBRID arm only; the
+        # `full_text` and `tag` arms read through `_paginated_query` /
+        # `_query_points_by_tag`, which declare neither, so a value set here used to be
+        # ACCEPTED and DROPPED — the unfiltered population served as if the floor had
+        # applied, which is the #6146 wrong-answer-indistinguishable-from-right class the
+        # door refused above its arms. The door is archived, so the refusal moves to the
+        # read it was protecting rather than dying with the spelling. The defaults
+        # (`min_confidence=0.0`, `order_by="relevance"`) are the "not set" spellings and
+        # stay served; the refusal names the arm that CAN apply each one, because a
+        # refusal that does not say where to go is a dead end.
+        if mode in ("full_text", "tag"):
+            dropped = []
+            if min_confidence:
+                dropped.append("min_confidence")
+            if order_by not in (None, "", "relevance"):
+                dropped.append("order_by")
+            if dropped:
+                raise ValueError(
+                    f"search_knowledge: {', '.join(dropped)} cannot be applied on "
+                    f"mode={mode!r} — that arm reads through the exact accessor, which "
+                    f"takes no confidence floor and no ordering, so the value would be "
+                    f"DROPPED and the unfiltered rows served as if it applied (#12500). "
+                    f"Use mode='hybrid' (the ranked read) for "
+                    f"{'these knobs' if len(dropped) > 1 else 'this knob'}, or omit "
+                    f"{'/'.join(dropped)} to read the exact population.")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
@@ -31282,8 +31308,21 @@ class TortoiseSDK:
             # answering "the Points reachable through one Tag" would disagree
             # about tombstones with no signal. Filtered BEFORE the slice, so
             # `total`/`hasMore` describe the population the caller asked for.
+            # ⛔ #13034 CARRIED HERE FROM THE ARCHIVED `tortoise_query` (#11609 lane P12).
+            # This arm used to filter `status != "retracted"` — a hand-written SUBSET of
+            # the terminal vocabulary — so a superseded / deprecated / archived /
+            # `outdated` row was served as CURRENT on the one arm whose docstring promises
+            # tombstones on every path. The door asked the ONE shared predicate and passed
+            # the POSITION axis too; archiving the door without moving that here would have
+            # re-opened #13034 on the read the door's pointers now send callers to, which
+            # is why the predicate moves with the capability rather than dying with the
+            # spelling. `include_retracted=True` is still the escape hatch: an audit caller
+            # asking for tombstones gets every ended row.
             if not include_retracted:
-                rows = [r for r in rows if r.get("status") != "retracted"]
+                rows = [r for r in rows if not is_terminal_status(
+                    r.get("status"), bool(r.get("outdated")),
+                    is_closed=r.get("isClosed"),
+                    stage_slot=r.get("pipelineSlot"))]
             page = rows[offset:offset + (limit or 100)]
             _ledger_record("Point", page, kind="lookup")  # #7983: the served page
             return {"results": page, "total": len(rows),

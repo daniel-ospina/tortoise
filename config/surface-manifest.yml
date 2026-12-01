@@ -240,7 +240,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 5aa5ea49506e643e94d7f07e47aae005bfab4b24
+cut_at_commit: 245d93def2d012c24c9a9c5d4121b80198478510
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1077,11 +1077,6 @@ response_fields:
     transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and survives as the JSON
     text in `content`'
   unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
-- response: tortoise_query
-  field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair, on this tool''s UNION envelope, and ONLY for the wait-bound refusal — its
-    schema admits a dict `result`, so a `_safe` error dict is deliberately left untouched'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
 - response: tortoise_delete_entity
   field: _meta.tortoise_error
   emitted_when: 'the same #8482 repair, on this tool''s UNION envelope, and ONLY for the wait-bound refusal — its
@@ -1218,11 +1213,11 @@ approval_principal: daniel-ospina
 approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
-  tools: 29
+  tools: 28
   sdk_public_methods: 39
   retired: 82
   keyword_distribution:
-    fetch: 6
+    fetch: 5
     create: 5
     update: 4
     delete: 2
@@ -1531,7 +1526,7 @@ retired:
   http_policy: true
   approval: null
 - name: tortoise_paginated_query
-  use_instead: tortoise_query(offset=..., limit=...)
+  use_instead: tortoise_search_knowledge(mode="full_text", offset=..., limit=...)
   sdk_method: _paginated_query
   http_policy: true
   approval: null
@@ -1546,7 +1541,7 @@ retired:
   http_policy: true
   approval: null
 - name: tortoise_query_points_by_tag
-  use_instead: tortoise_query(tag=..., offset=..., limit=...)
+  use_instead: tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)
   sdk_method: _query_points_by_tag
   http_policy: true
   approval: null
@@ -1654,39 +1649,6 @@ retired:
   http_policy: true
   approval: null
 rows:
-- name: tortoise_query
-  served_from: tortoise/mcp_server.py:cc4fd43c70e2b12e
-  served_attributes: 7a717e4e60ce3bfa
-  family: memory
-  family_rank: 1
-  served: http
-  sdk_method: _paginated_query
-  group_source: mapped
-  keyword: fetch
-  keyword_rank: 1
-  cluster: query
-  canonical: true
-  job: 'Query points by pointKind and/or property filters — structural exact-match retrieval for known shapes (Epic
-    #888: paginated_query + query_points_by_tag merged in). BOTH the structural read and the `tag=` arm return at
-    most `limit` rows — default 100, or 20 when you page (`offset=`/`page=`) without an explicit `limit`. The RESPONSE
-    is what is bounded (and a truncated answer is not distinguishable from a complete one): on the structural read,
-    walk offset=/limit= — or 1-based page= — until hasMore is false when you need every row; a bare `limit=` bounds
-    the answer but gives you no hasMore/total. On the `tag=` arm that walk is NOT lossless yet — its accessor has
-    no total order (#5346/#11062) — so treat a walked tag as approximate, not as the complete set. The `tag=` read
-    itself still scans the whole tagged population before slicing, so a very large tag can still be slow. include_retracted=True
-    surfaces tombstones. For semantic relevance use tortoise_search_knowledge; for a single known ID use tortoise_get_point.'
-  dependency: declares TortoiseSDK._paginated_query (resolves)
-  lifecycle: active
-  used_by: agents, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: called by agents
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: tortoise_query
 - name: tortoise_get_historical_knowledge
   served_from: tortoise/mcp_server.py:4a28275833c22810
   served_attributes: 68ac5380bf83d5d1
@@ -1717,7 +1679,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:dd2652048dc1dcbb
+  served_from: tortoise/mcp_server.py:bba44a69b9045026
   served_attributes: d4c22101ac22f5ae
   family: memory
   family_rank: 1
