@@ -87,6 +87,21 @@ def test_the_tag_arms_unbounded_read_and_non_total_order_are_censused():
         f"reader-trusts-a-stale-row failure: {row}")
 
 
+#: The spellings a BOUNDED STRUCTURAL READ of one kind's population can be issued in at this
+#: head, and the population this arm walks them by. `tortoise_query(kind…` is the ARCHIVED
+#: door's spelling, which an upstream-pinned mirror still instructs until the author repo is
+#: fixed and re-cut (`--sync`); `tortoise_search_knowledge(mode="full_text"` is the live
+#: container arm the archived door's own retired pointers name, and the spelling the skills
+#: authored in THIS repo were re-pointed to in #11609 lane P12. Keyed on a TUPLE because the
+#: property is "issues a bounded population read", not "names one door": a literal here is
+#: an arm that stops examining anything the day the spelling moves, and its own first
+#: assertion ("the walk found SOMETHING") is what catches that — it did, in that lane.
+_BOUNDED_STRUCTURAL_READS = (
+    "tortoise_query(kind",
+    'tortoise_search_knowledge(mode="full_text"',
+)
+
+
 def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound():
     """Review round 5 (findings P2-1 / F2) — the SHIPPED consumers, not only the tool text.
 
@@ -110,6 +125,14 @@ def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound
     pointer moved to `tortoise_search_knowledge(mode="full_text")`), this row's `checked`
     population is expected to change — the assertion is that the walk found SOMETHING,
     never that it found the same skills.
+
+    ⛔ AND IT DID CHANGE, WHICH IS WHY THE SPELLINGS ARE A TUPLE AND NOT A LITERAL: the two
+    skills authored HERE were re-pointed to the destination in that same lane, so a walker
+    keyed on `tortoise_query(kind` found NOTHING and the arm failed for proving nothing
+    (its own first assertion caught it, exactly as designed). The property is about a
+    BOUNDED STRUCTURAL READ, not about one door's name, so both spellings are walked:
+    `tortoise_query(kind…` (what an upstream-pinned mirror still says) and
+    `tortoise_search_knowledge(mode="full_text"` (what a caller can actually issue now).
     """
     from pathlib import Path
 
@@ -129,7 +152,7 @@ def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound
         if not doc.is_file() or skill.name in pinned:
             continue
         text = doc.read_text(encoding="utf-8")
-        if "tortoise_query(kind" not in text:
+        if not any(spelling in text for spelling in _BOUNDED_STRUCTURAL_READS):
             continue  # does not issue a structural read — nothing to disclose
         checked.append(skill.name)
         if "hasMore" not in text or "offset=" not in text:
