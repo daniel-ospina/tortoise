@@ -19027,10 +19027,12 @@ def main(argv: list[str] | None = None) -> int:
              "MCP (credential-free bridge), verify it with a live call, install "
              "the capture + per-turn recall seam, and write the two MCP-first "
              "sentences into AGENTS.md/CLAUDE.md (shown as a diff, idempotent, "
-             "reversible with --uninstall). ⛔ For `pi` the config written is the "
-             "`mcp-client` extension's (`.mcp.json` / `~/.pi/agent/.mcp.json`); "
-             "pi's BUILT-IN loader reads `.pi/mcp.json`, so `mcp-status` greens the "
-             "ENDPOINT — restart the client and check for `tortoise_*` tools",
+             "reversible with --uninstall). For `pi` the installer DETECTS the "
+             "running loader and writes ITS layers: `mcp-client`'s "
+             "(`.mcp.json` / `~/.pi/agent/.mcp.json`, `lazy:false`/`timeoutMs`) or "
+             "the built-in's (`.pi/mcp.json` / `~/.pi/agent/mcp.json`, "
+             "`exposure:direct`/`timeout`), and refuses when NO loader is enabled "
+             "(#14904). `--scope auto` targets the layer read unconditionally",
         )
     onboard.add_argument(
         "--url", default=None,

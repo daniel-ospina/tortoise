@@ -113,10 +113,15 @@ PROBE_UNKNOWN = "probe-unknown"
 #: loader, the verifier read its own write back, and the agent had no tools. A
 #: DOWN, not an abstention: the fix is known and mechanical.
 LOADER_IGNORES_FILE = "loader-ignores-file"
-#: The entry is in a project layer that its loader reads only after PROJECT TRUST.
-#: An ABSTENTION: the file is right, the loader is right, and whether it is read
-#: depends on a decision this verifier cannot observe — so it must not be greened
-#: as if the tools were present.
+#: The entry is in a project layer that its loader reads only after PROJECT TRUST
+#: and pi's own records do NOT prove the decision either way. An ABSTENTION: the
+#: file is right, the loader is right, and whether it is read turns on a decision
+#: this process did not witness (`defaultProjectTrust: "ask"` with no saved entry),
+#: so it must not be greened as if the tools were present. ⛔ A SAVED decision is NOT
+#: this class: pi writes it to `~/.pi/agent/trust.json` (`docs/security.md` §"Project
+#: trust"), which `pi_project_trust` READS — a verdict that called a trusted project
+#: unobservable printed a remedy that could never clear it, and the module's own
+#: doctrine says a class with no fix is a dead end.
 PROJECT_NOT_TRUSTED = "project-not-trusted"
 #: No loader for this harness is enabled at all (e.g. pi with its built-in MCP
 #: support disabled and no extension installed). Nothing can read anything.
@@ -291,6 +296,84 @@ def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
         root = _repo_root(Path(project_dir).resolve()) or Path(project_dir).resolve()
         files.insert(0, root / ".pi" / "settings.json")
     return tuple(files)
+
+
+#: pi's SAVED project-trust decisions — a JSON object mapping a CANONICAL directory
+#: path to `true`/`false` (`docs/security.md` §"Project trust"). ⛔ The store is READ,
+#: not assumed: reporting "trust is unobservable" while pi records the decision in a
+#: file this module can open turns the class into a permanent, dead-end ABSTENTION —
+#: measured on a repo `pi mcp list` had just green-lit as `connected … (direct,
+#: project)`, `classify` still answered `project-not-trusted`, and `tortoise onboard
+#: --harness pi --scope project` exited 3 without writing the MCP-first instructions.
+_PI_TRUST_STORE = ("agent", "trust.json")
+
+
+def _pi_trust_path() -> Path:
+    """pi's trust store under the agent dir this box actually uses."""
+    return Path.home().joinpath(".pi", *_PI_TRUST_STORE)
+
+
+def pi_saved_project_trust(project_dir: Path | None) -> bool | None:
+    """pi's SAVED trust decision for this directory, or `None` when it has none.
+
+    The NEAREST ancestor wins, exactly as pi's own `findNearestTrustEntry` resolves
+    it, so a decision saved for a parent folder covers the repo beneath it. An
+    unreadable or malformed store answers `None` — an ABSENCE of evidence, never a
+    decision, so the fail-closed direction is preserved.
+    """
+    try:
+        data = json.loads(_pi_trust_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        base = Path(project_dir or Path.cwd()).resolve()
+    except OSError:
+        return None
+    for candidate in (base, *base.parents):
+        decision = data.get(str(candidate))
+        if decision is True or decision is False:
+            return bool(decision)
+    return None
+
+
+def pi_default_project_trust() -> str | None:
+    """pi's GLOBAL `defaultProjectTrust` (`"ask"` when unset), or None if unreadable.
+
+    Only the GLOBAL settings file is consulted: this is the fallback pi applies when
+    no saved decision covers the directory, and a project-level value would be read
+    from the very file the trust decision gates.
+    """
+    path = Path.home() / ".pi" / "agent" / "settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get("defaultProjectTrust")
+    if isinstance(value, bool):
+        return "always" if value else "never"
+    return value if isinstance(value, str) else None
+
+
+def pi_project_trust(project_dir: Path | None) -> bool | None:
+    """PROVED trust (`True`), PROVED denial (`False`), or unobservable (`None`).
+
+    A saved decision outranks the global default, which outranks `"ask"`. `"ask"`
+    and an absent setting are `None` on purpose: that is the interactive prompt this
+    process never saw, and it is the only case the ABSTENTION is for.
+    """
+    saved = pi_saved_project_trust(project_dir)
+    if saved is not None:
+        return saved
+    default = pi_default_project_trust()
+    if default == "always":
+        return True
+    if default == "never":
+        return False
+    return None
 
 
 def _pi_extension_entries(project_dir: Path | None) -> list[str]:
@@ -1377,12 +1460,18 @@ def _entry_in_inactive_layer(harness: str, project_dir: Path | None
 
 
 def _project_trust_gate(harness: str, project_dir: Path | None,
-                        source: str | None) -> tuple[Loader, str] | None:
-    """The loader + layer when `source` is a layer that needs PROJECT TRUST.
+                        source: str | None) -> tuple[Loader, str, bool | None] | None:
+    """The loader + layer + DECISION when `source` sits behind PROJECT TRUST.
 
     Only a layer the loader itself gates is reported (`trust_gated_project is
     True`). An UNKNOWN gate is not treated as a gate — inventing one would refuse
     installs that work — and is left to `HARNESS_LOADER_NOTES` to say plainly.
+
+    ⛔ `None` covers TWO different facts and that is deliberate: there is no gate, or
+    pi's own records PROVE the project trusted (`pi_project_trust`), in which case the
+    layer IS read and abstaining over it would be a false non-answer on a working
+    install. The third element is the decision only in the case that reaches the
+    verdict: `False` (a saved denial) or `None` (nothing to read — pi would ask).
     """
     if not source:
         return None
@@ -1394,7 +1483,10 @@ def _project_trust_gate(harness: str, project_dir: Path | None,
         for rel in loader.project:
             layer = _project_layer(base, rel)
             if layer is not None and layer.resolve() == target:
-                return loader, str(layer)
+                decision = pi_project_trust(base)
+                if decision is True:
+                    return None
+                return loader, str(layer), decision
     return None
 
 
@@ -1485,23 +1577,39 @@ def _classify(harness: str, *, project_dir: Path | None = None
             configs_read=read)
     gated = _project_trust_gate(harness, project_dir, source)
     if gated is not None:
-        # ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN. The file is right, the entry
-        # is right, the loader is right — and whether this project's layer is READ
-        # depends on a trust decision this verifier cannot observe. Measured: `pi
-        # mcp list` in an untrusted repo prints ".pi/mcp.json is ignored because
-        # the project is not trusted". Greening it would put the tools in a report
-        # and not in the agent; calling it DOWN would prescribe a re-install of the
-        # file that is already correct.
-        loader, layer = gated
+        # ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN — for the ONE case pi's own
+        # records cannot settle. A saved decision (or `defaultProjectTrust`) IS read
+        # by `pi_project_trust`, so a project pi has been told to trust greens through
+        # the normal path and never reaches this branch; and a saved DENIAL is stated
+        # as a denial rather than as an unobservable, because the remedy differs. The
+        # pre-fix text asserted "the tools are NOT present" unconditionally and
+        # prescribed a trust step that a trusted project had already taken: a false
+        # fact plus a dead-end fix, on a box where `pi mcp list` was green.
+        loader, layer, decision = gated
+        denied = decision is False
         return Verdict(
             status=PROJECT_NOT_TRUSTED,
             detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
                     f"that {harness}'s {loader.name} loader reads only after PROJECT "
-                    f"TRUST — until this project is trusted the entry is ignored, so "
-                    f"the tools are NOT present"),
-            fix=(f"trust this project once (start {harness} in it and approve the "
+                    f"TRUST — "
+                    + ("pi's saved decision DENIES trust for this directory, so the "
+                       "entry is ignored and the tools are NOT present"
+                       if denied else
+                       "no saved decision covers this directory and pi's "
+                       "`defaultProjectTrust` is not `always`, so a non-interactive "
+                       "start would skip the layer — whether THIS session read it "
+                       "cannot be established from here")
+                    + f" (trust store: {_pi_trust_path()})"),
+            fix=("clear the denial once (a `/trust` decision in a "
+                 f"{harness} session started here, or `{harness} --approve`), then "
+                 f"re-run; or install into the layer that is read unconditionally: "
+                 f"`tortoise onboard --harness {harness} --scope user`"
+                 if denied else
+                 f"trust this project once (start {harness} in it and approve the "
                  f"project), or install into the layer that is read unconditionally: "
-                 f"`tortoise onboard --harness {harness} --scope user`"),
+                 f"`tortoise onboard --harness {harness} --scope user` — `{harness} "
+                 f"mcp list` started here is the confirmation this verifier cannot "
+                 f"observe"),
             source=layer, loader=loader.name, configs_read=read)
     if status == ENTRY_ABSENT and entry:
         # ⛔ THE ENTRY WAS **DROPPED**, NOT MERGED. `read_entry` hands back the

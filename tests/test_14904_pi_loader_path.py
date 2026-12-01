@@ -274,3 +274,124 @@ def test_the_loader_note_no_longer_claims_the_green_is_only_an_endpoint():
     note = mcp_selfcheck.HARNESS_LOADER_NOTES["pi"]
     assert "built-in" in note.lower() and ".mcp.json" in note
     assert "proves the ENDPOINT" not in note
+
+
+# ── 5 · project trust is a RECORD pi keeps, not an unknowable ─────────────
+#
+# The ABSTENTION was correct in direction and wrong in fact: `project-not-trusted`
+# said the decision "cannot be observed" while pi writes it to
+# `~/.pi/agent/trust.json` (`docs/security.md` §"Project trust"). Measured on a repo
+# `pi mcp list` reported as `connected … (direct, project)`, `classify` still
+# answered `project-not-trusted` on EVERY run, and `tortoise onboard --harness pi
+# --scope project` exited 3 without writing the MCP-first instructions — a class
+# with a remedy that cannot clear it, which is the dead end #14904 exists to remove.
+
+def _write_project_layer(project: Path) -> None:
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": harness_onboard.bridge_entry(
+            harness="pi", loader="pi-builtin")}}), encoding="utf-8")
+
+
+def _trust_store(home: Path, mapping: dict[str, bool]) -> None:
+    (home / ".pi" / "agent" / "trust.json").write_text(
+        json.dumps(mapping), encoding="utf-8")
+
+
+def _default_trust(home: Path, value: str) -> None:
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"defaultProjectTrust": value}), encoding="utf-8")
+
+
+def test_a_SAVED_trust_decision_greens_the_project_layer(
+        project, tmp_path, monkeypatch):
+    """The decision pi recorded is READ — so a trusted project is not an abstention."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    _trust_store(home, {str(project.resolve()): True})
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, verdict.line()
+    assert verdict.loader == "pi-builtin", (
+        "the trusted project layer IS the layer this loader reads — the verdict must "
+        f"resolve through it rather than abstain: {verdict.line()}")
+
+
+def test_a_saved_trust_decision_on_a_PARENT_covers_the_repo(
+        project, tmp_path, monkeypatch):
+    """Nearest-ancestor, as pi resolves it — a decision on the parent is a decision."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    child = project / "nested" / "deeper"
+    child.mkdir(parents=True)
+    (child / ".git").mkdir()
+    (project / ".pi").mkdir()
+    (project / ".pi" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": harness_onboard.bridge_entry(
+            harness="pi", loader="pi-builtin")}}), encoding="utf-8")
+    _trust_store(home, {str(project.resolve()): True})
+    verdict = mcp_selfcheck.classify("pi", project_dir=child)
+    assert verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, verdict.line()
+
+
+def test_a_DENIED_trust_decision_says_DENIED_and_names_the_remedy_that_clears_it(
+        project, tmp_path, monkeypatch):
+    """A denial is not an unobservable: the remedy is to clear it, and it says so."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    _trust_store(home, {str(project.resolve()): False})
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.PROJECT_NOT_TRUSTED, verdict.line()
+    assert "DENIES" in verdict.detail, verdict.detail
+    assert "/trust" in verdict.fix and "--scope user" in verdict.fix, verdict.fix
+
+
+def test_the_global_default_trust_setting_is_read_both_ways(
+        project, tmp_path, monkeypatch):
+    """`defaultProjectTrust: "always"` is a decision; `"never"` is the other one."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    _default_trust(home, "always")
+    always = mcp_selfcheck.classify("pi", project_dir=project)
+    assert always.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, always.line()
+
+    _default_trust(home, "never")
+    never = mcp_selfcheck.classify("pi", project_dir=project)
+    assert never.status == mcp_selfcheck.PROJECT_NOT_TRUSTED, never.line()
+    assert "DENIES" in never.detail, never.detail
+
+
+def test_ASK_and_an_unreadable_store_both_stay_ABSTENTIONS(
+        project, tmp_path, monkeypatch):
+    """Fail-closed: no evidence is `None`, never a green and never a denial."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    assert mcp_selfcheck.pi_project_trust(project) is None
+    assert mcp_selfcheck.classify(
+        "pi", project_dir=project).status == mcp_selfcheck.PROJECT_NOT_TRUSTED
+
+    _default_trust(home, "ask")
+    assert mcp_selfcheck.pi_project_trust(project) is None
+    assert mcp_selfcheck.classify(
+        "pi", project_dir=project).status == mcp_selfcheck.PROJECT_NOT_TRUSTED
+
+    (home / ".pi" / "agent" / "trust.json").write_text("{not json", encoding="utf-8")
+    assert mcp_selfcheck.pi_project_trust(project) is None, (
+        "a MALFORMED store is an absence of evidence — a parse failure must never "
+        "decide trust in either direction")
+
+
+def test_project_scope_writes_the_instructions_once_the_project_is_trusted(
+        project, tmp_path, monkeypatch):
+    """The end the finding measured: `--scope project` on a TRUSTED box must deliver.
+
+    Before this, the trust class made `out.verdict.ok` false BY CONSTRUCTION, so the
+    MCP-first sentences were never written and the command exited 3 on a correct
+    install. The live probe is opted out (`live=False`), so the remaining abstention
+    is `resolves-unprobed` — NOT the trust class, which is what this pins.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    out = harness_onboard.onboard(
+        harness="pi", project_dir=project, scope="project", live=False,
+        instructions=True)
+    assert out.verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, out.verdict.line()
+    assert "project-not-trusted" not in json.dumps(out.refusals), out.refusals

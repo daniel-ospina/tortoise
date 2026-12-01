@@ -76,15 +76,19 @@ tortoise onboard --harness pi   # claude | codex | cursor | pi
 > boxes. The installer detects the loader, writes **its** layers with **its** eager
 > key (`lazy: false` + `timeoutMs` for the extension; `exposure: "direct"` +
 > `timeout` for the built-in, whose default `codemode` would leave the tools
-> reachable only from a script), and prints both. `tortoise mcp-status` reports the
-> loader too, and refuses to green a file no running loader reads
+> reachable only from a script), and prints which loader it detected. `tortoise
+> mcp-status` refuses to green a file no running loader reads
 > (`loader-ignores-file`) or a project layer that is ignored until project trust
-> (`project-not-trusted`). If you want the layer pi reads on every session
-> regardless of trust, `--scope user`; if you want the reviewable project file,
-> `--scope project` (and trust the project once in pi).
+> (`project-not-trusted` — which is an ABSTENTION, and is answered from pi's own
+> `~/.pi/agent/trust.json` rather than assumed). The loader NAME is not yet on the
+> `mcp-status` surface (#14939); the installer is what prints it. If you want the
+> layer pi reads on every session regardless of trust, `--scope user`; if you want
+> the reviewable project file, `--scope project` (and trust the project once in pi).
 >
-> The entry the installer writes **on `pi`** carries **`"lazy": false`** and
-> **`"timeoutMs": 60000`**. That is not decoration: the extension connects a
+> The entry the installer writes **on `pi` when the `mcp-client` extension is the
+> running loader** carries **`"lazy": false`** and **`"timeoutMs": 60000`** (the
+> built-in's own eager pair is `exposure: "direct"` + `timeout: 60`, described two
+> paragraphs above). That is not decoration: the extension connects a
 > server at session start unless its entry says `lazy`, and it merges the files
 > with *the project's entry winning each field it SETS and inheriting each field it
 > OMITS* — so an entry that merely omits `lazy` inherits `true` from
