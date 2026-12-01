@@ -94,13 +94,25 @@ version: 1
 # `f8c750259cf24`), NOT this lane's.
 # With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
 # 790.0 s (b, c, e, f, j, l) and six at 789.9 s (a, d, g, h, i, k), so `ceil(790.0/60 x 2)` = 27 m
+# `tests/test_relation_orientation_14304.py` (`core`, the same flat 2.0 s `DEFAULT_FAST_WEIGHT`,
+# #14790) — so this tree holds `main`'s rows (those include
+# `tests/test_14721_superseded_never_outranks.py`, `ep`, which arrived with
+# `git show origin/main:config/ci-surfaces.yml` — it is NOT this lane's), and this PR registers ONE
+# row of its OWN on top of them: `tests/test_14911_layered_eval.py` (`core`).
+# With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
+# 789.4 s (a, d, f, i, k, l) and six at 789.5 s (b, c, e, g, h, j), so `ceil(789.5/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
 # (1620 / 790.0 = 2.0506) on every one of the twelve shards, so the two agree by construction
+# (1620 / 789.5 = 2.05193) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
 # #14860's two `durations` rows (flat 2.0 s each) moved the bins; the previous spellings of this
 # sentence were this branch's pre-fold `six at 789.5 / six at 789.4` and `main`'s `ten at 789.8 /
 # two at 789.7`, NEITHER of which describes the merged tree — a carried figure is the class
+# sentence were `ten at 789.3 / two at 789.2` (that one described the PRE-REGISTRATION tree, before
+# this PR's own row moved the bins by a tenth of a second), this branch's
+# `six at 829.1 / five at 829.0` and `main`'s `six at 789.0 / six at
+# 788.9`, NONE of which describes the merged tree — a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
