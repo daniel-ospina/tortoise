@@ -2194,14 +2194,22 @@ fi
 # removed that precondition for the reason the issue measures: a later push that changes
 # nothing the reviewer approved must not cost a fresh review.
 #
-# ⛔ SO WHAT DOES THIS SECTION PIN NOW? The CARVE ITSELF, in both directions:
-#   (a) an authored commit whose patch is IDENTICAL  → CARRIES (#14926)
-#   (b) the same commit as a merge                   → carries (unchanged)
-#   (c) a commit the BASE brought in                 → carries (unchanged)
-#   (d) an authored commit that EDITED a byte        → REFUSES, and it is the projection
-#       that refuses — the shape note is printed but is not the reason
-#   (e) a TRUNCATED reviewed or branch-side page     → REFUSES (the read guards, unchanged)
-#   (f) MUTATION: `return 1` restored                 → (a) refuses again
+# ⛔ SO WHAT DOES THIS SECTION PIN NOW? The CARVE ITSELF, in both directions. ⛔ THE LETTERS
+# BELOW ARE THE INLINE ROW LABELS, IN THE ORDER THE ROWS APPEAR (#14930 review cycle 3): a
+# reader — or a `grep 'TRUNCATED'` looking for coverage, or a mutant being aimed — who
+# follows this index must land on the row that enforces the behaviour it names. An index
+# whose `(d)` points at a truncation row instead of the edited-byte row is exactly the
+# hazard `(t22)`'s banner calls out, and it is why this one is enumerated from the rows.
+#   (a)  an authored commit whose patch is IDENTICAL → CARRIES (#14926)
+#   (b)  the same commit as a merge                  → carries (unchanged)
+#   (c)  a commit the BASE brought in                → carries (unchanged)
+#   (a2) an authored commit that EDITED a byte       → REFUSES, and it is the projection
+#        that refuses — the shape note is printed but is not the reason
+#   (a3) the same pair refused by the SILENT anchor/empty-projection arm → the note must
+#        NOT claim a diff/anchor warning that was never printed
+#   (d)  a TRUNCATED reviewed-side page              → REFUSES (the read guards, unchanged)
+#   (e)  a TRUNCATED BRANCH-side page                → REFUSES (the read guards, unchanged)
+#   (f)  MUTATION: `return 1` restored                → (a) refuses again
 # `NEWC` is a head-side commit the branch added after the review.
 NEWC="$(printf 'd%.0s' $(seq 1 12))"
 RELOCATED_MARKER="$(diff_marker "$STALE" "$SAME_SCOPE_ANCHOR")"   # anchor reproduces; patch would match
@@ -2273,8 +2281,27 @@ STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
 assert_rc 1 "(t23) a TRUNCATED commit list refuses (unverifiable is never a pass)"
 assert_contains "(t23) …and says the graph could not be READ, not that the branch was rewritten" "could not READ this PR's commit graph"
 
+# (e) BRANCH-SIDE TRUNCATION, the mirror of (d): if the branch-side page omits a sha,
+# an AUTHORED commit would look like one the base brought in — the exact failure this
+# guard exists to prevent — so a short page must refuse, not pass. This row is what
+# makes the branch-side guard observable: without it, reverting it to the old
+# `<= 250` test left the whole suite green (measured by the next review).
+STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
+    STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
+    STUB_ANCESTOR_COMMITS="${NEWC}:2" STUB_BRANCH_TOTAL=9 STUB_BRANCH_COUNT=1 \
+    STUB_BRANCH_SHAS="$NEWC" \
+    run_gate "$T/body-t23"
+assert_rc 1 "(t23) a TRUNCATED BRANCH-SIDE list refuses too (a missing sha must never read as 'came from the base')"
+assert_contains "(t23) …with the same 'could not READ' diagnosis" "could not READ this PR's commit graph"
+
+
 # (f) MUTATION: put the authored-commit `return 1` BACK and (a) must REFUSE again. Without
-# this the row is a behavioural claim, not an attribution.
+# this the row is a behavioural claim, not an attribution. ⛔ LAST IN THE SECTION ON PURPOSE:
+# it was inline `(e)` and the truncation rows kept their old positions, so the file order
+# read (d), (f), (e) — an index that has to apologise for its own sequence is the defect
+# `(t23)`'s banner was fixed for. The block is self-contained (`_saved_block`), so moving it
+# past `(e)` changes no predecessor state.
 MUT_NEWC="$T/mutant-newcommit-restored.sh"
 sed 's/^ *\[ "${p_np:-0}" -ge 2 \] || { patch_newcommit=1; }$/                [ "${p_np:-0}" -ge 2 ] || { patch_newcommit=1; return 1; }/' \
     "$RUN_BLOCK" > "$MUT_NEWC"
@@ -2294,21 +2321,6 @@ else
         bad "(t23) the MUTANT still carried (rc=$GATE_RC) — (a) does not attribute the removal"
     fi
 fi
-
-
-# (e) BRANCH-SIDE TRUNCATION, the mirror of (d): if the branch-side page omits a sha,
-# an AUTHORED commit would look like one the base brought in — the exact failure this
-# guard exists to prevent — so a short page must refuse, not pass. This row is what
-# makes the branch-side guard observable: without it, reverting it to the old
-# `<= 250` test left the whole suite green (measured by the next review).
-STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
-    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
-    STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
-    STUB_ANCESTOR_COMMITS="${NEWC}:2" STUB_BRANCH_TOTAL=9 STUB_BRANCH_COUNT=1 \
-    STUB_BRANCH_SHAS="$NEWC" \
-    run_gate "$T/body-t23"
-assert_rc 1 "(t23) a TRUNCATED BRANCH-SIDE list refuses too (a missing sha must never read as 'came from the base')"
-assert_contains "(t23) …with the same 'could not READ' diagnosis" "could not READ this PR's commit graph"
 
 
 # ── (t24) AN UNREADABLE ANCESTRY ANSWER IS NOT A REWRITE (review cycle 2, P2) ──
