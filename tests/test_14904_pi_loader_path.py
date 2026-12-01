@@ -893,10 +893,20 @@ def test_every_disable_spelling_pi_honours_is_recognised(project, tmp_path, monk
     """
     home = _home_with_extension(tmp_path, monkeypatch)   # extension ON DISK
 
-    # pi's own spellings: the resolved path form, and the glob exclusion.
+    # pi's own spellings: the resolved path form, the glob exclusion, an ABSOLUTE and a
+    # `~`-rooted entry (pi compares the resolved path, not only a bare relative one), the
+    # file-form install, and the basename arm. ⛔ The previous cut held a fixed tuple of
+    # bare-relative forms, so every absolute/`~`/file-form disable was CREDITED — a
+    # regression that reproduced #14904 end-to-end.
+    agent = home / ".pi" / "agent"
     for spelling in ("-extensions/mcp-client/index.ts",
                      "!extensions/mcp-client/index.ts",
-                     "!extensions/mcp-client/*.ts"):
+                     "!extensions/mcp-client/*.ts",
+                     "!extensions/mcp-client/{index.ts,index.js}",
+                     f"-{agent}/extensions/mcp-client/index.ts",
+                     f"!{agent}/extensions/mcp-client/index.ts",
+                     "-extensions/mcp-client.ts",
+                     "!index.ts"):
         (home / ".pi" / "agent" / "settings.json").write_text(
             json.dumps({"extensions": [spelling]}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
@@ -944,3 +954,43 @@ def test_the_TRUST_answer_outranks_loader_ignores_file(project, tmp_path, monkey
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.PROJECT_NOT_TRUSTED, (
         f"the actionable answer is the trust abstention, not a re-run loop: {verdict.line()}")
+
+
+def test_a_PROJECT_settings_file_cannot_disable_the_USER_scope_extension(
+        project, tmp_path, monkeypatch):
+    """pi feeds the user extension's override list from the GLOBAL settings only.
+
+    ⛔ Measured: a project-only `-extensions/mcp-client/index.ts` leaves the user-level
+    extension ENABLED in pi, while a detector that merges both layers disables it — the
+    wrong write lane, or a spurious `no-loader`.
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "settings.json").write_text(
+        json.dumps({"extensions": ["-extensions/mcp-client/index.ts"]}),
+        encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
+        "a project entry must not switch off the user-scope extension")
+
+
+def test_an_extension_left_ON_keeps_the_BASE_RULE_for_builtin_names(
+        project, tmp_path, monkeypatch):
+    """`-builtin:mcp` still disables the built-in — the rewrite must not lose it."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
+    assert mcp_selfcheck.active_loaders("pi", project) == ()
+
+
+def test_a_bare_GLOB_that_does_not_span_separators_leaves_the_extension_ON(
+        project, tmp_path, monkeypatch):
+    """`!*/index.ts` does NOT match `extensions/mcp-client/index.ts` — `*` spans no `/`.
+
+    pi's matcher is `minimatch`; a detector that let a single-component glob match a
+    multi-component path produced a false block on a working extension.
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["!*/index.ts"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
