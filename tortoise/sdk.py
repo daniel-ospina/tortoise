@@ -64325,3 +64325,92 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
                 stamped.append(child)
         frontier = [child for child, _ in nxt]
     return stamped
+
+
+# ⛔ #13829 — THE CACHE VERDICT IS SPENT AT THE DOOR, NOT AT THE ARM. `_enforce_quota`
+# publishes ONE `allowance_gate.CacheFoldDenial` per DOOR CALL when an over-cap
+# tenant's write is declared truth-carried (`mcp_server._container_truth_carried`,
+# `tortoise_diary_write`, `tortoise_assess_source`), and the only consumer is the
+# fold inside `_create_point` (`cache_fold_denial()`, consume-once). The declaration
+# is therefore about the CALL, not one branch of it: a raise ANYWHERE between the
+# gate and that fold — including `create_entity`'s own validates, which run BEFORE
+# the `point`/`diary` arm is reached (`_validate_extracted_from`, the `_server_id`
+# nested-flatten guard) — would leave the verdict set and deny the NEXT fold in
+# this context a cache write nobody capped. That is the "publish without a
+# guaranteed consumer" edge PR #13835 closed on `_create_point`'s bare dedup and
+# #7819 temporal arms, reached from the container instead (#14891 review F2).
+#
+# ⛔ WIRED HERE, AT MODULE SCOPE, FOR THE SAME MEASURED REASON
+# `_wire_vocabulary_gap_run_reader_10626` IS — and the reason is not stylistic: a
+# decorator line on `create_entity` inside the class body would insert ~30 lines
+# ABOVE the middle of a 63k-line module and re-stale 466 `tortoise/sdk.py:NNNNN`
+# citations across `docs/`/`tools/` (measured at this head), which this repo pins by
+# CONTENT (`tests/test_12184_shifted_cites.py`). Wiring after the class changes no
+# existing line at all. `functools.wraps` keeps the name, the signature and the
+# DOCSTRING, and `inspect.getsource`/`getdoc` unwrap, so every pin that reads the
+# door (`test_11609_door_retirement`'s dispatch-arm derivation,
+# `test_taxonomy`'s docstring arms) reads exactly what it read before.
+#: Every SDK unit a `truth_carried=True` DOOR calls — i.e. every unit that can
+#: leave the gate's published verdict unconsumed by RAISING before its fold.
+#:
+#: ⛔ THE SET, NOT ONE NAME (#14891 review F3), AND DERIVED FROM THE DOORS (#14891
+#: review F4). The guard was first wired for `create_entity` alone while the
+#: comment above enumerates THREE declaring doors; the second cut enumerated
+#: three units and still MISSED `_create_point` — the callee of the
+#: `tortoise_create_point` #3883 shim (`mcp_server.py:4524`, still answering,
+#: still declaring). `_create_point` validates before its fold too
+#: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
+#: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the
+#: verdict exactly like `_assess_source` did. The enumeration is therefore checked
+#: against `tests/test_13829_cache_cap_at_fold.py::_DECLARING_SITES` (the same
+#: table that pins every declaring door), not against a second hand-written list.
+#:
+#: ⛔ AND NOT `_checkpoint`/`_ingest`: they are in `_DECLARED_EXCLUDED` because one
+#: published verdict cannot cover a loop of `_create_point` calls, so they publish
+#: nothing and there is nothing to spend. Wrapping them would claim a duty they do
+#: not have.
+_SPENDS_THE_VERDICT_UNITS_13829: tuple[str, ...] = (
+    "create_entity", "_create_point", "_diary_write", "_assess_source")
+
+
+def _spends_the_verdict_on_raise_13829(_original):
+    """Wrap ONE unit so any raise out of it spends the published verdict.
+
+    ⛔ THE ORIGINAL IS CLOSED OVER BY A FACTORY, NOT BOUND AS A KEYWORD-ONLY
+    DEFAULT (#14891 review P1). The loop-rebinding hazard is real — a wrapper
+    closing over the loop variable would make every unit call the LAST one — but a
+    default argument named `__original` is not a fix for it: the canonical door
+    forwards caller data as `**props` (`mcp_server.tortoise_create_entity(…,
+    **(props or {}))`), so `props={"__original": "v"}` bound the caller's STRING
+    where the callable was expected and refused a write that door accepted before
+    this guard existed (`'str' object is not callable`). This module has no class
+    body to mangle the name in and the props are arbitrary, so the only safe
+    binding is one no caller can reach: one closure per call, no extra parameter.
+    Same shape as `_wire_vocabulary_gap_run_reader_10626` above.
+    """
+    import functools
+
+    @functools.wraps(_original)
+    def _spends_the_verdict(self, *args, **kwargs):
+        try:
+            return _original(self, *args, **kwargs)
+        except BaseException:
+            _discard_published_cache_fold_denial()
+            raise
+
+    return _spends_the_verdict
+
+
+def _wire_spends_published_cache_verdict_13829() -> None:
+    """Discard a published cache verdict on ANY raise out of a declaring door's unit.
+
+    Discarding after a consume is a no-op (`cache_fold_denial` is consume-once), so
+    a raise from deeper in a SERVED write cannot weaken the fold it guards.
+    """
+    for _unit in _SPENDS_THE_VERDICT_UNITS_13829:
+        setattr(TortoiseSDK, _unit,
+                _spends_the_verdict_on_raise_13829(getattr(TortoiseSDK, _unit)))
+
+
+_wire_spends_published_cache_verdict_13829()
+
