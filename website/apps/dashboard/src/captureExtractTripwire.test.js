@@ -305,6 +305,21 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'of its own (e.g. `{wizardHarness && (<div role="status">`) gates the region on the '
     + 'pick while `statusAt > gateClose` still holds, so the position assert alone does '
     + 'not catch the announcement regression it is named for')
+  // ⛔ AND A WHITESPACE WINDOW IS NOT THE WHOLE STORY. A gate that encloses BOTH the
+  // picker and the region leaves that window pristine: `{wizardHarness && (<div
+  // className="harness-pick-area">` … picker … region … `</div>)}` closes on `)}`, so
+  // `gateClose` still names the inner `</>)}` and the window is whitespace — while the
+  // region is pick-gated again, in the same frame as its child (measured: 12 pass /
+  // 0 fail). The container is the boundary that catches it: the FIRST pick gate inside
+  // `.harness-connect` must be the picker gate itself, so nothing can gate the pair.
+  const connectAt = mainJsx.lastIndexOf('<div className="harness-connect">', gateOpen)
+  assert.ok(connectAt !== -1 && connectAt < gateOpen,
+    'the connect container must open before the picker gate — re-derive this pin')
+  assert.equal(mainJsx.indexOf('{wizardHarness &&', connectAt), gateOpen,
+    'the first pick gate inside .harness-connect must be the picker gate itself — an '
+    + 'earlier one wraps the region together with the picker, which gates the region on '
+    + 'the pick (same paint frame as its child, so no announcement) while the window '
+    + 'between the two stays whitespace-only')
   const region = mainJsx.slice(statusAt, navAt)
   assert.match(region, /\{wizardHarness && serverHarnessConnected && \(/,
     'the caption inside the always-mounted region must itself require a picked harness AND '
