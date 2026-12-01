@@ -3513,13 +3513,18 @@ surfaces:
   # #14907 (new file, this PR): the `record` verb's on/off surface —
   # `tortoise record on|off --harness <h>` (`tortoise/__main__.py`'s `_cmd_record`)
   # and the installer seams it calls in `tortoise/capture_install.py`. Every test
-  # drives the REAL `python -m tortoise` and asserts the resolved bytes on disk.
+  # asserts the resolved bytes on disk (never source text); the ones that take the
+  # `cli` fixture drive the REAL `python -m tortoise`, the rest call
+  # `install_capture` / `remove_capture` in-process.
   # DUAL-REGISTERED with `api` for the #9556 reason exactly: `tortoise/__main__.py`
   # is an EXACT `api` SOURCE_PATTERN whose match REPLACES the `core` fallback
   # (#2938), so a verb-only diff never runs THIS row (measured:
   # `--changed-files tortoise/__main__.py` → `surfaces: ['api']`, this file
   # ABSENT from `test_files`). `capture_install.py` matches no SOURCE_PATTERN, so
-  # a mechanism-only diff falls through to `core` and this row carries it. DB-free
+  # a mechanism-only diff falls through to `core` and this row carries it. The
+  # tests that take the `cli` fixture drive the real `python -m tortoise`; the rest
+  # call `install_capture` / `remove_capture` in-process — all of them assert the
+  # resolved bytes on disk rather than source text. DB-free
   # (`TORTOISE_DB_URI=""`, every path under `tmp_path`), so deliberately NOT
   # carve_out-registered.
   - test_record_verb.py

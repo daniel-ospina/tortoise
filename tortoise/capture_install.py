@@ -3672,9 +3672,16 @@ RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi"})
 #:
 #: The three are checked against the shipped artifacts, not asserted: the
 #: claude hooks read ``TORTOISE_CAPTURE`` in bash, and the codex/cursor hooks
-#: shell out to `tortoise session capture`, whose primitive gate is
-#: ``capture_consent.capture_declined_reason``.  Pinned by
-#: ``tests/test_record_verb.py`` (the opt-in line appears for exactly these).
+#: shell out to `tortoise sessions import`, whose consent gate is
+#: ``capture_consent.capture_consent_enabled`` in ``_cmd_sessions_import``
+#: (which records the durable notice through ``record_capture_declined``). ⛔ NOT
+#: `session capture`, whose primitive gate is ``capture_declined_reason``: the
+#: codex hook says in capitals that switching to it would be a no-op
+#: (``tortoise/codex-hooks/session-end.sh`` — measured, `session capture` parses
+#: 0 turns of a codex transcript, `sessions import` reaches the server), so the
+#: first reader to verify that spelling would find the reason evaporate and
+#: delete a correct entry. Pinned by ``tests/test_record_verb.py`` (the opt-in
+#: line appears for exactly these).
 CONSENT_GATED_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor"})
 
 

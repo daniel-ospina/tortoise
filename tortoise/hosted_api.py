@@ -34289,16 +34289,33 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
     ``fork = None`` into a fresh default graph and silently dropped the owner's
     choice — the one thing this carry exists to preserve.
 
-    So the FLOW keys are ranked after the progress keys, and every one of them
-    is orderable for the same reason the progress keys are — monotonic along a
-    copy chain, not a guess about what the value means:
+    So the FLOW keys are ranked after the progress keys, and each one is
+    orderable for a stated reason — monotonic along a copy chain, not a guess
+    about what the value means:
 
-    * ``fork`` — SET-ONCE (`write_fork` answers 'conflict' rather than
-      overwrite), copied forward, so a snapshot carrying one is strictly later
-      than a snapshot that has none;
-    * ``fork_unsure_at`` — LWW while the fork is unset, and CLEARED when the fork
-      is answered, so among snapshots still awaiting a choice a later stamp is a
-      later state;
+    * ``fork`` + ``fork_unsure_at`` — ranked as ONE **engagement** bit, NOT as
+      two orderable values (#14907 stage 6). The pair used to be orderable and
+      this ranking used it: `write_fork` was set-once and
+      `write_fork_unsure_at` REFUSED an already-answered org, so the answer
+      could only ever be ADDED and "carries a fork" strictly beat "does not".
+      Stage 6 deliberately breaks that: the answer is changeable while setup is
+      open, and each verb CLEARS the other's key (`onboarding_checkpoint` calls
+      `clear_fork_unsure_at` after a fork write; `write_fork_unsure_at` sets
+      `n.fork = NULL` in the same statement). Both directions are therefore
+      legal transitions, so NEITHER "has a fork" NOR "has a stamp" is later
+      than the other — swap the two keys and the stale answer beats a newer
+      deferral, keep them and the stale deferral beats a newer answer. What IS
+      monotonic is engagement itself: every legal transition leaves at least
+      one of the two set, so ``engaged`` only goes 0 → 1 along a chain — which
+      is exactly the premium #10452 needed (an engaged snapshot must beat an
+      unengaged one).
+      ⛔ THE RESIDUAL IS NAMED, NOT GUESSED: two ENGAGED snapshots that differ
+      only in WHICH key is set (answer vs deferral) — or in the answer itself
+      (`self` vs `build`, now that a change is legal) — tie here and fall to
+      candidate order. Ordering them would need a per-write counter the node
+      does not carry: `version` is written as `1` at creation and never
+      incremented (`grep -n 'version' tortoise/onboarding/state.py`). Asserting
+      an order anyway is the false precision this docstring exists to avoid.
     * ``compact`` — set at node creation and carried forward, so it only ever
       goes False → True along a chain.
 
@@ -34312,10 +34329,13 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
     status = 1 if node.get("status") == "complete" else 0
     members = sum(len(steps_done or ()) for steps_done in
                   _os.parse_member_progress(node.get("member_progress")).values())
-    fork = 1 if node.get("fork") in _os.FORK_VALUES else 0
-    unsure = str(node.get("fork_unsure_at") or "")
+    # #14907 stage 6: the two fork keys are MUTUALLY CLEARING, so neither is
+    # orderable on its own — only the fact of engagement is monotonic (see the
+    # docstring's first FLOW bullet).
+    engaged = 1 if (node.get("fork") in _os.FORK_VALUES
+                    or node.get("fork_unsure_at")) else 0
     compact = 1 if node.get("compact") else 0
-    return (status, len(steps), members, fork, unsure, compact)
+    return (status, len(steps), members, engaged, compact)
 
 
 def _pick_onboarding_source(candidates: list[str], org_id: str) -> str | None:

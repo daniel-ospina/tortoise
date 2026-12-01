@@ -933,6 +933,15 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   further gates it. `codex` also prints the TRUST requirement (Codex will not
   RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
   either into "recording is on" when you report back.
+- **The Settings row keeps reading `Recording` after a local stop, and that is
+  not a bug to report as one.** That word is derived from the last CAPTURE
+  RECEIPT the server saw (`session_capture_receipt_<harness>`), and
+  `tortoise record off` is a local act that makes no API call — so the server's
+  last observation stands, and no new receipt is filed by this machine until
+  recording is turned back on (or the Organization switch stops accepting
+  captures at all). Say it that way — "stopped on this machine; Settings still
+  shows the last session the server saw" — and never tell the user the row will
+  flip on its own.
 - **These are NOT MCP tools** (#14907: "we don't add it to the MCP"). Stopping a
   recorder is a local act that needs the shell, and the dashboard's Settings row
   hands the user the sentence to give you rather than a button that cannot reach
