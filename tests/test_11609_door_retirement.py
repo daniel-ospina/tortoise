@@ -388,14 +388,9 @@ NO_CONTAINER_YET = {
     # since #4282 — so "no container row yet" was already false). Each left in the change
     # that made its reason false, which is the whole contract of `PROTECTED`.
     #
-    # The two below are the residue, and neither is retirable by this lane:
-    #   · `tortoise_org_create` — `tenancy:create_memory_graph` is an SDK/REST operation and
-    #     the 2026-09-22 settlement keeps tenancy off the MCP, so there is NO MCP
-    #     destination to forward to. Removing it is an ARCHIVE batch (no destination), and
-    #     it is not this lane's: `tests/test_13036_capstone_v2.py` records it in
-    #     `UNDRIVEN` as "excluded from tenant HTTP by design" (its own doctrine: an
-    #     UNDRIVEN row is recorded, never passed), and `tortoise/supabase_control.py`
-    #     documents it as the MCP entry point.
+    # The one below is the residue, and it is not retirable without its precondition:
+    #   · `tortoise_org_create` LEFT in #11609 lane P12 — see the block at the end of this
+    #     comment; it was archived, not forwarded.
     #   · `tortoise_ingest` — `write_knowledge_batch` exists only on the SDK (so no MCP
     #     pointer can name it), and the MCP door has a LIVE product caller:
     #     `tortoise/curation.py`'s `IngestWriter` (`TOOL = "tortoise_ingest"`) writes through
@@ -403,7 +398,14 @@ NO_CONTAINER_YET = {
     #     separate batch that converts the caller first. ⛔ Not a "blocked forever": the
     #     owner's 2026-11-12 ruling removes everything outside the target, and this is the
     #     named precondition for doing it.
-    "tortoise_org_create": "account tenancy, not on the MCP (#11609 settled 2026-09-22)",
+    #
+    # ⛔ `tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12, and it left by the
+    # ARCHIVE mechanism rather than a pointer — its destination
+    # (`tenancy:create_memory_graph`) is a router path, never a tool, so it had no MCP row
+    # to retire into. Tenancy is not on the MCP (settled 2026-09-22), the door was already
+    # excluded from tenant HTTP, and the operation is served by the console path
+    # (`POST /internal/provision`) and the approved SDK tenancy block
+    # (`create_memory_graph`, row 29). Code: `archive/mcp-tools/b12-last-three/`.
     "tortoise_ingest": "write_knowledge_batch is SDK-only; a live hosted caller (curation.IngestWriter) must move first",
 }
 
@@ -660,8 +662,8 @@ class TestEveryPointerResolvesInOneHop:
         `len(TOOL_REGISTRY) == 42` pin ever existed, so 42 is not a surface this chain may
         claim as advertised.
         """
-        assert len(TOOL_REGISTRY) == 30, (
-            f"live surface is {len(TOOL_REGISTRY)}, not 30 — every wave removes doors "
+        assert len(TOOL_REGISTRY) == 29, (
+            f"live surface is {len(TOOL_REGISTRY)}, not 29 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
             "44 − 4 (P6's two pairs) = 40, then 40 + 4 (P7's registrations) − 5 "
@@ -669,7 +671,10 @@ class TestEveryPointerResolvesInOneHop:
             "delete, list_graphs) = 39, then 39 − 9 (P11's envelope doors: search, "
             "search_sessions, suggest_entry_points, list_batches, list_namespaces, "
             "diary_read, expand_relationships, check_structure, calibrate_summary, "
-            "each retiring once its container carried the list envelope) = 30")
+            "each retiring once its container carried the list envelope) = 30, then "
+            "30 − 1 (P12's ARCHIVE of `tortoise_org_create`: an archived door leaves the "
+            "advertised surface without a container, which is the difference between "
+            "this batch and every forward retirement above) = 29")
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
@@ -1027,16 +1032,16 @@ class TestProtectedDoorsStayLive:
             f"PROTECTED holds {len(PROTECTED)}: the registry block names 1 door with a "
             "retaining property — if a door gained or lost one, move it in the batch that "
             "changed the code, not to wherever a green run lands")
-        assert len(NO_CONTAINER_YET) == 2, (
-            f"NO_CONTAINER_YET holds {len(NO_CONTAINER_YET)}: two names are held because "
-            "their destination is not a live MCP door — `tortoise_org_create` (tenancy) "
-            "and `tortoise_ingest` (SDK-only destination, live hosted caller). A "
-            "container landing, or an archive batch moving its caller, moves one")
+        assert len(NO_CONTAINER_YET) == 1, (
+            f"NO_CONTAINER_YET holds {len(NO_CONTAINER_YET)}: one name is held because its "
+            "destination is not a live MCP door (`tortoise_ingest` — SDK-only destination, "
+            "live hosted caller). A container landing, or an archive batch moving its "
+            "caller, moves it")
         both = set(PROTECTED) & set(NO_CONTAINER_YET)
         assert not both, f"a door is in both tables, which is a contradiction: {both}"
         population = set(PROTECTED) | set(NO_CONTAINER_YET)
-        assert len(population) == 3, (
-            f"the two tables cover {len(population)} names, not the 3 live names off the "
+        assert len(population) == 2, (
+            f"the two tables cover {len(population)} names, not the 2 live names off the "
             "27-target that the registry block enumerates — a live door dropped from both "
             "is a door with NO recorded reason to stay live")
         missing = sorted(n for n in population if n not in live)
