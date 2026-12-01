@@ -652,6 +652,17 @@ html { scroll-padding-top: 24px; }
 /* the gap owns the spacing above the nav — `.wizard-nav`'s own margin-top would
    add to it (PR-gate UX: one step, three different rhythms between branches) */
 .harness-connect > .wizard-nav, .connect-build > .wizard-nav { margin-top: 0; }
+/* #14932: the live connection region must be mounted even while it is EMPTY — a
+   `role="status"` region that mounts WITH its content is committed in one paint
+   frame and is never announced (the #3428/#2937 note in main.jsx). So it is now
+   an unconditional flex item instead of living inside the picker gate, and an
+   EMPTY flex item still costs one gap: picker → [empty region] → nav would be
+   two gaps where the gated layout had one (25.6px of dead space above the nav on
+   the state every user sees first). Cancel exactly that one gap — `-0.8rem` on
+   each side against the 1.6rem rhythm — and drop the cancellation the moment the
+   region has a child, so the caption keeps the normal rhythm. `:empty` matches
+   because React commits no node at all for an untaken `{cond && <p/>}` arm. */
+.harness-connect > div[role="status"]:empty { margin: -0.8rem 0; }
 .connect-build { display: flex; flex-direction: column; gap: 1.6rem; }
 .harness-chooser { display: flex; flex-direction: column; gap: 0.55rem; }
 .wizard-field-label {

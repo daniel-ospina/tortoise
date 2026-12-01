@@ -10645,9 +10645,9 @@ function claimIntentInFlight() {
                               frame and is NOT announced — the a11y reason the
                               done step mounts its region empty up front (see the
                               #3428/#2937 note above). The REGION is therefore
-                              always mounted and empty; only its CHILD arrives when
-                              the edge lands, which is what makes the announcement
-                              fire.
+                              mounted UNCONDITIONALLY, before any child can exist;
+                              only its CHILD arrives when the edge lands, which is
+                              what makes the announcement fire.
                               ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
                               corrections, both measured:
                               (a) "just called" asserted RECENCY this input cannot
@@ -10668,11 +10668,15 @@ function claimIntentInFlight() {
                               is already known (an already-connected org → user
                               picks a leaf), so the announcement never fires — the
                               exact case the empty region exists for. The REGION
-                              is outside the gate again (always mounted, empty);
-                              the picker requirement moved onto the CHILD condition
-                              below, so no sentence prints without a harness
-                              picked AND the child still arrives in a later frame
-                              than the region's mount. */}
+                              is outside the gate again — never gated on the pick,
+                              so on the path this fixes (the edge landing while
+                              the user is on this page) it is already mounted and
+                              only its CHILD arrives. The picker requirement moved
+                              onto the CHILD condition below, so no sentence prints
+                              without a harness picked. On a RE-ENTRY path
+                              (step 3 → Back) the pick is already known, so region
+                              and child commit together — nothing transitioned on
+                              that path, so there is nothing to announce. */}
                           </>)}
                           <div role="status">
                             {wizardHarness && serverHarnessConnected && (

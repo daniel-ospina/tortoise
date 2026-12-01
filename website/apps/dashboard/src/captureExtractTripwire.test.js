@@ -264,9 +264,10 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   assert.notEqual(gateOpen, -1, 'the picker gate moved — re-derive this pin')
   const statusAt = mainJsx.indexOf('<div role="status">', gateOpen)
   assert.notEqual(statusAt, -1, 'the status region vanished — re-derive this pin')
-  // The gate's close is the fragment terminator that immediately precedes its next
-  // sibling (`<div className="wizard-nav">`) — NOT the first `</>)}` after the gate,
-  // which is matched inside prose/comment text and would make this pin lie.
+  // The gate's close is the LAST fragment terminator before the nav — the first
+  // `</>)}` after the gate is matched inside prose/comment text and would make
+  // this pin lie. Since #14932 the terminator is followed by the always-mounted
+  // status region, and only then by the nav.
   const navAt = mainJsx.indexOf('<div className="wizard-nav">', statusAt)
   assert.notEqual(navAt, -1, 'the connect nav moved — re-derive this pin')
   const gateClose = mainJsx.lastIndexOf('</>)}', navAt)
@@ -278,7 +279,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // known (an already-connected Organization → user picks a leaf), so the
   // announcement never fires — the exact case an always-mounted empty region
   // exists for. The requirement is therefore the pair, not the position:
-  //   the REGION is outside the gate (always mounted, empty) — below, and
+  //   the REGION is mounted unconditionally, never gated on the pick — below, and
   //   the CHILD carries the picker + connection requirement — the next assert.
   assert.ok(statusAt > gateClose,
     'the live connection region must render OUTSIDE the picker gate — inside it, it mounts '
