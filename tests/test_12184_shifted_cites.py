@@ -109,6 +109,13 @@ _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- docs/architecture/SUBSTRATE-REBUILD-MAP.md §5's move list (the #11682 corpus-join block)
+    # ⛔ THEN ALL EIGHT `sdk.py` ROWS ROTATED +39 AT #11609 LANE P12, together and for ONE cause:
+    # archiving `tortoise_query` moved its #13034 terminal-status predicate INTO
+    # `TortoiseSDK.search_knowledge`'s `tag=` arm (`+40/-1`, hunks at `:31091`-`:31168`), which is
+    # ABOVE every row here — `38022`→`38061`, `38064`→`38103`, `37522`→`37561`, `37553`→`37592`,
+    # `38002`→`38041`, `38021`→`38060`, `38042`→`38081`. The document and this table moved
+    # TOGETHER. Re-derived by CONTENT at this head (each pinned fragment grepped in
+    # `tortoise/sdk.py` and the pin re-anchored on the line that carries it), never by arithmetic.
     # ⛔ EVERY `sdk.py` ROW BELOW MOVED +1 AT #14592, together and for ONE cause: that
     # branch's `_get_entity` label-set hunk adds one line above these addresses, so the
     # whole rotation is +1 and a per-row re-point would be nine chances to leave one
