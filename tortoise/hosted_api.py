@@ -7697,7 +7697,8 @@ async def provision_tenant(request: Request):
         _minted_here = not (_seen and _seen[0][0])
         # #2001 (W5): eager OnboardingState init in the SAME statement as
         # TeamMeta (graph-side atomicity) — first-org semantics here
-        # (selfhost single-tenant mint; fork card asked once, set-once).
+        # (selfhost single-tenant mint; fork card asked once — the answer is
+        # changeable while setup is open, #14907 stage 6).
         from tortoise.onboarding import state as _os
         _init_q, _init_p = _os.eager_init_query(
             "CREATE (:TeamMeta {name: $name, created: $now})",
@@ -26706,12 +26707,10 @@ def _record_capture_last_error(org_id: str, harness: str | None,
 # records harness + server timestamp. #3700: the `harness` in that key is the
 # CALLER's declaration (`InstallProbeRequest.harness`), not a server
 # observation — no credential→harness binding exists, so the server observed
-# that an install signal arrived, not which harness sent it. The dashboard
-# discloses that: the row rendering this probe-derived state shows the
-# attribution beside the harness NAME
-# (`website/apps/dashboard/src/captureStatus.js::harnessAttributionForHarness`,
-# using `harnesses.js::HARNESS_ATTRIBUTION`) — the plain `waiting` label
-# itself does not carry it.
+# that an install signal arrived, not which harness sent it. The plain state
+# word therefore carries no attribution (`waiting` renders as `No sessions
+# yet`), and #14907 replaced the per-row caveat with the row's one ACTION
+# (`tortoise record on|off --harness <h>`), which acts on the machine it names.
 # The dashboard 4-state (off →
 # install-pending → waiting → active, Task 16/17 canonical names) reads it:
 # NO probe yet ⇒ install-pending; probe no receipt ⇒ waiting; receipt ⇒
@@ -45219,7 +45218,8 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
 
 
 # #2001 (W5): agent/internal checkpoint — the ONLY surface for the agent
-# steps + fork/compact set-once + last_decide_attempt LWW + member_progress.
+# steps + fork `changeable-while-open` (#14907 stage 6) + compact set-once +
+# last_decide_attempt LWW + member_progress.
 # Per-step write-surface ownership (scope pin 8): the PATCH surface accepts
 # operational keys + catalog-presented (no dashboard path has sent the latter
 # since #3913); agents checkpoint everything else.
@@ -45256,7 +45256,7 @@ class OnboardingCheckpointRequest(BaseModel):
     status: str | None = None
     # #2407: "not sure yet — decide later" fork-card answer — a MARKER
     # (true) that records fork_unsure_at server-side WITHOUT consuming the
-    # set-once fork value. Never a timestamp from the client (server-stamped).
+    # fork value. Never a timestamp from the client (server-stamped).
     fork_unsure_at: bool | None = None
     model_config = {"extra": "forbid"}
 
@@ -45280,11 +45280,15 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
       path has sent a step since the #3913 owner ruling; see
       ``_DASHBOARD_WRITABLE_STEPS``); the non-step FLOW ops below keep the
       dual-auth lane.
-    - fork/compact → set-once (first write wins; same-value replay 200;
+    - fork → `CHANGEABLE_WHILE_OPEN` (#14907 stage 6, **OVERRIDES** the
+      set-once rule): first write wins, same-value replay 200, a DIFFERENT
+      value 200 while the Organization's setup is open, and 409
+      ``fork_already_set`` once it is complete.
+    - compact → set-once (first write wins; same-value replay 200;
       changed → 409).
     - fork_unsure_at (true) → #2407 "not sure yet — decide later": records
       the fork-card deferral (server-stamped ISO timestamp) WITHOUT
-      consuming the set-once fork — fork stays NULL so the card stays
+      consuming the fork value — fork stays NULL so the card stays
       answerable; repeat → 200 (re-stamp); fork already set or compact org
       → 409 (never asked / already answered).
     - last_decide_attempt → LWW; 'failed' is SKIPPED once decide-completed
@@ -45366,6 +45370,11 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
                                     detail="fork must be 'self' or 'build'")
             outcome = _os.write_fork(proj, org_id, body.fork,
                                      status_from_mirror=legacy_mirror)
+            # #14907 stage 6: a 409 here means the Organization's setup is
+            # COMPLETE (`write_fork` = CHANGEABLE_WHILE_OPEN, which
+            # **OVERRIDES** the set-once fork rule). A different value while
+            # setup is still open returns 'changed' and persists — it is not a
+            # conflict, so nothing is raised for it.
             if outcome == "conflict":
                 raise HTTPException(
                     status_code=409,
