@@ -490,10 +490,13 @@ _PARTIAL_OMITTED = "20261018000001_record_point_money_value_2782.sql"
 #: The PARTIAL case for the third reader, whose own reader
 #: (`_jsonb_columns_for_dir`) fails closed on a tree with NO record table and
 #: cannot see one that is merely missing a file (#4625 review, F2). Measured on
-#: this head: omitting this migration removes SEVEN `jsonb` names the full set
-#: carries (`about_entities`, `keywords`, `participants`, `payload`,
-#: `provenance_spans`, `topics`, `url_aliases`) and raises nothing — the SHORT,
-#: plausible answer the memo must not freeze.
+#: this head: omitting this migration removes SIX `jsonb` names the full set
+#: carries (`about_entities`, `keywords`, `participants`, `provenance_spans`,
+#: `topics`, `url_aliases`) and raises nothing — the SHORT, plausible answer the
+#: memo must not freeze. ⛔ `payload` is NOT one of them any more: `graph_event`
+#: (`20261201000001_record_graph_event.sql`) declares a `payload jsonb` of its own
+#: and is in `THE_RECORD_TABLES`, so the name survives the omission — which is why
+#: the witness below is `about_entities` and not `payload`.
 _PARTIAL_JSONB_OMITTED = "20261012000001_record_event_stream.sql"
 
 #: ⛔ THE WITNESS IS A NAME ONLY THE OMITTED FILE DECLARES (review of `#13094`).
@@ -594,9 +597,11 @@ def test_a_partial_jsonb_read_does_not_freeze_the_name_set(monkeypatch, tmp_path
     container is not), with no error anywhere.
 
     FALSIFIER (executed): drop ONLY the `if complete:` gate in `jsonb_columns` and
-    the assertion below reds on `payload` — one of the names the short read DROPS.
-    (`embedding` would NOT discriminate here: it survives the omission, so an
-    earlier revision of this docstring named the wrong witness.)
+    the assertion below reds on `_PARTIAL_JSONB_WITNESS` (`about_entities`) — one of
+    the names the short read DROPS. ⛔ `payload` was this docstring's witness until
+    `graph_event` started declaring a `payload jsonb` of its own: it now SURVIVES the
+    omission, so naming it here would describe an arm that no longer reds.
+    (`embedding` would not discriminate either, for the same reason: it survives.)
     """
     source = _real_migrations()
     tree = tmp_path / "migrations"
