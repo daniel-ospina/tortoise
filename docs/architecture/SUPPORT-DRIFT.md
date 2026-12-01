@@ -496,7 +496,7 @@ be a structural edge outside every belief path — `R1`, not `IMPL`.**
 
 ### 4.1 The attach point — and what the log is
 
-**The event, and only the event.** Not the decision node (immutable, §1(g)); not the option edge (it carries
+**The event, and only the event — for what gets written.** (The read surface is §4.5.) Not the decision node (immutable, §1(g)); not the option edge (it carries
 EP message state, which is machinery, not a statement); not a new node (a kind, ruling (b)). It is also the
 only attach point the rails can see: `webhook_delivery._validated_types` filters by event **type**, and
 `event_store.read_after(types=…)` pages by type.
@@ -567,7 +567,7 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   not — the inversion §2.2 exists to prevent. (The moved node's own variance, if wanted, rides inside its
   `moved_by` row.)
 
-**Read as a set, those six fields give the four cases this document derives from the owner's requirement,
+**Read as a set, the three label fields (`leader_flipped`, `leader_credible`, `contention`) give the four cases this document derives from the owner's requirement,
 without anyone having
 decided who to wake up:** the leader changed credibly (`leader_flipped ∧ leader_credible`); the leader changed
 but on evidence too thin to stand behind (`leader_flipped ∧ ¬leader_credible`); an option moved without changing
@@ -639,16 +639,17 @@ Every read of a commitment — a feature, a plan, a goal, a vendor, a decision �
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
   "moved":  -0.42,                             // the change in this node's confidence since "since"
   "chain": [                                    // the link that moved, and what it moved through
-    {"id": "pt_…", "label": "Object", "kind": "feature", "mean_then": 0.82, "mean_now": 0.31},
-    {"id": "pt_…", "label": "Object", "kind": "painpoint", "mean_then": 0.79, "mean_now": 0.28},
-    {"id": "pt_…", "label": "Object", "kind": "segment", "mean_then": 0.88, "mean_now": 0.22}
+    {"id": "pt_…", "label": "Object", "kind": "product-strategy:feature", "mean_then": 0.82, "mean_now": 0.31},
+    {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
+    {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
   "basis":  "measured" | "partial" | "baseline-only"   // what the numbers actually rest on (§4.2's ep_state rules)
 }
 ```
 
-**Why this is the primary surface and not the log.** The value the owner names is that *"agents reading Tortoise
-don't build on the consequences of assumptions that are no longer true"*. An agent builds on a read. A log it never
+**Why this is the primary surface and not the log.** The value at stake — this document's restatement, not a
+phrase from an owner artifact — is that agents reading Tortoise should not build on the consequences of
+assumptions that are no longer true. An agent builds on a read. A log it never
 opens, and an alert it never receives, changes nothing about what it builds on. The field is present **whether or
 not anybody subscribed to anything** — it is a property of the answer, not a message about the answer.
 
@@ -710,7 +711,7 @@ partners:
 
 ---
 
-## §5 — What moves and what does not: support drift vs annulment vs supersession
+## §5 — Q4: what moves and what does not — support drift vs annulment vs supersession
 
 | | a new commitment? | does the **support** move? | what the commitment entity's state is | representable today? |
 |---|---|---|---|---|
@@ -789,7 +790,7 @@ and §4.2 records that too, because the log is inclusive).
     // ⛔ COMMITMENT-scoped, not decision-scoped: the chain case (§2.5) is a feature / plan / goal /
     //    vendor — an :Object — and has no eventId to put here. `label` ranges over the epistemic four.
     "commitment_id":   "<the commitment's id — `eventId` for an :Event, `id` for :Point/:Object/:Subject>",
-    "commitment_node": {"label": "Object", "objectKind": "feature"},   // or {"label":"Event","eventKind":"decision"}
+    "commitment_node": {"label": "Object", "objectKind": "product-strategy:feature"},   // or {"label":"Event","eventKind":"decision"}
     "commitment_form": "both",    // one of: chain | options | both (§6: one type, three topologies).
                                   //   "both" here: the fixture carries a `chain[]` AND a real flip.
     "since":           "2026-03-14",
@@ -1005,15 +1006,14 @@ the split ended. (A decision that is not an `:Event` cannot supply `commitment_i
     frozenset edit as mechanical housekeeping. ⛔ **`#14404` row (a)'s *"a new event kind on the existing
     stream is not a surface change"* does NOT authorise it** — §3.3(f) carries the `OVERRIDES` line that
     settles which of the two recorded positions governs the frozenset.
-12. **No Object-level or Subject-level delta, and no Object-level log line.** The owner's scope ruling names the
+12. **No Object-level or Subject-level *option-set* delta, and no Object-level log line.** The owner's scope ruling names the
     *"decision-level/**Object-level** delta computation"* as the foundation, and his comment says objects
     *"matter more for notifications"* than Points (the owner's scope ruling, quoted verbatim at the head of
     this document). ⛔ **This document designs the
-    decision-level half only.** An `:Object` appears here in exactly one role — as an **option of a decision**
-    (§2.1 layer 2) — so an Object that no decision ranges over has **no designed OPTION-SET line**. ⚠️ **That
-    narrowing was written before §2.5 and §4.5.1 existed, and it is now too wide: the CHAIN case needs no option
-    set at all** — it needs a chain of `IMPL` links and a commitment, which is exactly what §2.5 describes, so the
-    denial below applies to the option-set half only. The delta math (§4) is
+    decision-level half only.** An `:Object` appears here in two roles — as a **commitment** (§2.5, §4.5.1) and
+    as an **option of a decision** (§2.1 layer 2) — so an Object that no decision ranges over has **no designed
+    OPTION-SET line**. The CHAIN case needs no option set at all — it needs a chain of `IMPL` links and a
+    commitment, which is exactly what §2.5 describes — so that denial is the option-set half only. The delta math (§4) is
     shape-identical for an object's own belief, but its **option set** is the thing this design does not know
     how to derive, and inventing it here would be the relevance judgement §4.1 refuses. A follow-up that
     claims *"the foundations the ruling names"* (§8.1) must not read the absence of this item as coverage.
