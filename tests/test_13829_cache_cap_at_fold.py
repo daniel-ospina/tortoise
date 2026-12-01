@@ -679,6 +679,9 @@ _DECLARING_SITES = {
     # (`sdk.py:23495`, #13835). ⛔ "Update" is not a synonym for "no consumer",
     # and "the sweep would spend the verdict" is not a reason either: one write,
     # one consumer, both inside `_create_point`.
+    # ⛔ NOT PROSE ANY MORE: `test_assess_source_has_one_write_one_consumer`
+    # grades all three halves of that — ONE `_create_point` call, the sweep
+    # never reaching `_update_point`, and that an UPDATE still consumes.
     ("tortoise_assess_source", "_assess_source"): "True",
 }
 
@@ -1222,6 +1225,57 @@ def test_a_refused_assess_source_does_not_leave_the_verdict_set(journal_sdk):
         "a REFUSED `_assess_source` (score out of [0, 1]) returned with the "
         "published verdict still set: the next fold in this context is denied a "
         "cache write nobody capped (#13829 / #14891 review F3)")
+
+
+def test_assess_source_has_one_write_one_consumer_and_the_sweep_is_not_a_consumer():
+    """`_assess_source` heads the row above: ONE write, ONE consumer, and the
+    `outdated` sweep reaches no consumer at all.
+
+    ⛔ THIS ROW HAS NOW CARRIED THREE VERSIONS OF ITS REASON, and the first two
+    were false (#14891 review rounds 5-7). (1) *"the rows it marks `outdated` are
+    UPDATES, not folds, so they neither publish nor consume a verdict"* — an
+    UPDATE **does** consume: `_update_point` takes the published verdict at its
+    top (`sdk.py:23495`, #13835). (2) *"the sweep's consumer would spend the
+    verdict the fold above it needs"* — the sweep has NO consumer: the verdict is
+    spent inside `_create_point` (`sdk.py:62241`), and the sweep that follows is a
+    raw projection `SET p.outdated = true` (`sdk.py:62256`) plus
+    `_emit_event`/`_mark_dirty`/`_invalidate_*`.
+
+    What is actually TRUE, and what a future lane would break by "tidying" this
+    door, is the shape graded here — so it is graded rather than written down a
+    third time: exactly ONE `_create_point` call (one published verdict, one
+    consumer), the sweep never reaching `_update_point`, and `_update_point` still
+    consuming (which is why the sweep cannot be routed through it).
+
+    Reddens on: a SECOND `self._create_point(` call in `_assess_source` (the
+    `_checkpoint`/`_ingest` batch shape — one verdict cannot cover N writes),
+    routing the sweep through `self._update_point(`, or a `_update_point` that
+    stops taking the published verdict.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    source = inspect.getsource(TortoiseSDK._assess_source)
+    writes = source.count("self._create_point(")
+    assert writes == 1, (
+        f"`_assess_source` writes a Point {writes} times, and the declaration "
+        "above it is ONE published verdict for ONE consumer — N writes behind one "
+        "verdict is the batch shape `_DECLARED_EXCLUDED` refuses (#14891 review "
+        "F2)")
+    assert "self._update_point(" not in source, (
+        "`_assess_source` reaches `_update_point`, which TAKES the published "
+        "verdict at its top (`sdk.py:23495`) — so the `outdated` sweep would be a "
+        "second consumer of a verdict its Point write already spent (#14891 "
+        "review rounds 5-7)")
+
+    # …and the fact that makes the sweep's route load-bearing, graded rather than
+    # asserted in prose: an UPDATE really does consume. Without this the assertion
+    # above would be pinning an absence nobody can see the reason for.
+    update_source = inspect.getsource(TortoiseSDK._update_point)
+    assert "_published_cache_fold_denial()" in update_source, (
+        "`_update_point` no longer takes the published verdict, so 'an UPDATE "
+        "consumes' — the half of #14891 review F2 that made the door's original "
+        "sentence false — no longer holds: re-derive these pins instead of "
+        "loosening them")
 
 
 def test_every_declaring_door_s_unit_spends_the_verdict():
