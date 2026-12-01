@@ -284,8 +284,9 @@ export function tileAriaLabel(tile, inputs) {
 // The logo slot's content. A tile that declares `logo` renders the vendored
 // brand mark shipped under `public/marks/`; every other tile renders its
 // monogram. The monogram is the FALLBACK here, not the normal path —
-// `agent_sessions` is the one tile without a mark, and the fallback can never
-// produce a broken <img> for a tile that names no asset.
+// `agent_sessions` is the one tile with no brand mark (it declares `mark`,
+// never `logo`), and the fallback can never produce a broken <img> for a tile
+// that names no asset.
 export function tileMark(tile) {
   if (!tile) return { kind: 'monogram', text: '?' }
   if (tile.logo) return { kind: 'logo', src: tile.logo }

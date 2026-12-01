@@ -250,7 +250,7 @@ test('#14907 open P1 (applied at #14918 c16): block 4 describes the SETTING, nev
     'the per-leaf clause names the actual opt-in — a vague "opt in" is not the instruction')
 })
 
-test('#14907 open P1 (applied at #14918 c16): the success line claims no recency and sits inside the picker gate', () => {
+test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the success line claims no recency, sits OUTSIDE the picker gate, and is gated on the pick', () => {
   // (a) "just called" asserted recency the standing Organization-wide edge cannot
   //     support: resume → done → Back → Back renders it with nothing having called.
   // (b) the region sat AFTER the picker gate's `</>)}` , so that same path printed
@@ -271,9 +271,27 @@ test('#14907 open P1 (applied at #14918 c16): the success line claims no recency
   assert.notEqual(navAt, -1, 'the connect nav moved — re-derive this pin')
   const gateClose = mainJsx.lastIndexOf('</>)}', navAt)
   assert.ok(gateClose > gateOpen, 'the picker gate close must follow its open')
-  assert.ok(statusAt < gateClose,
-    'the live connection line must render INSIDE the picker gate — outside it, it '
-    + 'prints on a page where no harness has been picked (#14907 P1)')
+  // ⛔ #14918 cycle 22 REVERSES the placement this pin first asserted. Cycle 16
+  // fixed (b) by moving the REGION inside the picker gate, which broke the
+  // cycle-6 rule 20 lines above it in main.jsx: a region gated on the picker
+  // mounts in the SAME paint frame as its child whenever the pick is already
+  // known (an already-connected Organization → user picks a leaf), so the
+  // announcement never fires — the exact case an always-mounted empty region
+  // exists for. The requirement is therefore the pair, not the position:
+  //   the REGION is outside the gate (always mounted, empty) — below, and
+  //   the CHILD carries the picker + connection requirement — the next assert.
+  assert.ok(statusAt > gateClose,
+    'the live connection region must render OUTSIDE the picker gate — inside it, it mounts '
+    + 'in the same frame as its child when the pick is already known, so the status '
+    + 'announcement never fires (#14918 cycle 22 / the cycle-6 rule)')
+  const region = mainJsx.slice(statusAt, navAt)
+  assert.match(region, /\{wizardHarness && serverHarnessConnected && \(/,
+    'the caption inside the always-mounted region must itself require a picked harness AND '
+    + 'the connection — otherwise #14907 P1 returns and the sentence prints on a page where '
+    + 'no harness has been picked')
+  assert.doesNotMatch(region, /\{serverHarnessConnected && \(/,
+    'a bare connection gate must not return — it prints the sentence with no harness picked, '
+    + 'which is the #14907 P1 bug rather than its fix')
 })
 
 test('#14907 P2-6 (applied at #14918 c18): the capture disclosure survives on the Settings mount', () => {
