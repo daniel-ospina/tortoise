@@ -628,6 +628,27 @@ SCENARIOS: list[Scenario] = [
         bug_class_catcher=True,
     ),
     Scenario(
+        name="premature-convergence-delayed-climb",
+        candidate=(3.0, 2.0),
+        baseline=(30000.0, 1.0),
+        expected=exact_sum((3, 2), (30000, 1)),
+        derivation="analytic-exact-sum",
+        note=(
+            "⛔ THE PLATEAU-NEAR-ZERO TRAP, which `MIN_REFINEMENTS` does NOT close: the "
+            "sequence climbs 2.9e-40 -> 1.5e-16 -> 1.4e-9 -> 1.3e-8, so every step from "
+            "a near-zero plateau is itself smaller than the absolute `1e-11` test and "
+            "the loop declares convergence on a value 9e7 too small (measured before "
+            "the fix: `1.486618e-16` against the exact `1.3330223e-8`). A value AT OR "
+            "BELOW the tolerance scale is now accepted only if one further refinement "
+            "confirms it, so this row passes by returning the exact value or by "
+            "REFUSING — it can never return the plateau. Reference is an exact "
+            "rational (`exact_sum`), not another estimate."
+        ),
+        tol=1e-12,
+        may_refuse=True,
+        bug_class_catcher=True,
+    ),
+    Scenario(
         name="non-finite-grid-large-beta",
         candidate=(1.998, 997.002),
         baseline=(0.01, 3.992),
