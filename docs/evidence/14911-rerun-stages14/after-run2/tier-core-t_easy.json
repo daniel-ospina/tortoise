@@ -1,0 +1,3440 @@
+{
+ "issue": 14911,
+ "profile": "core",
+ "profile_label": "core vocabulary only \u2014 no business pack installed",
+ "tier": "T-easy",
+ "isolates": "baseline relation extraction + the admission test, with both endpoints named in ONE sentence",
+ "graph": "t14911_core_t_easy",
+ "docs": [
+  "easy-01"
+ ],
+ "started_at": 1796131952.863794,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [],
+  "resolved": {
+   "namespaces": [],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": []
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "easy-01",
+   "title": "Product note \u2014 Tortoise",
+   "turns": 2,
+   "chars": 338,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131953.4387012,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "easy-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:32:33.488670+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+      "kind": "statement",
+      "text": "Tortoise is the company's agent-memory product.",
+      "props": {
+       "quote": "Tortoise is the company's agent-memory product",
+       "search_keys": [
+        "Tortoise",
+        "agent-memory product",
+        "agent memory",
+        "what is Tortoise"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+      "kind": "statement",
+      "text": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+      "props": {
+       "quote": "its defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search",
+       "search_keys": [
+        "memory re-injection",
+        "re-surfaces a past decision",
+        "re-injection",
+        "defining capability"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "kind": "statement",
+      "text": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+      "props": {
+       "quote": "That capability is why renewal conversations start with the graph rather than with a search box",
+       "search_keys": [
+        "renewal conversations",
+        "start with the graph",
+        "not a search box",
+        "entry point"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+      "kind": "statement",
+      "text": "The graph, not search, is the entry point to the product's value.",
+      "props": {
+       "quote": "the graph, not search, is the entry point to the product's value",
+       "search_keys": [
+        "entry point to the product's value",
+        "graph not search",
+        "graph over search"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "easy-01",
+    "turns": 2,
+    "extracted": 4,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The graph, not search, is the entry poin' has no resolvable source turn (no quote match)",
+     "admission test abstained: no entity in this batch carried a declared concept kind, which is indistinguishable from an unreadable kind vocabulary \u2014 every entity was kept and the demotion share is reported",
+     "UnapprovedKindNamespace: entity write failed for Tortoise: refused objectKind='product-strategy:product': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for memory re-injection: refused objectKind='product-strategy:feature': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for the graph: refused objectKind='product-strategy:architecture': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "3 extracted entit(y/ies) failed to write",
+     "narrative relation not written (#11237): hasPart 'Tortoise' \u2192 'memory re-injection' \u2014 the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): dependsOn 'memory re-injection' \u2192 'the graph' \u2014 the endpoint 'memory re-injection' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): contains 'Tortoise' \u2192 'memory re-injection' \u2014 the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 3,
+     "events": 0,
+     "points": 4,
+     "operators": 4,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 9,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 3,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 0,
+     "admission_demoted": 3,
+     "admission_applied": false,
+     "nand_contradictions": 0,
+     "connections_part_of": 1,
+     "connections_declared": 0,
+     "connections_impl": 1,
+     "connections_mitigation": 2,
+     "batch_norm_clusters": 3,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 0,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 1,
+     "elapsed_s": 8.1,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 21763,
+      "completion_tokens": 1373,
+      "prompt_cache_hit_tokens": 16768,
+      "prompt_cache_miss_tokens": 4995,
+      "cost_usd": 0.00113,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1674,
+          "completion_tokens": 78,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 138,
+          "cost_usd": 4.5e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9728,
+          "completion_tokens": 1255,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 256,
+          "cost_usd": 0.000414,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10361,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5760,
+          "prompt_cache_miss_tokens": 4601,
+          "cost_usd": 0.000671,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1255,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 382
+      },
+      "map": {
+       "items": {
+        "entities": 3,
+        "events": 0,
+        "points": 4,
+        "operators": 2
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 9,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 3,
+       "events": 0,
+       "points": 4,
+       "operators": 4,
+       "committed": 4
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [],
+     "drops": [
+      {
+       "src": "Tortoise",
+       "dst": "memory re-injection",
+       "predicate": "hasPart",
+       "reason": "the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "memory re-injection",
+       "dst": "the graph",
+       "predicate": "dependsOn",
+       "reason": "the endpoint 'memory re-injection' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "Tortoise",
+       "dst": "memory re-injection",
+       "predicate": "contains",
+       "reason": "the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      }
+     ],
+     "collapsed": [],
+     "written": 0,
+     "dropped": 3,
+     "folded": 0,
+     "write_paths": {},
+     "reoriented": 0
+    },
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 3,
+      "admitted": 0,
+      "demoted": 3,
+      "not_typed": 0,
+      "not_declared": 3,
+      "abstained": "not one entity in this batch types into a declared kind"
+     },
+     "evidence": [],
+     "warnings": [
+      "admission test abstained: no entity in this batch carried a declared concept kind, which is indistinguishable from an unreadable kind vocabulary \u2014 every entity was kept and the demotion share is reported"
+     ],
+     "applied": false
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 3,
+      "no_candidate": 2,
+      "held": 1,
+      "restatement": 0,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 1,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 2,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 1,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       }
+      },
+      "nand": {
+       "pairs": 0,
+       "scope": 0,
+       "jev": 0,
+       "escalated": 0,
+       "held": 0,
+       "contradiction": 0,
+       "baseline_flags": 0,
+       "baseline_misses": 0,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 1,
+       "declared": 0,
+       "impl": 1,
+       "mitigation": 2
+      }
+     },
+     "decisions": [
+      {
+       "family": "part_of",
+       "src": "Tortoise",
+       "dst": "memory re-injection",
+       "predicate": "contains",
+       "band": "band",
+       "rung": "band",
+       "evidence": "declared containment relations:contains: product-strategy:product \u2283 product-strategy:feature; document context: 1 shared item(s)",
+       "candidates": [
+        {
+         "name": "Tortoise",
+         "kind": "product-strategy:product",
+         "container_kind": "product-strategy:product",
+         "part_kind": "product-strategy:feature",
+         "predicate": "contains",
+         "written_as": "container_first",
+         "declared_by": "relations:contains",
+         "shared_items": 1
+        }
+       ],
+       "choice": {},
+       "container": "Tortoise",
+       "written_as": "container_first"
+      },
+      {
+       "family": "impl",
+       "src": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+       "dst": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+       "predicate": "IMPL",
+       "band": "held",
+       "rung": "held",
+       "evidence": "the entailment check returned no answer (similarity 0.37)",
+       "candidates": [],
+       "choice": {},
+       "similarity": 0.366
+      },
+      {
+       "family": "mitigation",
+       "src": "The graph, not search, is the entry point to the product's value.",
+       "dst": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator \"Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.\" -> 'Memory re-injection is why renewal conversations start with the graph rather than with a search box.' (IMPL): names ['graph', 'search']; strength band doubt",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+        "dst": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+        "op_type": "IMPL"
+       },
+       "strength": 0.1,
+       "strength_band": "doubt",
+       "mitigation_content": "The graph, not search, is the entry point to the product's value.",
+       "operator_index": 0
+      },
+      {
+       "family": "mitigation",
+       "src": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+       "dst": "The graph, not search, is the entry point to the product's value.",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator 'Memory re-injection is why renewal conversations start with the graph rather than with a search box.' -> \"The graph, not search, is the entry point to the product's value.\" (IMPL): names ['memory', 'rather', 're-injection', 'search', 'than']; strength band doubt",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+        "dst": "The graph, not search, is the entry point to the product's value.",
+        "op_type": "IMPL"
+       },
+       "strength": 0.1,
+       "strength_band": "doubt",
+       "mitigation_content": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+       "operator_index": 1
+      }
+     ],
+     "nand": [],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+      "label": "Tortoise is the company's agent-memory product"
+     },
+     {
+      "point_id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+      "label": "Tortoise's defining capability is memory re-inje"
+     },
+     {
+      "point_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "label": "Memory re-injection is why renewal conversations"
+     },
+     {
+      "point_id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+      "label": "The graph, not search, is the"
+     }
+    ],
+    "graph_ops": {
+     "total": 468,
+     "read": 403,
+     "write": 65,
+     "by_phase": {
+      "session_store": {
+       "read": 21,
+       "write": 10,
+       "total": 31
+      },
+      "extraction": {
+       "read": 231,
+       "write": 0,
+       "total": 231
+      },
+      "commit": {
+       "read": 0,
+       "write": 42,
+       "total": 42
+      },
+      "belief": {
+       "read": 151,
+       "write": 13,
+       "total": 164
+      }
+     }
+    }
+   },
+   "wall_s": 9.65,
+   "taxonomy_after": {
+    "Point": 10,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 10,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Product note \u2014 Tortoise": [
+   {
+    "id": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+    "content": "Tortoise is the company's agent-memory product.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "easy-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Tortoise is the company's agent-memory product.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Tortoise is the company's agent-memory product",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+    "content": "The graph, not search, is the entry point to the product's value.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cebed3-ed57d0f23444",
+      "related_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071849,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:32:42.316374+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cebed3-ed57d0f23444",
+      "related_id": "1a231cebf16-6f629e6643a8",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cebf16-6f629e6643a8",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:32:42.646055+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "easy-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The graph, not search, is the entry point to the product's value.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.071624,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the graph, not search, is the entry point to the product's value"
+   },
+   {
+    "id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+    "content": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cebeac-fcfe46f71529",
+      "related_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071849,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:32:42.316374+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cebeac-fcfe46f71529",
+      "related_id": "1a231cebef8-805874b3b72d",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cebef8-805874b3b72d",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:32:42.616322+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "easy-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "its defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search",
+    "source_turn_id": 1
+   },
+   {
+    "id": "1a231cebf16-6f629e6643a8",
+    "content": "[MITIGATION] Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cebed3-ed57d0f23444",
+      "related_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071849,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:32:42.316374+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cebed3-ed57d0f23444",
+      "related_id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071624,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:32:42.345261+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cebed3-ed57d0f23444",
+      "related_id": "1a231cebf16-6f629e6643a8",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cebf16-6f629e6643a8",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:32:42.646055+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[MITIGATION] Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.75,
+     "ep_state": "baseline",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0375,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": true,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "1a231cebef8-805874b3b72d",
+    "content": "[MITIGATION] The graph, not search, is the entry point to the product's value.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cebeac-fcfe46f71529",
+      "related_id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:32:42.286251+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cebeac-fcfe46f71529",
+      "related_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071849,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:32:42.316374+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cebeac-fcfe46f71529",
+      "related_id": "1a231cebef8-805874b3b72d",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cebef8-805874b3b72d",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:32:42.616322+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[MITIGATION] The graph, not search, is the entry point to the product's value.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.75,
+     "ep_state": "baseline",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0375,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": true,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "easy-01_t1",
+    "content": "[assistant] Tortoise is our agent-memory product. Tortoise ships a capability called memory re-injection, which re-surfaces a past decision when a related question is asked later. That capability is why renewal conversations start with the graph rather than with a search box.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "easy-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Tortoise is our agent-memory product. Tortoise ships a capability called memory re-injection, which re-surfaces a past decision when a related question is asked later. That capability is w",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "easy-01_t0",
+    "content": "[user] Give me the one-paragraph version of what Tortoise is, for the board pack.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "easy-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] Give me the one-paragraph version of what Tortoise is, for the board pack.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [
+  "entity scan resolved 0 rows \u2014 the entity population could not be enumerated through these doors on this graph"
+ ],
+ "overview": {
+  "taxonomy": {
+   "Point": 10,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 8,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:easy-01",
+    "sourceKind": "agentSession",
+    "points": 4
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 10,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   },
+   "total_entities": 12
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 10,
+   "edge_count": 6,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 3,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:easy-01",
+       "detail": "Source 'session:easy-01' (backing evidence 'Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:easy-01', tier='T0'..'T4') or tortoise_register_source('session:easy-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:easy-01",
+       "detail": "Source 'session:easy-01' (backing evidence 'Memory re-injection is why renewal conversations start with the graph rather than with a search box.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:easy-01', tier='T0'..'T4') or tortoise_register_source('session:easy-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:easy-01",
+       "detail": "Source 'session:easy-01' (backing evidence 'The graph, not search, is the entry point to the product's value.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:easy-01', tier='T0'..'T4') or tortoise_register_source('session:easy-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cebed3-ed57d0f23444",
+       "detail": "IMPL edge 1a231cebed3-ed57d0f23444 \u2192 'The graph, not search, is the entry point to the product's value.' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cebed3-ed57d0f23444', ['pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 4,
+    "high": 0,
+    "medium": 3,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:32:43.087430+00:00",
+   "last_pass_output": 4,
+   "last_belief_write_count": 3,
+   "no_op_reason": null,
+   "coverage_pct": 0.6666666666666666,
+   "failure_rate": 0.0,
+   "operator_counts": 2,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 6,
+    "ep_reachable_claims": 5,
+    "belief_present": 5,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 4,
+    "operator_less_claims": 1,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 4,
+     "window_reachable": 6,
+     "graph_ep_reachable": 5
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:easy-01",
+    "sourceKind": "agentSession",
+    "points": 4
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 10,
+   "edge_count": 6,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 3,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:easy-01",
+       "detail": "Source 'session:easy-01' (backing evidence 'Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:easy-01', tier='T0'..'T4') or tortoise_register_source('session:easy-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:easy-01",
+       "detail": "Source 'session:easy-01' (backing evidence 'Memory re-injection is why renewal conversations start with the graph rather than with a search box.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:easy-01', tier='T0'..'T4') or tortoise_register_source('session:easy-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:easy-01",
+       "detail": "Source 'session:easy-01' (backing evidence 'The graph, not search, is the entry point to the product's value.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:easy-01', tier='T0'..'T4') or tortoise_register_source('session:easy-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cebed3-ed57d0f23444",
+       "detail": "IMPL edge 1a231cebed3-ed57d0f23444 \u2192 'The graph, not search, is the entry point to the product's value.' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cebed3-ed57d0f23444', ['pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 4,
+    "high": 0,
+    "medium": 3,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 10,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 8,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 10,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   },
+   "total_entities": 12
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [],
+ "neighbours": {
+  "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise is the company's agent-memory product.",
+     "content_hash": "b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91d6",
+     "createdAt": "2026-12-01T13:32:42.248679+00:00",
+     "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+     "extractedFrom": "session:easy-01",
+     "id": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+     "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:32:43.029839+00:00",
+     "pointKind": "statement",
+     "quote": "Tortoise is the company's agent-memory product",
+     "search_keys": "Tortoise agent-memory product agent memory what is Tortoise",
+     "session_id": "easy-01",
+     "sourceVersionTransit": [
+      [
+       "session:easy-01",
+       "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "easy-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:32:43.029839+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise is the company's agent-memory product.",
+      "content_hash": "b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91d6",
+      "createdAt": "2026-12-01T13:32:42.248679+00:00",
+      "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+      "extractedFrom": "session:easy-01",
+      "id": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+      "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:32:43.029839+00:00",
+      "pointKind": "statement",
+      "quote": "Tortoise is the company's agent-memory product",
+      "search_keys": "Tortoise agent-memory product agent memory what is Tortoise",
+      "session_id": "easy-01",
+      "sourceVersionTransit": [
+       [
+        "session:easy-01",
+        "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "easy-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:32:43.029839+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:easy-01",
+        "sourceKind": "agentSession",
+        "title": "session:easy-01",
+        "canonicalUrl": "session:easy-01",
+        "urlAliases": [
+         "session:easy-01"
+        ],
+        "contentHash": "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c",
+        "ingestedAt": "2026-12-01T13:32:33.488670+00:00",
+        "is_episodic": true,
+        "sessionId": "easy-01",
+        "capturedAt": "2026-12-01T13:32:33.488670+00:00",
+        "updatedAt": "2026-12-01T13:32:33.488670+00:00",
+        "summary": "session capture topics: tortoise, capability, agent-memory, asked, board, box",
+        "topics": [
+         "tortoise",
+         "capability",
+         "agent-memory",
+         "asked",
+         "board",
+         "box"
+        ],
+        "_searchText": "tortoise, capability, agent-memory, asked, board, box",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "id": "session:easy-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91",
+        "_to": "session:easy-01"
+       },
+       {
+        "id": "easy-01",
+        "created_at": "2026-12-01T13:32:33.488670+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "easy-01",
+        "_to": "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+     "content_hash": "073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9da",
+     "createdAt": "2026-12-01T13:32:42.286251+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+     "extractedFrom": "session:easy-01",
+     "id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+     "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:32:43.020165+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "its defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search",
+     "search_keys": "memory re-injection re-surfaces a past decision re-injection defining capability",
+     "session_id": "easy-01",
+     "sourceVersionTransit": [
+      [
+       "session:easy-01",
+       "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "easy-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:32:43.020165+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+      "content_hash": "073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9da",
+      "createdAt": "2026-12-01T13:32:42.286251+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+      "extractedFrom": "session:easy-01",
+      "id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+      "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:32:43.020165+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "its defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search",
+      "search_keys": "memory re-injection re-surfaces a past decision re-injection defining capability",
+      "session_id": "easy-01",
+      "sourceVersionTransit": [
+       [
+        "session:easy-01",
+        "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "easy-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:32:43.020165+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:easy-01",
+        "sourceKind": "agentSession",
+        "title": "session:easy-01",
+        "canonicalUrl": "session:easy-01",
+        "urlAliases": [
+         "session:easy-01"
+        ],
+        "contentHash": "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c",
+        "ingestedAt": "2026-12-01T13:32:33.488670+00:00",
+        "is_episodic": true,
+        "sessionId": "easy-01",
+        "capturedAt": "2026-12-01T13:32:33.488670+00:00",
+        "updatedAt": "2026-12-01T13:32:33.488670+00:00",
+        "summary": "session capture topics: tortoise, capability, agent-memory, asked, board, box",
+        "topics": [
+         "tortoise",
+         "capability",
+         "agent-memory",
+         "asked",
+         "board",
+         "box"
+        ],
+        "_searchText": "tortoise, capability, agent-memory, asked, board, box",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "id": "session:easy-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+        "_to": "session:easy-01"
+       },
+       {
+        "id": "1a231cebeac-fcfe46f71529",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "source_session": "easy-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+        "_to": "1a231cebeac-fcfe46f71529"
+       },
+       {
+        "id": "easy-01",
+        "created_at": "2026-12-01T13:32:33.488670+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "easy-01",
+        "_to": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+     "content_hash": "f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b35",
+     "createdAt": "2026-12-01T13:32:42.316374+00:00",
+     "ep_alpha": 1.23976660406291,
+     "ep_beta": 1.23976660406291,
+     "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+     "extractedFrom": "session:easy-01",
+     "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+     "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:32:43.020165+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.23976660406291,
+     "posterior_beta": 1.23976660406291,
+     "quote": "That capability is why renewal conversations start with the graph rather than with a search box",
+     "search_keys": "renewal conversations start with the graph not a search box entry point",
+     "session_id": "easy-01",
+     "sourceVersionTransit": [
+      [
+       "session:easy-01",
+       "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "easy-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:32:43.020165+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+      "content_hash": "f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b35",
+      "createdAt": "2026-12-01T13:32:42.316374+00:00",
+      "ep_alpha": 1.23976660406291,
+      "ep_beta": 1.23976660406291,
+      "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+      "extractedFrom": "session:easy-01",
+      "id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+      "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:32:43.020165+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.23976660406291,
+      "posterior_beta": 1.23976660406291,
+      "quote": "That capability is why renewal conversations start with the graph rather than with a search box",
+      "search_keys": "renewal conversations start with the graph not a search box entry point",
+      "session_id": "easy-01",
+      "sourceVersionTransit": [
+       [
+        "session:easy-01",
+        "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "easy-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:32:43.020165+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:easy-01",
+        "sourceKind": "agentSession",
+        "title": "session:easy-01",
+        "canonicalUrl": "session:easy-01",
+        "urlAliases": [
+         "session:easy-01"
+        ],
+        "contentHash": "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c",
+        "ingestedAt": "2026-12-01T13:32:33.488670+00:00",
+        "is_episodic": true,
+        "sessionId": "easy-01",
+        "capturedAt": "2026-12-01T13:32:33.488670+00:00",
+        "updatedAt": "2026-12-01T13:32:33.488670+00:00",
+        "summary": "session capture topics: tortoise, capability, agent-memory, asked, board, box",
+        "topics": [
+         "tortoise",
+         "capability",
+         "agent-memory",
+         "asked",
+         "board",
+         "box"
+        ],
+        "_searchText": "tortoise, capability, agent-memory, asked, board, box",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "id": "session:easy-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+        "_to": "session:easy-01"
+       },
+       {
+        "id": "1a231cebeac-fcfe46f71529",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "source_session": "easy-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+        "_to": "1a231cebeac-fcfe46f71529"
+       },
+       {
+        "id": "1a231cebed3-ed57d0f23444",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "source_session": "easy-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+        "_to": "1a231cebed3-ed57d0f23444"
+       },
+       {
+        "id": "easy-01",
+        "created_at": "2026-12-01T13:32:33.488670+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "easy-01",
+        "_to": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "The graph, not search, is the entry point to the product's value.",
+     "content_hash": "4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6be",
+     "createdAt": "2026-12-01T13:32:42.345261+00:00",
+     "ep_alpha": 1.24523489299101,
+     "ep_beta": 1.24523489299102,
+     "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+     "extractedFrom": "session:easy-01",
+     "id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+     "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:32:43.020165+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.24523489299101,
+     "posterior_beta": 1.24523489299102,
+     "quote": "the graph, not search, is the entry point to the product's value",
+     "search_keys": "entry point to the product's value graph not search graph over search",
+     "session_id": "easy-01",
+     "sourceVersionTransit": [
+      [
+       "session:easy-01",
+       "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "easy-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:32:43.020165+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "The graph, not search, is the entry point to the product's value.",
+      "content_hash": "4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6be",
+      "createdAt": "2026-12-01T13:32:42.345261+00:00",
+      "ep_alpha": 1.24523489299101,
+      "ep_beta": 1.24523489299102,
+      "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+      "extractedFrom": "session:easy-01",
+      "id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+      "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:32:43.020165+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.24523489299101,
+      "posterior_beta": 1.24523489299102,
+      "quote": "the graph, not search, is the entry point to the product's value",
+      "search_keys": "entry point to the product's value graph not search graph over search",
+      "session_id": "easy-01",
+      "sourceVersionTransit": [
+       [
+        "session:easy-01",
+        "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "easy-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:32:43.020165+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:easy-01",
+        "sourceKind": "agentSession",
+        "title": "session:easy-01",
+        "canonicalUrl": "session:easy-01",
+        "urlAliases": [
+         "session:easy-01"
+        ],
+        "contentHash": "c64d34184405561b046f7dcba12d6af4a516c04c3d7d99d8ec575adef983724c",
+        "ingestedAt": "2026-12-01T13:32:33.488670+00:00",
+        "is_episodic": true,
+        "sessionId": "easy-01",
+        "capturedAt": "2026-12-01T13:32:33.488670+00:00",
+        "updatedAt": "2026-12-01T13:32:33.488670+00:00",
+        "summary": "session capture topics: tortoise, capability, agent-memory, asked, board, box",
+        "topics": [
+         "tortoise",
+         "capability",
+         "agent-memory",
+         "asked",
+         "board",
+         "box"
+        ],
+        "_searchText": "tortoise, capability, agent-memory, asked, board, box",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "id": "session:easy-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+        "_to": "session:easy-01"
+       },
+       {
+        "id": "1a231cebed3-ed57d0f23444",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_3e80a030af5a820f44b71979a611e55d2b844fb23533e10db6b059920f32ac",
+        "source_session": "easy-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:33.488670+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+        "_to": "1a231cebed3-ed57d0f23444"
+       },
+       {
+        "id": "easy-01",
+        "created_at": "2026-12-01T13:32:33.488670+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "easy-01",
+        "_to": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_b037f4ad83eca2c729a94220613bc8cf192d5af0a39361ad96fb41f4bd4b91": [],
+  "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+    "related_kind": "statement",
+    "related_content": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+    "direction": "outgoing",
+    "operator_id": "1a231cebeac-fcfe46f71529",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cebef8-805874b3b72d",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] The graph, not search, is the entry point to the product's value.",
+    "direction": "outgoing",
+    "operator_id": "1a231cebeac-fcfe46f71529",
+    "related_status": "live"
+   }
+  ],
+  "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_073da45dd163529397fc7f855faf80673961f91ddf22fc9f65441343be87d9",
+    "related_kind": "statement",
+    "related_content": "Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "direction": "incoming",
+    "operator_id": "1a231cebeac-fcfe46f71529",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cebef8-805874b3b72d",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] The graph, not search, is the entry point to the product's value.",
+    "direction": "incoming",
+    "operator_id": "1a231cebeac-fcfe46f71529",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6",
+    "related_kind": "statement",
+    "related_content": "The graph, not search, is the entry point to the product's value.",
+    "direction": "outgoing",
+    "operator_id": "1a231cebed3-ed57d0f23444",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cebf16-6f629e6643a8",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "direction": "outgoing",
+    "operator_id": "1a231cebed3-ed57d0f23444",
+    "related_status": "live"
+   }
+  ],
+  "pt_4f05265b720fb92a500d7c44313d5d9ef0aa261595ebe7e0fbdff7b33218d6": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_f685af38d71438afe7d7d6bfc4494aa82386cd60b56f8aa9608731140de48b",
+    "related_kind": "statement",
+    "related_content": "Memory re-injection is why renewal conversations start with the graph rather than with a search box.",
+    "direction": "incoming",
+    "operator_id": "1a231cebed3-ed57d0f23444",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cebf16-6f629e6643a8",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] Tortoise's defining capability is memory re-injection: when a related question is asked later, Tortoise re-surfaces the past decision rather than requiring a search.",
+    "direction": "incoming",
+    "operator_id": "1a231cebed3-ed57d0f23444",
+    "related_status": "live"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "url": "session:easy-01",
+   "sourceKind": "agentSession",
+   "points": 4
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 10,
+  "Event": 1,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 11.54,
+ "usage": {
+  "prompt_tokens": 21763,
+  "completion_tokens": 1373,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.00113
+ }
+}

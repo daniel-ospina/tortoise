@@ -1,0 +1,5089 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-evidence-ordering",
+ "isolates": "EP ordering by EVIDENCE, not recency: the sourced claim must outrank the unsourced one, and the argument against the unsourced one must leave it below",
+ "graph": "t14911_product_strategy_t_evidence_ordering",
+ "docs": [
+  "ep-01"
+ ],
+ "started_at": 1796131776.0413692,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-12-01T13:29:36.202227+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "ep-01",
+   "title": "Palette, then the sourced correction",
+   "turns": 4,
+   "chars": 322,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131776.2192822,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "ep-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:29:36.219432+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "kind": "statement",
+      "text": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+      "props": {
+       "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+       "search_keys": [
+        "dashboard palette colour",
+        "palette is blue",
+        "12 March design review",
+        "Kimmy's note"
+       ],
+       "source_turn_id": 3,
+       "when": "2026-03-12"
+      },
+      "dedup": "new",
+      "point_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "kind": "statement",
+      "text": "The dashboard palette was believed to be red, but no one had recorded why",
+      "props": {
+       "quote": "We believed the dashboard palette was red, but no one had recorded why.",
+       "search_keys": [
+        "palette was red",
+        "red belief",
+        "unrecorded rationale"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "kind": "statement",
+      "text": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+      "props": {
+       "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+       "search_keys": [
+        "red never confirmed",
+        "no supporting record",
+        "unconfirmed palette"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "kind": "statement",
+      "text": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+      "props": {
+       "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+       "search_keys": [
+        "sole source",
+        "only record",
+        "design review note"
+       ],
+       "source_turn_id": 3,
+       "when": "2026-03-12"
+      },
+      "dedup": "new",
+      "point_id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+      "kind": "statement",
+      "text": "The red dashboard palette belief is dropped in favour of blue as the established value",
+      "props": {
+       "quote": "the red belief had no supporting record and was never confirmed, so it is dropped",
+       "search_keys": [
+        "red dropped",
+        "blue established",
+        "palette correction"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "ep-01",
+    "turns": 4,
+    "extracted": 5,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "entity 'dashboard palette' lifecycle='changed' is not expressible in the Layer-1 payload \u2014 changed-ness is attribute/value state and must ride on points/events, not on an Object transition",
+     "value-bearing point 'The dashboard palette is blue, sourced to Kimmy's 12 March d' resolved to turn 3 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "point 'The dashboard palette was believed to be' has no resolvable source turn (no quote match)",
+     "value-bearing point 'The red dashboard palette belief was never confirmed by anyo' resolved to turn 3 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "value-bearing point 'Kimmy's 12 March design review note is the sole source for t' resolved to turn 3 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "point 'The red dashboard palette belief is drop' has no resolvable source turn (no quote match)",
+     "retraction content 'The dashboard palette is red' matches no S3 prior or same-session point \u2014 skipped (fail-open)",
+     "value-normalizer: 2 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d72 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 3,
+     "events": 1,
+     "points": 5,
+     "operators": 3,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 13,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 1,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 9.4,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 4,
+     "s4_merge": {
+      "s2_items": 12,
+      "s4_items": 0,
+      "merged_items": 12,
+      "corrected_by_s4": 0,
+      "verbatim_reemissions": 0,
+      "kept_from_s2": 12,
+      "added_by_s4": 0
+     },
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22153,
+      "completion_tokens": 1689,
+      "prompt_cache_hit_tokens": 16896,
+      "prompt_cache_miss_tokens": 5257,
+      "cost_usd": 0.001256,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1685,
+          "completion_tokens": 114,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 149,
+          "cost_usd": 5.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9777,
+          "completion_tokens": 1466,
+          "prompt_cache_hit_tokens": 9600,
+          "prompt_cache_miss_tokens": 177,
+          "cost_usd": 0.000462,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10691,
+          "completion_tokens": 109,
+          "prompt_cache_hit_tokens": 5760,
+          "prompt_cache_miss_tokens": 4931,
+          "cost_usd": 0.000737,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1466,
+      "s4_out_tokens": 109
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 4,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 545
+      },
+      "map": {
+       "items": {
+        "entities": 3,
+        "events": 1,
+        "points": 5,
+        "operators": 3
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 9,
+        "by_outcome": {
+         "KEEP": 9
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 9,
+        "by_outcome": {
+         "KEEP": 9
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 13,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": 12,
+       "s2_items": 12,
+       "s4_items": 0
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 3,
+       "events": 1,
+       "points": 5,
+       "operators": 3,
+       "committed": 5
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231cc0bca-39790d23e3d6",
+       "dst_id": "1a231cc0bb5-b35167495e32",
+       "predicate": "IMPL",
+       "write_path": "direct",
+       "stated_predicate": "supports",
+       "declared_by": null,
+       "mechanism": "IMPL",
+       "label": "supports",
+       "direction": "->",
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 1,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "direct": 1
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "label": "The dashboard palette is blue, sourced"
+     },
+     {
+      "point_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "label": "The dashboard palette was believed to"
+     },
+     {
+      "point_id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "label": "The red dashboard palette belief was"
+     },
+     {
+      "point_id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "label": "Kimmy's 12 March design review note"
+     },
+     {
+      "point_id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+      "label": "The red dashboard palette belief is"
+     }
+    ],
+    "graph_ops": {
+     "total": 661,
+     "read": 588,
+     "write": 73,
+     "by_phase": {
+      "session_store": {
+       "read": 23,
+       "write": 14,
+       "total": 37
+      },
+      "extraction": {
+       "read": 267,
+       "write": 0,
+       "total": 267
+      },
+      "commit": {
+       "read": 0,
+       "write": 42,
+       "total": 42
+      },
+      "belief": {
+       "read": 298,
+       "write": 17,
+       "total": 315
+      }
+     }
+    }
+   },
+   "wall_s": 10.48,
+   "taxonomy_after": {
+    "Point": 12,
+    "Event": 2,
+    "Subject": 1,
+    "Object": 2,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 12,
+   "Event": 2,
+   "Subject": 1,
+   "Object": 2,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "what colour is the dashboard palette": [
+   {
+    "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+    "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cb0-c14097a43ba4",
+      "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.1862,
+       "variance": 0.036938,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.755997+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+      "related_id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.816928+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.25,
+    "snippet": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "scores": {
+     "fts": 0.25,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.25
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.07091,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "ep-01_t0",
+    "content": "[user] What colour is the dashboard palette, as far as we know?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.125,
+    "snippet": "[user] What colour is the dashboard palette, as far as we know?",
+    "scores": {
+     "fts": 0.125,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.125
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+    "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The red dashboard palette belief is dropped in favour of blue as the established value",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the red belief had no supporting record and was never confirmed, so it is dropped"
+   },
+   {
+    "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+    "content": "The dashboard palette was believed to be red, but no one had recorded why",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cb0-c14097a43ba4",
+      "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.684393+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cd5-465658aa94ba",
+      "related_id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.788349+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette was believed to be red, but no one had recorded why",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1862,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.036938,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the dashboard palette was red, but no one had recorded why."
+   },
+   {
+    "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+    "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+      "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.684393+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+    "content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cd5-465658aa94ba",
+      "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.1862,
+       "variance": 0.036938,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.755997+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+    "source_turn_id": 3
+   },
+   {
+    "id": "ep-01_t3",
+    "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "ep-01_t1",
+    "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ],
+  "the dashboard palette is red": [
+   {
+    "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+    "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The red dashboard palette belief is dropped in favour of blue as the established value",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the red belief had no supporting record and was never confirmed, so it is dropped"
+   },
+   {
+    "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+    "content": "The dashboard palette was believed to be red, but no one had recorded why",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cb0-c14097a43ba4",
+      "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.684393+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cd5-465658aa94ba",
+      "related_id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.788349+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette was believed to be red, but no one had recorded why",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1862,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.036938,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the dashboard palette was red, but no one had recorded why."
+   },
+   {
+    "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+    "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+      "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.684393+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+    "content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cd5-465658aa94ba",
+      "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.1862,
+       "variance": 0.036938,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.755997+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+    "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cb0-c14097a43ba4",
+      "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.1862,
+       "variance": 0.036938,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.755997+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+      "related_id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.816928+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.07091,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "ep-01_t3",
+    "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "ep-01_t1",
+    "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "ep-01_t0",
+    "content": "[user] What colour is the dashboard palette, as far as we know?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What colour is the dashboard palette, as far as we know?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ],
+  "Palette, then the sourced correction": [
+   {
+    "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+    "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.666666666666667,
+    "snippet": "The red dashboard palette belief is dropped in favour of blue as the established value",
+    "scores": {
+     "fts": 0.666666666666667,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.666666666666667
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the red belief had no supporting record and was never confirmed, so it is dropped"
+   },
+   {
+    "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+    "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cb0-c14097a43ba4",
+      "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.1862,
+       "variance": 0.036938,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.755997+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+      "related_id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.816928+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0833333333333333,
+    "snippet": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "scores": {
+     "fts": 0.0833333333333333,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0833333333333333
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.07091,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+    "content": "The dashboard palette was believed to be red, but no one had recorded why",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cb0-c14097a43ba4",
+      "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.684393+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cd5-465658aa94ba",
+      "related_id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.788349+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette was believed to be red, but no one had recorded why",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1862,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.036938,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the dashboard palette was red, but no one had recorded why."
+   },
+   {
+    "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+    "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+      "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.684393+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+    "content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cc0cd5-465658aa94ba",
+      "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.1862,
+       "variance": 0.036938,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:45.755997+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+    "source_turn_id": 3
+   },
+   {
+    "id": "ep-01_t3",
+    "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "ep-01_t1",
+    "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "ep-01_t0",
+    "content": "[user] What colour is the dashboard palette, as far as we know?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What colour is the dashboard palette, as far as we know?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 12,
+   "Event": 2,
+   "Subject": 1,
+   "Object": 2,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 9,
+   "operators": 3,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 5,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:ep-01",
+    "sourceKind": "agentSession",
+    "points": 5
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 2,
+    "Subject": 1,
+    "Object": 2,
+    "Source": 1
+   },
+   "total_entities": 18
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 12,
+   "edge_count": 6,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 4,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette is blue, sourced to Kimmy's 12 March design review note') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette was believed to be red, but no one had recorded why') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The red dashboard palette belief was never confirmed by anyone and had no supporting record') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'Kimmy's 12 March design review note is the sole source for the dashboard palette value') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 4,
+    "high": 0,
+    "medium": 4,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:29:46.695488+00:00",
+   "last_pass_output": 7,
+   "last_belief_write_count": 6,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 3,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 5,
+    "ep_reachable_claims": 4,
+    "belief_present": 4,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 5,
+    "operator_less_claims": 1,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 7,
+     "window_reachable": 7,
+     "graph_ep_reachable": 4
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:ep-01",
+    "sourceKind": "agentSession",
+    "points": 5
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 12,
+   "edge_count": 6,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 4,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette is blue, sourced to Kimmy's 12 March design review note') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette was believed to be red, but no one had recorded why') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The red dashboard palette belief was never confirmed by anyone and had no supporting record') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'Kimmy's 12 March design review note is the sole source for the dashboard palette value') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 4,
+    "high": 0,
+    "medium": 4,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 12,
+   "Event": 2,
+   "Subject": 1,
+   "Object": 2,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 5,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 9,
+   "operators": 3,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 2,
+    "Subject": 1,
+    "Object": 2,
+    "Source": 1
+   },
+   "total_entities": 18
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231cc0bca-39790d23e3d6",
+     "content": "Kimmy's 12 March design review note",
+     "point_kind": "core:standard",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Kimmy's 12 March design review note",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231cc0bc0-042b9790bbaa",
+     "content": "Kimmy",
+     "point_kind": "core:naturalPerson",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Kimmy",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     }
+    }
+   ]
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231cc0bca-39790d23e3d6",
+   "kind": "core:standard",
+   "layer": "object",
+   "name": "Kimmy's 12 March design review note",
+   "row": {
+    "id": "1a231cc0bca-39790d23e3d6",
+    "content": "Kimmy's 12 March design review note",
+    "point_kind": "core:standard",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Kimmy's 12 March design review note",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231cc0bc0-042b9790bbaa",
+   "kind": "core:naturalPerson",
+   "layer": "subject",
+   "name": "Kimmy",
+   "row": {
+    "id": "1a231cc0bc0-042b9790bbaa",
+    "content": "Kimmy",
+    "point_kind": "core:naturalPerson",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Kimmy",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    }
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231cc0bca-39790d23e3d6": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "kimmy s 12 march design review note",
+     "confidence": 0.5,
+     "createdAt": "2026-12-01T13:29:45.674280+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "id": "1a231cc0bca-39790d23e3d6",
+     "is_episodic": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+     "name": "Kimmy's 12 March design review note",
+     "objectKind": "core:standard",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "title": "",
+     "updatedAt": "2026-12-01T13:29:46.615486+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "kimmy s 12 march design review note",
+      "confidence": 0.5,
+      "createdAt": "2026-12-01T13:29:45.674280+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "id": "1a231cc0bca-39790d23e3d6",
+      "is_episodic": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+      "name": "Kimmy's 12 March design review note",
+      "objectKind": "core:standard",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "title": "",
+      "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.684393+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+        "search_keys": "dashboard palette colour palette is blue 12 March design review Kimmy's note",
+        "source_turn_id": 3,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd656f",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "1a231cc0bca-39790d23e3d6"
+       },
+       {
+        "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.816928+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+        "search_keys": "sole source only record design review note",
+        "source_turn_id": 3,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1ce",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "_to": "1a231cc0bca-39790d23e3d6"
+       },
+       {
+        "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.862889+00:00",
+        "updatedAt": "2026-12-01T13:29:46.635326+00:00",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "lastDreamedAt": "2026-12-01T13:29:46.635326+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "the red belief had no supporting record and was never confirmed, so it is dropped",
+        "search_keys": "red dropped blue established palette correction",
+        "is_episodic": false,
+        "content_hash": "88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780c1",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "_to": "1a231cc0bca-39790d23e3d6"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bb5-b35167495e32",
+        "name": "dashboard palette",
+        "objectKind": "other",
+        "createdAt": "2026-12-01T13:29:45.653648+00:00",
+        "title": "",
+        "canonical_name": "dashboard palette",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "IMPL",
+        "_idx": null,
+        "_from": "1a231cc0bca-39790d23e3d6",
+        "_to": "1a231cc0bb5-b35167495e32"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231cc0bc0-042b9790bbaa": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "kimmy",
+     "createdAt": "2026-12-01T13:29:45.664362+00:00",
+     "id": "1a231cc0bc0-042b9790bbaa",
+     "is_episodic": false,
+     "name": "Kimmy",
+     "subjectKind": "core:naturalPerson"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "kimmy",
+      "createdAt": "2026-12-01T13:29:45.664362+00:00",
+      "id": "1a231cc0bc0-042b9790bbaa",
+      "is_episodic": false,
+      "name": "Kimmy",
+      "subjectKind": "core:naturalPerson",
+      "type": "Subject"
+     },
+     "connected": {
+      "points": [],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a231cc0bb5-b35167495e32": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "dashboard palette",
+     "confidence": 0.5,
+     "createdAt": "2026-12-01T13:29:45.653648+00:00",
+     "ep_alpha": 1.26280199811376,
+     "ep_beta": 1.26280199811376,
+     "id": "1a231cc0bb5-b35167495e32",
+     "is_episodic": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+     "name": "dashboard palette",
+     "objectKind": "other",
+     "posterior_alpha": 1.26280199811376,
+     "posterior_beta": 1.26280199811376,
+     "title": "",
+     "updatedAt": "2026-12-01T13:29:46.615486+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "dashboard palette",
+      "confidence": 0.5,
+      "createdAt": "2026-12-01T13:29:45.653648+00:00",
+      "ep_alpha": 1.26280199811376,
+      "ep_beta": 1.26280199811376,
+      "id": "1a231cc0bb5-b35167495e32",
+      "is_episodic": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+      "name": "dashboard palette",
+      "objectKind": "other",
+      "posterior_alpha": 1.26280199811376,
+      "posterior_beta": 1.26280199811376,
+      "title": "",
+      "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.684393+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+        "search_keys": "dashboard palette colour palette is blue 12 March design review Kimmy's note",
+        "source_turn_id": 3,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd656f",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+        "content": "The dashboard palette was believed to be red, but no one had recorded why",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.755997+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "ep_beta": 2.52465572491444,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "We believed the dashboard palette was red, but no one had recorded why.",
+        "search_keys": "palette was red red belief unrecorded rationale",
+        "is_episodic": false,
+        "content_hash": "cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d898650071",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "confidence": 0.186200161613542,
+        "posterior_alpha": 0.577649787851624,
+        "posterior_beta": 2.52465572491444,
+        "ep_alpha": 0.577649787851624,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+        "content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.788349+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+        "search_keys": "red never confirmed no supporting record unconfirmed palette",
+        "source_turn_id": 3,
+        "is_episodic": false,
+        "content_hash": "9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b01",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.816928+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+        "search_keys": "sole source only record design review note",
+        "source_turn_id": 3,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1ce",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:29:45.862889+00:00",
+        "updatedAt": "2026-12-01T13:29:46.635326+00:00",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "lastDreamedAt": "2026-12-01T13:29:46.635326+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "the red belief had no supporting record and was never confirmed, so it is dropped",
+        "search_keys": "red dropped blue established palette correction",
+        "is_episodic": false,
+        "content_hash": "88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780c1",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "_to": "1a231cc0bb5-b35167495e32"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bca-39790d23e3d6",
+        "name": "Kimmy's 12 March design review note",
+        "objectKind": "core:standard",
+        "createdAt": "2026-12-01T13:29:45.674280+00:00",
+        "title": "",
+        "canonical_name": "kimmy s 12 march design review note",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "IMPL",
+        "_idx": null,
+        "_from": "1a231cc0bca-39790d23e3d6",
+        "_to": "1a231cc0bb5-b35167495e32"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+     "content_hash": "78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd656f",
+     "createdAt": "2026-12-01T13:29:45.684393+00:00",
+     "ep_alpha": 1.26280199811376,
+     "ep_beta": 1.26280199811376,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+     "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.26280199811376,
+     "posterior_beta": 1.26280199811376,
+     "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+     "search_keys": "dashboard palette colour palette is blue 12 March design review Kimmy's note",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+     "validFrom": "2026-03-12",
+     "when": "2026-03-12"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+      "content_hash": "78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd656f",
+      "createdAt": "2026-12-01T13:29:45.684393+00:00",
+      "ep_alpha": 1.26280199811376,
+      "ep_beta": 1.26280199811376,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+      "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.26280199811376,
+      "posterior_beta": 1.26280199811376,
+      "quote": "the only actual record is Kimmy's note from the 12 March design review, which states the palette is blue",
+      "search_keys": "dashboard palette colour palette is blue 12 March design review Kimmy's note",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+      "validFrom": "2026-03-12",
+      "when": "2026-03-12",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:29:36.219432+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:29:36.219432+00:00",
+        "updatedAt": "2026-12-01T13:29:36.219432+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231cc0cb0-c14097a43ba4",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "1a231cc0cb0-c14097a43ba4"
+       },
+       {
+        "id": "1a231cc0cf7-8c11fabbc0ee",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "1a231cc0cf7-8c11fabbc0ee"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:29:36.219432+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bb5-b35167495e32",
+        "name": "dashboard palette",
+        "objectKind": "other",
+        "createdAt": "2026-12-01T13:29:45.653648+00:00",
+        "title": "",
+        "canonical_name": "dashboard palette",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "1a231cc0bca-39790d23e3d6",
+        "name": "Kimmy's 12 March design review note",
+        "objectKind": "core:standard",
+        "createdAt": "2026-12-01T13:29:45.674280+00:00",
+        "title": "",
+        "canonical_name": "kimmy s 12 march design review note",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+        "_to": "1a231cc0bca-39790d23e3d6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.186200161613542,
+     "content": "The dashboard palette was believed to be red, but no one had recorded why",
+     "content_hash": "cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d898650071",
+     "createdAt": "2026-12-01T13:29:45.755997+00:00",
+     "ep_alpha": 0.577649787851624,
+     "ep_beta": 2.52465572491444,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+     "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.577649787851624,
+     "posterior_beta": 2.52465572491444,
+     "quote": "We believed the dashboard palette was red, but no one had recorded why.",
+     "search_keys": "palette was red red belief unrecorded rationale",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:46.615486+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.186200161613542,
+      "content": "The dashboard palette was believed to be red, but no one had recorded why",
+      "content_hash": "cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d898650071",
+      "createdAt": "2026-12-01T13:29:45.755997+00:00",
+      "ep_alpha": 0.577649787851624,
+      "ep_beta": 2.52465572491444,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.577649787851624,
+      "posterior_beta": 2.52465572491444,
+      "quote": "We believed the dashboard palette was red, but no one had recorded why.",
+      "search_keys": "palette was red red belief unrecorded rationale",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:29:36.219432+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:29:36.219432+00:00",
+        "updatedAt": "2026-12-01T13:29:36.219432+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231cc0cb0-c14097a43ba4",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+        "_to": "1a231cc0cb0-c14097a43ba4"
+       },
+       {
+        "id": "1a231cc0cd5-465658aa94ba",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+        "_to": "1a231cc0cd5-465658aa94ba"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:29:36.219432+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bb5-b35167495e32",
+        "name": "dashboard palette",
+        "objectKind": "other",
+        "createdAt": "2026-12-01T13:29:45.653648+00:00",
+        "title": "",
+        "canonical_name": "dashboard palette",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+        "_to": "1a231cc0bb5-b35167495e32"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+     "content_hash": "9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b01",
+     "createdAt": "2026-12-01T13:29:45.788349+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+     "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+     "search_keys": "red never confirmed no supporting record unconfirmed palette",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:46.615486+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+      "content_hash": "9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b01",
+      "createdAt": "2026-12-01T13:29:45.788349+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+      "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "this was never confirmed by anyone; the only actual record is Kimmy's note from the 12 March design review",
+      "search_keys": "red never confirmed no supporting record unconfirmed palette",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:29:36.219432+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:29:36.219432+00:00",
+        "updatedAt": "2026-12-01T13:29:36.219432+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231cc0cd5-465658aa94ba",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+        "_to": "1a231cc0cd5-465658aa94ba"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:29:36.219432+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bb5-b35167495e32",
+        "name": "dashboard palette",
+        "objectKind": "other",
+        "createdAt": "2026-12-01T13:29:45.653648+00:00",
+        "title": "",
+        "canonical_name": "dashboard palette",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+        "_to": "1a231cc0bb5-b35167495e32"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+     "content_hash": "b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1ce",
+     "createdAt": "2026-12-01T13:29:45.816928+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+     "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+     "search_keys": "sole source only record design review note",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+     "validFrom": "2026-03-12",
+     "when": "2026-03-12"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+      "content_hash": "b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1ce",
+      "createdAt": "2026-12-01T13:29:45.816928+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+      "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Kimmy's 12 March design review note is the sole source and supports blue",
+      "search_keys": "sole source only record design review note",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+      "validFrom": "2026-03-12",
+      "when": "2026-03-12",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:29:36.219432+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:29:36.219432+00:00",
+        "updatedAt": "2026-12-01T13:29:36.219432+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231cc0cf7-8c11fabbc0ee",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "_to": "1a231cc0cf7-8c11fabbc0ee"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:29:36.219432+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bb5-b35167495e32",
+        "name": "dashboard palette",
+        "objectKind": "other",
+        "createdAt": "2026-12-01T13:29:45.653648+00:00",
+        "title": "",
+        "canonical_name": "dashboard palette",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "1a231cc0bca-39790d23e3d6",
+        "name": "Kimmy's 12 March design review note",
+        "objectKind": "core:standard",
+        "createdAt": "2026-12-01T13:29:45.674280+00:00",
+        "title": "",
+        "canonical_name": "kimmy s 12 march design review note",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+        "_to": "1a231cc0bca-39790d23e3d6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+     "content_hash": "88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780c1",
+     "createdAt": "2026-12-01T13:29:45.862889+00:00",
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+     "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:46.635326+00:00",
+     "pointKind": "statement",
+     "quote": "the red belief had no supporting record and was never confirmed, so it is dropped",
+     "search_keys": "red dropped blue established palette correction",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:46.635326+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The red dashboard palette belief is dropped in favour of blue as the established value",
+      "content_hash": "88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780c1",
+      "createdAt": "2026-12-01T13:29:45.862889+00:00",
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+      "ingested_at": "2026-12-01T13:29:36.219432+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:46.635326+00:00",
+      "pointKind": "statement",
+      "quote": "the red belief had no supporting record and was never confirmed, so it is dropped",
+      "search_keys": "red dropped blue established palette correction",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:46.635326+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:29:36.219432+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:29:36.219432+00:00",
+        "updatedAt": "2026-12-01T13:29:36.219432+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:29:36.219432+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cc0bb5-b35167495e32",
+        "name": "dashboard palette",
+        "objectKind": "other",
+        "createdAt": "2026-12-01T13:29:45.653648+00:00",
+        "title": "",
+        "canonical_name": "dashboard palette",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.26280199811376,
+        "posterior_beta": 1.26280199811376,
+        "ep_alpha": 1.26280199811376,
+        "ep_beta": 1.26280199811376,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "_to": "1a231cc0bb5-b35167495e32"
+       },
+       {
+        "id": "1a231cc0bca-39790d23e3d6",
+        "name": "Kimmy's 12 March design review note",
+        "objectKind": "core:standard",
+        "createdAt": "2026-12-01T13:29:45.674280+00:00",
+        "title": "",
+        "canonical_name": "kimmy s 12 march design review note",
+        "is_episodic": false,
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:29:46.615486+00:00",
+        "updatedAt": "2026-12-01T13:29:46.615486+00:00",
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780",
+        "_to": "1a231cc0bca-39790d23e3d6"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a231cc0bca-39790d23e3d6": [
+   {
+    "predicate": "supports",
+    "mechanism": "IMPL",
+    "related_id": "1a231cc0bb5-b35167495e32",
+    "related_kind": "other",
+    "related_content": "dashboard palette",
+    "direction": "outgoing",
+    "operator_id": "",
+    "related_status": "live"
+   }
+  ],
+  "1a231cc0bb5-b35167495e32": [
+   {
+    "predicate": "supports",
+    "mechanism": "IMPL",
+    "related_id": "1a231cc0bca-39790d23e3d6",
+    "related_kind": "core:standard",
+    "related_content": "Kimmy's 12 March design review note",
+    "direction": "incoming",
+    "operator_id": "",
+    "related_status": "live"
+   }
+  ],
+  "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette was believed to be red, but no one had recorded why",
+    "direction": "outgoing",
+    "operator_id": "1a231cc0cb0-c14097a43ba4",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1",
+    "related_kind": "statement",
+    "related_content": "Kimmy's 12 March design review note is the sole source for the dashboard palette value",
+    "direction": "incoming",
+    "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+    "related_status": "live"
+   }
+  ],
+  "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "direction": "incoming",
+    "operator_id": "1a231cc0cb0-c14097a43ba4",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b",
+    "related_kind": "statement",
+    "related_content": "The red dashboard palette belief was never confirmed by anyone and had no supporting record",
+    "direction": "incoming",
+    "operator_id": "1a231cc0cd5-465658aa94ba",
+    "related_status": "live"
+   }
+  ],
+  "pt_9cbc3a771f60a7add221fafed1b048be297b9f0532bfba2b70dc53d3d60f6b": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette was believed to be red, but no one had recorded why",
+    "direction": "outgoing",
+    "operator_id": "1a231cc0cd5-465658aa94ba",
+    "related_status": "live"
+   }
+  ],
+  "pt_b48545d0b90c88643ae4e71c7e347489b70b364b28527ffd246538d982c2f1": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_78f95b6ac3b5de29ea2c754e40ce2b76b0da8aff72cf96a20907f7c7b8dd65",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette is blue, sourced to Kimmy's 12 March design review note",
+    "direction": "outgoing",
+    "operator_id": "1a231cc0cf7-8c11fabbc0ee",
+    "related_status": "live"
+   }
+  ],
+  "pt_88a8f1b75b282d679cbf284b382a447e30224f14fa7e749dbe77e86cd6b780": [],
+  "1a231cc0bc0-042b9790bbaa": []
+ },
+ "sources": [
+  {
+   "url": "session:ep-01",
+   "sourceKind": "agentSession",
+   "points": 5
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 12,
+  "Event": 2,
+  "Subject": 1,
+  "Object": 2,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 11.9,
+ "usage": {
+  "prompt_tokens": 22153,
+  "completion_tokens": 1689,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001256
+ }
+}
