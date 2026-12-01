@@ -548,6 +548,51 @@ class TestTheReuseArmIsNotASingleCue:
         assert REUSE_CUES & _STOPWORDS, "the fixture no longer exercises the trap"
         assert _raw_tokens("both products use the same module") & REUSE_CUES
 
+    def test_the_stopword_cues_alone_bind_both_containers(self) -> None:
+        """⛔ The row above pins the PRIMITIVE (``_raw_tokens`` keeps stopwords) —
+        it does not pin the CALL SITE, so on its own it cannot see the fix.
+        Measured: reverting the cue match in ``_dispatch_part_of`` to
+        ``_content_set`` left all 48 rows of this suite green, because the only
+        other reuse fixture (``T-portfolio-reuse``) also spells the non-stopword
+        cues ``once`` and ``consumed``.
+
+        So this batch's share statement carries the declared STOPWORD cues and
+        nothing else. Revert the call site and ``reuse_items`` is empty, the two
+        containers tie on document context, and the arm HOLDS — one module split
+        into two fictions, the ``#14911`` ``T-portfolio-reuse`` failure the arm
+        exists to prevent."""
+        from tortoise.connection_dispatch import (
+            REUSE_CUES,
+            _content_set,
+            _raw_tokens,
+        )
+
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "audit-log", "kind": "product-strategy:feature"},
+            ],
+            "points": [{
+                "content": "Both Alpha and Beta use the same audit-log module.",
+                "about_entities": ["Alpha", "Beta", "audit-log"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        content = batch["points"][0]["content"]
+        # The fixture guard: the stopword cues are the WHOLE of the cue evidence
+        # here, so a filtered view must erase every cue and no assertion below
+        # can pass for a reason unrelated to the call site under test.
+        assert (_raw_tokens(content) & REUSE_CUES) - _content_set(content) == {
+            "both", "same"}, "the fixture no longer isolates the stopword cues"
+
+        out = dispatch_connections(batch)
+        assert _edges(out) == {("Alpha", "audit-log"),
+                              ("Beta", "audit-log")}, out["relations"]
+        bands = {d["band"] for d in out["decisions"]
+                 if d["family"] == "part_of"}
+        assert bands == {"band_reuse"}, out["decisions"]
+
 
 class TestTheItemIndexSpaceIsBatchGlobal:
     """⛔ BLOCKING review finding 1 — ``points`` and ``events`` are ONE index space.
