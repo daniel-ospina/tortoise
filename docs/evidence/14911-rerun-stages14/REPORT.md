@@ -48,9 +48,11 @@ unaddressable — surface-form coverage 0.5, unchanged), NOOP and ENRICH are sti
 profiles (a restatement still multiplies the claim layer in **all eight** tier-profile runs — `Point`
 reads 4→6, 4→8 recorded; 7→11, 4→9 fresh BEFORE; 5→12, 4→8, 4→7, 5→9 after — and lands as a
 *supersession* in 3 of the 6 runs that record the counter, the NOOP arm firing in exactly one; a
-second source attaches nothing in **33 of the 34 after receipts** — the `sources_attached` key is
+second source attaches nothing in **67 of the 68 after receipts** (34 of 34 in run 1, 33 of 34 in
+run 2) — the `sources_attached` key is
 **absent from every BEFORE receipt**, so before is UNMEASURED for it, and the one after receipt that
-attaches a source is `after-run2` / core `T-noop`, `1`, `reason: "same fact, new source"` (§4)),
+attaches a source is `after-run2` / core `T-noop`, `1`, whose
+`points[1].identity_outcome.reason` reads `"same fact, new source"` (§4)),
 `T-portfolio-reuse` is still 0/1 with **`band_reuse: 0` in both after runs** (`connection_dispatch`
 is absent at the BEFORE head) — the reuse arm never fired on the sentence it was written for — `T-cross-document`
 still never links the feature to the product, `T-minutiae` is still vacuous (the tier creates **zero**
@@ -142,7 +144,7 @@ fixed *the same* defect (orientation), and both now beat their bars (0.6 and 0.4
 | tier | number | mechanism, named from the run |
 |---|---|---|
 | `T-alias` | 0.000, coverage 0.500, both profiles, all four samples | The nodes **do** fold (one entity), but only one of the two surface forms resolves — `alias_surface_form_coverage` 0.5 means `Acme Corp` is **unaddressable** after the fold. A merge a later document cannot address is not a merge the design can use. Stage 1's binding rungs reach it only through D3's choice band (a legal-form match is `evidence 0.90`, deliberately *not* bound), and the capture path's escalation rung has no caller. |
-| `T-noop` | 0.000, both profiles, all samples | Second ingestion of the same document multiplies the claim layer in **all eight** runs — `Point` 4→6, 4→8 recorded; 7→11, 4→9 fresh BEFORE; 5→12, 4→8 (`after-run1` core / product-strategy), 4→7, 5→9 after — and lands as a *supersession* in 3 of the 6 runs that record the counter (the recorded bundle does not carry it). The **widest** is `after-run1` / core, `supersessions: 2`, Points **5 → 12**. ⚠️ **One run contradicts "the NOOP arm never fired"**: `after-run2` / core records `noops: 1` with `supersessions: 0` — the NOOP arm **did** fire — and the claim layer still grows 4 → 7. ⚠️ **The decision path is only partly legible.** `identity_outcome` appears on **exactly one** record in the whole bundle — `after-run2` / core `T-noop`, `result.points[1].identity_outcome = {outcome: attach_source, band: attach, reason: "same fact, new source", evidence: "D1 consolidation verdict"}` — and at no decision level anywhere else (§5.3). On the other runs the reading rests on `supersessions ≥ 1` in three of the six; two (`before` / product-strategy, `after-run2` / product-strategy) grow with *neither* a supersession nor a NOOP, and their decision path is unrecorded. What **is not** supported is that D1 voted **UPDATE** per run: no artifact carries an `UPDATE` outcome. The node multiplication `#14691` measured survives in every run. |
+| `T-noop` | 0.000, both profiles, all samples | Second ingestion of the same document multiplies the claim layer in **all eight** runs — `Point` 4→6, 4→8 recorded; 7→11, 4→9 fresh BEFORE; 5→12, 4→8 (`after-run1` core / product-strategy), 4→7, 5→9 after — and lands as a *supersession* in 3 of the 6 runs that record the counter (the recorded bundle does not carry it). The **widest** is `after-run1` / core, `supersessions: 2`, Points **5 → 12**. ⚠️ **One run contradicts "the NOOP arm never fired"**: `after-run2` / core records `noops: 1` with `supersessions: 0` — the NOOP arm **did** fire — and the claim layer still grows 4 → 7. ⚠️ **The decision path is only partly legible.** `identity_outcome` appears on **exactly one** record in the whole bundle — `after-run2` / core `T-noop`, `result.points[1].identity_outcome = {outcome: attach_source, prior_id: pt_a3b7…, band: attach, overlap: 0.0, reason: "same fact, new source", source_state: absent, evidence: "D1 consolidation verdict"}`, quoted whole — note `reason` lives on `identity_outcome`, not on the receipt — and at no decision level anywhere else (§5.3). On the other runs the reading rests on `supersessions ≥ 1` in three of the six; two (`before` / product-strategy, `after-run2` / product-strategy) grow with *neither* a supersession nor a NOOP, and their decision path is unrecorded. What **is not** supported is that D1 voted **UPDATE** per run: no artifact carries an `UPDATE` outcome. The node multiplication `#14691` measured survives in every run. |
 | `T-enrich` | 0.000, both profiles, all samples | Second source on an existing fact: `sources_attached: 0` in **both after runs** — the key is absent from **every** BEFORE receipt (0 of 34), so the before arm is UNMEASURED for it, never zero — while the claim layer grows in all eight runs, `Point` 5→12, 5→12 recorded; 4→12, 4→12 fresh BEFORE; 5→16, 4→10, 3→9, 4→15 after. The attach-source arm attaches nothing on the tier built to test it. |
 | `T-portfolio-reuse` | 0/1 on both profiles, all samples | `connection_dispatch.stats.bands.impl.band_reuse = 0` in **both after runs** (the whole `connection_dispatch` object is absent from the BEFORE receipts, so before is UNMEASURED for it) — the reuse arm **never fired**, on the sentence it was written for (*"Both Alpha and Beta use the same audit-log module … consumed by both"*). The module is typed `module`, which `product-strategy` **does not declare**, so admission demotes it and then restores it only because an item references it (`"RESTORED as nodes … the audit-log module"`), and the tier's declared-kind scan never sees it — `audit-log` resolves **false**. One module, two edges is still unexpressible. |
 | `T-cross-document` | `relation_recall` 0.000, all samples | The product id **is** reused (`reuse_ok` 1.000) and the feature is still re-created with no edge to it. This is `#14912`'s own stated residual ("stays stage 1's store binding, not stage 3's candidate generation") — measured here as unchanged. |
@@ -201,20 +203,24 @@ substitute another model.
 Two further findings make "where must the cascade escalate?" answerable in a way it was not last time:
 
 1. **The cascade never reached the cheap rung.** In every after receipt that carries a `bands`
-   object (32 of 34; `T-minutiae` records no `connection_dispatch` decisions at all, so there is no
+   object (32 of 34 in each after run, 64 of the 68; `T-minutiae` records no `connection_dispatch`
+   decisions at all, so there is no
    band to read and it is not a zero),
-   `connection_dispatch.stats.bands.*` is `choice: 0, escalated: 0`, with `held` non-zero (e.g.
+   `connection_dispatch.stats.bands.*` is `choice: 0, escalated: 0`, with `held` non-zero in **55 of
+   those 64** — the remaining 9 held nothing to hold (e.g.
    `impl.held: 5` on `T-portfolio-reuse`, `nand.held: 1–10`). Ambiguous decisions were **held**, not
    decided: the JEV rung is armed only by `TORTOISE_S3_DISPATCH_JEV=1` (off by default) and the
    `escalate` rung has **no caller** in the capture path (`#14912`'s own residual 0). So a
    credential would not have measured anything — the per-decision question is not "is JEV good
    enough here", it is "there is no path from this decision to JEV at all".
 2. **Stage 1 has aggregate counters, but no per-decision record.** The eval's write receipt carries
-   `admission` and `connection_dispatch` (stages 3–4) and stage 1's five `stats.batch_norm_*`
-   counters (34 of 34 after receipts), but **no per-decision breakdown** of either — and
-   `identity_outcome` sits on one nested point record in the whole bundle (§4) rather than at the
-   decision level. So even the *deterministic proxy* below cannot be broken down per entity-match
-   decision; the gap is in the receipt surface, not in the scorer.
+   `admission` and `connection_dispatch` (stages 3–4) — **both with per-decision rows**
+   (`connection_dispatch.decisions` is non-empty in 51 of the 68 after receipts; `admission.evidence`
+   is per-entity) — and stage 1's five `stats.batch_norm_*` counters (34 of 34 in each after run),
+   but **no per-decision breakdown of stage 1** — and `identity_outcome` sits on one nested point
+   record in the whole bundle (§4) rather than at the decision level. So even the *deterministic proxy*
+   below cannot be broken down per entity-match decision; the gap is stage 1's, and it is in the
+   receipt surface, not in the scorer.
 
 **Deterministic decision agreement** (what the product decided vs adjudicated ground truth, on the
 same denominators) is reported on the same rows and is **never labelled JEV**:
