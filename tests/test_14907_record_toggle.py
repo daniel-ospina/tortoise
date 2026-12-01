@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from tortoise import capture_install
+from tortoise import capture_install, hook_install
 from tortoise.capture_install import install_capture, remove_capture
 
 _PY = sys.executable
@@ -791,3 +791,31 @@ def test_pi_off_says_the_read_extension_went_when_it_did(cli, home):
     assert "Also removed" in combined
     assert "tortoise-volunteer.ts" in combined
     assert not read_ext.exists()
+
+
+def test_cursor_off_does_not_claim_the_read_half_on_a_capture_only_install(
+        cli, home):
+    """A Cursor install predating #2122 has only the `sessionEnd` half, and
+    `_remove_hook_seam` skips absent artifacts — so the "Also removed: … READ
+    half" sentence must be derived from what was actually removed, not from the
+    harness name. Claiming it over a capture-only install tells the user a
+    removal happened that did not, and points them at `record on`, which would
+    INSTALL a memory-injection seam they never had.
+
+    Mutation: print the cursor sentence unconditionally — it then fires here."""
+    layout = hook_install.get_layout("cursor")
+    assert install_capture("cursor", home=home).ok
+    start_spec = next(s for s in layout.scripts if s.event == "sessionStart")
+    start_script = home / ".cursor" / "hooks" / start_spec.name
+    # Peel the install back to its pre-#2122 shape: the read half gone, the
+    # capture half and its registration intact.
+    start_script.unlink()
+    assert not start_script.exists()
+
+    result = cli("record", "off", "--harness", "cursor")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "Also removed" not in combined, (
+        "the read half was not installed — claiming it was removed is false, "
+        "and the advice would install a seam the user never had")
+    assert "not installed here" in combined

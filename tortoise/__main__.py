@@ -8803,10 +8803,28 @@ def _cmd_record(args) -> int:
               f"({where}). It injects memory into a prompt and files "
               "nothing, so stopping recording does not remove it.")
     elif harness == "cursor":
-        print("Also removed: the per-turn memory READ half "
-              "(tortoise-session-start.sh). Cursor registers it in the same "
-              "hooks document as the recorder, so it went with it — run "
-              "`tortoise record on --harness cursor` to put both back.")
+        # Derived from the LAYOUT, and from what was actually REMOVED — the same
+        # reason as the Pi arm below. `_remove_hook_seam` skips absent artifacts
+        # (`if not dst.exists() … continue`), and an install predating #2122 has
+        # only the `sessionEnd` half, so a sentence asserted from the harness
+        # NAME would tell such a user that a removal happened that did not — and
+        # point them at `record on`, which would INSTALL a memory-injection seam
+        # they never had. Reading the layout rather than a literal keeps this
+        # true if the script is ever renamed.
+        from tortoise.hook_install import get_layout
+        read_scripts = [spec.name for spec in get_layout("cursor").scripts
+                        if spec.event == "sessionStart"]
+        removed = [name for name in read_scripts
+                   if any(name in str(action) for action in result.actions)]
+        if removed:
+            print("Also removed: the per-turn memory READ half "
+                  f"({', '.join(removed)}). Cursor registers it in the same "
+                  "hooks document as the recorder, so it went with it — run "
+                  "`tortoise record on --harness cursor` to put both back.")
+        else:
+            print("Nothing else to remove: the per-turn memory READ half "
+                  f"({', '.join(read_scripts)}) was not installed here, so "
+                  "only the recorder was removed.")
     elif harness == "pi":
         from tortoise.capture_install import PI_VOLUNTEER_EXTENSION_NAME
         read_name = PI_VOLUNTEER_EXTENSION_NAME
