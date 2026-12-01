@@ -8722,8 +8722,11 @@ def _cmd_record(args) -> int:
         return 1
     # `--dir` for Claude is the project the capture seam belongs to; the
     # default is the cwd, EXACTLY as for `tortoise install claude` — named as an
-    # absolute path so the report ("checked …") can be acted on from anywhere.
-    project = _P(explicit_dir) if explicit_dir is not None else _P.cwd()
+    # absolute path so the report ("checked …", and every `removed …` line) can
+    # be acted on from anywhere. `.resolve()` is what makes that true for
+    # `--dir`: the flag is accepted verbatim, so a relative value would echo
+    # back as a relative `checked …` line no one can re-run from another cwd.
+    project = (_P(explicit_dir) if explicit_dir is not None else _P.cwd()).resolve()
     kwargs = {"root": project}
     if verb == "on":
         result = install_capture(harness, dry_run=args.dry_run, **kwargs)

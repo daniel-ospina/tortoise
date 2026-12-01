@@ -576,6 +576,46 @@ def test_record_off_refuses_dir_for_a_home_scoped_harness(cli):
     assert "Omit --dir" in result.stderr
 
 
+def test_record_off_dir_reports_absolute_paths(cli, root):
+    """`--dir` is accepted VERBATIM, so it must be RESOLVED before the report
+    reaches the user: the `removed …` / `checked …` lines are what the user acts
+    on ("move it aside", "re-run from anywhere"), and a relative one is true
+    only from the cwd that happened to produce it.
+
+    Mutation: drop `.resolve()` from the `project` derivation in `__main__.py` —
+    every reported path echoes back as `projsub/...` and this REDs."""
+    project = root / "projsub"
+    project.mkdir()
+    assert cli("record", "on", "--harness", "claude",
+               "--dir", "projsub").returncode == 0
+
+    removed = cli("record", "off", "--harness", "claude", "--dir", "projsub")
+    assert removed.returncode == 0, removed.stderr
+    removal_paths = []
+    for line in removed.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("removed "):
+            continue
+        rest = line[len("removed "):]
+        removal_paths.append(rest.split(" from ")[-1])
+    assert removal_paths, f"the run reported what it removed; got:\n{removed.stdout}"
+    for path in removal_paths:
+        assert os.path.isabs(path), (
+            f"`--dir` was relative and the report echoed a RELATIVE path ({path!r}) "
+            f"— it is only true from this cwd; got:\n{removed.stdout}")
+
+    # The no-op report carries the same paths, and it is the one a user copies
+    # when a removal found nothing, so it gets the same pin.
+    again = cli("record", "off", "--harness", "claude", "--dir", "projsub")
+    checked_paths = [ln.split("checked ", 1)[1].split(" — ")[0]
+                     for ln in again.stdout.splitlines() if "checked " in ln]
+    assert checked_paths, f"the no-op report names the paths it checked; got:\n{again.stdout}"
+    for path in checked_paths:
+        assert os.path.isabs(path), (
+            f"the `checked …` report must name an ABSOLUTE path ({path!r}); "
+            f"got:\n{again.stdout}")
+
+
 def test_record_is_not_on_the_mcp_surface():
     """Owner ruling (#14907): `record` is a shell verb, not an MCP tool — an
     agent must not be able to switch off the recorder that feeds it through its
@@ -1310,6 +1350,14 @@ def test_openclaw_off_refuses_a_locally_edited_data_file(home):
 
     assert not result.ok, "an edited data file is not provably ours"
     assert "Refusing" in result.error and str(data_file) in result.error
+    assert "Refusing" in result.error and str(data_file) in result.error
+    assert "BEFORE the marker generation" not in result.error, (
+        "a JSON data file cannot carry the column-0 `#`/`//` marker at all, so "
+        "there is no pre-marker generation OF IT to blame — the cause is the "
+        "local edit. Claiming otherwise invents a provenance the file type "
+        "cannot have, and this test's own contract says the refusal must not "
+        "imply the file is from an older generation. Mutation: restore the "
+        f"unconditional pre-marker clause; got:\n{result.error}")
     for banned in ("record on", "hooks status", "hooks upgrade", "install"):
         assert banned not in result.error, (
             f"the message may not prescribe `{banned}` — `hooks status` grades "

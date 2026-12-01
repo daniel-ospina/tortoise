@@ -3694,6 +3694,22 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
+def _can_carry_author_marker(dst: Path) -> bool:
+    """Whether this artifact is the KIND a marker can live in at all.
+
+    The marker is a column-0 ``# tortoise-hook-version: N`` (shell) or
+    ``// tortoise-hook-version: N`` (TypeScript) line, so
+    :func:`hook_install.read_hook_version` is structurally always ``None`` for
+    JSON: ``//`` is not a comment in JSON and a column-0 ``#`` makes the
+    document invalid. A JSON artifact therefore has NO pre-marker generation to
+    blame — every copy of it that ever shipped was markerless by construction —
+    so :func:`_removal_refusal` must not tell the user it is "from BEFORE the
+    marker generation" (#14935 review, P3): the true cause there is a LOCAL
+    EDIT, and the escape is the same either way.
+    """
+    return dst.suffix.lower() != ".json"
+
+
 def _removal_refusal(dst: Path, shipped: bytes) -> str:
     """Refusal when a deletion target is present but not provably ours.
 
@@ -3787,11 +3803,20 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     # provably ours — and `_backup_before_remove` then preserves it.
     if hook_install.read_hook_version(dst) is not None:
         return ""
+    # ⛔ The pre-marker clause is TRUE only for the artifacts a marker can live
+    # in. For a JSON data file, "this is also how an artifact from BEFORE the
+    # marker generation looks" invents a generation that cannot exist (see
+    # :func:`_can_carry_author_marker`), so the sentence names the real reason
+    # instead — a delete on a guess has no undo.
+    why = ("That is also exactly how a Tortoise artifact from BEFORE the marker "
+           "generation looks, which is why this is a refusal and not a delete: "
+           if _can_carry_author_marker(dst) else
+           "A delete on a guess has no undo, which is why this is a refusal "
+           "and not a delete: ")
     return (f"Refusing: {dst} exists but carries neither the shipped bytes "
             "nor a Tortoise authorship marker, so it is not provably ours — "
-            "nothing was removed. That is also exactly how a Tortoise artifact "
-            "from BEFORE the marker generation looks, which is why this is a "
-            "refusal and not a delete: move it aside yourself and re-run.")
+            f"nothing was removed. {why}"
+            "move it aside yourself and re-run.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
