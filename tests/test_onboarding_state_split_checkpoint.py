@@ -192,6 +192,44 @@ class TestCheckpoint:
         finally:
             tc.__exit__(None, None, None)
 
+    def test_endpoint_fork_write_refuses_when_the_MIRROR_says_complete(self):
+        """The WIRING, not just the primitive (#14935 review round 3).
+
+        `write_fork` takes the jsonb mirror as `legacy_complete`, and the ONLY
+        line that makes the frozen-fork guard live is the endpoint passing it
+        (`legacy_complete=legacy_mirror`). A state-layer test alone leaves that
+        line deletable with every suite green — the same fail-open shape the
+        round-2 fix closed, one level up.
+
+        This drives the REAL endpoint: node present and `active` (never written
+        complete), no AGENT step edges, jsonb `onboarding_complete: true` — the
+        documented grandfathered window, where `/v1/onboarding/state` already
+        answers `onboarding_complete: true`. A fork change MUST be refused.
+
+        Mutation: drop `legacy_complete=legacy_mirror` from the checkpoint
+        handler (this REDs with 200)."""
+        from tortoise import hosted_api as hosted  # noqa: PLC0415 — test seam
+
+        tc, org_id = _registered_client()
+        try:
+            r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r1.status_code == 200, r1.text
+            # The legacy wizard's completion flag, materialised the same way a
+            # grandfathered org holds it. `onboarding_complete` is NOT a FLOW
+            # key, so the writer keeps it.
+            hosted._write_onboarding_state(org_id, {"onboarding_complete": True})
+            assert tc.get("/v1/onboarding/state").json()["onboarding"][
+                "onboarding_complete"] is True, (
+                "precondition: the WIRE reports this org as complete")
+
+            r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
+            assert r2.status_code == 409, (
+                "an org the wire presents as finished must refuse a fork change — "
+                "the guard has to read the same completion question: " + r2.text)
+            assert _read_node(org_id)["fork"] == "self"
+        finally:
+            tc.__exit__(None, None, None)
+
     def test_compact_set_once_contract(self):
         """compact is computed eagerly (prior memberships); a checkpoint
         compact write on an init'd org is set-once: same-value 200, changed
