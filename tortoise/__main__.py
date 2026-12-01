@@ -13964,7 +13964,7 @@ def _cmd_onboard_harness(args) -> int:
         hooks=not bool(getattr(args, "no_hooks", False)),
         instructions=not bool(getattr(args, "no_instructions", False)),
         uninstall=bool(getattr(args, "uninstall", False)),
-        scope=getattr(args, "scope", "project") or "project",
+        scope=getattr(args, "scope", "auto") or "auto",
     )
     harness_onboard.render(result)
     if getattr(args, "uninstall", False):
@@ -19055,12 +19055,17 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", default=False,
         help="With --harness: print every planned write as a diff, write nothing")
     onboard.add_argument(
-        "--scope", default="project", choices=["project", "user"],
-        help="With --harness: which config to register the MCP in — `project` "
-             "(default: the project's own config, reviewable in a diff — the "
-             "repo-root `.mcp.json` inside a git work tree, and never a file "
-             "above that directory) or `user` (the harness's global catalog, "
-             "~/.pi/agent/.mcp.json or ~/.claude.json). Codex has no project "
+        "--scope", default="auto", choices=["auto", "project", "user"],
+        help="With --harness: which config to register the MCP in. `auto` "
+             "(default) writes the layer the RUNNING loader reads "
+             "unconditionally — for pi that is `.mcp.json` when the `mcp-client` "
+             "extension is installed, and `~/.pi/agent/mcp.json` when pi's "
+             "built-in loader is the one running (its project layer "
+             "`.pi/mcp.json` is ignored until the project is trusted). `project` "
+             "forces the project's own config (reviewable in a diff — the "
+             "repo-root file inside a git work tree, never a file above it); "
+             "`user` forces the harness's global catalog (~/.pi/agent/.mcp.json, "
+             "~/.pi/agent/mcp.json or ~/.claude.json). Codex has no project "
              "scope: its single `~/.codex/config.toml` is TOML, so it is "
              "refused by name rather than written")
     onboard.add_argument(

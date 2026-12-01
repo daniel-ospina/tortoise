@@ -114,6 +114,20 @@ TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
 #: writing less would be a knowingly-short connect budget.
 EAGER_TIMEOUT_MS = 60000
 
+#: The same budget in SECONDS, which is the unit pi's BUILT-IN loader reads
+#: (`mcp.json` → `timeout`, "per-request timeout in seconds (default 60)").
+#: Written rather than omitted because the hosted endpoint's cold connect was
+#: measured at 35.4 s (#14897) — above the built-in default on a slow day.
+EAGER_TIMEOUT_S = 60
+
+#: The exposure that makes pi's BUILT-IN loader DECLARE the server's tools to the
+#: model. The built-in default is `codemode`: connected, listed in the system
+#: prompt's `mcp_servers` section, and reachable only from a script or
+#: `tool_search` — which is the same "your agent has no `tortoise_*` tools" outcome
+#: as `lazy: true`, one loader over (#14904). `direct` is the built-in loader's
+#: own eager mechanism, so the installer states it instead of inheriting a default.
+BUILTIN_EAGER_EXPOSURE = "direct"
+
 
 #: The fields that carry a lifecycle tier, in the order they are carried.
 #: `timeoutMs` travels with `lazy` — an eager entry on the loader's default
@@ -149,18 +163,31 @@ def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
     return (root / candidate).resolve()
 
 
+def _tier_layers(harness: str) -> tuple[str, ...]:
+    """The layers of the loader that HAS a tier — pi's `mcp-client` extension."""
+    for loader in mcp_selfcheck.HARNESS_LOADERS.get(harness, ()):
+        if loader.name == "mcp-client":
+            return mcp_selfcheck._union_layers((loader,))
+    return ()
+
+
 def _tiered_readers_of(path: Path, project_dir: Path) -> list[str]:
     """The tiered harnesses that read `path` (`[]` when none does) (#14897).
 
     ⛔ THE TIER FIELDS ARE A PROPERTY OF THE **FILE**, NOT OF THE HARNESS THAT IS
     WRITING IT. `pi` and `claude`/`claude-code` all declare the project
-    `.mcp.json` (`HARNESS_CONFIG_PATHS`), so `tortoise onboard --harness claude`
-    replaces the `tortoise` entry in the VERY file `pi` reads.
+    `.mcp.json`, so `tortoise onboard --harness claude` replaces the `tortoise`
+    entry in the VERY file `pi`'s `mcp-client` extension reads.
+
+    ⛔ AND ONLY THE TIERED LOADER'S OWN LAYERS COUNT (#14904). `pi` also has a
+    built-in loader reading `mcp.json`, which has no `lazy` field at all: carrying a
+    tier into that file would write a key its reader ignores and claim a tier a
+    file cannot hold.
     """
     target = path.resolve()
     readers: list[str] = []
     for harness in sorted(TIERED_HARNESSES):
-        for rel in mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ()):
+        for rel in _tier_layers(harness):
             if _layer_path(harness, rel, project_dir) == target:
                 readers.append(harness)
                 break
@@ -173,7 +200,7 @@ def _layer_rank(harness: str, path: Path, project_dir: Path) -> int | None:
     `HARNESS_CONFIG_PATHS` lists the layers most-specific first, and
     `read_entry` merges them in that order, so the index IS the precedence.
     """
-    for index, rel in enumerate(mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ())):
+    for index, rel in enumerate(_tier_layers(harness)):
         try:
             if _layer_path(harness, rel, project_dir) == path.resolve():
                 return index
@@ -355,7 +382,8 @@ class InstallResult:
 
 def bridge_entry(*, url: str | None = None,
                  python: str | None = None,
-                 harness: str | None = None) -> dict:
+                 harness: str | None = None,
+                 loader: str | None = None) -> dict:
     """The harness entry for the bridge: no credential, no `${VAR}`, nothing stale.
 
     `python` defaults to `python3` on PATH, NOT to the installer's own
@@ -383,6 +411,15 @@ def bridge_entry(*, url: str | None = None,
     `EAGER_TIMEOUT_MS`: an eager connect on the cold hosted endpoint runs at the
     edge of pi's 15 s default budget, and an eager entry that times out is a
     session start with no tools — the same defect, louder.
+
+    ⛔ **THE EAGER KEY IS THE LOADER'S, NOT THE HARNESS'S (#14904).** pi has TWO
+    loaders and they do not share a vocabulary: `mcp-client` reads `lazy` /
+    `timeoutMs`, pi's BUILT-IN loader reads `exposure` / `timeout` and has no
+    `lazy` at all. Writing one loader's keys into the other's file would be a key
+    nothing reads (and, worst case, the built-in's `codemode` default would leave
+    the tools reachable only from a script). `loader` names which mechanism the
+    entry is FOR; omitted means the tiered `mcp-client` shape, which is what every
+    pre-#14904 caller wrote.
     """
     entry = {
         "type": "stdio",
@@ -390,9 +427,15 @@ def bridge_entry(*, url: str | None = None,
         "args": ["-m", "tortoise.mcp_bridge"],
         "env": {"TORTOISE_MCP_URL": url or default_url()},
     }
-    if canonical_harness(harness or "") in TIERED_HARNESSES:
+    builtin = loader == "pi-builtin"
+    if canonical_harness(harness or "") in TIERED_HARNESSES and not builtin:
         entry["lazy"] = False
         entry["timeoutMs"] = EAGER_TIMEOUT_MS
+    elif builtin:
+        # The built-in loader has no tier field; `exposure: direct` is how an entry
+        # asks it to DECLARE the tools to the model on the first turn.
+        entry["exposure"] = BUILTIN_EAGER_EXPOSURE
+        entry["timeout"] = EAGER_TIMEOUT_S
     entry["_comment"] = (
         "Registered by `tortoise onboard`. Deliberately carries NO "
         "credential: the bridge resolves the key on every request from "
@@ -404,6 +447,11 @@ def bridge_entry(*, url: str | None = None,
            "`tortoise_*` tools behind a manual load (#14897); `timeoutMs` "
            "covers the hosted endpoint's measured cold connect."
            if "lazy" in entry else "")
+        + (" `\"exposure\": \"direct\"` is pi's BUILT-IN loader's eager "
+           "mechanism (its default, `codemode`, leaves the tools reachable "
+           "only from a script or `tool_search`), and `timeout` is seconds "
+           "on that loader (#14904)."
+           if builtin else "")
         + " Diagnose with `tortoise mcp-status`."
     )
     return entry
@@ -412,7 +460,7 @@ def bridge_entry(*, url: str | None = None,
 # ── Config merge (idempotent, diffs shown, foreign entries preserved) ─────
 
 def _config_path(harness: str, project_dir: Path, *,
-                 scope: str = "project") -> Path | None:
+                 scope: str = "auto") -> Path | None:
     """The config file to WRITE, for the requested scope.
 
     Scope is explicit rather than inferred from whichever file happens to exist,
@@ -420,6 +468,23 @@ def _config_path(harness: str, project_dir: Path, *,
     user's GLOBAL config while the command was run inside a project — a change
     that is neither reviewable in a diff nor scoped to the repository the user
     asked about.
+
+    ⛔ **`auto` WRITES WHERE THE RUNNING LOADER READS (#14904).** Two facts decide
+    it, and neither is a preference:
+
+      * pi's TWO loaders read DIFFERENT FILES — `.mcp.json` for the `mcp-client`
+        extension, `.pi/mcp.json` for pi's built-in loader. A path chosen without
+        asking which loader runs is a coin flip that lands green either way.
+      * of pi's two project layers, only the extension's is read
+        unconditionally: the built-in's project layer is IGNORED until the project
+        is trusted (measured — `pi mcp list` says so in as many words). So for the
+        built-in loader the layer that is read on every session is the USER one,
+        and `auto` targets it rather than writing a project file whose effect
+        depends on a trust decision the user has not made yet.
+
+    An explicit `--scope project` is still honoured exactly: the caller asked for
+    that layer, and the VERDICT then reports `project-not-trusted` instead of
+    greening a file the loader ignores.
 
     ⛔ THE PROMISE IS "WITHIN THE PROJECT", NOT "INSIDE `project_dir`". Inside a git
     work tree `project` resolves to the layer the HARNESS loads, which is the
@@ -435,11 +500,23 @@ def _config_path(harness: str, project_dir: Path, *,
     # for every session started below it. `read_entry` resolves, so installer and
     # verifier disagreed about which file is the repo layer.
     project_dir = Path(project_dir).resolve()
-    rels = mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness)
-    if not rels:
+    loaders = mcp_selfcheck.active_loaders(harness, project_dir)
+    if not loaders:
+        # Nothing would read the file: writing is not a partial fix, it is litter.
         return None
-    project_rels = [r for r in rels if not r.startswith("~")]
-    user_rels = [r for r in rels if r.startswith("~")]
+    # ⛔ ONE LOADER'S LAYERS. The union across loaders is the READ set (a file any
+    # of them may consult); a WRITE must belong to exactly one mechanism, or the
+    # same server ends up declared twice and connected twice.
+    primary = loaders[0]
+    if scope == "auto":
+        # `auto` = the project layer, EXCEPT where that layer is KNOWN to be
+        # ignored until project trust — then the layer read on every session is the
+        # user one. Only a KNOWN gate flips it: `None` means "not established for
+        # this loader", and inventing a policy from an unknown would move a
+        # harness's config on a guess.
+        scope = "user" if primary.trust_gated_project is True else "project"
+    project_rels = list(primary.project)
+    user_rels = list(primary.user)
     if scope == "user":
         for rel in user_rels:
             path = Path(rel.replace("~", str(Path.home())))
@@ -691,7 +768,7 @@ def _toml_table(entry: dict) -> str:
 
 def write_config(harness: str, project_dir: Path, *, url: str | None = None,
                  dry_run: bool = False, python: str | None = None,
-                 scope: str = "project") -> InstallResult:
+                 scope: str = "auto") -> InstallResult:
     """Merge the bridge entry into the harness config — never overwrite the file.
 
     Other servers, other keys and unknown fields are preserved verbatim: this is a
@@ -699,11 +776,25 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     did not ask for.
 
     On a harness whose loader has a lifecycle tier the entry is written EAGER and
-    the result says so (`_report_tier`); on the other four no tier field exists to
-    write.
+    the result says so (`_report_tier`); on the others no tier field exists to
+    write. ⛔ WHICH FILE, and WHICH EAGER KEY, are both decided by the loader that
+    is RUNNING (#14904) — see `_config_path` and `bridge_entry`.
     """
     out = InstallResult(harness=harness)
-    entry = bridge_entry(url=url, python=python, harness=harness)
+    loaders = mcp_selfcheck.active_loaders(harness, Path(project_dir).resolve())
+    if not loaders and harness not in mcp_selfcheck._TOML_HARNESSES:
+        # ⛔ NOTHING WOULD READ THE FILE. Writing one anyway is the exact defect
+        # this class exists for: a written, diffed, verified file that no loader
+        # consults. The fix names the LOADER, because that is what is missing.
+        out.refusals.append(
+            f"{harness}: no MCP loader is enabled on this box, so NO config file "
+            f"would be read — nothing written. Enable it first (for pi: keep the "
+            f"built-in MCP support enabled, or install the `mcp-client` "
+            f"extension), then re-run `tortoise onboard --harness {harness}`")
+        return out
+    loader_for_entry = loaders[0].name if loaders else None
+    entry = bridge_entry(url=url, python=python, harness=harness,
+                         loader=loader_for_entry)
     if harness in mcp_selfcheck._TOML_HARNESSES:
         # ⛔ FORMAT IS CHECKED BEFORE ANY PATH IS RESOLVED, AND THE PATH NAMED IS THE
         # ONE THE HARNESS READS. This used to run after `_config_path`, so a Codex
@@ -730,6 +821,25 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     if path is None:
         out.refusals.append(f"{harness}: no known config path — nothing written")
         return out
+    # ⛔ SAY WHICH LOADER READS IT, AND WHETHER THAT LAYER NEEDS TRUST (#14904).
+    # The reader's next question after "which file did you change" is "does anything
+    # read it" — and on `pi` that answer is not implied by the path, because the
+    # built-in loader ignores its project layer until the project is trusted. A
+    # silent `wrote: <path>` there is the false pass, in one line, before the
+    # verdict is even reached.
+    _loaders = mcp_selfcheck.active_loaders(harness, Path(project_dir).resolve())
+    if _loaders:
+        _primary = _loaders[0]
+        _gate = ""
+        if _primary.trust_gated_project is True and any(
+                not rel.startswith("~") and _layer_path(harness, rel, project_dir)
+                == path.resolve() for rel in _primary.project):
+            _gate = (" — note: this is a PROJECT layer that " + _primary.name
+                     + " reads only after the project is TRUSTED; `--scope user`"
+                     " writes the layer that is read unconditionally")
+        out.actions.append(
+            f"loader: {_primary.name} ({_primary.runs_when}) is the mechanism that "
+            f"reads {path}{_gate}")
     if path.suffix.lower() == ".toml":
         # ⛔ FORMAT IS CHECKED BEFORE CONTENT. This path used to write a JSON
         # document into `~/.codex/config.toml`, which Codex cannot parse — so the
@@ -962,6 +1072,20 @@ def _report_tier(out: InstallResult, harness: str, project_dir: Path,
     supported command, reported as success.
     """
     tiered = canonical_harness(harness)
+    if path is not None and tiered in TIERED_HARNESSES:
+        # ⛔ THE TIER IS THE LOADER'S VOCABULARY, NOT THE HARNESS'S (#14904). The
+        # file just written may belong to pi's BUILT-IN loader, which has no `lazy`
+        # field: reporting "eager because NO layer declares lazy, and a base that
+        # sets lazy:true WILL re-lazify it" about `~/.pi/agent/mcp.json` is a
+        # sentence about a loader that never reads it — and it was printed on a
+        # built-in install until this gate existed.
+        _tier_owner = next((ld for ld in mcp_selfcheck.HARNESS_LOADERS.get(tiered, ())
+                            if ld.name == "mcp-client"), None)
+        if _tier_owner is not None:
+            _owned = {_layer_path(tiered, rel, project_dir)
+                      for rel in mcp_selfcheck._union_layers((_tier_owner,))}
+            if path.resolve() not in _owned:
+                return
     if tiered not in TIERED_HARNESSES:
         readers = (_tiered_readers_of(path, project_dir)
                    if path is not None else [])
@@ -1653,7 +1777,7 @@ def onboard(harness: str = "pi", *, project_dir: Path | None = None,
             url: str | None = None, dry_run: bool = False,
             verify_only: bool = False, live: bool = True,
             hooks: bool = True, instructions: bool = True,
-            uninstall: bool = False, scope: str = "project") -> InstallResult:
+            uninstall: bool = False, scope: str = "auto") -> InstallResult:
     """Register → verify → hooks → skill → instructions → ONE health verdict.
 
     ORDER IS LOAD-BEARING: verify BEFORE writing the instructions, because writing

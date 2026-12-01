@@ -28,15 +28,15 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
   ever tested for blankness.
 * **The class names the layer; the line names the fix.** A class without a fix is
   a dead end, and a dead end is what this issue is about.
-* **It reads the config paths the HARNESS is DECLARED to read.** The paths per
-  harness are declared in `HARNESS_CONFIG_PATHS`; a harness whose file moves is a
-  new class (``entry-absent``) that says which files were read, so the message can
-  never be a lie about a file nobody looked at. ⛔ What this module CANNOT see is
-  the LOADER: `HARNESS_LOADER_NOTES` states, per harness, where the declared path
-  is not the harness's own built-in convention (today: `pi`, where these are the
-  `mcp-client` extension's files and the built-in loader reads `.pi/mcp.json`
-  instead). A green is about the ENDPOINT the entry names; on such a harness it
-  never proves the file is loaded unless that loader is the one running.
+* **It reads the config paths the LOADER THAT RUNS reads.** A harness can have
+  more than one loader and they read DIFFERENT FILES (`HARNESS_LOADERS`), so the
+  question is never "does the file name a good entry" — it is "is this the file
+  the running loader resolves" (#14904). Two classes make that legible instead of
+  silent: ``loader-ignores-file`` (the entry is real, and NO enabled loader reads
+  the file it lives in) and ``project-not-trusted`` (the loader reads the project
+  layer only after project trust, so the entry is not loaded yet). Where a
+  loader's gate is not established it is recorded as UNKNOWN, never assumed — a
+  guess here is how a green becomes a false pass.
 """
 from __future__ import annotations
 
@@ -107,10 +107,25 @@ SERVER_ERROR = "server-error"
 #: The probe could not run (no httpx/transport layer, internal fault). An
 #: abstention, never a pass.
 PROBE_UNKNOWN = "probe-unknown"
+#: The entry exists and is well-formed, and the file it lives in is read by NO
+#: ENABLED loader — so nothing will ever connect it. This is the #14904 class: the
+#: installer wrote `mcp-client`'s `.mcp.json` on a box running pi's built-in
+#: loader, the verifier read its own write back, and the agent had no tools. A
+#: DOWN, not an abstention: the fix is known and mechanical.
+LOADER_IGNORES_FILE = "loader-ignores-file"
+#: The entry is in a project layer that its loader reads only after PROJECT TRUST.
+#: An ABSTENTION: the file is right, the loader is right, and whether it is read
+#: depends on a decision this verifier cannot observe — so it must not be greened
+#: as if the tools were present.
+PROJECT_NOT_TRUSTED = "project-not-trusted"
+#: No loader for this harness is enabled at all (e.g. pi with its built-in MCP
+#: support disabled and no extension installed). Nothing can read anything.
+NO_LOADER = "no-loader"
 
 CLASSES = (
     OK, RESOLVES_UNPROBED, ENTRY_ABSENT, ENV_UNSET, COMMAND_MISSING, CWD_MISSING,
     PYTHON_LACKS_TORTOISE, NO_CREDENTIAL,
+    LOADER_IGNORES_FILE, PROJECT_NOT_TRUSTED, NO_LOADER,
     UNREACHABLE, AUTH_REJECTED, SERVER_ERROR, PROBE_UNKNOWN,
 )
 
@@ -119,7 +134,8 @@ DOWN_CLASSES = frozenset(CLASSES) - {OK}
 
 #: Classes that are an ABSTENTION ("could not decide") rather than a failure. Each
 #: exits 3 and is never rendered as a pass.
-ABSTENTION_CLASSES = frozenset({RESOLVES_UNPROBED, PROBE_UNKNOWN})
+ABSTENTION_CLASSES = frozenset({RESOLVES_UNPROBED, PROBE_UNKNOWN,
+                                PROJECT_NOT_TRUSTED})
 
 #: The NAME at the head of a `${…}` expression. The default (everything after a
 #: `:-`) is consumed by a brace-balance SCAN, not by a regex group — see
@@ -128,30 +144,131 @@ ABSTENTION_CLASSES = frozenset({RESOLVES_UNPROBED, PROBE_UNKNOWN})
 #: expression as a value.
 _INTERP_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-#: The harness config files each harness actually reads, in PRECEDENCE ORDER
-#: (first match wins per server name, which is how both pi and Claude Code
-#: resolve a project entry over a user entry). `~` is expanded at use.
-HARNESS_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
-    # pi: project `.mcp.json` overrides the user-level catalog.
-    "pi": (".mcp.json", "~/.pi/agent/.mcp.json"),
+@dataclass(frozen=True)
+class Loader:
+    """ONE mechanism that turns a config file into connected MCP servers.
+
+    A harness can have more than one, and **they read different files**. That is
+    not a nuance: `tortoise onboard --harness pi` wrote the `mcp-client`
+    extension's `.mcp.json` on a box whose only enabled loader was pi's BUILT-IN,
+    which reads `mcp.json` — the install reported success, the verifier read back
+    the file it had just written, and the agent had zero `tortoise_*` tools
+    (#14904). Writing where the ENTRY is legal is not the same as writing where
+    the LOADER looks, so the loader is modelled here rather than assumed.
+    """
+
+    name: str
+    #: This loader's layers, MOST SPECIFIC FIRST, exactly as it resolves them.
+    project: tuple[str, ...]
+    user: tuple[str, ...]
+    #: `True` — this loader IGNORES its project layer until the PROJECT IS
+    #: TRUSTED (measured: `pi mcp list` in an untrusted repo prints "`.pi/mcp.json`
+    #: is ignored because the project is not trusted"). `False` — read
+    #: unconditionally. `None` — NOT ESTABLISHED for this loader: say so rather
+    #: than assume an answer, because assuming "false" greens an install that does
+    #: not load.
+    trust_gated_project: bool | None
+    #: What makes this loader RUN, in one clause — the refusal that names a file
+    #: nobody reads has to be able to name the mechanism too.
+    runs_when: str
+    #: The entry field this loader tests to decide "connect at session start or hold
+    #: behind a manual load", or `None` when the loader has no such tier at all.
+    #: ⛔ `pi`'s two loaders DIFFER here: `mcp-client` reads `lazy`, the built-in has
+    #: no lazy concept and reads `exposure`. A tier reported about a file the
+    #: built-in reads would be a fact about the other loader (#14904).
+    tier_field: str | None = None
+
+
+#: Every loader each harness can have. `pi` has TWO, and both can be enabled on
+#: the same box: the built-in MCP extension ships ON, and the fleet's `mcp-client`
+#: extension does not register `/mcp` — which is the only thing that would REPLACE
+#: the built-in (`@earendil-works/pi-coding-agent/docs/mcp.md` §"Other MCP
+#: extensions"). So both read their own pair, which is why the installer must
+#: write ONE pair — the one belonging to the loader that actually runs — instead
+#: of both: the same server name in both pairs is two connections and a duplicate
+#: `mcp__tortoise__*` tool surface.
+HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
+    "pi": (
+        Loader(
+            name="mcp-client",
+            # `mcp-client`'s `resolveMcpConfigPaths`: walk UP from the cwd to the
+            # git top-level for `.mcp.json`, and `~/.pi/agent/.mcp.json` as the
+            # hub base — BOTH, merged per field, repo winning.
+            project=(".mcp.json",),
+            user=("~/.pi/agent/.mcp.json",),
+            # It does NOT gate the repo layer on project trust (stated by the
+            # extension's own README; agent-infra#3634 tracks the gap).
+            trust_gated_project=False,
+            runs_when="the `mcp-client` extension is installed in pi",
+            tier_field=TIER_FIELD,
+        ),
+        Loader(
+            name="pi-builtin",
+            # pi's own docs, "Configure servers": project servers from
+            # `.pi/mcp.json`, user servers from `~/.pi/agent/mcp.json`, and
+            # "Project configuration is read only after project trust is granted".
+            project=(".pi/mcp.json",),
+            user=("~/.pi/agent/mcp.json",),
+            trust_gated_project=True,
+            runs_when="pi's built-in MCP support is enabled (the default)",
+        ),
+    ),
     # Claude Code: project `.mcp.json`; user scope lives in `~/.claude.json`
-    # (which also carries other state, so only `mcpServers` is read).
-    "claude": (".mcp.json", "~/.claude.json", "~/.claude/settings.json"),
-    "claude-code": (".mcp.json", "~/.claude.json", "~/.claude/settings.json"),
+    # (which also carries other state, so only `mcpServers` is read). Whether
+    # Claude Code IGNORES an unapproved project layer or merely PROMPTS is not
+    # established here — `None`, not a guess.
+    "claude": (
+        Loader("claude-code", (".mcp.json",),
+               ("~/.claude.json", "~/.claude/settings.json"), None,
+               "the `claude` CLI reads its own config"),
+    ),
+    "claude-code": (
+        Loader("claude-code", (".mcp.json",),
+               ("~/.claude.json", "~/.claude/settings.json"), None,
+               "the `claude` CLI reads its own config"),
+    ),
     # Codex CLI: `$CODEX_HOME/config.toml` is TOML; this verifier does not parse
     # it (stated, not implied) — see `_TOML_HARNESSES`.
-    "codex": ("~/.codex/config.toml",),
-    "cursor": (".cursor/mcp.json", "~/.cursor/mcp.json"),
+    "codex": (
+        Loader("codex", (), ("~/.codex/config.toml",), None,
+               "the `codex` CLI reads its own TOML config"),
+    ),
+    "cursor": (
+        Loader("cursor", (".cursor/mcp.json",), ("~/.cursor/mcp.json",), None,
+               "Cursor reads its own config"),
+    ),
 }
 
-#: What LOADS each harness's config, where that is not the harness itself.
-#: A green proves the ENDPOINT answered; it cannot prove the harness read the
-#: file, so the note travels WITH the green rather than living in a docstring.
+
+def _union_layers(loaders: tuple[Loader, ...]) -> tuple[str, ...]:
+    """Every layer these loaders can read, most-specific first, de-duplicated."""
+    out: list[str] = []
+    for loader in loaders:
+        for rel in (*loader.project, *loader.user):
+            if rel not in out:
+                out.append(rel)
+    return tuple(out)
+
+
+#: The harness config files each harness can read, in PRECEDENCE ORDER. This is
+#: the UNION across the harness's loaders (see `HARNESS_LOADERS` for which loader
+#: owns which layer) — derived, never hand-maintained, so the two cannot drift.
+#: Callers that must ask "will a RUNNING loader read this file" use
+#: `active_layers`, not this.
+HARNESS_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
+    harness: _union_layers(loaders) for harness, loaders in HARNESS_LOADERS.items()
+}
+
+#: What LOADS each harness's config, where the loader is not the harness itself,
+#: and — since #14904 — which loader actually READ the file in this verdict. The
+#: prose no longer has to say "this proves the endpoint, not the loader":
+#: `Verdict.loader` names the loader that owns the resolved file, and a file no
+#: running loader reads is now its own class rather than a green with a caveat.
 HARNESS_LOADER_NOTES: dict[str, str] = {
-    "pi": ("pi loads this file through the `mcp-client` extension (its hub and "
-           "repo layers); pi's BUILT-IN loader reads `.pi/mcp.json` instead — so "
-           "this proves the ENDPOINT answered, not that this install reads the "
-           "file"),
+    "pi": ("pi has two loaders and they read different files: the `mcp-client` "
+           "extension reads `.mcp.json` / `~/.pi/agent/.mcp.json`, and pi's "
+           "BUILT-IN loader reads `.pi/mcp.json` / `~/.pi/agent/mcp.json` "
+           "(project layers only after project trust)"),
 }
 
 #: Harnesses whose config is TOML. Declared so the verdict can say "this verifier
@@ -159,6 +276,112 @@ HARNESS_LOADER_NOTES: dict[str, str] = {
 #: never parsed — an absence claim about an unread file is exactly the kind of
 #: false negative this module exists to remove.
 _TOML_HARNESSES = frozenset({"codex"})
+
+#: The extension that gives pi its SECOND MCP loader.
+_PI_MCP_CLIENT = "mcp-client"
+#: pi's built-in MCP support is the `builtin:mcp` resource; this is how a settings
+#: file disables it (`docs/mcp.md` §"Other MCP extensions").
+_PI_BUILTIN_MCP = "builtin:mcp"
+
+
+def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
+    """pi's settings files, project first — where `extensions` enable/disable."""
+    files = [Path.home() / ".pi" / "agent" / "settings.json"]
+    if project_dir is not None:
+        root = _repo_root(Path(project_dir).resolve()) or Path(project_dir).resolve()
+        files.insert(0, root / ".pi" / "settings.json")
+    return tuple(files)
+
+
+def _pi_extension_entries(project_dir: Path | None) -> list[str]:
+    """Every `extensions` ENTRY pi would see, project entries last.
+
+    A malformed settings file contributes nothing: this is a DETECTION aid, and a
+    parse failure must not decide which file the installer writes.
+    """
+    entries: list[str] = []
+    for path in _pi_settings_files(project_dir):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        listed = data.get("extensions") if isinstance(data, dict) else None
+        if isinstance(listed, list):
+            entries.extend(str(item) for item in listed)
+    return entries
+
+
+def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
+    """`-<name>` in the `extensions` setting (a leading `-` DISABLES a resource)."""
+    for entry in _pi_extension_entries(project_dir):
+        if not entry.startswith("-"):
+            continue
+        if entry[1:].strip() == name or Path(entry[1:].strip()).name in (name, f"{name}.ts"):
+            return True
+    return False
+
+
+def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
+    """Is the extension that reads `.mcp.json` installed for pi?
+
+    Checked on disk (pi's own two extension roots) and against the `extensions`
+    setting, because "the installer is on disk but DISABLED" is a different box
+    from "not installed" and both read the same in a directory listing.
+    """
+    if _pi_extension_disabled(_PI_MCP_CLIENT, project_dir):
+        return False
+    roots = [Path.home() / ".pi" / "agent" / "extensions"]
+    if project_dir is not None:
+        base = Path(project_dir).resolve()
+        roots.append((_repo_root(base) or base) / ".pi" / "extensions")
+    for root in roots:
+        for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
+            if candidate.exists():
+                return True
+    return False
+
+
+def pi_builtin_mcp_enabled(project_dir: Path | None = None) -> bool:
+    """Is pi's BUILT-IN MCP support on? It is, unless the setting disables it."""
+    return not _pi_extension_disabled(_PI_BUILTIN_MCP, project_dir)
+
+
+def active_loaders(harness: str, project_dir: Path | None = None) -> tuple[Loader, ...]:
+    """The loaders that are ENABLED for this harness on this machine.
+
+    Only `pi` needs a detection: its two loaders are independent mechanisms, each
+    of which can be off. Every other harness has one loader that is the harness.
+    """
+    loaders = HARNESS_LOADERS.get(harness)
+    if not loaders:
+        return ()
+    if harness not in ("pi",) and canonical_layer_harness(harness) != "pi":
+        return loaders
+    enabled: list[Loader] = []
+    for loader in loaders:
+        if loader.name == "mcp-client" and not pi_mcp_client_installed(project_dir):
+            continue
+        if loader.name == "pi-builtin" and not pi_builtin_mcp_enabled(project_dir):
+            continue
+        enabled.append(loader)
+    return tuple(enabled)
+
+
+def canonical_layer_harness(harness: str) -> str:
+    """Normalise an alias the same way the installer does, for loader selection."""
+    return {"claude-code": "claude"}.get(harness, harness)
+
+
+def active_layers(harness: str, project_dir: Path | None = None) -> tuple[str, ...]:
+    """Every layer an ENABLED loader for this harness reads, most specific first."""
+    return _union_layers(active_loaders(harness, project_dir))
+
+
+def inactive_layers(harness: str, project_dir: Path | None = None) -> tuple[str, ...]:
+    """Declared layers that NO enabled loader reads — the ones that green falsely."""
+    active = set(active_layers(harness, project_dir))
+    return tuple(rel for rel in HARNESS_CONFIG_PATHS.get(harness, ())
+                 if rel not in active)
 
 #: The credential stores, in the product's own documented order (#1708 D5).
 CREDENTIAL_ENV_NAMES = ("TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY")
@@ -189,6 +412,11 @@ class Verdict:
     #: where the harness is known (`_with_tier`), because deciding it needs the
     #: harness's layer KINDS — see `tier_origin`.
     tier_origin: str = ""
+    #: The LOADER that owns the resolved file (`mcp-client`, `pi-builtin`, …). Empty
+    #: when no loader could own it, or the harness has no loader model entry. This
+    #: is the answer to "is this file the one that RUNS", which the endpoint probe
+    #: can never supply (#14904).
+    loader: str = ""
 
     @property
     def ok(self) -> bool:
@@ -472,13 +700,18 @@ def _js_falsy(value: object) -> bool:
     return False
 
 
-def read_entry(harness: str, *, project_dir: Path | None = None
-               ) -> tuple[str | None, dict | None, list[str], str]:
-    """Find the `tortoise` entry the harness would load, MERGED across layers.
+def _read_entry_for_layers(harness: str, project_dir: Path,
+                           rels: tuple[str, ...],
+                           ) -> tuple[str | None, dict | None, list[str], str]:
+    """Find the `tortoise` entry within ONE loader's layers, MERGED across them.
 
     Returns ``(source_path, entry, files_read, status)``. ``status`` is ``"ok"``
     for a found entry, else the class that explains the miss (``entry-absent`` or
     ``probe-unknown`` for a format this verifier does not parse).
+
+    ⛔ ONE LOADER'S LAYERS ONLY. Layers from DIFFERENT loaders are different
+    connections, not one config — merging across them would grade a hybrid no
+    harness runs (#14904).
 
     ⛔ THE LAYERS ARE MERGED PER FIELD, not first-match-wins. `pi`'s `mcp-client`
     extension merges the repo layer over the user layer *"repo winning each field
@@ -490,10 +723,6 @@ def read_entry(harness: str, *, project_dir: Path | None = None
     only the fields the earlier one omits, and `configs_read` lists every file
     consulted, not only the one the walk stopped at.
     """
-    project_dir = Path(project_dir or Path.cwd()).resolve()
-    rels = HARNESS_CONFIG_PATHS.get(harness)
-    if rels is None:
-        return None, None, [], PROBE_UNKNOWN
     if harness in _TOML_HARNESSES:
         # Read the TOML only to say honestly what was looked at; the entry is
         # NOT parsed (see `_TOML_HARNESSES`).
@@ -745,6 +974,53 @@ def read_entry(harness: str, *, project_dir: Path | None = None
     merged["_origin"] = dict(origin)
     transport_origin = origin.get("url") or origin.get("command")
     return (transport_origin or layers[0][0]), merged, read, OK
+
+
+def read_entry_ex(harness: str, *, project_dir: Path | None = None
+                  ) -> tuple[str | None, dict | None, list[str], str, str]:
+    """`read_entry` plus the LOADER that owns the resolved file (#14904).
+
+    The extra element is the whole point: a well-formed entry in a file no enabled
+    loader reads is not a pass, and only the loader's identity can say so. Loaders
+    are tried in `HARNESS_LOADERS` order (for `pi`: the extension first — it is the
+    more specific mechanism when installed — then the built-in), and the FIRST one
+    that resolves an entry wins, because that is the connection that will exist.
+    """
+    base = Path(project_dir or Path.cwd()).resolve()
+    loaders = active_loaders(harness, base)
+    declared = HARNESS_CONFIG_PATHS.get(harness)
+    if declared is None:
+        return None, None, [], PROBE_UNKNOWN, ""
+    if not loaders:
+        # NO LOADER AT ALL: every declared layer is unread, so nothing can connect
+        # no matter what the files say. Never `entry-absent` — that would invite
+        # `tortoise onboard` to write a file that is just as unread.
+        return None, None, [], NO_LOADER, ""
+    read: list[str] = []
+    miss = ENTRY_ABSENT
+    for loader in loaders:
+        source, entry, files, status = _read_entry_for_layers(
+            harness, base, _union_layers((loader,)))
+        for path in files:
+            if path not in read:
+                read.append(path)
+        if status == PROBE_UNKNOWN:
+            return None, None, read, PROBE_UNKNOWN, loader.name
+        if source is not None or entry is not None:
+            return source, entry, read, status, loader.name
+    return None, None, read, miss, ""
+
+
+def read_entry(harness: str, *, project_dir: Path | None = None
+               ) -> tuple[str | None, dict | None, list[str], str]:
+    """Find the `tortoise` entry a RUNNING loader would load, merged per loader.
+
+    Thin wrapper over `read_entry_ex` for the many callers that only need the
+    entry; the loader is dropped here deliberately so this signature stays stable.
+    """
+    source, entry, read, status, _loader = read_entry_ex(
+        harness, project_dir=project_dir)
+    return source, entry, read, status
 
 
 def _repo_root(project_dir: Path) -> Path | None:
@@ -1011,8 +1287,25 @@ def _with_tier(verdict: Verdict, harness: str,
     # `entry-absent` means no entry to have a tier; a TOML harness has no JSON to
     # read. Both answer TIER_NONE rather than guessing EAGER, which would report a
     # state about a config that was never resolved.
-    if verdict.status in (ENTRY_ABSENT, PROBE_UNKNOWN):
+    # ⛔ AND A LAYER NOTHING READS HAS NO TIER EITHER (#14904): `loader-ignores-file`,
+    # `project-not-trusted` and `no-loader` each describe an entry that will not be
+    # loaded, so reporting "eager" beside them is the same false comfort in a
+    # second field.
+    if verdict.status in (ENTRY_ABSENT, PROBE_UNKNOWN, LOADER_IGNORES_FILE,
+                          PROJECT_NOT_TRUSTED, NO_LOADER):
         return verdict
+    # ⛔ A TIER BELONGS TO A LOADER, NOT TO A HARNESS (#14904). pi's built-in loader
+    # has no `lazy` at all: reporting `eager`/`lazy` about a file IT reads describes
+    # the extension's vocabulary on a config that never uses it. The field exists
+    # only where the loader that owns the file tests one.
+    _owner = (verdict.loader
+              or _loader_for_source(harness, project_dir, verdict.source))
+    if _owner:
+        _owner_field = next(
+            (ld.tier_field for ld in HARNESS_LOADERS.get(harness, ())
+             if ld.name == _owner), None)
+        if _owner_field is None:
+            return verdict
     # ⛔ ASK THE MERGE, NOT THE VERDICT'S CLASS. `_classify` RENAMES an
     # `entry-absent` miss to the fault class it can name (a DROPPED entry becomes
     # `command-missing`), so the guard above can never fire for the case its own
@@ -1036,9 +1329,87 @@ def _with_tier(verdict: Verdict, harness: str,
 
 def classify(harness: str, *, project_dir: Path | None = None
              ) -> Verdict:
-    """`_classify`, plus the lifecycle tier the verdict's class does not carry."""
-    return _with_tier(_classify(harness, project_dir=project_dir), harness,
-                      project_dir)
+    """`_classify`, plus the loader and the lifecycle tier it does not carry."""
+    verdict = _classify(harness, project_dir=project_dir)
+    if not verdict.loader:
+        verdict.loader = _loader_for_source(harness, project_dir, verdict.source)
+    return _with_tier(verdict, harness, project_dir)
+
+
+def _entry_in_inactive_layer(harness: str, project_dir: Path | None,
+                             already_read: list[str]) -> tuple[Path, Loader] | None:
+    """A layer that DECLARES the server and that NO enabled loader reads.
+
+    Returns the file and the loader it belongs to, or ``None``. This is what turns
+    "the entry is absent" into the truthful "the entry is present and unread" —
+    the #14904 shape, where the installer, the verifier and the user all agreed a
+    file was configured and nothing ever loaded it.
+    """
+    base = Path(project_dir or Path.cwd()).resolve()
+    enabled = {loader.name for loader in active_loaders(harness, base)}
+    for loader in HARNESS_LOADERS.get(harness, ()):
+        if loader.name in enabled:
+            continue
+        for rel in _union_layers((loader,)):
+            if rel.startswith("~"):
+                path: Path | None = Path(rel.replace("~", str(Path.home())))
+            else:
+                path = _project_layer(base, rel)
+            if path is None or not path.exists():
+                continue
+            _src, entry, _read, status = _read_entry_for_layers(
+                harness, base, (rel,))
+            if entry is not None and status != PROBE_UNKNOWN:
+                return path, loader
+    return None
+
+
+def _project_trust_gate(harness: str, project_dir: Path | None,
+                        source: str | None) -> tuple[Loader, str] | None:
+    """The loader + layer when `source` is a layer that needs PROJECT TRUST.
+
+    Only a layer the loader itself gates is reported (`trust_gated_project is
+    True`). An UNKNOWN gate is not treated as a gate — inventing one would refuse
+    installs that work — and is left to `HARNESS_LOADER_NOTES` to say plainly.
+    """
+    if not source:
+        return None
+    base = Path(project_dir or Path.cwd()).resolve()
+    target = Path(source).resolve()
+    for loader in active_loaders(harness, base):
+        if loader.trust_gated_project is not True:
+            continue
+        for rel in loader.project:
+            layer = _project_layer(base, rel)
+            if layer is not None and layer.resolve() == target:
+                return loader, str(layer)
+    return None
+
+
+def _loader_for_source(harness: str, project_dir: Path | None,
+                       source: str) -> str:
+    """Which ENABLED loader owns the file a verdict resolved, if any."""
+    if not source:
+        return ""
+    base = Path(project_dir or Path.cwd()).resolve()
+    try:
+        target = Path(source).resolve()
+    except OSError:
+        return ""
+    for loader in active_loaders(harness, base):
+        for rel in _union_layers((loader,)):
+            if rel.startswith("~"):
+                path: Path | None = Path(rel.replace("~", str(Path.home())))
+            else:
+                path = _project_layer(base, rel)
+            if path is None:
+                continue
+            try:
+                if path.resolve() == target:
+                    return loader.name
+            except OSError:
+                continue
+    return ""
 
 
 def _classify(harness: str, *, project_dir: Path | None = None
@@ -1059,12 +1430,66 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 fix=("verify by hand, or run the harness's own MCP listing; "
                      "this verifier parses JSON configs only"),
                 configs_read=read)
+        if status == NO_LOADER:
+            # ⛔ NOT `entry-absent`. There is no file to blame and writing another
+            # one changes nothing: NO enabled loader reads ANY layer, so the entry
+            # would be written into a vacuum. This is the one miss whose fix is
+            # about the LOADER, and it says so.
+            return Verdict(
+                status=NO_LOADER,
+                detail=(f"no MCP loader is enabled for {harness} on this box, so "
+                        f"no config file can be read at all (declared layers: "
+                        f"{', '.join(HARNESS_CONFIG_PATHS.get(harness, ())) or 'none'})"),
+                fix=(f"enable {harness}'s MCP support (for pi: keep the built-in "
+                     f"enabled, or install the `mcp-client` extension), then "
+                     f"re-run `tortoise onboard --harness {harness}`"),
+                configs_read=read)
+        ignored = _entry_in_inactive_layer(harness, project_dir, read)
+        if ignored is not None:
+            # ⛔ THE #14904 CLASS. The entry is fine and the ENDPOINT answers, and
+            # the agent still has no tools, because the file is one no ENABLED
+            # loader reads. Reporting `entry-absent` here would be worse than
+            # useless — its fix is "register it", which writes ANOTHER unread file.
+            path, loader = ignored
+            return Verdict(
+                status=LOADER_IGNORES_FILE,
+                detail=(f"the `{SERVER_NAME}` entry is in {path}, and no ENABLED "
+                        f"loader reads that file — it belongs to `{loader.name}`, "
+                        f"which is not active here ({loader.runs_when}); the enabled "
+                        f"loader(s) read "
+                        f"{', '.join(active_layers(harness, project_dir)) or 'no layer'} "
+                        f"(read: {', '.join(read) or 'none present'})"),
+                fix=(f"write the file the running loader reads: "
+                     f"`tortoise onboard --harness {harness}` (it now targets the "
+                     f"active loader), or enable {loader.name}"),
+                source=str(path),
+                configs_read=read)
         return Verdict(
             status=ENTRY_ABSENT,
             detail=(f"no `{SERVER_NAME}` server declared in any config this "
                     f"harness reads (read: {', '.join(read) or 'none present'})"),
             fix=(f"register it: `tortoise onboard --harness {harness}`"),
             configs_read=read)
+    gated = _project_trust_gate(harness, project_dir, source)
+    if gated is not None:
+        # ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN. The file is right, the entry
+        # is right, the loader is right — and whether this project's layer is READ
+        # depends on a trust decision this verifier cannot observe. Measured: `pi
+        # mcp list` in an untrusted repo prints ".pi/mcp.json is ignored because
+        # the project is not trusted". Greening it would put the tools in a report
+        # and not in the agent; calling it DOWN would prescribe a re-install of the
+        # file that is already correct.
+        loader, layer = gated
+        return Verdict(
+            status=PROJECT_NOT_TRUSTED,
+            detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
+                    f"that {harness}'s {loader.name} loader reads only after PROJECT "
+                    f"TRUST — until this project is trusted the entry is ignored, so "
+                    f"the tools are NOT present"),
+            fix=(f"trust this project once (start {harness} in it and approve the "
+                 f"project), or install into the layer that is read unconditionally: "
+                 f"`tortoise onboard --harness {harness} --scope user`"),
+            source=layer, loader=loader.name, configs_read=read)
     if status == ENTRY_ABSENT and entry:
         # ⛔ THE ENTRY WAS **DROPPED**, NOT MERGED. `read_entry` hands back the
         # definition the harness's own predicate threw away (`typeof … !== "string"

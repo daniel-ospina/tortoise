@@ -43,6 +43,17 @@ def sandbox_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    # ⛔ THE SANDBOX MODELS THE BOX, AND THE BOX HAS BOTH pi LOADERS (#14904).
+    # `.mcp.json` is read by the `mcp-client` EXTENSION; without its marker pi has
+    # only its BUILT-IN loader, which reads `mcp.json` — a different machine, and
+    # the whole of #14904. These tests exercise the extension's semantics (the
+    # `lazy` tier, per-field merge, `timeoutMs`), so the sandbox declares it. The
+    # plain-pi box (extension absent) is exercised explicitly by
+    # `test_14904_a_plain_pi_box_*` below, which removes this marker.
+    ext = home / ".pi" / "agent" / "extensions" / "mcp-client"
+    ext.mkdir(parents=True)
+    (ext / "index.ts").write_text("// test marker: declares the extension as INSTALLED\n",
+                                  encoding="utf-8")
     return home
 
 
@@ -2108,7 +2119,7 @@ def test_a_repo_delta_that_sets_only_one_field_is_not_a_missing_command(
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"type": "stdio", "command": sys.executable,
                      "args": ["-m", "tortoise.mcp_bridge"],
@@ -2186,7 +2197,7 @@ def test_a_repo_entry_declaring_stdio_does_not_inherit_the_base_http_headers(
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"type": "http", "url": "https://api.premiselabs.co/mcp/",
                      "headers": {"Authorization": "Bearer ${TORTOISE_MCP_API_KEY}"}}}}),
@@ -2212,7 +2223,7 @@ def test_a_stdio_entry_over_an_http_base_is_still_checked_for_its_command(
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"type": "http", "url": "https://api.premiselabs.co/mcp/"}}}),
         encoding="utf-8")
@@ -2272,7 +2283,7 @@ def _layers(tmp_path, monkeypatch, *, base, repo_entry):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(
         json.dumps({"mcpServers": {"tortoise": base}}), encoding="utf-8")
     repo = tmp_path / "repo"
@@ -2311,7 +2322,7 @@ def test_a_repo_only_entry_declaring_both_transports_is_kept_over_url(
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)          # no base entry at all
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)          # no base entry at all
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
@@ -2449,7 +2460,7 @@ def test_a_kept_repo_only_entry_survives_a_DROPPED_base(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"type": "http", "url": ["bad-transport"]}}}),
         encoding="utf-8")
@@ -2476,7 +2487,7 @@ def test_a_changed_destination_drops_the_inherited_credential(tmp_path, monkeypa
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"type": "http", "url": "https://api.premiselabs.co/mcp/",
                      "headers": {"Authorization": "Bearer ${TORTOISE_MCP_API_KEY}"}}}}),
@@ -2518,7 +2529,7 @@ def test_an_identical_launch_restatement_keeps_the_base_env(tmp_path, monkeypatc
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_env = {"TORTOISE_MCP_URL": "http://127.0.0.1:9/mcp"}
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
         "command": "python3", "args": ["-m", "tortoise.mcp_bridge"],
@@ -2548,7 +2559,7 @@ def test_an_ipv6_loopback_endpoint_is_exempt_like_ipv4(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     for url in ("http://[::1]:8000/mcp", "http://[::1]/mcp"):
@@ -2563,7 +2574,7 @@ def test_a_sanitised_away_base_is_not_inherited_but_an_empty_one_is(tmp_path, mo
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     # a DECLARED credential: the merge three-state is what this arm grades, and
@@ -2641,7 +2652,7 @@ def test_a_dropped_DELTA_leaves_the_base_standing(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"type": "http", "url": "https://api.premiselabs.co/mcp/",
                      "headers": {"Authorization": "Bearer tt_base_14607"}}}}),
@@ -2889,7 +2900,7 @@ def test_a_base_with_NO_transport_key_is_INHERITED_not_sanitised_away(
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"tortoise": {
@@ -2923,7 +2934,7 @@ def test_the_verdict_names_the_file_that_actually_holds_the_fault(tmp_path, monk
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_path = home / ".pi/agent/.mcp.json"
     base_path.write_text(json.dumps({"mcpServers": {"tortoise": {
         "url": ["https://api.premiselabs.co/mcp/"]}}}), encoding="utf-8")
@@ -2946,7 +2957,7 @@ def test_a_base_without_a_transport_names_the_layer_it_came_from(tmp_path, monke
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_path = home / ".pi/agent/.mcp.json"
     base_path.write_text(json.dumps({"mcpServers": {"tortoise": {"lazy": True}}}),
                          encoding="utf-8")
@@ -2975,7 +2986,7 @@ def test_a_MERGED_entry_attributes_the_transport_field_to_its_own_layer(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_path = home / ".pi/agent/.mcp.json"
     base_path.write_text(json.dumps({"mcpServers": {"tortoise": {
         "url": "https://api.premiselabs.co/mcp/",
@@ -2998,7 +3009,7 @@ def test_a_blank_transport_in_the_base_is_attributed_to_the_base(tmp_path, monke
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_path = home / ".pi/agent/.mcp.json"
     base_path.write_text(json.dumps({"mcpServers": {"tortoise": {
         "url": "   "}}}), encoding="utf-8")
@@ -3026,7 +3037,7 @@ def test_a_transport_supplied_by_the_REPO_is_attributed_to_the_repo(tmp_path, mo
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_path = home / ".pi/agent/.mcp.json"
     base_path.write_text(json.dumps({"mcpServers": {"tortoise": {
         "url": "https://api.premiselabs.co/mcp/"}}}), encoding="utf-8")
@@ -3059,7 +3070,7 @@ def test_a_field_detail_names_the_layer_that_supplied_that_FIELD(tmp_path, monke
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     base_path = home / ".pi/agent/.mcp.json"
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -3106,7 +3117,7 @@ def test_the_command_arms_attribute_a_REPO_supplied_command(tmp_path, monkeypatc
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (home / ".pi/agent/.mcp.json").write_text(json.dumps({"mcpServers": {
         "tortoise": {"url": "https://api.premiselabs.co/mcp/"}}}), encoding="utf-8")
     repo = tmp_path / "repo"
