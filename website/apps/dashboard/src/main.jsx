@@ -10008,10 +10008,23 @@ function claimIntentInFlight() {
                           === true` is the ONLY state that claims permanence; when
                           the projection cannot say (graph down → 'unavailable') the
                           copy states no bound, and the server remains the authority
-                          (a refused change lands in the 409 arm below). */}
-                      {onboarding && forkChoiceClause(onboarding.fork) && (
+                          (a refused change lands in the 409 arm below).
+
+                          ⛔ BOTH sides of this card read the HOISTED `wizardFork`
+                          (`wizardForkChosen || onboarding.fork`), never
+                          `onboarding.fork` alone. A re-answer changes only the local
+                          `wizardForkChosen`: the success path does NOT re-fetch the
+                          projection (see `handleWizardFork`), and a 'build' pick
+                          deliberately STAYS on this card. Reading `onboarding.fork`
+                          here therefore rendered the PREVIOUS choice's summary —
+                          "You chose internal setup" right after the user clicked
+                          Build — while the OR-ed `aria-pressed` marked BOTH options
+                          pressed. That state was unreachable before #14907 disabled
+                          the buttons after the first answer; it is the headline
+                          journey now, so the merged derivation is the one surface. */}
+                      {onboarding && forkChoiceClause(wizardFork) && (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                          You chose <strong>{forkChoiceClause(onboarding.fork)}</strong>.{forkChangeabilityNote(onboarding.onboarding_complete)}
+                          You chose <strong>{forkChoiceClause(wizardFork)}</strong>.{forkChangeabilityNote(onboarding.onboarding_complete)}
                         </p>
                       )}
                       {onboarding && !onboarding.fork && onboarding.fork_unsure_at && (
@@ -10024,8 +10037,8 @@ function claimIntentInFlight() {
                           <button
                             key={opt.id}
                             type="button"
-                            className={(wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)) ? 'fork-option active' : 'fork-option'}
-                            aria-pressed={wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)}
+                            className={wizardFork === opt.id ? 'fork-option active' : 'fork-option'}
+                            aria-pressed={wizardFork === opt.id}
                             disabled={wizardForkBusy || wizardForkLocked}
                             onClick={() => handleWizardFork(opt.id)}
                             style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: wizardForkBusy || wizardForkLocked ? 'default' : 'pointer' }}

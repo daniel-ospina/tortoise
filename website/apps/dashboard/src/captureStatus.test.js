@@ -27,7 +27,7 @@ test('recording off-switch ⇒ every harness reads off, even with probe + receip
   assert.equal(captureStatusForHarness(st, 'claude'), 'off')
 })
 
-test('recording on, no probe ⇒ install-pending (the derivation; the row\'s POINTER render is proved in harnessDisclosureDom.test.jsx)', () => {
+test('recording on, no probe ⇒ install-pending (the derivation; the row render is proved in harnessRowsDom.test.jsx)', () => {
   const st = { session_recording: true }
   assert.equal(captureStatusForHarness(st, 'claude'), 'install-pending')
 })

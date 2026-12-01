@@ -21,7 +21,8 @@
 //   Organization).
 // - org-create name REQUIRED with editable prefill (DE2E-3) — the client
 //   validation below mirrors POST /v1/onboarding/team (server regex).
-// - the fork card is once-per-org (set-once server-side); build branch
+// - the fork card is once-per-org (set-until-complete server-side: changeable
+//   while setup is open, frozen once it completes); build branch
 //   renders the registry-backed capability catalog (W8 — the offline
 //   fallback lives in BUILD_CATALOG_PLACEHOLDER). #3913: rendering the
 //   catalog performs NO write — the dashboard records no `catalog-presented`
@@ -241,10 +242,12 @@ export function forkAnswerLocked(onboardingComplete) {
 
 // The fork card (epic plan P4 / I-4): presentation fork, once per org,
 // nudge-not-force — NEVER a billing gate. Fork SEMANTICS are W2-owned;
-// W1 renders the shell + persists the set-once fork via the checkpoint.
+// W1 renders the shell + persists the fork via the checkpoint.  #14907: the
+// write is SET_UNTIL_COMPLETE, so a second answer REPLACES the first while
+// onboarding is open and only 409s once it is complete.
 // #2407: THREE visible options. 'unsure' ("Not sure yet — decide later")
 // is NOT a fork VALUE — it records fork_unsure_at server-side (checkpoint
-// op {fork_unsure_at: true}) WITHOUT consuming the set-once fork: fork stays
+// op {fork_unsure_at: true}) WITHOUT consuming the fork: fork stays
 // None, so the card keeps rendering as answerable ('ask') and a later
 // explicit self/build pick is a fresh fork write (200, never a 409).
 export const WIZARD_FORK_OPTIONS = Object.freeze([
@@ -357,10 +360,13 @@ export function orgNameError(name) {
 //   'ask'  — fork never chosen (first org, a legacy org pre-opt-in, OR a
 //            #2407-deferred org — "Not sure yet" records fork_unsure_at but
 //            NEVER consumes the fork, so fork stays None and the card keeps
-//            asking): the fork card ASKS (once per org; set-once server-side).
+//            asking): the fork card ASKS (once per org; the server keeps the
+//            answer changeable until setup completes).
 //   'set'  — fork already persisted (chosen earlier, or INHERITED by org B at
 //            creation — compact orgs never re-ask): the card renders a
-//            read-only summary + Continue, options disabled.
+//            read-only summary + Continue. #14907: this state does NOT disable
+//            the options — they lock on `onboarding_complete === true`
+//            (`forkAnswerLocked`), never on an answer merely existing.
 // fork values are 'self' | 'build' (state.py FORK_VALUES) — 'unsure' is a
 // fork-card ANSWER, never a fork value (forkStepState('unsure') === 'ask').
 export function forkStepState(fork) {

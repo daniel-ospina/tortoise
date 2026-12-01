@@ -128,7 +128,7 @@ test('LEGACY_LABELS archived-not-deleted (A0 rollback path, DE2E-1)', () => {
   ])
 })
 
-test('#1998 forkStepState: fork card ASKS when unset, renders SET summary when persisted (once per org)', () => {
+test('#1998 forkStepState: fork card ASKS when unset, renders SET summary when persisted', () => {
   assert.equal(forkStepState(null), 'ask')
   assert.equal(forkStepState(undefined), 'ask')
   assert.equal(forkStepState(''), 'ask')
@@ -139,7 +139,8 @@ test('#1998 forkStepState: fork card ASKS when unset, renders SET summary when p
 test('#2407 forkStepState: an unsure answer never consumes the fork — the card keeps ASKING', () => {
   // "Not sure yet — decide later" records fork_unsure_at; fork stays None, so
   // the card must keep rendering as an ask (and 'unsure' is never a stored
-  // fork value). A later explicit pick lands as a fresh set-once write.
+  // fork value). A later explicit pick lands as a fresh fork write (200 while
+  // setup is open, never a 409 — SET_UNTIL_COMPLETE, #14907).
   assert.equal(forkStepState('unsure'), 'ask')
 })
 
@@ -407,4 +408,34 @@ test('#14907: the options lock on completion, never on "an answer exists"', () =
       'the disabled state and the "you can change this" sentence must be the same fact — ' +
       'a control that forbids what the copy promises is the defect this change removes')
   }
+})
+
+// ── #14907: a RE-ANSWER must not leave the card describing the old choice ──
+test('#14907: the fork card reads the MERGED derivation, so a re-answer never renders the previous choice', () => {
+  // The defect this pins: the summary and the pressed state read
+  // `onboarding.fork` (the server projection) while `handleWizardFork` records
+  // a re-answer in LOCAL state only — it does not re-fetch the projection, and
+  // a 'build' pick deliberately STAYS on this card. So clicking Build over an
+  // answer of 'self' rendered "You chose internal setup" AND marked both
+  // options pressed (the old `aria-pressed` OR-ed local with projection).
+  // Unreachable before #14907 (the buttons were disabled after one answer);
+  // the headline journey now.
+  //
+  // Source-level pin on purpose: the bug was WIRING in `main.jsx`, which the
+  // pure helpers below cannot see. Revert the fix and this reds.
+  const here = dirname(fileURLToPath(import.meta.url))
+  const main = readFileSync(join(here, 'main.jsx'), 'utf8')
+
+  assert.ok(main.includes('forkChoiceClause(wizardFork)'),
+    'the chosen-fork summary must read the merged derivation (`wizardFork`), not the '
+    + 'server projection — otherwise a re-answer states the PREVIOUS choice')
+  assert.ok(!main.includes('forkChoiceClause(onboarding.fork)'),
+    'reading `onboarding.fork` here is the stale-summary defect: the projection does not '
+    + 'move on a re-answer until a later refresh')
+
+  assert.ok(main.includes('aria-pressed={wizardFork === opt.id}'),
+    'the pressed state must be the merged derivation alone — OR-ing local state with the '
+    + 'projection marks TWO options pressed during the window between a re-answer and a refresh')
+  assert.ok(!main.includes("aria-pressed={wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)}"),
+    'the OR-ed pressed state is the defect this pin exists for')
 })
