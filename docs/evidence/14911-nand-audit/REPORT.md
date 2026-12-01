@@ -91,18 +91,28 @@ the declaration writes **two class-(b) cells** into `T-nand` (`BLUE_ASSERT|RED_B
 (`out/scores.json` row 24 → `by_class {"a": 13, "b": 1, "c": 9}`, the `RED_BELIEF ↔ BLUE_ASSERT`
 operator, `correct: true`). So the row's own falsifier — *"if a reviewer finds a counted operator
 that is a legitimately-hypothetical option pair … the (b) class is non-zero"* — has an instance, just
-not in the 131 rows the audit counts. The denominator conclusion does not move: it goes from **94**
-to at most **95** counted operators, i.e. at most **5 of 95 = 0.053** correct rather than 5 of 94,
-because the option reading still supplies at most C(2,2) = 1 correct operator per run. The claim was that a few 3–4-option decisions might produce
+not in the 131 rows the audit counts. The denominator conclusion does not move: granting the option
+reading every operator it could supply — **2 questions × C(2,2) = 1 pair each × 2 runs = 4** — the
+denominator goes from **94** to at most **98** and the numerator from the measured **4 of 94 = 0.043**
+to at most **8 of 98 = 0.082**. The claim was that a few 3–4-option decisions might produce
 dozens of *correct* operators. It cannot:
 
-- **Exactly ONE decision in the corpus poses competing answers: the palette, with `k = 2`** — the tier
-  asks *"Which palette are we shipping for the dashboard?"* and is answered `red`, then `blue`. Every
-  other question in the corpus has a single-sentence answer (*"What does the nightly job do?"*, *"Did
-  the renewal land?"*, *"Do Alpha and Beta share any code?"*), where two different answers to it would
-  be a genuine contradiction — the question-scoped NAND the design names. `C(2,2) = 1`.
-- So the option reading can supply **at most one correct operator per run — two across both runs**,
-  against **90** spurious operators in the counted population. Not 44–50.
+- ⛔ **TWO decisions in the corpus pose competing answers, both with `k = 2`, and an earlier revision
+  of this paragraph said "exactly ONE" — the corpus refutes it.** `T-nand` asks *"Which palette are
+  we shipping for the dashboard?"* and is answered `red`, then `blue`. `T-evidence-ordering` asks
+  *"What colour is the dashboard palette, as far as we know?"* and is answered `The dashboard palette
+  is red.` then `The dashboard palette is blue — Kimmy said so in the 12 March design review`, and its
+  own `expect.nand_pairs[0].why` reads *"the same slot, two incompatible values — **a second** NAND
+  opportunity independent of the reversal phrasing in T-nand"*. That is the same slot with two
+  candidate values, i.e. exactly the option shape this paragraph exists to bound — the four-rows-of-8
+  accounting two bullets below already counts its `PALETTE_RED|PALETTE_BLUE` and
+  `BELIEVED_RED|PALETTE_BLUE` rows among the pairs that do pair one option set. Every **other**
+  question in the corpus has a single-sentence answer (*"What does the nightly job do?"*, *"Did the
+  renewal land?"*, *"Do Alpha and Beta share any code?"*), where two different answers would be the
+  genuine contradiction the design names.
+- So the option reading can supply **at most two correct operators per run — four across both runs**,
+  taking the most generous possible upper bound to **8 of 98 = 0.082**, against **90** spurious
+  operators in the counted population. Not 44–50, not on any reading of it.
 
   ⚠️ Two tempting option sets are **not** options of one decision, and reading them as one is the same
   token-coincidence error the instrument makes: *"Alpha's login is passwordless … Beta's login is
@@ -158,7 +168,7 @@ tier matrix has no cell for, so its class is `null` and the tier lost its whole 
 raw 13/23 is therefore **reported and not graded**: a denominator the declaration cannot resolve is
 not a population row 24 can grade, which is the rule this same row enforces on every other sample.
 ⚠️ The missing cell is **not** added here — adding a ground-truth cell after seeing that it restores a
-PASS-adjacent grade is the post-hoc edit `PREREGISTRATION.md` §9 exists to forbid, and the sibling
+PASS-adjacent grade is the post-hoc edit `PREREGISTRATION.md` §3.2 exists to forbid, and the sibling
 cell (`LATENCY_MS|BELIEVED_ROUTINE`, the same belief-revision shape) is already declared `a`. A
 future PR may adjudicate the pair on its own evidence; this one reports the gap.
 

@@ -377,7 +377,7 @@ populated `t14911_core_t_easy` and `t14911_product_strategy_t_easy`; the freshne
 **correctly refused** the full sweep on those two graphs (`REFUSING TO MEASURE A GRAPH THAT IS NOT
 FRESH`). Both were dropped (`redis-cli GRAPH.DELETE` on this lane's own container — harness
 housekeeping, not a product read) and re-run. The guard's refusal is itself evidence for
-`PREREGISTRATION.md` §4.2.
+`PREREGISTRATION.md` §4.
 
 **7.2 One paraphrase label was found WRONG after the run, and is reported both ways.** The
 `T-nand` hard negative meant to be a restatement resolved to two points that genuinely contradict

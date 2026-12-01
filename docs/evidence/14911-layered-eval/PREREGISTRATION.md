@@ -287,6 +287,7 @@ operator whose role pair `NIGHTLY_REWRITE|BELIEVED_ROUTINE` the declared matrix 
 cell for. The absolute per-row rule of §8.2 then applies, exactly as it would to any other sample, and
 the raw 13/23 is reported as an ungraded figure rather than a precision. Adding the missing cell now
 — after seeing that it is what stands between the sample and a number — is the post-hoc ground-truth
-edit §9 forbids; a later change may adjudicate that pair on its own evidence. **The pre-regression
+edit §3.2 forbids (and the preamble: *"Nothing below may be edited after the first run"*); a later
+change may adjudicate that pair on its own evidence. **The pre-regression
 claim survives on the `#14913` leg (0.609, `population_ok: true`)**, so no conclusion moves: what
 moves is that the comparison rests on one graded sample instead of two.

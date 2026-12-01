@@ -594,7 +594,7 @@ def test_deterministic_agreement_is_never_labelled_as_jev():
     assert "None of those three numbers is a JEV reliability figure" in report
 
 
-def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
+def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys, tmp_path):
     """⛔ The purity gate, and it was a real defect: the JEV probe used to be taken
     from the SCORER, so `out/scores.json` flipped status on a reviewer's box that
     merely held a key — an evidence file describing the machine instead of the run.
@@ -607,6 +607,15 @@ def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
     module = _module()
     scores_path = BUNDLE / "out" / "scores.json"
     before = scores_path.read_bytes()
+    # ⛔ SCORE TO A THROWAWAY PATH (review of d3fa9abb, P2). This gate used to call
+    # `main([])`, whose default `--out` IS the tracked `out/scores.json`: the write happened
+    # BEFORE the byte assertion, so a mutated scorer red the test *and* left the substituted
+    # artifact on disk — and the SECOND run then compared the file against the same mutated
+    # scorer and went green over it. That is "a check that writes what it checks", the exact
+    # defect `e490e908` fixed in the `--check` modes, surviving in the test written to guard
+    # purity. `--out` is the seam, and it emits bytes identical to the committed file, so the
+    # gate is exactly as strong and touches nothing tracked.
+    fresh = tmp_path / "scores.json"
 
     def boom(*args, **kwargs):
         raise AssertionError("the scorer reached outside the committed files")
@@ -617,16 +626,18 @@ def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
     monkeypatch.setattr(subprocess, "run", boom)
     monkeypatch.setattr(subprocess, "Popen", boom)
 
-    assert module.main([]) == 0
+    assert module.main(["--out", str(fresh)]) == 0
     capsys.readouterr()
-    assert scores_path.read_bytes() == before, \
+    assert fresh.read_bytes() == before, \
         "re-scoring changed out/scores.json — it is not a pure function of the artifacts"
+    assert scores_path.read_bytes() == before, "the purity gate wrote the tracked artifact"
 
     # …and with a credential in the environment the answer must NOT move: the probe
     # belongs to the run, not to whoever re-scores it.
     monkeypatch.setenv("TYPESAFE_API_KEY", "dummy-for-the-purity-test")
-    assert module.main([]) == 0
+    assert module.main(["--out", str(fresh)]) == 0
     capsys.readouterr()
+    assert fresh.read_bytes() == before
     assert scores_path.read_bytes() == before
 
 
@@ -1532,3 +1543,40 @@ def test_classify_refuses_to_publish_an_unclassified_row_in_WRITE_mode(tmp_path)
         assert (classification.read_bytes(), table.read_bytes()) == keep, (
             f"classify_nand.py {' '.join(mode) or '(write mode)'} WROTE an incomplete "
             "adjudication — a run that fails must publish nothing")
+
+
+def test_the_three_check_modes_pass_on_the_PRISTINE_tree(tmp_path):
+    """⛔ THE ONLY `--check` INVOCATION WAS AGAINST A PERTURBED COPY, so the invariant those
+    modes exist for was never actually gated (review of d3fa9abb, P2).
+
+    Every other test in this file proves a check mode REJECTS drift. None proved it ACCEPTS the
+    committed tree, and no workflow runs the scripts either — measured: widening one authored
+    needle in `classify_nand.py` (`("RENEWAL_SIGNED", [("signed",)])` → `[("sign",)]`), which
+    changes no classification, left the whole suite green at 57 passed / rc 0 while
+    `sync_corpus_ground_truth.py --check` reported `DRIFT — 1 tier(s) … do not match the authored
+    roles/matrix` and exited 1. So a lane could edit the authored adjudication, regenerate
+    `TABLE.md` / `nand-classification.json`, and leave `expect.nand_ground_truth` — the ground
+    truth row 24 GRADES AGAINST — stale, with every test and the rescored drift pin green.
+
+    Mutation that reds it: widen or re-word any needle in `classify_nand.ROLES`, or hand-edit
+    `corpus.json`'s `expect.nand_ground_truth`, without regenerating the other side.
+    """
+    import hashlib
+
+    audit = REPO / "docs" / "evidence" / "14911-nand-audit"
+    witness = {"corpus/corpus.json", "nand-operators.json", "nand-classification.json", "TABLE.md"}
+    roots = (audit, REPO / "docs" / "evidence" / "14911-layered-eval")
+    before = {rel: hashlib.sha256((p / rel).read_bytes()).hexdigest()
+              for p in roots for rel in witness if (p / rel).exists()}
+    assert len(before) >= 4, before
+    for script in ("enumerate_nand.py", "classify_nand.py", "sync_corpus_ground_truth.py"):
+        done = _run_bundle_script(audit / script, "--check")
+        assert done.returncode == 0, (
+            f"{script} --check fails on the PRISTINE committed tree — the bundle is internally "
+            f"inconsistent right now:\n{done.stdout}\n{done.stderr}")
+    after = {rel: hashlib.sha256((p / rel).read_bytes()).hexdigest()
+             for p in roots for rel in witness if (p / rel).exists()}
+    assert after == before, (
+        "a `--check` mode REWROTE a committed artifact — a check that writes can never report "
+        f"drift against the committed bytes. Changed: "
+        f"{sorted(k for k in before if before[k] != after.get(k))}")

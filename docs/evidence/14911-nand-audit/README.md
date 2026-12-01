@@ -35,10 +35,15 @@ counter cannot see is **70.3 %** correct (26 of 37). Class (b) — "the count is
 denominator was wrong because NAND also means mutually exclusive options" — is **zero in the counted
 population** (the option pair was never written by the after runs), though not zero in the instrument:
 the layered eval's own run scores one class-(b) operator (`out/scores.json` row 24, `by_class` b = 1),
-so the class is real and the row's falsifier has an instance. The conclusion is unchanged — **exactly
-one question in the corpus poses competing answers** (the palette, *k* = 2), so the option reading
-supplies at most one correct operator per run — two across both runs — against 90 spurious ones in the
-counted population. NAND precision over every operator written drops **0.609 → 0.295 / 0.235** across the
+so the class is real and the row's falsifier has an instance. The conclusion is unchanged, but the
+count changes: **two** questions in the corpus pose competing answers, both with *k* = 2 — `T-nand`'s
+palette and `T-evidence-ordering`'s (*"What colour is the dashboard palette, as far as we know?"*,
+answered `red` then `blue`; its own `nand_pairs[0].why` calls it *"a second NAND opportunity"*) — so
+the option reading supplies at most two correct operators per run, four across both runs, and even
+granting all of them the most generous bound is **8 of 98 = 0.082**, against 90 spurious ones in the
+counted population. `REPORT.md` §2.1 states the corrected arithmetic and the row-by-row evidence.
+
+NAND precision over every operator written drops **0.609 → 0.295 / 0.235** across the
 regression, and fails the new pre-registered bar (≥ 0.90) in every sample. ⚠️ The `before/` re-score is
 **UNMEASURED**, not 0.565: the row-24 population guard refuses a sample in which one `(tier, profile)`
 row wrote an operator whose role pair the declared matrix has no cell for
