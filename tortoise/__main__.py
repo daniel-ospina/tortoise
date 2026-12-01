@@ -6888,6 +6888,41 @@ _PI_RESTART_GUIDANCE = (
     "keeps the environment (that is where TORTOISE_API_KEY lives)."
 )
 
+def _codex_hook_trust_guidance() -> str:
+    """The Codex trust paragraph — ONE declaration, two entry points.
+
+    #3818 P1-3: the capture registration is HOME-scoped (``$CODEX_HOME/
+    hooks.json`` — the ONE hook source Codex 0.154.0 reads). Codex refuses to
+    RUN an untrusted hook, so a user who trusts only the (dead) project-local
+    ``.codex/hooks.json`` captures nothing. `tortoise install codex` printed this
+    and ``tortoise record on --harness codex`` did NOT — so the newer verb
+    claimed "now records" on exactly the machine where the recorded fact was
+    "the hook will not run yet" (#14907 stage 5 review round 5, P1). Both call
+    sites now read this one function, so they cannot drift again.
+    """
+    from pathlib import Path as _P2
+
+    from tortoise.capture_install import codex_home
+    codex_root = codex_home(_P2.home())
+    return (
+        f"Codex runs a hook only after you TRUST it. The capture hook "
+        f"registered in {codex_root / 'hooks.json'} is HOME-scoped: "
+        "trust it from the Hooks menu on the next interactive `codex` run "
+        "(non-interactive runs need `codex exec "
+        "--dangerously-bypass-hook-trust`). Trusting a project-local "
+        ".codex/hooks.json does NOT cover it - Codex reads hook "
+        "registrations from $CODEX_HOME/hooks.json.")
+
+
+#: Cursor's seam limitation, in one line for the `record` verb (the `install`
+#: verb carries the full disclosure): `sessionEnd`/`sessionStart` are
+#: IDE-lifetime events, so a hosted cloud-agent session is not captured.
+_CURSOR_CLOUD_LIMITATION = (
+    "Cursor's seam is IDE-only: a hosted cloud-agent session has no "
+    "editor-lifetime session boundary, so it is not captured (use the MCP pull "
+    "surface there)."
+)
+
 #: Pi's capture seam is its whole install; the MCP wiring is set up by the
 #: dashboard (or ``tortoise setup``), and the extension only loads in a fresh
 #: Pi process. Printed after a real (non-dry-run) run, whether or not that run
@@ -7188,21 +7223,7 @@ def _install_capture_seam(args, install_capture) -> int:
               "surfaced-pointer marker) instead; TORTOISE_VOLUNTEER_DISABLE=1 "
               "switches the seam off.")
     if args.harness == "codex" and not getattr(args, "dry_run", False):
-        # #3818 P1-3: the capture registration is HOME-scoped ($CODEX_HOME/
-        # hooks.json — the ONE hook source Codex 0.154.0 reads). Codex refuses
-        # to RUN an untrusted hook, so a user who only trusts the (dead)
-        # project-local .codex/hooks.json captures nothing while the install
-        # prints success. Name the ACTUAL effective file.
-        from tortoise.capture_install import codex_home
-        codex_root = codex_home(_P.home())
-        print(
-            f"Codex runs a hook only after you TRUST it. The capture hook "
-            f"registered in {codex_root / 'hooks.json'} is HOME-scoped: "
-            "trust it from the Hooks menu on the next interactive `codex` run "
-            "(non-interactive runs need `codex exec "
-            "--dangerously-bypass-hook-trust`). Trusting a project-local "
-            ".codex/hooks.json does NOT cover it - Codex reads hook "
-            "registrations from $CODEX_HOME/hooks.json.")
+        print(_codex_hook_trust_guidance())
     if args.harness == "cursor" and not getattr(args, "dry_run", False):
         # #3819 (owner ruling): the IDE-only limitation is DISCLOSED where the
         # user chooses Cursor — the install surface — not buried. Cursor's own
@@ -7406,10 +7427,23 @@ def _cmd_record(args) -> int:
                   "files nothing until the machine opts in.")
             print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
                   f"launches {harness} (a credential alone never enables it).")
+        elif harness == "codex":
+            # ⛔ Codex will not RUN the hook until it is trusted, so "now
+            # records" was a claim about a machine where the recorded fact is
+            # "installed, not yet trusted" (#14907 stage 5 review round 5, P1).
+            print(f"{harness}'s recorder is installed{scope_phrase} — it runs "
+                  "once you trust the hook.")
         elif result.changed:
             print(f"{harness} now records Tortoise sessions{scope_phrase}.")
         else:
             print(f"{harness} already records{scope_phrase} — nothing to do.")
+        if harness == "codex" and result.changed:
+            # Printed on EVERY write, including the consent-closed arm above:
+            # the trust requirement is orthogonal to the opt-in, and a user who
+            # opts in later must not have to re-run the verb to learn it.
+            print(_codex_hook_trust_guidance())
+        if harness == "cursor" and result.changed:
+            print(_CURSOR_CLOUD_LIMITATION)
         if gated and opt_in_present:
             print(f"This shell has the capture opt-in ({CAPTURE_OPT_IN_ENV}), "
                   "so captures from it are filed.")
@@ -7470,7 +7504,14 @@ def _cmd_record(args) -> int:
         # "the seam's session-start memory INJECTION went with the recorder" after
         # "nothing to stop here" — announcing the loss of an injection that was
         # never installed, with an instruction to restore it.
-        seam_has_injection = harness in ("claude", "cursor") and result.changed
+        # ⛔ AND IT IS GATED ON WHICH ARTIFACTS WERE REMOVED, not on `changed`
+        # (#14907 stage 5 review round 5, P2): a Cursor install predating the
+        # injection half (#8110) removes the capture script, sets `changed`, and
+        # would have announced an injection that was never there.
+        injection_artifacts = {"claude": "session-start.sh",
+                               "cursor": "tortoise-session-start.sh"}
+        seam_has_injection = (injection_artifacts.get(harness)
+                              in result.changed_artifacts)
         print("The MCP connection was not touched."
               # ⛔ AND DO NOT CLAIM A CONNECTION FROM AN ABSENCE (#14907 stage 5
               # review round 4, P2): on a no-op run this verb inspected no MCP

@@ -923,12 +923,16 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   keep filing sessions. The CLI says so in its last line, and `tortoise install
   <harness>` puts both halves back. Tell the user that, rather than claiming only
   recording changed.
-- **`tortoise record on --harness <harness>`** is its inverse: the same call
-  `tortoise install` makes, idempotent, and a re-run is the upgrade path. On
+- **`tortoise record on --harness <harness>`** is its inverse: the same
+  CAPTURE-SEAM call `tortoise install` makes (idempotent; a re-run is the upgrade
+  path) — it does **not** install the per-turn read hook, which is a separate
+  capability (`tortoise install pi` installs both). On
   `claude`, `codex` and `cursor` it prints one more line, because the recorder
   is not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
   (see §2's consent block). `pi`'s extension install IS its opt-in, so nothing
-  further gates it.
+  further gates it. `codex` also prints the TRUST requirement (Codex will not
+  RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
+  either into "recording is on" when you report back.
 - **These are NOT MCP tools** (#14907: "we don't add it to the MCP"). Stopping a
   recorder is a local act that needs the shell, and the dashboard's Settings row
   hands the user the sentence to give you rather than a button that cannot reach

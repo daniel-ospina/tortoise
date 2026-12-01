@@ -582,8 +582,9 @@ class InstallResult:
     changed: bool = False
     actions: tuple[str, ...] = ()
     error: str = ""
-    #: Which artifact(s) THIS run WROTE, by INSTALL NAME (``tortoise-capture.ts``
-    #: / ``tortoise-volunteer.ts``). ``changed`` stays the union, because most
+    #: Which artifact(s) THIS run WROTE (or, for
+    #: :func:`remove_capture`, REMOVED), by INSTALL NAME
+    #: (``tortoise-capture.ts`` / ``tortoise-volunteer.ts``). ``changed`` stays the union, because most
     #: callers only ask "did anything happen" — but Pi installs TWO artifacts
     #: from one call, so a caller that names one of them in a user-facing
     #: sentence must ask about that artifact, not about the union (#11584
@@ -3786,9 +3787,19 @@ def _remove_artifact(dst: Path, shipped: bytes | None, *,
         return False
     if dry_run:
         actions.append(f"[dry-run] would delete {dst}")
-    else:
-        dst.unlink()
-        actions.append(f"deleted {dst}")
+        return True
+    if not unchanged:
+        # ⛔ A LOCALLY EDITED TORTOISE ARTIFACT IS BACKED UP, NOT VAPORISED
+        # (#14907 stage 5 review round 5, P2). `_install_script` treats a
+        # differing file that passed the ownership guard as USER WORK and
+        # preserves it as `<name>.bak`; a delete that skipped that would be the
+        # only verb in the module that destroys such a file irrecoverably —
+        # exactly the asymmetry a user cannot see until it matters.
+        backup = _backup_path(dst)
+        _atomic_bytes(backup, dst.read_bytes(), 0o600)
+        actions.append(f"backed up {dst} → {backup}")
+    dst.unlink()
+    actions.append(f"deleted {dst}")
     return True
 
 
@@ -3855,6 +3866,16 @@ def _remove_layout_seam(harness: str, root: Path, *,
                            f"{settings_path}")
         changed = True
 
+    #: The artifacts THIS run actually removed, by install name. The CALLER needs
+    #: it to keep its sentences true: `changed` is a union across every script and
+    #: the settings diff, so "the seam's session-start injection went with the
+    #: recorder" could not be gated on it — a Cursor install predating the
+    #: injection half (#8110) removed the capture script, set `changed`, and the
+    #: caller announced an injection that was never there (#14907 stage 5 review
+    #: round 5, P2). `InstallResult.changed_artifacts` is documented for a WRITE;
+    #: for a removal it names what was DELETED, and `--dry-run` leaves it empty
+    #: exactly as it does for the install direction.
+    removed_names: list[str] = []
     for spec in layout.scripts:
         try:
             # The SHIPPED read is inside the guard (#14907 stage 5 review round
@@ -3862,9 +3883,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
             # failing read escaped with the collected `actions` dropped — the
             # exact defect the receipt fix exists to close.
             shipped = spec.source.read_bytes() if spec.source.is_file() else None
-            changed = _remove_artifact(hooks_dir / spec.name, shipped,
-                                       dry_run=dry_run,
-                                       actions=actions) or changed
+            did_remove = _remove_artifact(hooks_dir / spec.name, shipped,
+                                          dry_run=dry_run,
+                                          actions=actions)
+            changed = did_remove or changed
+            if did_remove and not dry_run:
+                removed_names.append(spec.name)
         except MemoryError:
             raise
         except Exception as e:
@@ -3876,7 +3900,8 @@ def _remove_layout_seam(harness: str, root: Path, *,
             # registrations are already gone. Re-raised as a populated result
             # carrying them.
             return _remove_failed(harness, e, actions=tuple(actions))
-    return InstallResult(harness, changed=changed, actions=tuple(actions))
+    return InstallResult(harness, changed=changed, actions=tuple(actions),
+                         changed_artifacts=tuple(removed_names))
 
 
 def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
