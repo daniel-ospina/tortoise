@@ -199,12 +199,21 @@ entry condition closes that path.
   **What the patch arm does NOT do.** Its residual is narrower than "position
   blind" but it is not zero, and it is declared rather than hidden:
 
-  - **A relocation into a scope whose heading TEXT is unchanged** (the same function
-    signature repeated at two places, two duplicate markdown headings, two
-    letter-initial lines in a driverless text file) still projects identically — the
-    frame is a STRING, not a position. It cannot approve a new, edited, deleted or
-    renamed line; it can carry a relocation of already-reviewed lines between two scopes
-    whose heading text is equal. ⛔ **"Unchanged change" does NOT mean "no authored
+  - **A relocation WITHIN one scope**, across context lines the projection drops. The
+    authored `+`/`-` lines keep their order and their hunk's heading STRING, and every
+    context line between them is discarded, so moving an already-reviewed line past an
+    unchanged context line projects identically. (The heading examples — a function
+    signature that also appears on another scope, two duplicate markdown headings, two
+    letter-initial lines in a driverless text file — matter only because the frame is a
+    STRING: the heading is compared as text, never as a position.) It cannot approve a
+    new, edited, deleted or renamed line; it can carry a relocation of already-reviewed
+    lines inside one hunk. ⛔ **The residual does NOT cross a HUNK boundary** — not even
+    when both hunks carry the same heading text. The projection emits each hunk's frame
+    followed by that hunk's own lines, so a move into a second hunk reorders the kept
+    output and the digests diverge; `(t20e)` pins that refusal end to end, and `(t20b)`
+    pins the within-hunk carry. An earlier version of this bullet said "between two
+    scopes whose heading text is equal", which the projection does not carry — measured,
+    and now pinned from both sides. ⛔ **"Unchanged change" does NOT mean "no authored
     lines moved".** The projection keeps every `+`/`-` line of the WHOLE PR diff
     byte-exact, so a commit that ADDS one — including a comment line, or a reformat that
     produces its own hunk — is a change and refuses. The shapes that carry are the
@@ -214,15 +223,18 @@ entry condition closes that path.
     push refused; with those removed it now reaches a **rebase** and a **later push** as
     well as a merge-forward whose conflict resolution moved the author's own lines.
     `(t20b)` asserts that it DOES carry rather than claiming it does not, and pins the
-    counter-direction (one edited authored byte on the same pair still refuses).
+    counter-direction (one edited authored byte on the same pair still refuses); `(t20e)`
+    pins the boundary in the other direction (a cross-hunk move refuses).
   - **A relocation whose hunk LINE NUMBERS are the only thing that moved** is carried
     by **rule (b)**, not by this arm — the normalized binding digest drops hunk
     numbers by design (#1362), so such a pair is diff-identical and rule (c) is never
     consulted. That is a pre-existing property of the binding normalizer, unchanged
-    here, and it is NOT bounded by any rule-(c) guard. `(t20b)` deliberately
-    differs in a CONTEXT line so the row tests rule (c) rather than passing through
-    this path (a first version of it did not, and stayed green with the patch arm
-    disabled — measured).
+    here, and it is NOT bounded by any rule-(c) guard. `(t20b)` deliberately MOVES the
+    authored line across context lines, so the binding digest moves with it and the row
+    tests rule (c) rather than passing through this path (a first version of it kept the
+    line in place and differed only in hunk numbers, so it stayed green with the patch
+    arm disabled — measured; a second kept it in place and differed in a context line,
+    which proved the projection drops context but constructed no relocation).
   - **A base advance that rewrites the hunk's enclosing-scope heading** — git
     derives the heading from the last preceding line matching its default
     funcname pattern (`^[A-Za-z_$]` per gitattributes(5): a line beginning with a

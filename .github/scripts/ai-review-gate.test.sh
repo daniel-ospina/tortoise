@@ -2377,18 +2377,25 @@ index 1111111..2222222 100644
 +++ b/h.py
 @@ -2,4 +2,5 @@ def handler(event):
      a1
-     a2
 +AUDIT()
+     a2
      a3
      a4
 DIFFEOF
-# ⛔ THE PAIR MUST DIFFER IN CONTEXT, NOT ONLY IN LINE NUMBERS. A first version of this
-# row differed only in the `@@ -a,b` numbers, which the BINDING normalizer rewrites to
-# `@@ -0,b …` — so both sides normalized to the SAME digest, rule (b) carried it
-# (`passed via diff match`), rule (c) was never consulted, and the row stayed green with
-# the patch arm entirely disabled (measured by the next review). The context line
-# `a4` -> `a9` is KEPT by the binding and DROPPED by the patch projection, which is
-# exactly the split this section needs.
+# ⛔ THE PAIR IS A GENUINE RELOCATION, IN ONE SCOPE — NOT A CONTEXT-ONLY EDIT. An earlier
+# version of this fixture kept `+AUDIT()` in the SAME position and differed only in a
+# context line (`a4` -> `a9`); it proved the projection drops context, and then its label
+# claimed a "relocation between two scopes" the fixture never constructed (found by the
+# review at 418d0be). A row that asserts a residual it does not build pins nothing: a
+# regression widening the residual would ship with the suite fully green.
+#
+# TWO properties are asserted below, and BOTH are load-bearing:
+#   · the PATCH projection is EQUAL — `+AUDIT()` is the same single authored line on both
+#     sides, and the context lines it moved ACROSS are dropped, so the move is invisible.
+#   · the BINDING digest MOVES — the normalizer keeps context in order, so rule (b) cannot
+#     answer first and rule (c) is genuinely the arm under test.
+# If a future change makes the projection position-aware, the first assertion reddens and
+# the residual is gone — then the docs bullet declaring it must be updated, not deleted.
 DUP_SCOPE_LIVE="$T/dup-scope-live.diff"
 cat > "$DUP_SCOPE_LIVE" <<'DIFFEOF'
 diff --git a/h.py b/h.py
@@ -2398,17 +2405,52 @@ index 3333333..4444444 100644
 @@ -40,4 +40,5 @@ def handler(event):
      a1
      a2
-+AUDIT()
      a3
-     a9
++AUDIT()
+     a4
+DIFFEOF
+# ⛔ AND THE BOUNDARY OF THE RESIDUAL, PINNED FROM THE OTHER SIDE — a relocation ACROSS
+# TWO HUNKS is REFUSED, even when both hunks carry the SAME heading text. The projection
+# emits each hunk's frame followed by its own `+`/`-` lines, so moving an authored line
+# from hunk 1 into hunk 2 changes the ORDER of the kept output and the digests diverge
+# (measured). Without this row, the "between two scopes" over-claim that an earlier
+# version of the docs made would be unfalsifiable — and a future widening to the
+# cross-hunk case would still show green.
+DUP_HUNK_REVIEWED="$T/dup-hunk-reviewed.diff"
+cat > "$DUP_HUNK_REVIEWED" <<'DIFFEOF'
+diff --git a/h.py b/h.py
+index 1111111..2222222 100644
+--- a/h.py
++++ b/h.py
+@@ -2,3 +2,4 @@ def handler(event):
+     a1
++AUDIT()
+     a2
+@@ -20,3 +21,3 @@ def handler(event):
+     b1
+     b2
+DIFFEOF
+DUP_HUNK_LIVE="$T/dup-hunk-live.diff"
+cat > "$DUP_HUNK_LIVE" <<'DIFFEOF'
+diff --git a/h.py b/h.py
+index 3333333..4444444 100644
+--- a/h.py
++++ b/h.py
+@@ -40,3 +40,3 @@ def handler(event):
+     a1
+     a2
+@@ -60,3 +60,4 @@ def handler(event):
+     b1
++AUDIT()
+     b2
 DIFFEOF
 DUP_SCOPE_ANCHOR="$(normalize_review_diff < "$DUP_SCOPE_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
 _dup_r="$(patch_projection_review_diff < "$DUP_SCOPE_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
 _dup_l="$(patch_projection_review_diff < "$DUP_SCOPE_LIVE" | openssl dgst -sha256 | awk '{print $NF}')"
 if [ "$_dup_r" = "$_dup_l" ]; then
-    ok "(t20b) DECLARED RESIDUAL: two scopes sharing one heading TEXT project identically, so a relocation between them is not distinguished by the projection"
+    ok "(t20b) DECLARED RESIDUAL: an authored line RELOCATED within its own scope, across context the projection drops, projects identically — the frame is a STRING, not a position"
 else
-    bad "(t20b) the two same-text scopes now project DIFFERENTLY — the residual is gone; update the docs bullet that declares it (do not leave them claiming a limit the code no longer has)"
+    bad "(t20b) a same-scope relocation now projects DIFFERENTLY — the residual is gone; update the docs bullet that declares it (do not leave them claiming a limit the code no longer has)"
 fi
 # The binding MUST move, or rule (b) answers first and this section tests nothing.
 _dup_bn_r="$(normalize_review_diff < "$DUP_SCOPE_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
@@ -2451,6 +2493,27 @@ STUB_DIFF_FILE="$T/dup-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$DUP_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t20b"
 assert_rc 1 "(t20b) …but ONE edited authored byte on that same rewritten branch still REFUSES — the widened residual still cannot approve a changed line"
 assert_not_contains "(t20b) …and claims no patch match" "passed via PATCH match"
+
+# ── (t20e) THE RESIDUAL DOES NOT CROSS A HUNK BOUNDARY ──────────────────────
+# ⛔ PINS THE EDGE THE DOCS DESCRIBE. The declared residual is a relocation WITHIN one
+# scope; an earlier version of `docs/ai-review-gate.md` and of the workflow header called
+# it "a relocation between two scopes whose heading TEXT is equal", which the projection
+# does NOT carry — it emits each hunk's frame then that hunk's lines, so a move into a
+# second hunk reorders the output and the digests diverge (measured: refuse). Asserting
+# the refusal keeps the record honest in the direction that fails CLOSED.
+_hunk_r="$(patch_projection_review_diff < "$DUP_HUNK_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
+_hunk_l="$(patch_projection_review_diff < "$DUP_HUNK_LIVE" | openssl dgst -sha256 | awk '{print $NF}')"
+if [ "$_hunk_r" != "$_hunk_l" ]; then
+    ok "(t20e) a relocation ACROSS two hunks with the SAME heading TEXT projects DIFFERENTLY — the residual is scoped to ONE hunk, as the docs now say"
+else
+    bad "(t20e) a cross-hunk relocation now projects IDENTICALLY — the residual has WIDENED past the boundary the docs declare; widen the record and this row deliberately, never silently"
+fi
+DUP_HUNK_ANCHOR="$(normalize_review_diff < "$DUP_HUNK_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
+printf '%s\n' "$(diff_marker "$STALE" "$DUP_HUNK_ANCHOR")" > "$T/body-t20e"
+STUB_DIFF_FILE="$DUP_HUNK_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$DUP_HUNK_REVIEWED" run_gate "$T/body-t20e"
+assert_rc 1 "(t20e) …and the GATE refuses that cross-hunk move end to end"
+assert_not_contains "(t20e) …claiming no patch match" "passed via PATCH match"
 
 
 # ── (t29) AN EMPTY PROJECTION NEVER CARRIES (the sha256("") class) ───────────
@@ -2718,7 +2781,7 @@ assert_not_contains "(t32c2) …and does NOT name silent arms, because the READ 
 # the stock switches, via the stub's own ROUTING: the branch-side arm answers any compare whose URL
 # matches `compare/${STUB_BASE_SHA}\.\.\.` (`test.sh:453`), so a stale marker whose `@ sha` IS
 # `$BASE_SHA` has ITS reviewed→head request routed there — and that arm's expression-shape guard
-# (`test.sh:477`) does not recognise the REVIEWED-side `--jq`, so (the arm's own failure switches are
+# (`test.sh:478`) does not recognise the REVIEWED-side `--jq`, so (the arm's own failure switches are
 # unset on this fixture) it serves the SHORT-ROW emulation: the value of `STUB_BRANCH_TOTAL`, ONE
 # field. The gate's presence/arity guard then refuses it — a single-field row fails the status
 # allowlist (`wf:1147`) OR, when the value happens to NAME a status, the numeric-count guard directly

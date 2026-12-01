@@ -160,8 +160,12 @@ name: ai-review-gate
 #     must never fail in. It refuses a relocation whenever the heading TEXT changes
 #     (`(t20)`) and not when it does not (`(t20b)`). ⛔ `(t20b)` USED TO SAY THE SHAPE
 #     PRECONDITIONS BOUNDED THAT CASE; #14926 removed them (see below), so it now pins the
-#     residual in the direction that must hold: two scopes sharing one heading TEXT carry
-#     a relocation, and only a DIFFERENT heading TEXT is refused. The same sub-class
+#     residual in the direction that must hold: an authored line RELOCATED within its own
+#     hunk, across context the projection drops, CARRIES — while a relocation into a
+#     differently-headed scope (`(t20)`) and a relocation ACROSS a hunk boundary, even with
+#     the same heading TEXT (`(t20e)`), are REFUSED. The residual is scoped to ONE hunk; an
+#     earlier version of this paragraph said "two scopes sharing one heading TEXT carry a
+#     relocation", which the projection does not carry (measured). The same sub-class
 #     remains unreachable by ANY rule-(c) frame — where the hunk's LINE NUMBERS are the
 #     only thing that moved, the BINDING digest is unchanged too (#1362 drops them), so
 #     rule (b) carries it before rule (c) is consulted. Both are stated in
@@ -207,8 +211,9 @@ name: ai-review-gate
 # reconstruction does not reproduce its own `diff=` (the ANCHOR), nor any page the compare
 # API could not render (every read guard refuses — `(t24)`, `(t30)`, `(t32a)`-`(t33)`).
 # ⛔ THE RESIDUAL WIDENS, AND IS DECLARED RATHER THAN ABSORBED. It always included "a
-# relocation the projection cannot see" — a same-`+`/`-` move between two scopes whose
-# heading TEXT is equal (a duplicate `def f():`, two duplicate markdown headings, two
+# relocation the projection cannot see" — a same-`+`/`-` move WITHIN one hunk, across
+# context lines the projection drops, where the heading TEXT is unchanged (a function
+# signature that also appears on another scope, two duplicate markdown headings, two
 # letter-initial lines in a driverless text file), and hunk-line-number-only moves that
 # rule (b) answers first. #4255 bounded the first with its two preconditions; #14926 does
 # not, so it now reaches a REBASE and a later push as well as a merge-forward, and
@@ -1459,7 +1464,7 @@ jobs:
               # IMPOSSIBLE. It is not: the stub's branch-side arm answers any compare whose URL matches
               # `compare/${STUB_BASE_SHA}...` (`ai-review-gate.test.sh:453`), so a stale marker whose
               # `@ sha` IS the base sha has ITS reviewed→head request ROUTED to the branch-side arm, and
-              # that arm answers with its expression-shape guard (`test.sh:477`): the REVIEWED-side
+              # that arm answers with its expression-shape guard (`test.sh:478`): the REVIEWED-side
               # `--jq` expression is not the pinned branch-side one, so it serves the SHORT-ROW
               # emulation — the value of `STUB_BRANCH_TOTAL`, ONE field — which the gate's
               # presence/arity guard refuses: a single-field row fails the status allowlist, and when
