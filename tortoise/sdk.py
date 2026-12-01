@@ -40873,6 +40873,15 @@ class TortoiseSDK:
                     # `terminal_ids` classification below reads the SAME statement
                     # (non-persisted ∧ existing ⇒ terminal), so the two halves
                     # stay one answer.
+                    # ⛔ SCOPE, so this is not read as wider than it is: on a
+                    # FALSY NON-BOOLEAN marker (`isClosed=0`, reachable because
+                    # the props passthrough stores it verbatim) the Cypher KEEP
+                    # direction drops the row while `bool()` calls it live —
+                    # `live.ending_axes` documents that residual and prescribes
+                    # normalising at INTAKE, not reconciling the two readers
+                    # here. This conversion closes the boolean shapes; the
+                    # falsy-non-boolean intake normalisation is #13034's
+                    # recorded residual, unchanged by #13450.
                     f"WHERE {_terminal_excluded('n.status')} "
                     "AND NOT pid IN $stamped "
                     "SET n.ep_dirty = true, n.ep_dirty_at = $ep "

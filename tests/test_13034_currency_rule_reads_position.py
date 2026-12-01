@@ -1113,19 +1113,18 @@ _VOCABULARY_NAMES = frozenset({
     "_INGEST_TERMINAL_STATUSES",
 })
 
-#: The modules this arm is applied to. ONE row, and the reason the others are
-#: absent is stated rather than left to inference: `tortoise/derived_invalidation.py`
-#: still spells three such memberships (`_retirement`, `invalidate` ×2) and its
-#: conversion is #14796's — a second lane there would collide, and listing it here
-#: first would red this test on another owner's uncommitted work. MEASURED at
-#: #13450's head: the other five `_CENSUS_MODULES` report ZERO, so this set is the
-#: whole converted population; #14796 adds its row when it lands.
-#: ⛔ A module NOT in this tuple has no coverage here — that is honest and visible,
-#: which is why the staging lives in this tuple rather than in a
-#: `(module, word)` exemption INSIDE a module the census claims to cover (the
-#: fail-open shape #13450's note rejects: an exemption there would also swallow
-#: any NEW bad membership in that module).
-_MEMBERSHIP_CENSUS_MODULES = ("tortoise/sdk.py",)
+#: The modules this arm is applied to: every module the SPELLING census already
+#: covers, minus the one whose conversions are #14796's and still uncommitted
+#: (`tortoise/derived_invalidation.py`, three memberships). MEASURED at this head:
+#: every module listed here reports ZERO undeclared memberships, and the five
+#: besides `sdk.py` report zero outright — so coverage is not a claim, it is the
+#: population. #14796 adds the last row when it lands.
+#: ⛔ Deriving the tuple this way keeps a future `_CENSUS_MODULES` addition from
+#: silently leaving a module out of BOTH censuses; the only exclusion is the
+#: staged one, named here.
+_MEMBERSHIP_STAGED = ("tortoise/derived_invalidation.py",)
+_MEMBERSHIP_CENSUS_MODULES = tuple(
+    module for module in _CENSUS_MODULES if module not in _MEMBERSHIP_STAGED)
 
 #: Remaining word-only rows, one entry per CALLABLE (never per module, so a NEW
 #: membership in an exempted callable still reds). Each reason has to be about
@@ -1179,15 +1178,33 @@ def _vocabulary_aliases(tree: ast.AST) -> set[str]:
     """
     names = set(_VOCABULARY_NAMES)
 
+    # ⛔ THE SAME ARMS AS `_comparator` below, and that is not symmetry for its
+    # own sake: an alias written with a DERIVED shape (`EXCLUDED =
+    # TERMINAL_EXCLUDED_STATUSES - {'archived'}`, `{*TERMINAL_EXCLUDED_STATUSES}`)
+    # would otherwise never enter `names`, so the membership naming the alias
+    # would be a bare `ast.Name` the caller rejects — a one-line defeat of the
+    # whole census, in a shape `sdk.py` already spells (`STATE_EXCLUDED_STATUS`).
+    # Measured before this arm: both spellings returned [] (review round 2, P2).
     def _resolve(node: ast.AST) -> str:
         if isinstance(node, ast.Name):
             return node.id
         if isinstance(node, ast.Attribute):
             return node.attr
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in ("set", "frozenset", "sorted")
+                and node.func.id in ("set", "frozenset", "sorted", "list",
+                                     "tuple")
                 and node.args):
             return _resolve(node.args[0])
+        if isinstance(node, ast.BinOp):
+            return _resolve(node.left) or _resolve(node.right)
+        if isinstance(node, ast.Starred):
+            return _resolve(node.value)
+        if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+            for elt in node.elts:
+                named = _resolve(elt)
+                if named in names:
+                    return named
+            return ""
         return ""
 
     changed = True
@@ -1348,6 +1365,27 @@ class TestNoModuleSpellsAVocabularyMembership:
             "status not in STALE"], (
             "a one-line local alias defeated the census — the arm must follow "
             "the assignment, because `sdk.py` spells two of its rows that way")
+
+        # ⛔ And the alias written with a DERIVED shape, which is the spelling
+        # `sdk.py` already uses for a real constant (`STATE_EXCLUDED_STATUS =`
+        # `TERMINAL_EXCLUDED_STATUSES - {...}`). An alias resolver without the
+        # `BinOp`/`Starred` arms left these two returning [] — a one-line defeat
+        # of a census that advertises fail-closed (review round 2, P2).
+        for assignment in (
+            "EXCLUDED = TERMINAL_EXCLUDED_STATUSES - {'archived'}",
+            "EXCLUDED = {*TERMINAL_EXCLUDED_STATUSES}",
+        ):
+            derived = tmp_path / f"scratch_alias_{abs(hash(assignment))}.py"
+            derived.write_text(
+                "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+                f"{assignment}\n"
+                "\n"
+                "def decide(status):\n"
+                "    return status in EXCLUDED\n",
+                encoding="utf-8",
+            )
+            assert _vocabulary_memberships(str(derived)), (
+                f"a derived alias ({assignment!r}) defeated the census")
 
     def test_a_vocabulary_PASSED_as_an_argument_is_not_this_census(self, tmp_path):
         """The declared boundary, asserted rather than described.
