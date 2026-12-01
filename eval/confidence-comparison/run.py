@@ -292,6 +292,30 @@ def _ident_complement(candidate, baseline, tol=1e-9):
     return forward + reverse, 1.0, tol
 
 
+def _ident_rejects_bad_coupling() -> tuple[float, float, float]:
+    """``coupling`` must be finite and ``>= 0`` on the coupled path.
+
+    ⛔ Disabling that guard reddened none of the eval rows and silently SCORED a negative
+    NAND weight — measured, ``coupling=-8.0`` returned ``0.9027225147367491`` where the
+    contract requires a raise. A negative ``phi_nand`` weight is not a stronger contradiction,
+    it is a different model, so a silent number here is the failure class this module refuses
+    everywhere else.
+
+    ⛔ Three shapes, not one: a guard that checks only ``coupling < 0`` lets ``nan`` through
+    (``nan < 0`` is False), and ``inf`` is not a coupling either.
+    """
+    rejected = 0
+    shapes = [(-8.0,), (math.nan,), (math.inf,)]
+    for (coupling,) in shapes:
+        try:
+            coupled_probability_of_superiority(
+                (8.1, 1.9), (5.4, 4.6), coupling=coupling
+            )
+        except ValueError:
+            rejected += 1
+    return float(rejected), float(len(shapes)), 0.0
+
+
 def _ident_rejects_non_beta() -> tuple[float, float, float]:
     """``_validate`` must reject a non-Beta pair on EITHER side, on either parameter.
 
@@ -851,7 +875,7 @@ SCENARIOS: list[Scenario] = [
         derivation="documented-contract",
         note=(
             "⛔ THE `>=` IN THE RULE ITSELF, which no row pinned: mutating `bool(p >= bar)` "
-            "to `bool(p > bar)` reddened 0 of the 43 rows, because every other value-bearing "
+            "to `bool(p > bar)` reddened none of the eval's rows, because every other value-bearing "
             "row sits AWAY from its bar — including the deliberately-at-the-bar pair, which "
             "reads `0.8999999999999988` against a `0.90` bar, so `>` and `>=` agree there. "
             "Two identical options give `P = 0.5` EXACTLY (the identity shortcut, before any "
@@ -869,6 +893,54 @@ SCENARIOS: list[Scenario] = [
         bug_class_catcher=True,
     ),
     # ── a belief that is not a Beta posterior is refused, not scored ─────────
+    Scenario(
+        name="coupling-must-be-finite-and-non-negative",
+        candidate=(8.1, 1.9),
+        baseline=(5.4, 4.6),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ A PUBLIC `ValueError` CONTRACT that nothing pinned. Disabling the coupling guard "
+            "reddened none of the eval rows and silently scored a negative NAND weight — "
+            "measured, `coupling=-8.0` returned `0.9027225147367491` where the contract requires "
+            "a raise. A negative `phi_nand` weight is a different model, not a stronger "
+            "contradiction, so a silent number is exactly what this module exists to refuse. "
+            "Three shapes (negative, `nan`, `inf`) because a guard written as `coupling < 0` "
+            "lets `nan` through, since `nan < 0` is False."
+        ),
+        identity=_ident_rejects_bad_coupling,
+        tol=0.0,
+        coupled=True,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="coupled-label-honours-the-resolution-floor",
+        candidate=(2.0, 100.0),
+        baseline=(8.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE FLOOR THE DOCSTRING DOCUMENTS AND NOTHING PINNED. `leader_credible`'s coupled "
+            "branch passes `tol=max(tol, 1e-9)`, so at a caller `tol=1e-12` the effective "
+            "resolution is `1e-9` and this `2.5419e-11` answer must be REFUSED. Removing the "
+            "floor (passing the caller's `tol` straight through) reddened none of the eval rows "
+            "and turned this `None` into a `False` — the `None`-vs-`False` distinction §4.2 is "
+            "built on. Measured: shipped `None`, floor removed `False`."
+        ),
+        identity=lambda: (
+            float(
+                leader_credible((2.0, 100.0), (8.0, 1.0), coupled=True, tol=1e-12)
+                is None
+            ),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        coupled=True,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     Scenario(
         name="non-beta-belief-rejected",
         candidate=(0.0, 3.0),

@@ -217,15 +217,19 @@ def _probability_weights(n: int, alpha: float, beta: float) -> tuple[np.ndarray,
     Returns ``None`` for a grid that is not finite (trap 5) — the caller treats that
     orientation as unusable rather than as a number.
 
-    ⛔ These three refusals are LAYERED, and measured they are **individually AND jointly
-    redundant**: disabling any one, or all three at once, reddens 0 of the 43 eval rows and
-    changes no printed value, because ``_at`` already refuses a grid whose weighted sum comes
-    out non-finite, and the overflow rows (``non-finite-grid-large-beta``,
-    ``overflow-regime-skewed-*``, ``coupled-identical-overflowing-weights``) pin that
-    OBSERVABLE contract. They are kept deliberately, in this order, so the refusal happens at
-    the grid where the defect is rather than after a ``nan`` has propagated through a
-    ``betainc`` call — not because any one of them changes the answer. Read them as
-    fail-closed layering, not as three independent detectors.
+    ⛔ The finiteness/positivity refusals along the weight -> grid -> value path are LAYERED,
+    and measured NO SINGLE MEMBER OF THE CHAIN IS INDIVIDUALLY LOAD-BEARING: disabling any one
+    of them changes no printed value and reddens no eval row. That covers the three refusals
+    here, ``_at``'s refusal of a non-finite weighted sum, ``_coupled_one``'s
+    finite/positive/shape checks, and ``_refine``'s cap exit — each catches a class the others
+    also catch, which is the point: they are mutually redundant by design. What IS pinned is
+    the OBSERVABLE contract (an overflowing grid is refused, never a number), by
+    ``non-finite-grid-large-beta``, ``overflow-regime-skewed-*`` and
+    ``coupled-identical-overflowing-weights``. The checks are kept in this order so the refusal
+    happens at the grid where the defect is detectable rather than after a ``nan`` has
+    propagated through a ``betainc`` call. Read them as fail-closed layering, not as
+    independent detectors — and do NOT cite any single one of them as the backstop, because
+    none of them is.
     """
     x, w = gauss_jacobi_01(n, alpha, beta)
     if not (np.all(np.isfinite(x)) and np.all(np.isfinite(w))):
@@ -318,10 +322,10 @@ def _estimate(
     if direct is not None:
         # ``_refine`` returns a value ONLY when ``abs(current) > tol`` (else ``None``), so the
         # resolution rule is already applied on this path and re-testing it here was DEAD
-        # CODE — instrumented over all 42 eval pairs plus a 187-pair grid at three
-        # tolerances (720 probes), the branch below was taken ZERO times, and replacing it
-        # with a plain return changed no output anywhere. The LIVE resolution tests are
-        # ``_refine``'s own and the complement branch underneath.
+        # CODE — instrumented over every eval pair plus a 187-pair grid at three tolerances,
+        # the branch below was taken ZERO times, and replacing it with a plain return changed
+        # no output anywhere. The LIVE resolution tests are ``_refine``'s own and the
+        # complement branch underneath.
         return direct, f"candidate-weighted only (n={n_direct})"
     if complement is not None:
         # ⛔ The resolution test must apply to the value RETURNED, not only to the
