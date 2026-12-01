@@ -555,16 +555,28 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   comparable to how close a real pair can sit to the `0.90` bar. Measured label flip: `A = Beta(0.5,0.5)`
   against `B = Beta(66.7574,1.9)` reads `0.899949` at `n=8` (not credible) where the truth is
   `0.900000` (credible). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-11`, capped at 512**, which costs a few
-  hundred `betainc` calls and makes the two identities hold. ⛔ The steep `Beta(0.5,0.5)` pair does **not**
+  hundred `betainc` calls and makes the two identities hold. ⛔ **And never believe that test on the
+  first few doublings.** Two consecutive estimates can both be ≈0 whose *difference* satisfies the
+  test while the answer is `1e-3`: on `(3,1)` vs `(6000,3)` the `n=8` estimate is `3e-40` and `n=16`
+  is `7e-12`, so the pair "converged" at `n=16` and returned a value `2e8` times too small — a step
+  from nothing to nothing is not convergence. `MIN_REFINEMENTS = 3` doublings must pass first, which
+  costs three extra grids and takes that pair to the true `1.4983e-3` at `n=512`.
+  ⛔ The steep `Beta(0.5,0.5)` pair does **not**
   converge and is not assigned a residual: it refuses in BOTH orientations (no `n ≤ 512` certifies it),
   which is why the cap is paired with a refusal rather than with a number.
   **(iv) the weight sum can OVERFLOW a double, and the overflow is silent.** `Σw = 2^(α+β−2)·B(α,β)`
   leaves the double range once `α+β` passes ~1035 on a skewed belief: a `Beta(1500, 1)` posterior — an
   ordinary, well-evidenced certainty — gives `Σw = inf`, so `inf/inf` is `nan`, and a
   `min(1.0, max(0.0, x))` clamp turns that into **`0.0`**: a certainly-superior option reported as
-  certainly *not* credible. ⇒ **normalise by scaling on the maximum of `w` before summing**, never by
-  dividing the raw sum; a common factor cancels in the ratio. `Beta(1500,1)` vs `Beta(2,3)` then reads
-  `≈1` where the naive form read `0.0`.
+  certainly *not* credible. ⇒ **check the weights for finiteness BEFORE any normalisation, and treat a
+  non-finite grid as "this orientation is unusable", never as a value.** ⛔ Scaling on the maximum of
+  `w` cannot rescue this and is NOT the remedy, however natural it reads: the RAW weights are already
+  `inf` before any scaling exists (`max(w) = inf` for `Beta(1500,1)`, `Beta(1100,1)` and
+  `Beta(100000,1)`), so `w / max(w)` is `inf/inf = nan`, `Σw` is `nan`, and the clamp turns it into the
+  same **`0.0`** the trap describes. `Beta(1500,1)` vs `Beta(2,3)` reads `≈1` because the BASELINE
+  grid survives, not because the candidate's was scaled. ⇒ **Identical beliefs are answered `0.5` from
+  the symmetry identity BEFORE any weights are built**, so an overflowing grid cannot take a certainty
+  hostage: `Beta(1500,1)` against itself reads `None` otherwise — "cannot tell" for an exact half.
   **(v) the high-order grids go NON-FINITE, silently.** `roots_jacobi` stops returning finite nodes
   before the cap for a large `β` (measured: first failing `n` is 320 for `(9, 991)` and 256 for
   `(2600, 2400)`), and averaging NaNs needs no error to produce a number. ⇒ **check that every grid is

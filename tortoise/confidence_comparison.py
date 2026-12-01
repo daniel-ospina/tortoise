@@ -112,6 +112,15 @@ _special = import_scipy_special()
 #: produces a refusal, never a number (see `_refine`).
 MIN_NODES = 8
 MAX_NODES = 512
+#: A convergence test that compares only two CONSECUTIVE estimates can accept a
+#: step that never had a chance to see the answer, and that is not a precision
+#: limit — it is a wrong number. Measured on `(3,1)` vs `(6000,3)`, whose true
+#: value is `1.4983e-3`: the `n=8` estimate is `2.9e-40` and `n=16` is `7.0e-12`,
+#: whose DIFFERENCE (`7.0e-12`) satisfies the absolute `1e-11` test, so the loop
+#: returned a value `2e8` times too small. A step from nothing to nothing is not
+#: evidence of convergence, so this many doublings must pass before a convergence
+#: test may be believed. It costs a few extra grids and removes the class.
+MIN_REFINEMENTS = 3
 DEFAULT_TOL = 1e-11
 #: Two orientations must agree this closely before either is reported.
 AGREEMENT_TOL = 1e-7
@@ -199,11 +208,13 @@ def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float
     """Double ``n`` until the value stops moving. Returns ``(value, n)``; ``None`` = no answer."""
     previous = None
     n = MIN_NODES
+    refinements = 0
     while True:
         current = _at(weight_side, cdf_side, n)
         if (
             current is not None
             and previous is not None
+            and refinements >= MIN_REFINEMENTS
             and abs(current - previous) <= tol * max(1.0, abs(current))
         ):
             return current, n
@@ -214,6 +225,7 @@ def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float
             # module measured a cap exit returning a plausible wrong probability).
             return None, n
         n = min(n * 2, max_nodes)
+        refinements += 1
 
 
 def _estimate(
@@ -273,6 +285,13 @@ def probability_of_superiority(
     """
     cand = _validate(candidate, "candidate")
     base = _validate(baseline, "baseline")
+    if cand == base:
+        # Identical beliefs are symmetric, so the answer is EXACTLY one half by the
+        # identity this function documents — and no grid should be trusted to
+        # re-derive it. Measured: `Beta(1500,1)` against itself returned `None`
+        # because its raw weights overflow, i.e. the estimator answered "cannot
+        # tell" to a certainty. Short-circuit before any weights are built.
+        return 0.5
     value, reason = _estimate(cand, base, tol=tol, max_nodes=max_nodes)
     if value is None:
         if strict:
@@ -421,11 +440,13 @@ def _coupled_one(
 
     previous = None
     n, m = MIN_NODES * 2, MIN_INNER
+    refinements = 0
     while True:
         current = outer_and_inner(n, m)
         if (
             current is not None
             and previous is not None
+            and refinements >= MIN_REFINEMENTS
             and abs(current - previous) <= tol * max(1.0, abs(current))
         ):
             return float(min(1.0, max(0.0, current)))
@@ -436,6 +457,7 @@ def _coupled_one(
             return None
         n = min(n * 2, max_nodes)
         m = min(m * 2, max_inner)
+        refinements += 1
 
 
 def leader_credible(
