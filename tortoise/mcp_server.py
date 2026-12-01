@@ -24,7 +24,7 @@ from tortoise.auth import is_dev_mode as _is_dev_mode
 from tortoise import deletion as _deletion  # #9660 preview-then-confirm
 from tortoise import dotenv_file as _dotenv_file  # #12407 shared .env parser
 from tortoise.config import is_db_uri as _is_db_uri
-from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES,
+from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES, _type_text,
                           INGEST_PROMOTION_POLICIES, _first_non_draft_status,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
@@ -4401,10 +4401,10 @@ def _container_truth_carried(args, _kwargs) -> bool:
     unrefused AND uncapped — the cache growing unbounded on the write's only
     durable copy.
 
-    A CALLABLE, not a constant, for the same reason as `_container_abuse_weight`:
-    the answer depends on the `type=` argument, which only the call knows. ⛔ And
-    it is resolved BEFORE the gate, not after the write — this value decides
-    whether the write is refused at all.
+    A CALLABLE, not a constant (the `type=` argument decides), resolved BEFORE the
+    gate — this value decides whether the write is refused. ⛔ Read by `_type_text`,
+    CONTENT — never a `str` subclass's `str()` rendering, which declares an arm the
+    write never reached (uncapped, #11825); the suite pins both directions.
 
     ⚠️ The `tortoise_create_point` door that used to carry the declaration is
     GONE from `tools/list` (`docs/product/canonical-mcp-tools.md`: *"retired
@@ -4415,7 +4415,7 @@ def _container_truth_carried(args, _kwargs) -> bool:
     alone"*).
     """
     declared = args[0] if args else ""
-    return str(declared or "").strip().lower() in _POINT_SHAPED_ENTITY_TYPES
+    return _type_text(declared) in _POINT_SHAPED_ENTITY_TYPES
 
 
 def tortoise_create_point(kind: str, content: str,

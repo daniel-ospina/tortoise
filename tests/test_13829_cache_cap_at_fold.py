@@ -844,6 +844,101 @@ def test_the_container_predicate_partitions_the_six_arms():
     assert _container_truth_carried((), {}) is False
 
 
+def test_the_container_predicate_reads_the_content_not_the_rendering():
+    """The predicate must read `type` by `_type_text`'s rule, not by `str()`.
+
+    THE DEFECT THIS PINS (#14891 review F1). The predicate decided where a write
+    LANDS, but not by the rule the seam that dispatches the write uses. `str()`
+    on a `str` SUBCLASS consults that subclass's `__str__` — the RENDERING —
+    while `sdk.py::_type_text` (and the `_absorbed_point_write` dispatch built on
+    it) reads the CONTENT. So a `type` whose content is `subject` and whose
+    `__str__` renders `point` declared the call truth-carried: the gate
+    published a `CacheFoldDenial` and refused nothing, the write landed on
+    `_create_entity`, and nothing on that arm consumes the verdict — the derived
+    cache took the write **uncapped**. That is verbatim the state
+    `_container_truth_carried`'s docstring says it exists to prevent. The
+    fail-closed direction diverged too (content `point`, `__str__` `subject`),
+    over-blocking a write that IS truth-carried.
+
+    It is the same expression `sdk.py::_item_type_text` was fixed for in #11825
+    cycle 12 (`class LieStrip(str)`), whose verdict this predicate inherits: the
+    two sides of a seam must not read one value by two rules.
+
+    Reddens against the PRE-FIX `str(declared or "").strip().lower()` on:
+
+    * the `_RendersPoint("subject")` row → pre-fix `True`, content is an entity
+      arm: the uncapped write above;
+    * the `_RendersSubject("point")` row → pre-fix `False`, content relay IS
+      `_create_point`: an over-blocked truth-carried write;
+    * the agreement control below, on both of those values.
+
+    And against a DIFFERENT implementation of the same rule — one that keeps
+    `str(...)` but calls the BOUND `value.strip()`/`value.lower()`, i.e. #11825's
+    `class LieStrip(str)` with `strip()` returning `"event"` for content
+    `"object"` — the two `_LieStrip` rows (no `__str__` override, so `str()` is
+    the content): an implementation that keeps either virtual dispatch moves the
+    answer for exactly those spellings. They do not redden on the pre-fix tree
+    (`str()` there is the content, and the plain-`str` result has base `strip`) —
+    they are the OTHER mutant, and saying so is cheaper than a docstring that
+    claims three pre-fix reds it does not have.
+    """
+    from tortoise import mcp_server, sdk
+    from tortoise.mcp_server import _container_truth_carried
+
+    class _RendersPoint(str):
+        """Content `subject`, rendering `point` — the uncapped-write direction."""
+
+        def __str__(self):
+            return "point"
+
+    class _RendersSubject(str):
+        """Content `point`, rendering `subject` — the over-block direction."""
+
+        def __str__(self):
+            return "subject"
+
+    class _LieStrip(str):
+        """A `strip`/`lower` override: a virtual dispatch, not the writer's rule.
+
+        The #11825 class verbatim (its `strip()` returned `"event"` for content
+        `"object"`), kept because the base `str.strip`/`str.lower` calls are what
+        make the content rule hold — an implementation that calls the bound
+        method instead is the same defect wearing the other mask.
+        """
+
+        def strip(self, *args, **kwargs):
+            return "event"
+
+        def lower(self):
+            return "event"
+
+    entity_arm = _RendersPoint("subject")
+    point_arm = _RendersSubject("point")
+
+    assert _container_truth_carried((entity_arm, "text"), {}) is False, (
+        "`type` renders `point` but its CONTENT is `subject`: the write lands on "
+        "`_create_entity`, which spends no verdict, so declaring it would leave "
+        "the derived cache unrefused AND uncapped (#13829)")
+    assert _container_truth_carried((point_arm, "text"), {}) is True, (
+        "`type` renders `subject` but its CONTENT is `point`: the write relays "
+        "to `_create_point`, which consumes the verdict — refusing it at the "
+        "door is the 2026-11-23 ruling the door exists to honour")
+
+    assert _container_truth_carried((_LieStrip("object"), "text"), {}) is False
+    assert _container_truth_carried((_LieStrip("point"), "text"), {}) is True
+
+    # The agreement control: ONE rule for both sides of the seam, so neither can
+    # be fixed without the other being asked.
+    for value in (entity_arm, point_arm, _LieStrip("object"), _LieStrip("point"),
+                  "point", " Point ", "DIARY", "subject", "object", "event",
+                  "document", "", None, 5):
+        expected = sdk._type_text(value) in mcp_server._POINT_SHAPED_ENTITY_TYPES
+        assert _container_truth_carried((value, "text"), {}) is expected, (
+            f"type={value!r}: the predicate answered differently from the seam "
+            "that dispatches the write (`sdk._type_text`) — the two sides of one "
+            "question read by two rules (#14891 F1, #11825 cycle 12)")
+
+
 def test_the_canonical_door_hands_the_gate_the_arm_it_was_given(monkeypatch):
     """BEHAVIOURAL: what the gate is actually told, per `type=` (#13829).
 
