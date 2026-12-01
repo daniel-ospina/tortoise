@@ -171,10 +171,13 @@ class TestTheRiskAxis:
         # halves and leaves the total unchanged — except that P7 ADDS four rows: 108 + 4 = 112.
         # #11609 lane P12 ARCHIVES its doors instead of retiring them FORWARD, and that is
         # the one departure: an archived name leaves the SERVED census entirely (no shim,
-        # no tier), so removing `tortoise_org_create` (tier `admin`, writing half) takes the
-        # served total 112 -> 111 and leaves the reading half at 56.
-        assert len(reading) == 56, sorted(reading)
-        assert len(served()) == 111, sorted(e.name for e in served())
+        # no tier). `tortoise_org_create` (tier `admin`, writing half) took the served total
+        # 112 -> 111 and left the reading half at 56; then `tortoise_query` (tier `read`)
+        # took it 111 -> 110 AND the reading half 56 -> 55. The reading half moves for the
+        # first time in this chain, which is exactly why both halves are stated: a
+        # retirement MOVES a row between halves, an ARCHIVE REMOVES one.
+        assert len(reading) == 55, sorted(reading)
+        assert len(served()) == 110, sorted(e.name for e in served())
 
     def test_the_destructive_set_is_pinned_by_name(self):
         """`destructive` means "removes or overwrites user-authored state".
@@ -536,7 +539,10 @@ class TestHintsCannotDrift:
         # read, so neither moves this census.
         # 56 -> 55 (#11609 lane P12): `tortoise_org_create` (`admin`, writing half) was
         # ARCHIVED — an archived door is not a shim, so it leaves the served census rather
-        # than moving between halves.
+        # than moving between halves. `tortoise_query`, archived in the same lane, was
+        # `read`, so it left the READING half (see `test_every_tier_is_enumerated`) and is
+        # absent from this census — this number is unchanged by it, and saying so is the
+        # point: an archive removes a row from exactly one half.
         assert len(expected) == 55, sorted(expected)  # census, hard-coded
 
 
@@ -818,13 +824,16 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
     def test_an_undeclared_read_tool_reaching_one_fails(self, monkeypatch):
         import tool_surface_capabilities as tsc
 
-        # Pretend the accessor `tortoise_query` reaches were an out-of-boundary
+        # Pretend the accessor the paged read reaches were an out-of-boundary
         # mutator: it is NOT declared, so the arm must fire for it. #10602 moved
-        # that tool off `sdk.query` (no LIMIT in its Cypher) onto
+        # that read off `sdk.query` (no LIMIT in its Cypher) onto
         # `paginated_query`, which is the accessor its handler actually reaches now
         # — probing `query` tests a binding that no longer exists and passes
         # vacuously. This is the third copy of the probe (two live in
         # test_tool_registry.py); the key must move in ALL of them.
+        # ⛔ #11609 lane P12: the row that reaches `_paginated_query` is now the SERVED
+        # alias `tortoise_paginated_query` — the door that used to hold the binding is
+        # archived — so the assertion names THAT tool.
         # ⛔ #12901 FINAL batch: `paginated_query` was PRIVATISED to
         # `_paginated_query`, and the registry row this arm keys on
         # (`tortoise_query.sdk_method`) was re-pointed with it — so the probe's key
@@ -834,7 +843,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
             tsc.OUT_OF_BOUNDARY_MUTATORS, "_paginated_query",
             "probe: pretend a mutation lives outside sdk.py")
         violations = tsc.write_classification_violations(tsc.served_registry())
-        assert any("out-of-boundary mutation" in v and "tortoise_query" in v
+        assert any("out-of-boundary mutation" in v and "tortoise_paginated_query" in v
                    for v in violations), violations
         # …and a `maintenance` or writing tool is not what this arm is for.
         assert not any("out-of-boundary mutation" in v

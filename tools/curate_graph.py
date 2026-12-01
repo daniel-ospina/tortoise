@@ -103,9 +103,25 @@ class MCPReader:
         self.notes: list[str] = []
 
     def _q(self, **args: Any) -> dict[str, Any]:
+        """The paged structural walk, through the APPROVED read container.
+
+        ⛔ #11609 lane P12: this used to call `tortoise_query`, which is now ARCHIVED
+        (owner ruling 2026-11-12: outside the approved 27 is removed, not forwarded).
+        `mode="full_text"` is not a substitution of convenience — it is the SAME path
+        the door took: `search_knowledge(mode="full_text")` → `list_knowledge("claim")`
+        → `sdk._paginated_query(kind=..., skip=offset, limit=limit)`, which is exactly
+        what `tortoise_query(offset=, limit=)` bound to (`sdk_method="_paginated_query"`).
+        The census therefore reads the same ordered page from the same accessor; what
+        changed is the name on the wire, not the read.
+
+        ⛔ `mode` is set FIRST and `args` spread after it, so a caller can never
+        silently override the discriminator and land on a different arm: `_q` has
+        exactly one question to ask, and the census' guards are built on its answer.
+        """
+        args = {"mode": "full_text", **args}
         if self.graph:
             args["graph"] = self.graph
-        return self._call("tortoise_query", args)
+        return self._call("tortoise_search_knowledge", args)
 
     def _labelled(self, label: str, call, *args: Any, **kwargs: Any) -> Any:
         """Call, re-raising a client-level refusal UNDER this site's label.
@@ -458,8 +474,9 @@ class MCPReader:
     ) -> tuple[list[C.Row], int | None]:
         """The reasoning layer — readable, and never read until this change.
 
-        ``tortoise_search(entity_type="operator")`` is the ONLY bulk listing of operator
-        Points on this surface. `tortoise_query` has no arm that reaches them: operator
+        ``tortoise_search_knowledge(entity_type="operator")`` is the ONLY bulk listing of
+        operator Points on this surface. `tortoise_query` (ARCHIVED in #11609 lane P12, so
+        that spelling no longer resolves) has no arm that reaches them: operator
         nodes carry ``op_type``/``label`` rather than ``pointKind``, so no kind filter
         enumerates them (``kind="operator"`` and ``kind="IMPL"`` both answer
         ``total: 0`` on live-v4), while the search path scopes its Cypher with
@@ -1307,6 +1324,11 @@ NOT_ENUMERABLE = {
 #: call**, an exact match with `structure.operators`, `match_source=structural`, no
 #: vector leg. A readable layer recorded as unreadable is how 3,727 rows — the whole
 #: reasoning layer — stayed out of a census that then reported itself complete.
+#: ⛔ BOTH spellings in that measurement are historical: #11609 lane P11 retired
+#: `tortoise_search` FORWARD and lane P12 ARCHIVED `tortoise_query`, so the two live
+#: spellings for the same two reads are now `tortoise_search_knowledge(
+#: mode="full_text", ...)` and `tortoise_search_knowledge(entity_type="operator", ...)`.
+#: The numbers are left as measured — they are evidence, not instructions.
 
 #: The operator layer is read in ONE call: `tortoise_search` takes a `limit` and has no
 #: `offset`, so there is no page walk to fall back on. A population AT OR ABOVE this

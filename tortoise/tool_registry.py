@@ -303,41 +303,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         # the route from the registry-derived set while the surface still
         # claimed it.
     ),
-    ToolDefinition(
-        name="tortoise_query",
-        id="surface.query",
-        description="Query points by pointKind and/or property filters — structural exact-match "
-                    "retrieval for known shapes (Epic #888: paginated_query + query_points_by_tag "
-                    "merged in). BOTH the structural read and the `tag=` arm return at most `limit` "
-                    "rows — default 100, or 20 when you page (`offset=`/`page=`) without an explicit "
-                    "`limit`. The RESPONSE is what is bounded (and a truncated answer is not "
-                    "distinguishable from a complete one): on the structural read, walk "
-                    "offset=/limit= — or 1-based page= — until hasMore is false when you need "
-                    "every row; a bare `limit=` bounds the answer but gives you no "
-                    "hasMore/total. On the `tag=` arm that walk is NOT lossless yet — its "
-                    "accessor has no total order (#5346/#11062) — so treat a walked tag as "
-                    "approximate, not as the complete set. The `tag=` read itself "
-                    "still scans the whole tagged population before slicing, so a very large tag "
-                    "can still be slow. "
-                    "include_retracted=True surfaces tombstones. For "
-                    "semantic relevance use tortoise_search_knowledge; for a single "
-                    "known ID use tortoise_get_point.",
-        risk="read",
-        http_policy=True,
-        # #10602: `query` → `paginated_query`. The un-paginated path used to call
-        # `sdk.query`, which has no LIMIT in its Cypher (`MATCH (n:Point) WHERE …
-        # RETURN properties(n)`), so `tortoise_query(kind="statement", limit=3)`
-        # returned the whole 15,708-row label and blew the 10 s transport wait
-        # bound with `-32009`. The bound now reaches the accessor that APPLIES a
-        # limit; `sdk.query` is no longer on this tool's path. No tool was
-        # added, removed or renamed — this is the declared binding corrected to
-        # match the handler the AST guard reads.
-        sdk_method="_paginated_query",
-    ),
+    # ⛔ `tortoise_query` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+    # Its two retired pointers (`tortoise_paginated_query`,
+    # `tortoise_query_points_by_tag`) now name `tortoise_search_knowledge(mode=…)`
+    # directly, which runs the SAME accessors the door bound to
+    # (`_paginated_query` / `_query_points_by_tag`), so no caller lands on a name
+    # that no longer resolves. Code: `archive/mcp-tools/b12-last-three/
+    # tortoise_query.py`; reason: `tools/bridge_table.py` `REMOVED_IN_LAST_THREE`.
     ToolDefinition(
         name="tortoise_paginated_query",
         id="surface.paginated_query",
-        description="DEPRECATED (Epic #888) — thin alias for tortoise_query(offset=, limit=). "
+        description="DEPRECATED (Epic #888) — thin alias for "
+                    "tortoise_search_knowledge(mode='full_text', offset=, limit=). "
                     "Kept for one release; will be removed in the next release — migrate now.",
         risk="read",
         http_policy=True,
@@ -463,7 +440,8 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_query_points_by_tag",
         id="surface.query_points_by_tag",
-        description="DEPRECATED (Epic #888) — thin alias for tortoise_query(tag=). "
+        description="DEPRECATED (Epic #888) — thin alias for "
+                    "tortoise_search_knowledge(mode='tag', tag=). "
                     "Returns the raw tag result set (incl. tombstones). It takes no "
                     "offset/page, so a truncated answer cannot be walked — keep that in mind "
                     "above 10000 tagged rows, where it truncates. "
@@ -2603,7 +2581,10 @@ GROUP_BY_NAME: dict[str, str] = {
     # memory
     "tortoise_create_point": "memory", "tortoise_update_point": "memory",
     "tortoise_update": "memory",
-    "tortoise_get_point": "memory", "tortoise_query": "memory",
+    "tortoise_get_point": "memory",
+    # ⛔ `tortoise_query` left this map in #11609 lane P12 with the registry row it
+    # classifies — its two served aliases below keep their groups, and those are what a
+    # telemetry reader still resolves.
     "tortoise_paginated_query": "memory", "tortoise_query_points_by_tag": "memory",
     "tortoise_delete_point": "memory", "tortoise_delete": "memory",
     "tortoise_delete_knowledge": "memory",
@@ -2898,14 +2879,25 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # read-tier tool; the container keeps that arm and says so.
     "tortoise_get_source_reliability": 'tortoise_list_knowledge(kind="source_reliability", url=...)',
     # Tier 2 — the entry's own description already named its replacement.
-    "tortoise_paginated_query": "tortoise_query(offset=..., limit=...)",
+    # ⛔ #11609 lane P12 RE-POINTED THIS PAIR because `tortoise_query` is ARCHIVED, so a
+    # pointer naming it would land on a name that no longer resolves. Both now name the
+    # container ARM that runs the very accessor the door ran, plus the discriminator that
+    # selects it: `mode="full_text"` is `list_knowledge(kind="claim")` →
+    # `sdk._paginated_query(skip=offset, limit=limit)` — the identical path
+    # `tortoise_query(offset=, limit=)` took on its structural arm, so the walk survives.
+    "tortoise_paginated_query":
+        'tortoise_search_knowledge(mode="full_text", offset=..., limit=...)',
     # #11057 review F3: the walk, not the bare read. `tortoise_query(tag=...)`
     # caps its RESPONSE at the un-paginated default and answers a plain list with
     # no `hasMore`/`total`, so pointing a retired-tool caller at it lands them on a
     # truncated answer they cannot distinguish from a complete one — the #8447 §1
     # shape the alias's own `Migrate to:` text repudiates 1000 lines away. The
     # paged form is the only destination that can be walked to the whole population.
-    "tortoise_query_points_by_tag": "tortoise_query(tag=..., offset=..., limit=...)",
+    # #11609 lane P12: `mode="tag"` keeps BOTH halves — the paged page
+    # (`{results,total,hasMore}`) and the accessor (`_query_points_by_tag`) the tag door
+    # ran, so the walk survives the archive of `tortoise_query`.
+    "tortoise_query_points_by_tag":
+        'tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)',
     # #12948 review F1: these two pointed at `tortoise_index_files`, which THIS batch
     # also retires — so the pointer resolved to a retired name and dead-ended in two
     # hops, the rule `TestEveryPointerResolvesInOneHop` states and neither test covered
@@ -3119,14 +3111,16 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     #9660 ruling keeps: it is the container the two names above retire INTO, which is
     #     why it stays on this side of the line.
     #
-    # The seven below are the residue: `-> dict`, no `rest_spec`, no envelope
+    # The ONE below is the residue: `-> dict`, no `rest_spec`, no envelope
     # repair, and a destination arm that exists and delegates to the very method
-    # the door calls. ⛔ THEY ARE THE RETIRED SEVEN, NOT A SUM TO ADD TO THE HELD ONES: the
+    # the door calls. ⛔ IT IS A RETIRED ROW, NOT A SUM TO ADD TO THE HELD ONES: the
     # `·` bullets above enumerate every name that STAYS live (or records that it left), and
-    # a retired name is not one of them. The names that remain HELD at this head are THREE
-    # of the 3 live names off the 27-target — `tortoise_query` (paged destination) plus
-    # `tortoise_org_create` and `tortoise_ingest` (no MCP destination exists) — and
-    # `tests/test_11609_door_retirement.py`'s two tables are what pin that population. If you
+    # a retired name is not one of them. The name that remains HELD at this head is ONE of
+    # the live names off the 27-target — `tortoise_ingest` (no MCP destination exists) — and
+    # `tortoise_query` / `tortoise_org_create` LEFT it in #11609 lane P12, each by ARCHIVE
+    # (`archive/mcp-tools/b12-last-three/`).
+    # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population
+    # (`PROTECTED` is now EMPTY; `NO_CONTAINER_YET` holds the one name above). If you
     # find a live name that is not on the target and not in those tables, the tables are
     # incomplete and that name is NOT safe to retire. (The earlier form of this sentence read
     # "the names above PLUS these seven are 17 of the 17 live names" — it printed 17, but it

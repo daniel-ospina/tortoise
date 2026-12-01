@@ -172,7 +172,11 @@ class TestContextVarsAndSdk:
         # which point `HTTP_ALLOWED` (derived from the live surface) correctly stopped
         # carrying it and this assertion became a stale-name red, not a finding.
         assert "tortoise_create_entity" in HTTP_ALLOWED
-        assert "tortoise_query" in HTTP_ALLOWED
+        # …and a live READ, for the same reason. ⛔ `tortoise_query` was this name until
+        # #11609 lane P12 ARCHIVED it; `tortoise_search_knowledge` is the container its
+        # retired pointers now name, and it is `maintenance` (its reads record a ledger
+        # entry), so it proves the allow-list carries the read/refresh tiers too.
+        assert "tortoise_search_knowledge" in HTTP_ALLOWED
 
 
 # ── Auth: pre-tool-leak ─────────────────────────────────────────────────────
@@ -706,13 +710,19 @@ class TestTeamIsolation:
             # B queries — must not see A's point
             r = tc.post("/mcp", headers={"Authorization": f"Bearer {kb}"},
                         json={"jsonrpc": "2.0", "method": "tools/call", "id": 2,
-                              "params": {"name": "tortoise_query",
-                                         "arguments": {"text": "A secret"}}})
+                              "params": {"name": "tortoise_search_knowledge",
+                                         "arguments": {"query": "A secret"}}})
             assert r.status_code == 200
             body = _parse_sse_json(r)
             result = body.get("result", {}) if body else {}
-            # result is a list of points (or {results: [...]}); assert empty
-            items = result if isinstance(result, list) else result.get("results", [])
+            # result is a page ({results: [...]}), a wrapped list ({"result": [...]}) or
+            # a bare list; every shape must be EMPTY across tenants.
+            if isinstance(result, list):
+                items = result
+            elif isinstance(result.get("result"), list):
+                items = result["result"]
+            else:
+                items = result.get("results", [])
             assert len(items) == 0
 
     def test_contextvar_propagates_to_tool(self, mcp_client):
@@ -1034,15 +1044,21 @@ class TestExcludedTools:
 
     def test_excluded_call_errors(self, mcp_client):
         tc, _ = mcp_client
+        # ⛔ The subject is the DECLARED-excluded set, read off the registry rather than
+        # remembered: `tortoise_org_create` was this row's name and #11609 lane P12
+        # ARCHIVED it, so calling it now answers "Unknown tool" — a different refusal
+        # (not-registered) than the one this case is about (registered but HTTP-excluded).
+        from tortoise.tool_registry import TOOL_REGISTRY
+
+        excluded = next(e.name for e in TOOL_REGISTRY if not e.http_policy)
         r = tc.post("/mcp", json={"jsonrpc": "2.0", "method": "tools/call", "id": 1,
-                                  "params": {"name": "tortoise_org_create",
-                                             "arguments": {"name": "x"}}})
+                                  "params": {"name": excluded, "arguments": {}}})
         assert r.status_code == 200  # JSON-RPC error inside result, not HTTP error
         body = _parse_sse_json(r)
         assert body is not None
         # FastMCP wraps the tool's dict return in result.content[0].text (JSON string)
         text = body.get("result", {}).get("content", [{}])[0].get("text", "") if body.get("result") else ""
-        assert "-32004" in text or "not available over HTTP" in text
+        assert "-32004" in text or "not available over HTTP" in text, (excluded, text)
 
 
 # ── Epic #888: onboarding tool retirement ────────────────────────
@@ -1131,7 +1147,7 @@ class TestOnboardingToolGating:
             # `type="point"` arm in #11609 lane P1 and is served only as a shim, so it
             # is (correctly) no longer listed — what this pin guards is that a
             # steady-state write doorway stays listed, not that door specifically.
-            assert "tortoise_query" in names
+            assert "tortoise_search_knowledge" in names
             assert "tortoise_create_entity" in names
             assert "tortoise_manage_sources" in names
 
@@ -2294,7 +2310,12 @@ class TestIntrospectiveQuotaCompleteness:
         names = {t.get("name") for t in body.get("result", {}).get("tools", [])}
         for excluded in ("tortoise_ingest_corpus", "tortoise_index_sessions",
                          "tortoise_index_files", "tortoise_backfill_v25",
-                         "tortoise_org_create"):
+                         # ⛔ `tortoise_org_create` was this list's fifth name until #11609
+                         # lane P12 ARCHIVED it — it is not "excluded", it does not exist,
+                         # and asserting absence over a nonexistent name is vacuous. Its
+                         # replacement here is a LIVE excluded door so the arm keeps
+                         # measuring the exclusion rather than the registry's contents.
+                         "tortoise_index_sources_from_directory"):
             assert excluded not in names, f"{excluded} must stay HTTP-excluded"
 
 
