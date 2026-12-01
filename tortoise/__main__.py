@@ -7548,9 +7548,18 @@ def _cmd_record(args) -> int:
               # the path that CAUSES the mismatch (`captureStatus.js` names both
               # carriers, and the served SKILL's "Stopping" bullet is the one that
               # reaches an agent-mediated user).
-              + " Settings → Memory sources keeps showing the last session the "
-              "server saw; this verb made no API call, so that row cannot change "
-              "until your Organization's recording switch is turned off.")
+              # ⛔ AND SCOPED TO WHAT THIS VERB KNOWS (review, P2): an
+              # unconditional "keeps showing" is false on two reachable paths —
+              # with the Organization switch already OFF the row reads `Off`, and
+              # deleting the captured sessions clears their receipts
+              # (`_reconcile_capture_receipts`). So the sentence is CONDITIONAL,
+              # and the negative is about THIS RUN, which is the only thing a
+              # no-API-call verb can assert.
+              + " If Settings → Memory sources still shows a session this machine "
+              "filed, that row keeps showing the last session the server saw — "
+              "this verb made no API call, so nothing you ran here clears it; the "
+              "Organization's recording switch (or deleting those sessions) is "
+              "what changes it.")
     return 0
 
 
