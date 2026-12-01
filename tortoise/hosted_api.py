@@ -34302,8 +34302,10 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
       value), never which value it is — do NOT "fix" this into a value
       comparison, because one answer is not later than another. The residual is
       that a carry between two snapshots which both hold an answer falls back to
-      candidate order, which is the shape #10452 records; a durable fix is a
-      server-stamped per-answer marker ranked after presence, tracked there;
+      candidate order, which is the shape PR #10452 records (that PR is
+      MERGED, so it is a RECORD and not a live tracker — the durable fix, a
+      server-stamped per-answer marker ranked after presence, is still
+      unowned);
     * ``fork_unsure_at`` — LWW while the fork is unset, and CLEARED when the fork
       is answered, so among snapshots still awaiting a choice a later stamp is a
       later state;

@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from tortoise import capture_install, hook_install
+from tortoise import capture_install
 from tortoise.capture_install import install_capture, remove_capture
 
 _PY = sys.executable
@@ -715,3 +715,79 @@ def test_openclaw_off_keeps_its_own_bak_and_the_next_off_is_a_no_op(home):
     assert backup.read_bytes() == backup_bytes, (
         "the backup is the user's only copy of the edit and must survive a "
         "second removal")
+
+
+# ── the declarative no-op must survive an ALREADY-EMPTY config block ─────
+
+
+def test_openclaw_off_leaves_a_preexisting_empty_plugins_object_alone(home):
+    """`remove_openclaw_plugin` prunes `plugins` only when it removed OUR entry.
+
+    An `{"plugins": {}}` with nothing of ours in it is the DECLARATIVE no-op:
+    the caller compares the serialised document, so pruning it here reports
+    "disabled the tortoise plugin" for a change that did not happen, and
+    rewrites the user's config on a run that removed nothing.
+
+    Mutation: move the `del data["plugins"]` back outside the `removed_ours`
+    guard — the document then changes and `changed` flips to True."""
+    state = home / ".openclaw"
+    state.mkdir()
+    settings = state / "openclaw.json"
+    settings.write_text(json.dumps({"plugins": {}}, indent=2) + "\n")
+    before = settings.read_text()
+
+    result = remove_capture("openclaw", home=home)
+    assert result.ok, result.error
+    assert result.changed is False, (
+        "nothing of ours was present, so this is a no-op, not a change")
+    assert settings.read_text() == before, (
+        "an empty `plugins` object we did not create must survive")
+
+
+# ── the CLI's post-removal accounting is DERIVED, not asserted ───────────
+
+
+def test_pi_off_says_the_read_extension_was_not_installed_when_it_was_not(
+        cli, home):
+    """`record off --harness pi` must not claim a removal that did not happen.
+
+    A capture-only Pi install (`introduce_read_seam=False` — exactly what
+    `hooks upgrade` writes) has no `tortoise-volunteer.ts`, and
+    `_remove_artifact_seam` skips absent artifacts. The sentence is therefore
+    conditioned on the artifact appearing in `result.actions` rather than on the
+    harness name; asserting it from the name would also tell the user to run
+    `record on`, which re-installs the exposure `install --uninstall` removed.
+
+    Mutation: drop the `any(read_name in action …)` gate — the "Also removed"
+    sentence prints over a capture-only install."""
+    extensions = home / ".pi" / "agent" / "extensions"
+    extensions.mkdir(parents=True)
+    assert install_capture("pi", home=home, introduce_read_seam=False).ok
+    capture_ext = extensions / capture_install.PI_EXTENSION_NAME
+    read_ext = extensions / capture_install.PI_VOLUNTEER_EXTENSION_NAME
+    assert capture_ext.is_file()
+    assert not read_ext.exists(), "capture-only install must not write the read half"
+
+    result = cli("record", "off", "--harness", "pi")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "Also removed" not in combined, (
+        "the read extension was never installed — claiming it was removed is "
+        "the false half of the accounting")
+    assert "not installed here" in combined
+    assert not capture_ext.exists()
+
+
+def test_pi_off_says_the_read_extension_went_when_it_did(cli, home):
+    """The other side of the same gate, so the sentence cannot be dropped
+    entirely (which would leave a user's memory injection gone and unmentioned)."""
+    assert install_capture("pi", home=home).ok
+    read_ext = home / ".pi" / "agent" / "extensions" / capture_install.PI_VOLUNTEER_EXTENSION_NAME
+    assert read_ext.is_file()
+
+    result = cli("record", "off", "--harness", "pi")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "Also removed" in combined
+    assert "tortoise-volunteer.ts" in combined
+    assert not read_ext.exists()
