@@ -989,3 +989,50 @@ def test_the_retract_witness_projects_and_reads_both_axes():
     assert "TERMINAL_EXCLUDED_STATUSES" not in ast.unparse(body), (
         "the witness still spells the terminal vocabulary — it must ask the "
         "shared rule, not re-test one axis")
+
+
+@_needs_db
+def test_a_position_ended_dirty_row_is_not_hydrated():
+    """The STAMP and its READ are one pair, and only the stamp had a pin (#13450).
+
+    `_hydrate_dirty_roots` loads every `ep_dirty` row a WORD-only filter keeps. A
+    position-axis-ended row that carries the flag — every graph written before
+    this change holds them, and `_mark_dirty` used to stamp them — is then
+    re-adopted into `_dirty_roots` on every fresh SDK and can never be swept (it
+    never enters an EP affected set), which pins `_auto_dream_mode()` to 'local'
+    for that instance's life. This is the read half of the `_mark_dirty`
+    conversion, and it is pinned HERE rather than in the census because the old
+    spelling bound the vocabulary through a Cypher PARAMETER, which no AST census
+    can see.
+    """
+    sdk = _fresh_sdk()
+    try:
+        ended = sdk._create_point(
+            "statement", f"hydrate-closed-{uuid.uuid4().hex[:6]}",
+            status="live")["id"]
+        live = sdk._create_point(
+            "statement", f"hydrate-live-{uuid.uuid4().hex[:6]}",
+            status="live")["id"]
+        # Stamp BOTH by hand: the pre-change shapes are what a legacy graph
+        # holds, so the fixture writes the flag directly rather than relying on
+        # the (now fixed) stamping path.
+        _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true, "
+                "n.ep_dirty = true, n.ep_dirty_at = 0", {"id": ended})
+        _q(sdk, "MATCH (n:Point {id:$id}) SET n.ep_dirty = true, "
+                "n.ep_dirty_at = 0", {"id": live})
+        sdk.close()
+
+        fresh = _fresh_sdk()
+        try:
+            loaded = fresh._hydrate_dirty_roots()
+            assert ended not in loaded, (
+                "a position-axis-ended row was re-adopted into `_dirty_roots` — "
+                "it can never be swept, so the mirror is pinned for the life of "
+                "this instance (#2422)")
+            assert live in loaded, (
+                "the CONTROL was not hydrated — a filter that keeps nothing "
+                "leaves genuine dirty work unpriced")
+        finally:
+            fresh.close()
+    finally:
+        sdk.close()

@@ -10808,8 +10808,9 @@ def _endpoint_is_terminal(info: dict) -> bool:
     guards must move with it (the cross-check is
     ``tests/test_ingest_event_endpoint.py``'s terminal-status pins).
 
-    ⛔ It reads the LIFECYCLE WORD only, and that is now a DECISION rather than
-    an open question (#13450 round 2): the position axis (``isClosed`` / a
+    ⛔ It reads the LIFECYCLE WORD only, and that is a DECISION this lane took and
+    recorded on #13450 (round 2) rather than an open question: the position axis
+    (``isClosed`` / a
     ``terminal`` pipeline slot) is deliberately NOT part of this prediction,
     because the primitive does not refuse it — see ``create_direct_edge``'s
     guard for the reason, which is the SAME reason. The two must move together:
@@ -37259,8 +37260,10 @@ class TortoiseSDK:
           - terminal-endpoint guard: `status NOT IN {superseded, retracted}`
             (a direct edge incident to a terminal point would recreate the
             terminal-point propagation hazard).
-            ⛔ This guard reads the LIFECYCLE WORD only — a DECISION, taken here
-            rather than drifted into (#13450 round 2): a position-axis ending
+            ⛔ This guard reads the LIFECYCLE WORD only — a DECISION this lane
+            TOOK and RECORDED ON #13450 (round 2, comment `7321486869`) rather than
+            one it drifted into, and the owner can overrule it there: a
+            position-axis ending
             (``isClosed`` / a ``terminal`` pipeline slot) is knowingly NOT
             refused at this door. Three reasons, in the order they decide it:
 

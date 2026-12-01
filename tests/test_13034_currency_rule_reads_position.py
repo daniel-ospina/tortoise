@@ -1114,11 +1114,18 @@ _VOCABULARY_NAMES = frozenset({
 })
 
 #: The modules this arm is applied to: every module the SPELLING census already
-#: covers, minus the one whose conversions are #14796's and still uncommitted
-#: (`tortoise/derived_invalidation.py`, three memberships). MEASURED at this head:
-#: every module listed here reports ZERO undeclared memberships, and the five
-#: besides `sdk.py` report zero outright — so coverage is not a claim, it is the
-#: population. #14796 adds the last row when it lands.
+#: covers, minus ONE, and the exclusion is an OPEN residual rather than a
+#: conversion about to land: `tortoise/derived_invalidation.py` still spells
+#: three word-only memberships (`_retirement` :382, `invalidate` :956 / :1003) at
+#: this head — MEASURED after #14796's PR #14801 merged (`git merge-base
+#: --is-ancestor 9c18a0a475b7a origin/main` is true and that commit does not
+#: convert them) — and #14796 is still OPEN. The file is that issue's, so this
+#: lane does not red on it; the day it converts, delete `_MEMBERSHIP_STAGED`.
+#: ⛔ An earlier cut of this comment said "still uncommitted", which was FALSE and
+#: is the reason the exclusion is spelled as a residual here (review round 3).
+#: Every module listed below reports ZERO undeclared memberships, and the five
+#: besides `sdk.py` report zero outright — so coverage is the measured
+#: population, not a claim.
 #: ⛔ Deriving the tuple this way keeps a future `_CENSUS_MODULES` addition from
 #: silently leaving a module out of BOTH censuses; the only exclusion is the
 #: staged one, named here.
@@ -1138,7 +1145,8 @@ _MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
         "(`retract_point`) that itself refuses a flag-only row. The position "
         "axis cannot change that choice."),
     ("tortoise/sdk.py", "_endpoint_is_terminal"): (
-        "DECIDED word-only with the primitive it predicts (#13450 round 2). "
+        "DECIDED word-only by this lane, recorded on #13450 (round 2); the "
+        "owner may overrule it there — with the primitive it predicts. "
         "Ingest Phase-1's prediction must equal `create_direct_edge`'s "
         "verdict; that door knowingly accepts a position-axis-ended endpoint "
         "because the position axis ends an ENTITY that keeps receiving "
@@ -1146,7 +1154,8 @@ _MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
         "site comment. Widening this half alone makes Phase 1 refuse bundles "
         "step 3 accepts."),
     ("tortoise/sdk.py", "TortoiseSDK._create_direct_edge"): (
-        "DECIDED word-only (#13450 round 2), the same decision the prediction "
+        "DECIDED word-only by this lane, recorded on #13450 (round 2), the same "
+        "decision the prediction "
         "above records: the word axis is a CLAIM's retirement vocabulary (the "
         "#2422 hazard), the position axis is an entity's workflow state, and "
         "widening this statement also decides which whole ingest bundles "
@@ -1234,6 +1243,19 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     PASSES the vocabulary as an argument (`_is_lifecycle_word(status, VOCAB)`)
     is deliberately not this shape — that family is the keyword census' subject,
     not this one's.
+
+    ⛔ WHAT NO CENSUS HERE CAN SEE, stated where the PR body points for it: a
+    terminal vocabulary bound through a CYPHER QUERY PARAMETER
+    (`WHERE NOT coalesce(n.status,'live') IN $terminal`, with
+    `params={"terminal": sorted(TERMINAL_EXCLUDED_STATUSES)}`). The statement is a
+    string and the binding is a dict entry, so neither the AST walk nor the
+    `rg` deck resolves it — two such sites existed in `sdk.py` and BOTH were
+    converted to the shared predicate by #13450 (the `ep_dirty` persist WHERE and
+    its `_hydrate_dirty_roots` read), which is why the shape is now only a
+    residual rather than a live gap. The `_hydrate_dirty_roots` half is pinned
+    behaviourally in `test_13450_ep_position_axis_participation.py`
+    (`test_a_position_ended_dirty_row_is_not_hydrated`) precisely because this
+    census is blind to it.
     """
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
     names = _vocabulary_aliases(tree)
@@ -1246,7 +1268,8 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
         if isinstance(node, ast.Attribute):
             return node.attr
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in ("set", "frozenset", "sorted")
+                and node.func.id in ("set", "frozenset", "sorted", "list",
+                                     "tuple")
                 and node.args):
             return _comparator(node.args[0])
         # ⛔ The DERIVED shapes must not fall through to "" (which is not a hit):
@@ -1386,6 +1409,24 @@ class TestNoModuleSpellsAVocabularyMembership:
             )
             assert _vocabulary_memberships(str(derived)), (
                 f"a derived alias ({assignment!r}) defeated the census")
+
+        # ⛔ And the same wrappers used DIRECTLY as the comparator. The two
+        # whitelists (`_vocabulary_aliases._resolve` and `_comparator`) must
+        # agree, because each one alone is a way round the other: a `list(...)`
+        # comparator that `_comparator` does not unwrap is not a hit even though
+        # `_resolve` would have accepted the identical wrapper in an ASSIGNMENT
+        # (review round 3, P2 — measured before the fix: both return []).
+        for wrapper in ("set", "frozenset", "sorted", "list", "tuple"):
+            direct = tmp_path / f"scratch_direct_{wrapper}.py"
+            direct.write_text(
+                "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+                "\n"
+                "def decide(status):\n"
+                f"    return status in {wrapper}(TERMINAL_EXCLUDED_STATUSES)\n",
+                encoding="utf-8",
+            )
+            assert _vocabulary_memberships(str(direct)), (
+                f"`status in {wrapper}(TERMINAL_EXCLUDED_STATUSES)` was not seen")
 
     def test_a_vocabulary_PASSED_as_an_argument_is_not_this_census(self, tmp_path):
         """The declared boundary, asserted rather than described.
