@@ -64101,25 +64101,49 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 # DOCSTRING, and `inspect.getsource`/`getdoc` unwrap, so every pin that reads the
 # door (`test_11609_door_retirement`'s dispatch-arm derivation,
 # `test_taxonomy`'s docstring arms) reads exactly what it read before.
+#: Every SDK unit a `truth_carried=True` DOOR calls — i.e. every unit that can
+#: leave the gate's published verdict unconsumed by RAISING before its fold.
+#:
+#: ⛔ THE SET, NOT ONE NAME (#14891 review F3). The guard was wired for
+#: `create_entity` alone, while the comment above enumerates THREE declaring
+#: doors. `_diary_write` happens to be safe today (it relays straight to
+#: `_create_point`) and is enumerated anyway so that a validate added there is
+#: forced to be considered. `_assess_source` was NOT safe: it validates five
+#: arguments — `score` numeric, `score` in [0, 1], `rationale`, `assessor`, `url`
+#: — BEFORE it reaches `_create_point`, so an over-cap tenant whose call was
+#: merely malformed left the denial SET for the next fold in this context to
+#: spend: a cache write nobody capped, and a decline recorded for a dimension
+#: that call never reached. Measured: `_assess_source("…", "a-1", 2.0, "why")`
+#: raises with the verdict still set.
+_SPENDS_THE_VERDICT_UNITS_13829: tuple[str, ...] = (
+    "create_entity", "_diary_write", "_assess_source")
+
+
 def _wire_spends_published_cache_verdict_13829() -> None:
-    """Discard a published cache verdict on ANY raise out of `create_entity`.
+    """Discard a published cache verdict on ANY raise out of a declaring door's unit.
 
     Discarding after a consume is a no-op (`cache_fold_denial` is consume-once), so
     a raise from deeper in a SERVED write cannot weaken the fold it guards.
     """
     import functools
 
-    original = TortoiseSDK.create_entity
+    for _unit in _SPENDS_THE_VERDICT_UNITS_13829:
+        _original = getattr(TortoiseSDK, _unit)
 
-    @functools.wraps(original)
-    def _spends_the_verdict(self, *args, **kwargs):
-        try:
-            return original(self, *args, **kwargs)
-        except BaseException:
-            _discard_published_cache_fold_denial()
-            raise
+        # ⛔ `__original` IS BOUND BY DEFAULT ARGUMENT, not closed over. The loop
+        # rebinds `_original` on every pass, so a free variable would make every
+        # wrapper call the LAST unit's method — three doors silently sharing one
+        # writer. The test file pins this: the F3 arm calls `_assess_source` and
+        # would otherwise drive `_diary_write`.
+        @functools.wraps(_original)
+        def _spends_the_verdict(self, *args, __original=_original, **kwargs):
+            try:
+                return __original(self, *args, **kwargs)
+            except BaseException:
+                _discard_published_cache_fold_denial()
+                raise
 
-    TortoiseSDK.create_entity = _spends_the_verdict
+        setattr(TortoiseSDK, _unit, _spends_the_verdict)
 
 
 _wire_spends_published_cache_verdict_13829()

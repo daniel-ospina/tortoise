@@ -1128,3 +1128,64 @@ def test_every_literal_declared_door_hands_the_gate_that_declaration(monkeypatch
         "a door whose write relays to `_create_point` did not declare it "
         f"truth-carried, so an over-cap tenant's record write is refused at the "
         f"door (#13829) — gate saw {seen!r}")
+
+
+# ── 7. the verdict is spent by EVERY unit a declaring door calls ────────────
+
+
+def test_a_refused_assess_source_does_not_leave_the_verdict_set(journal_sdk):
+    """The SAME edge on the THIRD declaring door (#14891 review F3).
+
+    The guard this file pins for `create_entity` (`_spends_the_verdict`) was
+    wired for that ONE unit, while the declaration is made by THREE doors:
+    `_container_truth_carried` (→ `create_entity`), `tortoise_diary_write`
+    (→ `_diary_write`) and `tortoise_assess_source` (→ `_assess_source`).
+
+    `_assess_source` is the one that VALIDATES before it writes: `score` must be
+    numeric, `score` must be in [0, 1], and `rationale`/`assessor`/`url` must be
+    non-blank — all five raises sit ABOVE `_create_point`, the only consumer of
+    the published verdict. So an over-cap tenant whose call was merely malformed
+    (a widget sending 2.0 as a "score of 2/2") got a `ValueError` AND left the
+    denial set: the next fold in this context skipped a cache write nobody
+    capped, and the decline was recorded for a dimension that call never reached.
+
+    Direct-SDK path, like the sibling tests above: there is no `_enforce_quota`
+    door-entry clear in between, which is exactly why the leak is observable.
+
+    Mutant this reddens on: drop `_assess_source` from
+    `_SPENDS_THE_VERDICT_UNITS_13829` — the raise still happens (pre-existing),
+    and only the leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError, match="score must be in"):
+        sdk._assess_source("https://example.test/capped", "assessor-1", 2.0,
+                           "a rationale")
+
+    assert cache_fold_denial() is None, (
+        "a REFUSED `_assess_source` (score out of [0, 1]) returned with the "
+        "published verdict still set: the next fold in this context is denied a "
+        "cache write nobody capped (#13829 / #14891 review F3)")
+
+
+def test_every_declaring_door_s_unit_spends_the_verdict():
+    """The UNIT SET is the guard's own enumeration, not a second list.
+
+    A future door opted in with `truth_carried=True` has to add its unit here to
+    be protected; this test makes the omission LOUD instead of leaving the leak
+    to be rediscovered by a review (`_assess_source` was, in #14891 F3).
+    """
+    from tortoise.sdk import TortoiseSDK, _SPENDS_THE_VERDICT_UNITS_13829
+
+    for unit in _SPENDS_THE_VERDICT_UNITS_13829:
+        assert getattr(getattr(TortoiseSDK, unit), "__wrapped__", None) is not None, (
+            f"`{unit}` is enumerated as a declaring door's unit but carries no "
+            f"`_spends_the_verdict` wrapper, so a raise above its fold leaks the "
+            f"published verdict (#13829)")
+
+    for door_unit in ("create_entity", "_diary_write", "_assess_source"):
+        assert door_unit in _SPENDS_THE_VERDICT_UNITS_13829, (
+            f"`{door_unit}` is reached by a door that declares truth_carried=True "
+            f"and is missing from the guard's enumeration (#14891 review F3)")
