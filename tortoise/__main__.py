@@ -8788,6 +8788,15 @@ def _cmd_record(args) -> int:
         print("Also left in place: the per-turn memory READ hook "
               "(volunteer-turn.sh). It injects memory into a prompt and files "
               "nothing, so stopping recording does not remove it.")
+    elif harness == "pi":
+        # The symmetry, and it is not optional: Pi's read half IS part of this
+        # removal (another extension in the same directory, not a separate
+        # registration), so a user told only what was LEFT would not learn that
+        # their memory injection went too.
+        print("Also removed: the per-turn memory READ extension "
+              "(tortoise-volunteer.ts). Pi loads it from the same extensions "
+              "directory as the recorder, so it went with it — run `tortoise "
+              "record on --harness pi` if you want the read half back.")
     return 0
 
 

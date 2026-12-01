@@ -4020,6 +4020,15 @@ def remove_capture(
     stop recording and silently lost their memory injection would have lost
     more than they asked for.
 
+    ⚠️ ONE EXCEPTION, and it is deliberate: **Pi's** read half
+    (``tortoise-volunteer.ts``) IS removed by ``off``.  It is not a separate
+    registration on a shared document as Claude's is — Pi loads it as another
+    extension from the same directory the capture extension ships in, so
+    leaving it would keep a Tortoise extension loading in Pi after the user
+    asked recording to stop.  ``_remove_pi`` documents the same thing from the
+    other side; ``record off --harness pi`` says it outright rather than
+    reporting the read half as left in place.
+
     NO-OP vs REFUSAL — the two are different answers and neither is success:
 
     * nothing of ours is present (every ``checked`` path absent) →
