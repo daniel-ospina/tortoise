@@ -24,10 +24,10 @@ The **same** instrument from `docs/evidence/14911-layered-eval/` (corpus, two pa
 
 | directory | what it is |
 |---|---|
-| `baseline-committed/` | `#14913`'s recorded run, copied verbatim from `docs/evidence/14911-layered-eval/out/` — the before the issue cites (**14 PASS / 20 FAIL / 8 UNMEASURED**, whatever the PR title said) |
+| `baseline-committed/` | `#14913`'s recorded run — the two files the comparison reads, `scores.json` and `run-index.json`, copied from `docs/evidence/14911-layered-eval/out/` (that run's 26 `tier-*.json` artifacts stay in their own bundle; they are the same run) — the before the issue cites (**14 PASS / 20 FAIL / 8 UNMEASURED**, whatever the PR title said) |
 | `before/` | a **fresh** run of `origin/main` @ `5aa5ea49506` (the PR's own branch point) on this lane's container |
 | `after-run1/`, `after-run2/` | two fresh runs of `origin/feat/14910-integration-12` @ `c0a8cd02ada` |
-| *(each run)* | `scores.json`, `run-index.json`, `run.log`, `run.log.stderr`, and the 26 `tier-*.json` artifacts so the score can be re-derived offline |
+| *(each fresh run)* | `scores.json`, `run-index.json`, `run.log.stderr`, and the 26 `tier-*.json` artifacts so the score can be re-derived offline. ⛔ **No `run.log`:** the three committed `run.log` files were byte-identical to the pre-existing `#14913` log (one md5, and a last line naming a worktree neither arm ran in), so they were not this lane's runs — deleted rather than shipped misleading. `run.log.stderr` **is** per-arm (three distinct digests) and is committed |
 
 `events.jsonl` is not committed (raw SDK journal, see `.gitignore`) — the same rule the instrument's
 own bundle carries.

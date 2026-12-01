@@ -1,6 +1,12 @@
 # The SDK event log is raw JSONL — scratch, not evidence (the same rule the
 # instrument's own bundle carries at `docs/evidence/14911-layered-eval/.gitignore`).
 # The tier artifacts (`<run>/tier-*.json`), `scores.json` and `run-index.json` ARE
-# evidence and are committed: `score_tiers.py` is a pure function of them.
+# evidence and are committed: `score_tiers.py` is a pure function of them (it reads
+# `artifact["neighbours"]` / `artifact["expanded"]` out of the tier files — no graph handle).
+# ⛔ `run.log` is the runner's STDOUT, and it is NOT per-run: all three committed copies
+# were byte-identical to the pre-existing `#14913` log, so they shipped as three "runs"
+# that never produced them. Ignored so a future lane cannot commit that again; the
+# per-arm log is `run.log.stderr`.
 */events.jsonl
 */events.jsonl.position
+*/run.log

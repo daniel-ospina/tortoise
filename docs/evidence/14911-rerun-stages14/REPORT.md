@@ -41,19 +41,24 @@ is [`TABLES.md`](TABLES.md), produced by [`compare_runs.py`](compare_runs.py) fr
 arrow.** `T-cross-sentence` and `T-cross-paragraph` go from **FAIL 0.000 (stored backwards)** to
 **PASS 1.000** on the business pack, in **both** after samples, and the `relation_reversed` flag goes
 1 → 0; the dispatch record names the rung that did it (`part_of`, `band`). That is a real, stable,
-pre-registered win, and it lifts `hasPart` precision **0.6 → 1.0** and recall **0.0625 → 0.3125**.
+pre-registered win, and it lifts `hasPart` precision **0.8 / 0.6 → 1.0** and recall **0.1875 / 0.0625 →
+0.3125** (recorded / fresh BEFORE, against 1.0 and 0.3125 in both after runs).
 **Beyond that arrow, nothing moves.** Alias merge is still 0.000 (one entity, but `Acme Corp`
 unaddressable — surface-form coverage 0.5, unchanged), NOOP and ENRICH are still 0.000 on both
-profiles (a restatement still lands as a *supersession* and multiplies the claim layer +4 points; a
-second source still attaches nothing — `sources_attached: 0`), `T-portfolio-reuse` is still 0/1 with
+profiles (a restatement still multiplies the claim layer in **every** sample — the `Point` series
+reads 4→8, 4→9, 4→7, 5→9, 5→12, 7→11 — and lands as a *supersession* in 3 of the 6 tier-profile
+runs, the NOOP arm firing in exactly one; a second source still attaches nothing — `sources_attached:
+0`), `T-portfolio-reuse` is still 0/1 with
 **`band_reuse: 0`** — the reuse arm never fired on the sentence it was written for — `T-cross-document`
 still never links the feature to the product, `T-minutiae` is still vacuous (the tier creates **zero**
 entity nodes, so the admission test has nothing to admit), and the core profile still mints almost no
 entities, which fails six rows for a reason stages 1–4 do not address. Raw tally **14 → 16–17 PASS**,
 but **two** of those rows (refs 3 and 4) survive the noise band and the rest are indistinguishable
 from run-to-run variance (§3). **And there is a regression the instrument does not score: NAND
-contradiction operators go from 0 to 44–50 across the two after runs, in 10 of 13 tiers (15–18 of the
-26 tier-profile runs), on text that declares exactly two contradictions in the whole corpus** (§6). The design's *contradiction*
+contradiction operators reach **44–50** across the two after runs, in 10 of 13 tiers (15–18 of the
+26 tier-profile runs), on a corpus that declares two NAND pairs (four per run, one per profile) —
+and the counter that counts them **does not exist at the BEFORE head**, so the before arm is
+UNMEASURED for it, never zero** (§6). The design's *contradiction*
 claim — the strongest thing this eval ever measured — is now over-firing, and by the issue's own
 falsifier logic a NAND operator is not a cosmetic error: it moves EP.
 
@@ -133,7 +138,7 @@ fixed *the same* defect (orientation), and both now beat their bars (0.6 and 0.4
 | tier | number | mechanism, named from the run |
 |---|---|---|
 | `T-alias` | 0.000, coverage 0.500, both profiles, all four samples | The nodes **do** fold (one entity), but only one of the two surface forms resolves — `alias_surface_form_coverage` 0.5 means `Acme Corp` is **unaddressable** after the fold. A merge a later document cannot address is not a merge the design can use. Stage 1's binding rungs reach it only through D3's choice band (a legal-form match is `evidence 0.90`, deliberately *not* bound), and the capture path's escalation rung has no caller. |
-| `T-noop` | 0.000, both profiles, all samples | Second ingestion of the same document: `supersessions: 2`, `noops: 0`, Points **4 → 8**. `identity_outcome` refines D1's verdict; D1 said **UPDATE** for each claim, so the NOOP arm never had a verdict to refine. The node multiplication `#14691` measured survives untouched. |
+| `T-noop` | 0.000, both profiles, all samples | Second ingestion of the same document lands as a *supersession* in 3 of the 6 tier-profile runs (`supersessions: 1–2`, `noops: 0`) and multiplies the claim layer in **all six**; the widest case is `after-run1` / product-strategy, `supersessions: 2`, Points **4 → 8**. ⚠️ **One sample contradicts "the NOOP arm never fired"**: `after-run2` / core returns `noops: 1`, `supersessions: 0`, `admission_demoted: 1` — `identity_outcome` **did** recognise the restatement there — and the claim layer still grows 4 → 7. `identity_outcome` refines D1's verdict, and D1 said **UPDATE** for each claim in the other five. The node multiplication `#14691` measured survives in every sample. |
 | `T-enrich` | 0.000, both profiles, all samples | Second source on an existing fact: `sources_attached: 0`, Points **4 → 10**. The attach-source arm attaches nothing on the tier built to test it. |
 | `T-portfolio-reuse` | 0/1 on both profiles, all samples | `connection_dispatch.stats.bands.impl.band_reuse = 0` — the reuse arm **never fired**, on the sentence it was written for (*"Both Alpha and Beta use the same audit-log module … consumed by both"*). The module is typed `module`, which `product-strategy` **does not declare**, so admission demotes it and then restores it only because an item references it (`"RESTORED as nodes … the audit-log module"`), and the tier's declared-kind scan never sees it — `audit-log` resolves **false**. One module, two edges is still unexpressible. |
 | `T-cross-document` | `relation_recall` 0.000, all samples | The product id **is** reused (`reuse_ok` 1.000) and the feature is still re-created with no edge to it. This is `#14912`'s own stated residual ("stays stage 1's store binding, not stage 3's candidate generation") — measured here as unchanged. |
@@ -193,7 +198,7 @@ Two further findings make "where must the cascade escalate?" answerable in a way
 
 1. **The cascade never reached the cheap rung.** Across every tier of both after runs,
    `connection_dispatch.stats.bands.*` is `choice: 0, escalated: 0`, with `held` non-zero (e.g.
-   `impl.held: 5` on `T-portfolio-reuse`, `nand.held: 1–6`). Ambiguous decisions were **held**, not
+   `impl.held: 5` on `T-portfolio-reuse`, `nand.held: 1–10`). Ambiguous decisions were **held**, not
    decided: the JEV rung is armed only by `TORTOISE_S3_DISPATCH_JEV=1` (off by default) and the
    `escalate` rung has **no caller** in the capture path (`#14912`'s own residual 0). So a
    credential would not have measured anything — the per-decision question is not "is JEV good
@@ -213,26 +218,38 @@ same denominators) is reported on the same rows and is **never labelled JEV**:
 | NLI triage | 0.571 (n=7) | 0.750 (n=8) | 0.750 (n=8) | 0.750 (n=8) |
 
 **Where the cheap model is good enough, therefore, is still unanswerable — and that is the finding.**
-The one number that is stable (predicate selection, 0.0625 → 0.3125 on a full n=16 denominator) is a
-**5× improvement that remains 0.59 below the bar**: the declared-relation band gets the arrow right
-and still picks the wrong-or-never-writes no edge three times in four. On entity match the
+The one number that moves on a full n=16 denominator is predicate selection, **0.1875 / 0.0625 →
+0.3125** in both after runs — a **1.7×–5×** lift, *not* a stable one: the spread is **inside** the
+BEFORE arm (§3), so which factor is quoted depends on which BEFORE sample is privileged. Either way
+it remains **0.59 below the bar** (0.90): the declared-relation band gets the arrow right and still
+picks the wrong — or never writes — no edge three times in four. On entity match the
 denominator is 2–3 rows, which cannot support a reliability claim in either direction.
 
 ---
 
 ## 6. The finding the pre-registered thresholds could not catch: NAND goes over-firing
 
-`stats.nand_contradictions`, summed over every tier (this field is present in **both** arms, so the
-comparison is symmetric):
+⛔ **The counter this section reads does not exist at the BEFORE head, so the before arm is
+UNMEASURED for it — not zero.** `stats.nand_contradictions` is introduced by `#14912` itself
+(`git grep nand_contradictions origin/main -- tortoise/` → no match; at `c0a8cd02ada` →
+`tortoise/extractor_v2.py`), so a run of `origin/main` cannot carry the key at all. Measured: **0 of
+26** BEFORE tier artifacts contain it; **26 of 26** contain it in each after run. An absent key
+rendered as a measured `0` is exactly the class this report polices elsewhere, so it is not used here.
 
 | arm | tier/profile rows with ≥1 contradiction | total |
 |---|---|---|
-| BEFORE (fresh) | **0** of 26 | **0** |
+| BEFORE (fresh) | **UNMEASURED** — the field does not exist at that head | **UNMEASURED** |
 | AFTER run 1 | 18 of 26 | **50** |
 | AFTER run 2 | 15 of 26 | **44** |
 
-The corpus declares **two** contradictions in total (`T-nand`, one pair per profile;
-`T-evidence-ordering`, one pair per profile). Examples from the artifacts:
+**The symmetric evidence that IS present in both arms says the same thing without the missing-key
+hazard.** `stats.operators`, summed over every tier, is a key both heads emit: **68 (BEFORE fresh) →
+142 (run 1) / 143 (run 2)** — and `T-nand` alone **1 → 13 / 11**. Whatever the contradiction counter
+counts, the write path mints roughly **twice** the operators after stages 1–4, and the after arm's
+contradictions are the majority of that growth on the tiers that declare none.
+
+The corpus declares **two** NAND pairs (`T-nand`, one; `T-evidence-ordering`, one), each exercised on
+both profiles — **four per run**. Examples from the artifacts:
 
 - `T-easy` (business pack, run 2) writes **three** contradiction operators out of six, between
   statements that agree — *"Tortoise ships memory re-injection…"*, *"Memory re-injection is why
@@ -290,9 +307,12 @@ caller; the source axis reads UNKNOWN).
 
 **And the one regression is where the design is most confident.** The contradiction path — the thing
 `#14913` called the mechanism's strongest result — now writes 44–50 NAND operators across a corpus
-that declares two, using a token-overlap rule at cosine 0.09–0.19. That is worse than not measuring
-it: the pre-registered false-positive row is UNMEASURED, so the tally moved up while the write path
-got less trustworthy in the dimension the product sells.
+that declares four NAND pairs per run, using a token-overlap rule at cosine 0.09–0.19, while minting
+twice the operators overall (68 → 142/143). That is worse than not measuring it: the pre-registered
+false-positive row is UNMEASURED, so the tally moved up while the write path got less trustworthy in
+the dimension the product sells. ⚠️ The attribution is **one-sided**: the BEFORE arm never carried a
+`nand_contradictions` counter, so this is an after-arm measurement and a symmetric operator count,
+not a before→after delta on that counter.
 
 **For `#14912` specifically:** the arrow fix is real and should not be lost. The NAND over-firing
 should block the merge until it is either fixed or gated off — it is a write-path behaviour change
