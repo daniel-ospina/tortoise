@@ -95,16 +95,53 @@ class TestCheckpoint:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_fork_set_once_contract(self):
-        tc, _org_id = _registered_client()
+    def test_fork_reanswerable_until_complete_then_frozen(self):
+        """#14907: the fork is SET-UNTIL-COMPLETE, not set-once.
+
+        The recorded OVERRIDES on #14907 reopens the answer while onboarding is
+        open, because the two answers differ by exactly ONE checklist item
+        (``_GATE_SELF`` adds ``decide-completed``) — a permanent answer to a
+        reversible question locked the wizard's fork card into dead buttons after
+        the first click.
+
+        Three legs, and all three matter:
+          1. the same value replays 200 (idempotent, unchanged);
+          2. a DIFFERENT value on an INCOMPLETE org is accepted (200) and the
+             node carries the new value — this is the leg that was a 409;
+          3. a different value on a COMPLETE org is still refused (409): the
+             relaxation is bounded by completion, so a finished org cannot be
+             re-pointed at the other checklist.
+
+        Mutation: restore ``SET_ONCE`` (leg 2 reds with a 409) — or drop the
+        completion guard from the CASE (leg 3 reds with a 200)."""
+        tc, org_id = _registered_client()
         try:
             r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             assert r1.status_code == 200
             assert r1.json()["onboarding"]["fork"] == "self"
             r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             assert r2.status_code == 200  # same-value replay
+            assert r2.json()["onboarding"]["fork"] == "self"
             r3 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
-            assert r3.status_code == 409  # changed → conflict
+            assert r3.status_code == 200, (
+                "an incomplete org must be able to change its fork answer: "
+                f"{r3.text}")
+            assert r3.json()["onboarding"]["fork"] == "build"
+            assert _read_node(org_id)["fork"] == "build"
+            # and back again — the verb is not a one-way ratchet either
+            r4 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r4.status_code == 200
+            assert _read_node(org_id)["fork"] == "self"
+
+            # leg 3: a COMPLETE org freezes the value, in BOTH directions.
+            # `write_status` is the server-owned writer; reaching completion
+            # through the graph is the same state the gate eval produces.
+            proj = _make_sdk(namespace=org_id)._get_proj()
+            onboarding_state.write_status(proj, org_id, "complete")
+            r5 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
+            assert r5.status_code == 409, (
+                "a complete org must refuse a changed answer: " + r5.text)
+            assert _read_node(org_id)["fork"] == "self"
         finally:
             tc.__exit__(None, None, None)
 
@@ -506,17 +543,38 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_fork_set_once_still_applies_after_unsure(self):
-        """Set-once semantics resume once a fork lands: a changed fork after
-        an unsure-then-self sequence is still a 409."""
-        tc, _org_id = _registered_client()
+    def test_fork_stays_changeable_after_unsure_then_answer(self):
+        """#14907 REPLACES the set-once continuation this test used to pin.
+
+        The unsure→self→build sequence used to be a 409, because a fork value
+        was permanent once written. It is now SET-UNTIL-COMPLETE, and the unsure
+        detour changes nothing about the bound: while the org is incomplete a
+        different answer is accepted (200, value replaced). The BOUND is still
+        enforced — `test_fork_reanswerable_until_complete_then_frozen` (in
+        TestCheckpoint) walks the complete-org leg — so this test asserts the
+        half that only the unsure path can reach: the deferral marker is cleared
+        by the first answer and does not come back when the answer changes.
+
+        Mutation: restore `SET_ONCE` (the change REDs with a 409); or drop the
+        `clear_fork_unsure_at` call from the changed answer (the marker leg
+        below REDs)."""
+        tc, org_id = _registered_client()
         try:
             tc.post("/v1/onboarding/state/checkpoint",
                     json={"fork_unsure_at": True})
             tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             r = tc.post("/v1/onboarding/state/checkpoint",
                         json={"fork": "build"})
-            assert r.status_code == 409
+            assert r.status_code == 200, (
+                "an incomplete org may change its answer, unsure detour or "
+                f"not: {r.text}")
+            body = r.json()["onboarding"]
+            assert body["fork"] == "build"
+            assert body["fork_unsure_at"] is None, (
+                "the deferral marker is meaningful only while fork is NULL")
+            node = _read_node(org_id)
+            assert node["fork"] == "build"
+            assert not node.get("fork_unsure_at")
         finally:
             tc.__exit__(None, None, None)
 
