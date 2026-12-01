@@ -127,6 +127,31 @@
       ]
     },
     {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_query",
+      "batch": "b12-last-three",
+      "reason": "the paged destination of two already-retired pointers, both re-pointed at search_knowledge(mode=full_text|tag) which run the same _paginated_query/_query_points_by_tag accessors; canonical row 2 absorbs query into list_knowledge",
+      "file": "archive/mcp-tools/b12-last-three/tortoise_query.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "30674016dfb79314b2289bfdd7ffb596820e94e0",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_query",
+          "sha256": "571df37de021174d4caaee7e9307b2d849c6c51fbe9462d955bcdec7c1f4d201"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_query",
+          "sha256": "af71ac8496505047cc61b4b3a44890bf0737c14c0049c3b35f69a070852b010c"
+        }
+      ]
+    },
+    {
       "kind": "module",
       "symbol": "tortoise.archived.search_legacy",
       "batch": "pre-mechanism-legacy-search",

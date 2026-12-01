@@ -239,9 +239,14 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > took it 42 → 40**, and then **#11609 lane P7 registered the four approved target names that had
 > no entry and retired five doors forward in the same change, took it 40 → 39**, and then
 > **#11609 lane P11 gave the FOUR read/query containers the list envelope at the handler
-> (`_row_section_envelope`) and retired the nine doors that had been held for it, so it took it 39 → 30
-> — which is the live advertised count at this head** (`uv run python
-> tools/surface_manifest.py check` is the live count). Each of those last two moves retires doors by GROWING a container
+> (`_row_section_envelope`) and retired the nine doors that had been held for it, so it took it 39 → 30**,
+> and then **#11609 lane P12 ARCHIVED the last three doors one commit at a time** —
+> `tortoise_org_create` took it 30 → 29 and `tortoise_query` took it 29 → 28 — **which is the live
+> advertised count at this head** (`uv run python
+> tools/surface_manifest.py check` is the live count). An archive is the third movement shape and the
+> only one that moves the OTHER way for the population: a forwarded door leaves the advertised half
+> and arrives as a shim, so the served total holds, while an archived name (`archive/`, for a door
+> with no approved destination at all) leaves both halves, so served fell with it. Each of those last two moves retires doors by GROWING a container
 > rather than by landing one: `tortoise_check_confidence` gained a `recompute=True` arm
 > (absorbing `tortoise_compute_confidence`) and a `recall=True` arm (absorbing
 > `tortoise_recall`), so the two doors' whole argument sets are parameters on a tool that was
@@ -466,31 +471,38 @@ answer (each was measured on its own base). They retire DISJOINT door sets — t
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **30 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **28 advertised tools** with **82** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
-  `rest_spec` pair and the NINE-DOOR ENVELOPE wave compose on ONE tree — each wave was measured on
+  `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
+  each wave was measured on
   its own base, so
   (68 − 9 + 5 − 14 + 6 − 7 + 6 = 55, then the door wave's −7 with no container row arriving =
   48, then the POINT/DIARY wave's −2 with no container row arriving = 46, then the confidence-arms
   wave's −2 with no container row arriving = 44, then the P6 wave's −2 with no container row arriving =
   42, then the P6-delete wave's −2 with no container row arriving = 40, then the P7-registration
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
-  then the envelope wave's −9 with no container row arriving = 30, and
+  then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
+  with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
+  = 28, and
   23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **112** rows (30 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (112 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 112` — and `surface_manifest.py check` re-derives the 30/82 split.
+  SERVED population of **110** rows (28 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (110 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 110` — and `surface_manifest.py check` re-derives the 28/82 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
   P7 is the wave that ADDS rows, so the served total moves for the first time in that chain —
-  30 + 82 = 112. ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
+  30 + 82 = 112. ⛔ THE ARCHIVE WAVES ARE THE OTHER CASE: an ARCHIVED name is neither advertised
+  nor a shim (`archive/` is for a door with no destination to forward to), so `tortoise_org_create`
+  and `tortoise_query` left BOTH halves and the served total fell 112 → 110 — the only move in the
+  chain that shrinks the population rather than the split.
+  ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
   advertised surface, nine shims arrived, and NOT ONE container row was added, because the
   capability was already reachable — what was missing was the WIRE SHAPE, and it was added at the
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 30**, not the served 112, so it cannot total a served population;
+  sum to the **advertised 28**, not the served 110, so it cannot total a served population;
 - **105 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
@@ -642,6 +654,13 @@ because a container already absorbs them transitively — `get_point`, `get_even
 `list_graphs`, `list_topics` sit inside `overview`; `paginated_query` and
 `query_points_by_tag` sit inside `query`; `index_sessions` and `ingest_corpus` sit
 inside `index_files`.
+
+⛔ **`query` was ARCHIVED on 2026-12-01 (#11609 lane P12), so it is no longer a row.**
+The sentence above keeps naming it because the closure it describes is what routes the two
+retired pointers, and both still map (row 2 above, `list_knowledge`): they now name
+`search_knowledge`'s `mode="full_text"` / `mode="tag"` arms, the container that runs the
+same `_paginated_query` / `_query_points_by_tag` accessors. Archiving `query` removed a
+CONTAINER, not a capability.
 
 Two names that appear in earlier drafts of this list — `index_source` and
 `manage_confidence` — were **proposed container names that never shipped**. Neither has
