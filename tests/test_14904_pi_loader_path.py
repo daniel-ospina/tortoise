@@ -920,10 +920,12 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
             json.dumps({"extensions": tokens}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
             f"`{tokens}` cannot be resolved here, so the extension must not be credited")
-        # ⛔ A GLOB THAT EXCLUDES EVERYTHING EXCLUDES THE BUILTIN TOO. `!**` (and `!*`)
-        # match the builtin's own resource string, so the box has NO loader and
-        # `write_config` must refuse rather than write; `!*.ts` does not name it.
-        if tokens in (["!**"],):
+        # ⛔ ANY `!` TOKEN LEAVES THE BUILTIN UNDECIDED, AND UNDECIDED IS NOT CREDITED.
+        # pi resolves `!` with minimatch (`!**`, `!**/*`, `!{a,b}:mcp`, `!builtin:@(mcp)`
+        # all exclude `builtin:mcp`); `fnmatch` is a different dialect, and two review
+        # rounds in a row found the next construct it misses. So a `!` token means no
+        # creditable loader at all — a refusal the operator can see, never a green.
+        if any(token.startswith("!") for token in tokens):
             assert mcp_selfcheck.active_loaders("pi", project) == (), tokens
         else:
             assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
@@ -998,7 +1000,7 @@ def test_an_extension_left_ON_keeps_the_BASE_RULE_for_builtin_names(
 
 
 
-def test_a_GLOB_that_excludes_the_builtin_leaves_NO_loader_and_refuses(
+def test_ANY_exclusion_GLOB_leaves_NO_loader_and_refuses(
         project, tmp_path, monkeypatch):
     """`!**` excludes `builtin:mcp` too — pi loads NO MCP extension, so write nothing.
 
@@ -1009,16 +1011,20 @@ def test_a_GLOB_that_excludes_the_builtin_leaves_NO_loader_and_refuses(
     exclude it.
     """
     home = _home_without_extension(tmp_path, monkeypatch)
-    (home / ".pi" / "agent" / "settings.json").write_text(
-        json.dumps({"extensions": ["!**"]}), encoding="utf-8")
-    assert mcp_selfcheck.active_loaders("pi", project) == ()
-    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False
-    assert harness_onboard.write_config("pi", project, scope="auto").wrote == [], (
-        "no loader is enabled, so nothing may be written")
+    for glob in ("!**", "!**/*", "!**/builtin:mcp", "!{builtin,other}:mcp",
+                 "!builtin:@(mcp)"):
+        (home / ".pi" / "agent" / "settings.json").write_text(
+            json.dumps({"extensions": [glob]}), encoding="utf-8")
+        assert mcp_selfcheck.active_loaders("pi", project) == (), glob
+        assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False, glob
+        assert harness_onboard.write_config("pi", project, scope="auto").wrote == [], (
+            f"`{glob}` cannot be evaluated here, so no loader is creditable — nothing "
+            "may be written")
 
-    # A glob that does NOT name it leaves the builtin alone.
+    # AND THE DOCUMENTED SPELLING IS READ EXACTLY, so a disable it names still disables
+    # while the box keeps the builtin when the token names something else.
     (home / ".pi" / "agent" / "settings.json").write_text(
-        json.dumps({"extensions": ["!*.ts"]}), encoding="utf-8")
+        json.dumps({"extensions": ["-builtin:codemode"]}), encoding="utf-8")
     assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
         "pi-builtin"]
 
@@ -1044,3 +1050,21 @@ def test_an_extension_DIRECTORY_without_an_entry_file_is_not_credited(
         json.dumps({"pi": {"extensions": ["./main.ts"]}}), encoding="utf-8")
     (stale / "main.ts").write_text("// entry\n", encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_a_LOADABLE_extension_ROOT_shadows_the_nested_extension(
+        project, tmp_path, monkeypatch):
+    """pi resolves the extensions DIRECTORY first and returns early on a hit.
+
+    ⛔ `collectAutoExtensionEntries` calls `resolveExtensionEntries` on the extensions
+    directory itself before scanning subdirectories (`dist/core/package-manager.js`), so
+    with `<agentDir>/extensions/index.ts` present pi loads THAT and never reaches
+    `extensions/mcp-client/`. Crediting the nested one wrote `.mcp.json` for a loader pi
+    does not run — #14904 through the arm that claims to have closed it.
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "extensions" / "index.ts").write_text(
+        "// root extension\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"]

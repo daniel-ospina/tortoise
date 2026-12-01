@@ -41,7 +41,6 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
-import fnmatch
 import json
 import os
 import re
@@ -483,21 +482,24 @@ def _pi_override_tokens(path: Path) -> list[str]:
 def _pi_builtin_state(tokens: list[str], name: str) -> bool | None:
     """pi's answer for one BUILTIN from one settings list: True / False / None (undecided).
 
-    `!` is a GLOB matched against the builtin's resource string (`!**`, `!*`,
-    `!builtin:*` all exclude it — pi runs builtins through the same
-    `isEnabledByOverrides`); `+`/`-` are EXACT and `-` is applied last.
+    ⛔ A `!` TOKEN IS AN UNRESOLVABLE GLOB, NOT A STRING TO MATCH. pi runs builtins
+    through `isEnabledByOverrides`, whose `!` arm is `minimatch` over the resource
+    string — and minimatch is not `fnmatch`: `!**/*`, `!**/builtin:mcp`,
+    `!{builtin,other}:mcp` and `!builtin:@(mcp)` all exclude `builtin:mcp` there and
+    none of them matches in `fnmatch`. Two review rounds in a row found a dialect step
+    (`!**`, then those four), so the module no longer guesses: ANY `!` token in the list
+    leaves this builtin UNDECIDED, and undecided is not credited.
+
+    `+`/`-` remain EXACT — that is pi's `matchesAnyExactPattern`, and it is the spelling
+    pi's docs pin (`-builtin:<name>` / `+builtin:<name>`) — with `-` applied last.
     """
-    decided = False
-    enabled = True
-    globs = [t[1:] for t in tokens if t.startswith("!")]
-    if any(fnmatch.fnmatchcase(name, pattern) for pattern in globs):
-        enabled = False
-        decided = True
+    if any(token.startswith("!") and token[1:].strip() for token in tokens):
+        return None
+    enabled: bool | None = None
     for token in tokens:
         if token[:1] in ("+", "-") and token[1:].strip() == name:
             enabled = token.startswith("+")
-            decided = True
-    return enabled if decided else None
+    return enabled
 
 
 def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
@@ -549,7 +551,10 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
                       _pi_builtin_state(global_tokens, name)):
             if state is not None:
                 return not state
-        return False
+        # ⛔ UNDECIDED IS NOT CREDITED. A `!` token we cannot evaluate leaves the
+        # builtin's state unknown; treating unknown as "enabled" is how `!**/*` wrote and
+        # greened `~/.pi/agent/mcp.json` on a box where pi had no MCP loader at all.
+        return any(t.startswith("!") and t[1:].strip() for t in tokens)
     return any(token[1:].strip() for token in tokens)
 
 
@@ -586,7 +591,15 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     # `pi.extensions` resolves (`dist/core/package-manager.js`). A stale
     # `extensions/mcp-client/` holding README/tests credits a loader pi SKIPS, and the
     # installer then writes `.mcp.json` and greens it: measured, that was #14904 again.
+    #
+    # ⛔ AND A LOADABLE ROOT SHADOWS EVERY SUBDIRECTORY. `collectAutoExtensionEntries`
+    # resolves the extensions DIRECTORY FIRST and returns early when it finds anything
+    # there, so with `<agentDir>/extensions/index.ts` present pi loads that file and the
+    # nested `mcp-client/` is never scanned — crediting it wrote `.mcp.json` for a loader
+    # pi does not run, which is #14904 through the arm that claims to have closed it.
     for root in roots:
+        if _pi_extension_dir_is_loadable(root):
+            continue
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
             if candidate.is_file():
                 return True

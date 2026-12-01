@@ -158,7 +158,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 49 tests (30 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 50 tests (31 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -167,9 +167,9 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `49 passed`.
+At the fix's head: `50 passed`.
 
-⛔ THE 30 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
+⛔ THE 31 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
 `_entry_validation_error`), so the base run would red on an `AttributeError` rather than on an
 assertion. The honest statement is that they pin the CURRENT behaviour and discriminate against the
@@ -220,12 +220,16 @@ wrong about the next one. Every miss in the CREDIT direction is #14904 itself.
 So detection is deliberately coarse, in the ONE direction that cannot green:
 
 * `builtin:<name>` — `+`/`-` are read EXACTLY (`+builtin:mcp`, `-builtin:mcp`), project overriding
-  user, which is the spelling pi's own docs pin; a `!` token is a GLOB matched against the builtin's
-  resource string, so `!**`/`!*`/`!builtin:*` exclude it and the box then has NO loader (the installer
-  refuses to write). Reading `!` as an exact string credited the builtin on `!**`, which wrote and
-  greened a file nothing reads — #14904 through the arm the delegation rule routes to.
+  user, which is the spelling pi's own docs pin. A `!` token is NOT evaluated at all: pi resolves it
+  with `minimatch`, and `fnmatch` is a different dialect (`!**/*`, `!**/builtin:mcp`,
+  `!{a,b}:mcp`, `!builtin:@(mcp)` all exclude `builtin:mcp` there). Two rounds in a row found the
+  next construct it misses, so ANY `!` token leaves the builtin UNDECIDED and an undecided loader is
+  not credited — the box then has no creditable loader and the installer refuses to write, rather
+  than writing and greening a file nothing reads.
 * an extension is credited only when pi would actually LOAD it: a directory needs an entry file
-  (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves), and a settings entry
+  (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
+  ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
+  `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry
   naming a path must resolve to something that EXISTS — pi skips a missing path, so crediting the entry
   alone credited a loader with nothing to load.
 * a PATH-FORM extension (`mcp-client`) is credited only when there is **no override token at all** in
