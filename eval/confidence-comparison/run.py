@@ -886,6 +886,64 @@ SCENARIOS: list[Scenario] = [
         label_check=False,
         bug_class_catcher=True,
     ),
+    Scenario(
+        name="resolution-limit-refused-by-refine",
+        candidate=(100000.0, 1.0),
+        baseline=(1.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ PINS `_refine`'s OWN RESOLUTION REFUSAL TO A WITNESS NO OTHER GUARD CAN "
+            "SUBSTITUTE FOR. The other rows DO react to that branch's mutant — measured, "
+            "`if abs(current) > tol` -> `if True:` reddens `one-option-near-certain-reversed` — "
+            "but only indirectly: `_estimate`'s single-orientation test catches those pairs too, "
+            "so the refusal they exercise is not uniquely this branch, and on the pair below the "
+            "mutant is invisible. This pair has no fallback: the candidate's raw weights "
+            "overflow so its orientation is unusable, and the surviving orientation plateaus at "
+            "`0.0`, so that entry is refused by the resolution test alone — the mutant answers "
+            "`1.0` against a truth of `0.9999900001`, flipping `leader_credible` from `None` to "
+            "`True`. Asserted by identity so a returned number reddens the row."
+        ),
+        identity=lambda: (
+            float(
+                probability_of_superiority((100000.0, 1.0), (1.0, 1.0)) is None
+            ),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="coupled-resolution-limit-refused-on-mixed-path",
+        candidate=(2.0, 100.0),
+        baseline=(10.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE COUPLED FORM'S MIXED PATH, which lacked the resolution test its independent "
+            "sibling already carried. `_coupled_one` legitimately converges on one orientation "
+            "to a value ABOVE `tol`, and `1.0 - backward` then lands BELOW it: measured, "
+            "`1.0 - 0.99999999999985 = 1.5332e-13` against a truth of `2.2422e-13`, i.e. 32% low "
+            "and under the module's own resolution — while the FORWARD orientation had already "
+            "computed `2.2422e-13` (measured at `tol=1e-14`) and was discarded for being "
+            "sub-`tol`. A sub-resolution value is not known, so it must be REFUSED: reverting "
+            "the test returns `1.5332e-13`, and `leader_credible(..., coupled=True)` returns a "
+            "`False` where its contract promises a refusal. Asserted by identity so a returned "
+            "number reddens the row."
+        ),
+        identity=lambda: (
+            float(
+                coupled_probability_of_superiority((2.0, 100.0), (10.0, 1.0)) is None
+            ),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     # ── the refinement caps must refuse an impossible budget AND admit a real one ──
     Scenario(
         name="cap-floor-rejects-and-admits",

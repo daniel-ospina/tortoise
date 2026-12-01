@@ -162,9 +162,9 @@ AGREEMENT_TOL = 1e-7
 #: measured 2.7e-5 for `Beta(5,0.5)` against `Beta(20,0.5)` — so the looser bound buys the
 #: singular case and keeps the refusal for anything that drifts further.
 #: ⛔ Do NOT read a refusal here as "the two orientations computed different truths": on
-#: that measured pair each orientation is individually within 1.4e-5 of an independent
-#: 2-D dblquad (`0.10057627`) and their mean is within 7.3e-7, so the drift is numerical
-#: noise at the bound rather than a disagreement about the answer.
+#: that measured pair each orientation is within `1.5e-5` of an independent 2-D dblquad
+#: (`0.10057627`) and their mean is within `7.3e-7`, so the drift is numerical noise at the
+#: bound rather than a disagreement about the answer.
 COUPLED_AGREEMENT_TOL = 1e-5
 
 MIN_INNER = 32
@@ -480,7 +480,7 @@ def coupled_probability_of_superiority(
     # (`Beta(0.5,0.5)` next to `Beta(1,37.8)`) — which is exactly the case the single
     # orientation cannot be trusted on — against 2.7e-5 for a pair that drifts further
     # (`Beta(5,0.5)` against `Beta(20,0.5)`), which is refused. That second pair's
-    # orientations are each individually right (within 1.4e-5 of an independent 2-D
+    # orientations are each individually right (within `1.5e-5` of an independent 2-D
     # `dblquad`), so the refusal withholds a value accurate to 7.3e-7: the bound is a
     # filter for drift at the singular-partner scale, NOT a detector of disagreement.
     backward = _coupled_one(base, cand, coupling, tol, max_nodes, max_inner)
@@ -498,7 +498,24 @@ def coupled_probability_of_superiority(
     if forward is not None:
         return float(min(1.0, max(0.0, forward)))
     if backward is not None:
-        return float(min(1.0, max(0.0, 1.0 - backward)))
+        # ⛔ The same resolution test the independent form's mixed path carries, and for the
+        # same reason: `backward` legitimately converges to `0.99999999999985`, ABOVE `tol`,
+        # and the subtraction then produces a value BELOW it. Measured: `P((2,100) > (10,1))`
+        # returned `1.5332e-13` against a truth of `2.2422e-13` — 32% low, and below this
+        # module's own resolution — while the FORWARD orientation had already computed
+        # `2.2422e-13` and was discarded for being sub-`tol`. Below the instrument's
+        # resolution the answer is not known, so it is refused rather than reported, which
+        # is also what stops `leader_credible(..., coupled=True)` returning a `False` where
+        # its own contract promises a refusal.
+        value = 1.0 - backward
+        if abs(value) <= tol:
+            if strict:
+                raise SuperiorityUnverifiable(
+                    f"coupled P({cand} > {base}) is at or below the resolution limit: "
+                    f"{value:.2e} <= tol={tol:.1e}"
+                )
+            return None
+        return float(min(1.0, max(0.0, value)))
     if strict:
         raise SuperiorityUnverifiable(
             f"coupled P({cand} > {base}) did not converge by n={max_nodes}, m={max_inner} "
