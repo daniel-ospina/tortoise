@@ -260,10 +260,12 @@ LIVE_TOOLS = frozenset(t.name for t in TOOL_REGISTRY)
 #: Every entry names the mechanism, because "could not drive it" is a finding
 #: only when it says why. None of these is a pass.
 UNDRIVEN: dict[str, str] = {
-    "tortoise_org_create":
-        "UNDRIVEN — excluded from tenant HTTP by design: graph provisioning is a "
-        "privilege boundary served by /internal/provision, not by the tenant MCP "
-        "door (handler returns the -32004 HTTP-exclusion refusal).",
+    # ⛔ `tortoise_org_create` LEFT THIS MAP IN #11609 LANE P12, with the door itself:
+    # it was the one `UNDRIVEN` row whose "excluded from tenant HTTP by design" reason
+    # described a door that had NO tenant caller to exclude — it answered stdio only.
+    # Tenancy is not on the MCP (settled 2026-09-22), so the row is now DRIVEN where the
+    # operation actually lives: `test_tenancy_is_driven_through_the_sdk_block_not_an_mcp_door`
+    # provisions a graph through the approved SDK method (`create_memory_graph`, row 29).
     "tortoise_index_sources_from_directory":
         "UNDRIVEN — excluded from tenant HTTP by design: the directory argument is "
         "a caller-controlled filesystem walk on the HOST, a vector the tenant door "
@@ -282,7 +284,6 @@ UNDRIVEN: dict[str, str] = {
 #: can refuse it is the transport guard this file credits with the refusal — a
 #: malformed probe would "refuse" for the wrong reason and prove nothing.
 _UNDRIVEN_PROBE_ARGS: dict[str, dict] = {
-    "tortoise_org_create": {"name": "capstone-undriven-team"},
     "tortoise_index_sources_from_directory": {"directory": "/tmp"},
     "tortoise_mine_knowledge_from_directory": {"directory": "/tmp"},
     "tortoise_refresh_confidence": {},
@@ -736,6 +737,40 @@ def test_undriven_entries_name_a_mechanism():
     assert set(_UNDRIVEN_PROBE_ARGS) == set(UNDRIVEN), (
         "UNDRIVEN entries and probe arguments disagree — every entry needs a "
         f"probe: {sorted(set(UNDRIVEN) ^ set(_UNDRIVEN_PROBE_ARGS))}")
+
+
+def test_tenancy_is_driven_through_the_sdk_block_not_an_mcp_door(tmp_path, monkeypatch):
+    """`tortoise_org_create`'s replacement is DRIVEN here, not asserted by name.
+
+    ⛔ WHY THIS TEST EXISTS. #11609 lane P12 archived the `tortoise_org_create` door:
+    account tenancy is not on the MCP (settled 2026-09-22) and the door was excluded
+    from tenant HTTP, so its only caller was stdio. The risk a retirement carries is
+    that the capability quietly stops existing, so the SDK/REST equivalent that
+    replaces it is DRIVEN in this file rather than credited by a comment:
+
+      · the approved SDK tenancy method (`create_memory_graph`, row 29) actually
+        provisions a graph and answers a graph id/namespace — the same operation the
+        archived door performed;
+      · the tenant MCP surface no longer advertises the door.
+
+    ⛔ It is provisioned on the EMBEDDED fixture (no Supabase), because the assertion
+    is about the METHOD answering, not about a control-plane backend.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db = str(tmp_path / "tenancy.db")
+    reg = TortoiseSDK(db_path=db, namespace="registry")
+    team = reg._org_create("capstone-p12-tenancy")
+    sdk = TortoiseSDK(db_path=db, namespace=team["id"])
+
+    created = sdk.create_memory_graph(team["id"], "capstone-p12-graph")
+    assert created.get("graph_id"), f"create_memory_graph answered no graph id: {created}"
+    assert created.get("name") == "capstone-p12-graph", created
+    # …and the MCP door it replaces is GONE from the advertised surface.
+    assert "tortoise_org_create" not in LIVE_TOOLS, (
+        "the tenancy door is advertised again — reopening a recorded ruling (#11609 "
+        "settled 2026-09-22: tenancy is not on the MCP), not fixing a defect")
 
 
 def test_every_http_excluded_tool_is_accounted_for():

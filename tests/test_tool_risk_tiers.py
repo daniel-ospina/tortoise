@@ -169,8 +169,12 @@ class TestTheRiskAxis:
         # (write) and `tortoise_delete_knowledge` (destructive) join the writing half. The
         # RETIRED declarations keep their tiers, so a retirement moves a row between the
         # halves and leaves the total unchanged — except that P7 ADDS four rows: 108 + 4 = 112.
+        # #11609 lane P12 ARCHIVES its doors instead of retiring them FORWARD, and that is
+        # the one departure: an archived name leaves the SERVED census entirely (no shim,
+        # no tier), so removing `tortoise_org_create` (tier `admin`, writing half) takes the
+        # served total 112 -> 111 and leaves the reading half at 56.
         assert len(reading) == 56, sorted(reading)
-        assert len(served()) == 112, sorted(e.name for e in served())
+        assert len(served()) == 111, sorted(e.name for e in served())
 
     def test_the_destructive_set_is_pinned_by_name(self):
         """`destructive` means "removes or overwrites user-authored state".
@@ -246,7 +250,6 @@ class TestTheRiskAxis:
         """`admin` = changes what the product DOES for the org/graph/install."""
         admin = {e.name for e in served() if e.risk == "admin"}
         assert admin == {
-            "tortoise_org_create",            # org provisioning
             "tortoise_onboarding_session_recording",  # org-wide recording
             "tortoise_graph_set_recording",   # per-graph recording override
             "tortoise_manage_sources",        # enable/disable sources
@@ -531,7 +534,10 @@ class TestHintsCannotDrift:
         # spelling, beside the retired `tortoise_delete` shim). `tortoise_poll_events`
         # replaces `tortoise_events_poll` one-for-one and `get_historical_knowledge` is a
         # read, so neither moves this census.
-        assert len(expected) == 56, sorted(expected)  # census, hard-coded
+        # 56 -> 55 (#11609 lane P12): `tortoise_org_create` (`admin`, writing half) was
+        # ARCHIVED — an archived door is not a shim, so it leaves the served census rather
+        # than moving between halves.
+        assert len(expected) == 55, sorted(expected)  # census, hard-coded
 
 
 class TestTheMitigationWriteIsNeverAdvertisedAsRepeatable:
