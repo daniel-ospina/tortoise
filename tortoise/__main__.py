@@ -7383,6 +7383,17 @@ def _cmd_record(args) -> int:
     gated = harness in CONSENT_GATED_SEAMS
     opt_in_present = capture_consent_enabled() if gated else True
 
+    # ⛔ THE SCOPE IS PART OF THE CLAIM (#14907 stage 5 review round 4, P2).
+    # Claude's seam is PROJECT-scoped: "no longer records on this machine" was
+    # false whenever another checkout still carried its own recorder — the same
+    # absence-from-one-directory error the no-op branch below names. The three
+    # HOME-scoped seams really are machine-wide, so they keep the phrase.
+    if harness == "claude":
+        scope_phrase = (f" in {Path(getattr(args, 'dir', '.')).resolve()}"
+                        " (other checkouts keep their own recorder)")
+    else:
+        scope_phrase = " on this machine"
+
     if dry_run:
         print("(dry run — nothing was changed)")
         return 0
@@ -7396,9 +7407,9 @@ def _cmd_record(args) -> int:
             print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
                   f"launches {harness} (a credential alone never enables it).")
         elif result.changed:
-            print(f"{harness} now records Tortoise sessions on this machine.")
+            print(f"{harness} now records Tortoise sessions{scope_phrase}.")
         else:
-            print(f"{harness} already records on this machine — nothing to do.")
+            print(f"{harness} already records{scope_phrase} — nothing to do.")
         if gated and opt_in_present:
             print(f"This shell has the capture opt-in ({CAPTURE_OPT_IN_ENV}), "
                   "so captures from it are filed.")
@@ -7413,8 +7424,7 @@ def _cmd_record(args) -> int:
         # at that path still loads.
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
-            print(f"{harness} no longer records Tortoise sessions on this "
-                  "machine.")
+            print(f"{harness} no longer records Tortoise sessions{scope_phrase}.")
         elif result.changed:
             print(f"Removed the {harness} recorder this verb owns, but this "
                   "machine may STILL record — see the warning above.")
@@ -7461,8 +7471,15 @@ def _cmd_record(args) -> int:
         # "nothing to stop here" — announcing the loss of an injection that was
         # never installed, with an instruction to restore it.
         seam_has_injection = harness in ("claude", "cursor") and result.changed
-        print(f"The MCP connection is untouched — {harness} still reaches "
-              "Tortoise memory through Tortoise's own tools."
+        print("The MCP connection was not touched."
+              # ⛔ AND DO NOT CLAIM A CONNECTION FROM AN ABSENCE (#14907 stage 5
+              # review round 4, P2): on a no-op run this verb inspected no MCP
+              # config at all, so "{harness} still reaches Tortoise memory" was
+              # asserted about a machine where `.mcp.json` may not exist. The
+              # "not touched" half is true either way; the reachability half is
+              # only known after a seam was actually removed.
+              + (f" {harness} still reaches Tortoise memory through Tortoise's "
+                 "own tools." if result.changed else "")
               + (" The seam's session-start memory INJECTION went with the "
                  "recorder (they ship as one install); `tortoise install "
                  f"{harness}` puts both back." if seam_has_injection else "")

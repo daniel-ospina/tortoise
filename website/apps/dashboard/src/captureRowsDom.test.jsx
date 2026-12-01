@@ -356,16 +356,26 @@ test('#14907: the legend under the list names the FUNCTION and no internal diagn
   assert.ok(!/tortoise_manage_sources/.test(text))
 })
 
-test('#14907: the state the row claims is the derivation\'s, never a literal', () => {
-  // The four canonical states map onto exactly three words + one null action
-  // class; a row cannot invent a fifth.
+test('#14907: the state the row RENDERS is the derivation\'s, never a literal', () => {
+  // ⛔ This test must RENDER (review round 4, P2): its first cut only exercised
+  // the pure derivation — a duplicate of `captureStatus.test.js` — so a literal
+  // `'Recording'` hard-coded in `harnessStatusCard.jsx` would not have red it,
+  // which is exactly what the title claims to prevent. Each canonical state is
+  // rendered and the row's own state word is read back.
   const cases = [
     [{ session_recording: false }, 'off'],
     [{ session_recording: true }, 'install-pending'],
-    [{ session_recording: true, 'install_probe_claude': true }, 'waiting'],
-    [{ session_recording: true, 'session_capture_receipt_claude': true }, 'active'],
+    [{ session_recording: true, install_probe_claude: true }, 'waiting'],
+    [{ session_recording: true, session_capture_receipt_claude: true }, 'active'],
   ]
   for (const [state, expected] of cases) {
-    assert.equal(captureStatusForHarness(state, SUPPORTED), expected)
+    assert.equal(captureStatusForHarness(state, SUPPORTED), expected, 'derivation')
+    const { container, unmount } = render(<HarnessStatusCard state={state} />)
+    assert.equal(
+      norm(rowOf(container, SUPPORTED).querySelector('.capture-state').textContent),
+      HARNESS_CAPTURE_STATUS_LABEL[expected],
+      `${expected}: the ROW must print the table's word for this state`,
+    )
+    unmount()
   }
 })

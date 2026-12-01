@@ -246,6 +246,69 @@ def test_removal_leaves_a_foreign_script_when_the_shipped_copy_is_unreadable(
     assert foreign.exists(), "an unreadable SHIPPED copy is not ownership"
 
 
+def test_removal_refuses_a_symlinked_config_dir_like_the_installer_does(tmp_path):
+    """Mutation: skip `_symlink_escape` on the delete path — measured, a
+    project-scoped `record off` then deleted ANOTHER installation's scripts and
+    rewrote ITS settings.json through `proj/.claude -> ~/dotfiles/.claude`, while
+    `install_capture` refuses exactly that target."""
+    elsewhere = tmp_path / "shared" / ".claude"
+    elsewhere.mkdir(parents=True)
+    settings = {"hooks": {"SessionEnd": [{"matcher": "", "hooks": [
+        {"type": "command", "command": ".claude/hooks/session-end.sh",
+         "timeout": 60}]}]}}
+    (elsewhere / "settings.json").write_text(json.dumps(settings))
+    (elsewhere / "hooks").mkdir()
+    (elsewhere / "hooks" / "session-end.sh").write_bytes(_END)
+    before_settings = (elsewhere / "settings.json").read_bytes()
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".claude").symlink_to(elsewhere)
+
+    # the installer refuses this target…
+    assert not install_capture("claude", root=proj).ok
+    # …so the removal must refuse it too, and touch nothing.
+    res = remove_capture("claude", root=proj)
+    assert not res.ok, "a symlinked config dir must be refused"
+    assert "Refusing" in res.error
+    assert (elsewhere / "hooks" / "session-end.sh").exists(), (
+        "the other installation's script survived")
+    assert (elsewhere / "settings.json").read_bytes() == before_settings
+
+
+def test_pi_removal_unlinks_an_in_root_symlink_and_keeps_its_target(home):
+    """The artifact seam's version of the symlink rule: an IN-ROOT leaf symlink is
+    unlinked (the link, not the file it points at), which is what
+    `_symlink_escape` permits and what `_atomic_bytes` does on the install side.
+    Mutation: unlink the RESOLVED path — a dev checkout's extension vanishes."""
+    elsewhere = home / "elsewhere"
+    elsewhere.mkdir()
+    target = elsewhere / "capture.ts"
+    target.write_text("// somebody else's extension\n")
+    ext = home / ".pi" / "agent" / "extensions"
+    ext.mkdir(parents=True)
+    link = ext / capture_install.PI_EXTENSION_NAME
+    link.symlink_to(target)
+
+    res = remove_capture("pi", home=home)
+    assert res.ok, res.error
+    assert not link.is_symlink(), "the link is gone"
+    assert target.exists(), "the file it pointed at is not ours to delete"
+    assert any("pointed at is untouched" in a for a in res.actions), res.actions
+
+
+def test_cli_no_op_does_not_claim_a_live_mcp_connection(cli):
+    """Mutation: print "still reaches Tortoise memory" on a run that inspected no
+    MCP config at all (review round 4, P2)."""
+    run, _env = cli
+    off = run("record", "off", "--harness", "codex")
+    assert off.returncode == 0, off.stderr
+    assert "nothing to stop" in off.stdout
+    assert "The MCP connection was not touched." in off.stdout
+    assert "still reaches Tortoise memory" not in off.stdout, (
+        "an absence of a recorder says nothing about the MCP config")
+
+
 # ── HOME-scoped seams (codex / cursor) ─────────────────────────────────
 
 
@@ -360,8 +423,14 @@ def test_cli_off_then_on_round_trip(cli):
 
     off = run("record", "off", "--harness", "claude")
     assert off.returncode == 0, off.stderr
-    assert "no longer records Tortoise sessions on this machine" in off.stdout
-    assert "MCP connection is untouched" in off.stdout
+    # Claude's seam is PROJECT-scoped, so the sentence names the directory and
+    # says other checkouts keep their own recorder — "on this machine" was an
+    # absence claimed from one directory (review round 4, P2).
+    assert "no longer records Tortoise sessions in " in off.stdout
+    assert "other checkouts keep their own recorder" in off.stdout
+    assert "The MCP connection was not touched." in off.stdout
+    assert "still reaches Tortoise memory" in off.stdout, (
+        "a run that removed a seam may say the connection survives")
     # The Organization switch is a DIFFERENT action and must be named as such.
     assert "Settings → Memory sources" in off.stdout
 
@@ -394,7 +463,7 @@ def test_cli_on_claims_recording_only_when_the_opt_in_is_present(cli):
     opted_in = _run(("record", "on", "--harness", "claude"),
                     {**env, "TORTOISE_CAPTURE": "1"}, Path(env["HOME"]))
     assert opted_in.returncode == 0, opted_in.stderr
-    assert "now records Tortoise sessions on this machine" in opted_in.stdout
+    assert "now records Tortoise sessions in " in opted_in.stdout
 
 
 def test_cli_on_reports_the_opt_in_as_present_when_the_shell_has_it(cli):

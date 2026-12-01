@@ -3805,6 +3805,22 @@ def _remove_layout_seam(harness: str, root: Path, *,
     settings_path = layout.settings_path(root)
     assert settings_path is not None  # every layout seam declares one
 
+    # ⛔ THE SYMLINK-ESCAPE REFUSAL IS PART OF THE DELETE PATH TOO (#14907 stage 5
+    # review round 4, P1 — MEASURED). Every install path refuses a config
+    # directory that resolves outside the install root
+    # (`_symlink_escape` at the claude/codex/cursor/home/pi/openclaw writers);
+    # the removal path did not, so `proj/.claude -> ~/dotfiles/.claude` (an
+    # ordinary shared-config layout the INSTALLER refuses) made a
+    # project-scoped `record off` delete ANOTHER installation's scripts and
+    # rewrite its settings.json — and print a clean stop over it. Resolving
+    # first is the only safe order: a refusal must come before any read that
+    # could be followed by a delete.
+    for target in (*[hooks_dir / spec.name for spec in layout.scripts],
+                   settings_path):
+        escape = _symlink_escape(root, target, label=f"{harness} config dir")
+        if escape:
+            return InstallResult(harness, error=f"Refusing: {escape}")
+
     data, refusal = _load_settings(settings_path)
     if refusal:
         return InstallResult(harness, error=f"Refusing: {refusal}")
@@ -3840,8 +3856,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
         changed = True
 
     for spec in layout.scripts:
-        shipped = spec.source.read_bytes() if spec.source.is_file() else None
         try:
+            # The SHIPPED read is inside the guard (#14907 stage 5 review round
+            # 4, P2): it is an unguarded disk read on the same loop, so a
+            # failing read escaped with the collected `actions` dropped — the
+            # exact defect the receipt fix exists to close.
+            shipped = spec.source.read_bytes() if spec.source.is_file() else None
             changed = _remove_artifact(hooks_dir / spec.name, shipped,
                                        dry_run=dry_run,
                                        actions=actions) or changed
@@ -3880,10 +3900,18 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
     harness = "pi"
     ext_dir = pi_home(home)
     dst = ext_dir / PI_EXTENSION_NAME
+    # The same symlink-escape refusal the installer applies (#14907 stage 5
+    # review round 4, P1): `_install_pi` guards this exact target before writing,
+    # so an unguarded delete would remove a file through a link the install would
+    # never have written.
+    guard_root, guard_label = _install_guard(harness, home)
+    escape = _symlink_escape(guard_root, dst, label=guard_label)
+    if escape:
+        return InstallResult(harness, error=f"Refusing: {escape}")
     src = hook_install.ARTIFACT_CONTRACTS[harness].source
-    payload = src.read_bytes() if src.is_file() else None
     actions: list[str] = []
     try:
+        payload = src.read_bytes() if src.is_file() else None
         changed = _remove_artifact(dst, payload, dry_run=dry_run,
                                   actions=actions)
     except MemoryError:
