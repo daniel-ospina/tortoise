@@ -382,9 +382,10 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // ⛔ AND IT MUST NOT RED CORRECT CODE EITHER — a false failure here asserts a regression
   // that did not happen, which costs the next author a cycle disproving it. MEASURED GREEN
   // (12 pass / 0 fail): a fragment wrapper around the region (`<>…</>` adds no DOM node, so
-  // the region is still a direct child), ANY spelling of the child condition that names the
-  // pick before the connection — parenthesised, `Boolean(…)`, `!!(…)`, `!== null`, ternary,
-  // reordered operands (the child assert reads the ORDER, not a spelling), `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and `{ // }` —
+  // the region is still a direct child), ANY spelling of the child condition that requires
+  // BOTH operands conjunctively, in either order — parenthesised, `Boolean(…)`, `!!(…)`,
+  // `!== null`, ternary, the commutative swap (the assert reads the REQUIREMENT, not a
+  // spelling and not an order), `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and `{ // }` —
   // anywhere in the window or the region.
   // → What still needs a JSX AST, not a better regex, is filed as #14941 rather than papered
   // over here. This pin stays a tripwire over measured shapes, in both directions, and it
@@ -438,6 +439,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   assert.match(regionBody, /serverHarnessConnected/,
     'the caption inside the always-mounted region must be gated on the connection at all — '
     + 'otherwise the line never appears')
+  assert.doesNotMatch(regionBody, /\|\|/,
+    'both requirements must be CONJUNCTIVE. A `||` between them means the caption prints on '
+    + 'ONE operand alone — `{(serverHarnessConnected || wizardHarness) && (` renders the line '
+    + 'with no harness picked, which is #14907 P1 — while the presence checks above are both '
+    + 'satisfied. observed: ' + JSON.stringify(regionBody.slice(0, 120)))
   assert.doesNotMatch(regionBody, /wizardHarness\s*(?:===|==)\s*null|!\s*wizardHarness|Boolean\s*\(\s*!\s*wizardHarness/,
     'the pick must be REQUIRED, not negated — `wizardHarness === null`, `!wizardHarness` and '
     + '`Boolean(!wizardHarness)` make the caption depend on NOT having a pick, which is how a '
