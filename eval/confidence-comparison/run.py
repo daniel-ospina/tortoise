@@ -325,7 +325,7 @@ def _ident_bar_policy(candidate, baseline) -> tuple[float, float, float]:
     previously passed no ``bar`` at all, so none of those were visible.
 
     ⛔ The exact-equality case (``P == bar``) is deliberately NOT asserted: the pair
-    tuned to the bar computes ``0.8999999999999999``, and which side of ``0.90`` that
+    tuned to the bar computes ``0.8999999999999988``, and which side of ``0.90`` that
     falls on is the last bit of the quadrature rather than a claim about policy. What
     is asserted here is that the label MOVES with the caller's bar.
     """
@@ -454,7 +454,7 @@ SCENARIOS: list[Scenario] = [
         baseline=(1.0, 1.0),
         expected=0.9,
         derivation="analytic-closed-form",
-        note="uniform baseline: INT a*x^(a-1) * x = a/(a+1) = 9/10 exactly — a value sitting ON the 0.90 bar. The VALUE is asserted; the LABEL is not, because `P >= 0.90` at exact equality is decided by the last bit of a floating-point probability (measured: the estimator returns 0.8999999999999999, so the label reads False). A caller that needs a definite answer at the bar needs a policy for equality, not a different integral.",
+        note="uniform baseline: INT a*x^(a-1) * x = a/(a+1) = 9/10 exactly — a value sitting ON the 0.90 bar. The VALUE is asserted; the LABEL is not, because `P >= 0.90` at exact equality is decided by the last bit of a floating-point probability (measured at this head: the estimator returns 0.8999999999999988, so the label reads False). A caller that needs a definite answer at the bar needs a policy for equality, not a different integral.",
         tol=1e-12,
         label_check=False,
     ),

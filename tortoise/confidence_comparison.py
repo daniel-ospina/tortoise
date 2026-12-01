@@ -96,7 +96,10 @@ What this module deliberately does NOT do
   (a flip) — the only case §4.2 reads ``leader_credible`` in.
 
 Cost: a few hundred ``betainc`` evaluations; the coupled form is ``n * m``
-exponentials (worst measured case a few milliseconds). Both are per pair.
+exponentials — re-measured after the `MIN_REFINEMENTS` guard, which moved its
+accept point to ``n=128, m=256`` (32,768 exponentials): ~17 ms on a
+well-conditioned pair and ~43 ms on the worst measured case (one partner
+singular). Both are per pair.
 """
 from __future__ import annotations
 
@@ -288,6 +291,17 @@ def probability_of_superiority(
     """
     cand = _validate(candidate, "candidate")
     base = _validate(baseline, "baseline")
+    # A cap below the first grid the refinement guard can accept is not a tight
+    # budget, it is a silent disable: the estimator would answer `None` for EVERY
+    # pair, and the refusal reason would blame the caller's beliefs. Measured
+    # before this check: `max_nodes=32` returned `None` on the design fixture
+    # while `max_nodes=33` returned the right value.
+    if max_nodes < MIN_NODES * (2 ** MIN_REFINEMENTS):
+        raise ValueError(
+            f"max_nodes must be at least {MIN_NODES * (2 ** MIN_REFINEMENTS)} "
+            f"(MIN_NODES * 2**MIN_REFINEMENTS, the first grid at which a "
+            f"convergence test may be believed), got {max_nodes!r}"
+        )
     if cand == base:
         # Identical beliefs are symmetric, so the answer is EXACTLY one half by the
         # identity this function documents — and no grid should be trusted to
@@ -345,6 +359,27 @@ def coupled_probability_of_superiority(
     base = _validate(baseline, "baseline")
     if not (math.isfinite(coupling) and coupling >= 0.0):
         raise ValueError(f"coupling must be finite and >= 0, got {coupling!r}")
+    # Same unsatisfiable-cap guard as the independent form, on BOTH axes: the
+    # coupled loop doubles `n` from MIN_NODES*2 and `m` from MIN_INNER, so a cap
+    # that never reaches the MIN_REFINEMENTS-th grid pair disables it entirely.
+    if max_nodes < MIN_NODES * 2 * (2 ** MIN_REFINEMENTS):
+        raise ValueError(
+            f"max_nodes must be at least {MIN_NODES * 2 * (2 ** MIN_REFINEMENTS)}, "
+            f"got {max_nodes!r}"
+        )
+    if max_inner < MIN_INNER * (2 ** MIN_REFINEMENTS):
+        raise ValueError(
+            f"max_inner must be at least {MIN_INNER * (2 ** MIN_REFINEMENTS)}, "
+            f"got {max_inner!r}"
+        )
+    if cand == base:
+        # The joint is symmetric under swapping the two options, so the triangle
+        # boundary has exactly half the mass: one half, from the identity this
+        # function documents. Measured before this guard: identical
+        # `Beta(1500,1)` (and `(0.01,0.01)`) returned `None` here while the
+        # independent form answered `0.5` — the documented anchor says the two
+        # must agree, so a grid must not get a vote on it.
+        return 0.5
 
     forward = _coupled_one(cand, base, coupling, tol, max_nodes, max_inner)
     # The joint is the same object with the two options renamed, so the two
