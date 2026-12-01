@@ -41,7 +41,11 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
-from tortoise.live import is_terminal_status as _is_terminal_status  # #12502/#13034
+# ⛔ `is_terminal_status` is NOT imported here: its one live consumer was
+# `tortoise_query`'s `tag=` arm, which #11609 lane P12 ARCHIVED. The predicate moved
+# WITH the capability (`TortoiseSDK.search_knowledge`'s tag arm carries #13034's
+# `is_closed`/`stage_slot` axes) rather than dying with the spelling — so this module
+# has no reader left, and ruff's F401 is the gate that says so.
 from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
                                _current_scopes, _current_legacy_full_access,
                                _current_graph_id, _transport_mode, _tool_group,

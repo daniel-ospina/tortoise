@@ -86,8 +86,15 @@ RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 #: red that dispatched the lane. `tortoise_graph_overview` was ALREADY the first
 #: entry and is the live arm that answers the listing, so the step is covered by
 #: the same name rather than lost with the door.
+#: ⛔ AND THE SAME RULE REACHED THE STRUCTURAL-READ STEP (#11609 lane P12).
+#: `tortoise_query` was ARCHIVED (not retired forward — an archive does not resolve at
+#: all), so keeping it here had this tuple assert a name NO client can call; the red is
+#: how the lane found it. The step is covered by `tortoise_search_knowledge`, the live
+#: advertised arm the door's two retired pointers name
+#: (`search_knowledge(mode="full_text"|"tag")`), so the breadth is the same and the
+#: name is one a `tools/list` grant actually carries.
 JOURNEY_TOOLS = ("tortoise_graph_overview", "tortoise_create_entity",
-                 "tortoise_query", "tortoise_get_entity")
+                 "tortoise_search_knowledge", "tortoise_get_entity")
 
 
 # ── the transport, mounted the way production mounts it ────────────────────
@@ -790,8 +797,13 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
 #: holds for both surfaces. What must never drift is the CLAIM — hence
 #: `test_the_stale_description_set_says_which_half_is_the_connectors`, which pins
 #: which side of `http_policy` each measured tool sits on.
+#: The set is EMPTY at the #11609 lane P12 head, and that is the property HOLDING, not
+#: the measurement decaying: its last row was `tortoise_query` → `tortoise_get_point`, and
+#: P12 ARCHIVED `tortoise_query` (an archive resolves nowhere, unlike a forward
+#: retirement), so the description that named the retired spelling is no longer live.
+#: The pins below stay EQUALITY pins over the empty set, so the next stale description —
+#: on any live tool, either surface — still reds them.
 _RETIRED_NAMES_NAMED_BY_LIVE_DESCRIPTIONS = {
-    "tortoise_query": ("tortoise_get_point",),
 }
 
 #: A tool name as it is spelled in prose: `tortoise_` + lowercase/underscore/digit.
@@ -891,78 +903,23 @@ def test_the_retired_name_matcher_reads_whole_tool_names_not_substrings():
         "a tool with no description cannot be stale")
 
 
-def test_the_prescribed_fix_clears_the_stale_description_flag():
-    """The xfail above claims it DELETE-ITSELF when the copy is fixed. Prove it.
-
-    `RETIRED_USE_INSTEAD` prescribes the replacement for every retired spelling,
-    so applying it to each measured description must empty the measurement. A
-    substring matcher cannot survive that check: the prescribed replacement for
-    `tortoise_get_point` —
-    `tortoise_get_entity(id, type="point")` — still CONTAINS `tortoise_get`, so
-    the corrected copy measured as stale, the strict xfail stayed armed over a
-    fixed defect, and the equality pins told the fixer "do not widen this pin".
-
-    Mutation check: restore the substring matcher → RED on `tortoise_query`.
-    """
-    from tortoise import tool_registry as tr
-
-    retired = {t.name for t in tr.RETIRED_TOOL_REGISTRY}
-    measured = _retired_names_named_by_live_descriptions()
-    assert measured, (
-        "no measurement to prove against — remove this test together with the "
-        "xfail it guards")
-    for tool_name, names in measured.items():
-        tool = next(t for t in tr.TOOL_REGISTRY if t.name == tool_name)
-        fixed = tool.description or ""
-        for name in sorted(names, key=len, reverse=True):
-            assert name in tr.RETIRED_USE_INSTEAD, (
-                f"`RETIRED_USE_INSTEAD` has no replacement for {name!r}, so there "
-                "is no prescribed fix for this finding")
-            fixed = re.sub(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])",
-                           lambda _m, _to=tr.RETIRED_USE_INSTEAD[name]: _to,
-                           fixed)
-        assert _retired_names_in_text(fixed, retired) == (), (
-            f"applying `RETIRED_USE_INSTEAD` to {tool_name!r}'s description still "
-            f"measures stale ({_retired_names_in_text(fixed, retired)!r}) — the "
-            "prescribed fix cannot clear the marker that exists to clear itself, "
-            "so this row would have to be edited by hand forever")
-
-
-@pytest.mark.xfail(
-    condition=_retired_names_named_by_live_descriptions() != {},
-    strict=True,
-    reason=(
-        "MEASURED defect: a tool's `description` is part of the tools/list "
-        "payload the model reads, and ONE live tool names ONE RETIRED tool "
-        "that is absent from that same payload. `tortoise_query` → "
-        "`tortoise_get_point` is the CONNECTOR-facing half "
-        "(`tortoise_query` itself IS advertised) and names the RETIRED spelling "
-        "of the read that step performs (`tortoise_get_entity(id, "
-        "type=\"point\")`), so a tool-grant client is told to "
-        "call a tool it was never granted. This marker DELETE-ITSELF when the "
-        "copy is fixed (the condition is the measured set, not a date); the "
-        "equality pins below are what stay loud in the meantime. "
-        "`#12948` re-measured the marker: the retirement ADDED five stale "
-        "descriptions (the new containers' own 'Absorbs <retired name>' copy) "
-        "and they were REWORDED — the pin's instruction is fix the description, "
-        "not widen the pin — leaving the pre-existing `tortoise_query` row this "
-        "lane did not introduce."
-    ),
-)
+#: ⛔ THE `xfail` THAT STOOD HERE DELETE-ITSELF AT #11609 LANE P12, exactly as its own
+#: condition specified (`measured != {}`), when the archive retired the last stale
+#: description. `test_the_prescribed_fix_clears_the_stale_description_flag` went WITH it,
+#: as that test's own message instructed ("no measurement to prove against — remove this
+#: test together with the xfail it guards"): it existed to prove that applying
+#: `RETIRED_USE_INSTEAD` empties the measurement, and with the set empty it can only
+#: assert on nothing. The PROPERTY below is unconditional now, and the two EQUALITY pins
+#: under it are what re-measure the next stale description on either surface.
 def test_a_live_tool_description_never_recommends_a_retired_tool():
     """A description that names a retired tool is a call the client cannot make.
 
     `tests/test_onboarding_variants.py` already forbids a retired name in the
     ChatGPT *copy*; the registry's own `description` strings are the other half of
     what a model reads, and nothing checked them. This asserts the PROPERTY (no
-    stale description anywhere), so it turns green on its own the moment the copy
-    is fixed — the strict xfail reds on that day, which is what re-measures the
-    marker instead of leaving a permanent exclusion behind.
-
-    "The moment the copy is fixed" means EVERY stale description: while one
-    remains the property is still false, so the marker stays armed — correctly.
-    What must hold is that the prescribed fix CLEARS a row, which
-    `test_the_prescribed_fix_clears_the_stale_description_flag` measures.
+    stale description anywhere) — UNCONDITIONALLY since #11609 lane P12 archived the
+    last tool that carried one, so there is no marker left to self-delete: the two
+    equality pins below are what re-measure a new stale description.
     """
     measured = _retired_names_named_by_live_descriptions()
     assert measured == {}, (
@@ -971,7 +928,7 @@ def test_a_live_tool_description_never_recommends_a_retired_tool():
 
 
 def test_the_stale_description_set_is_exactly_what_was_measured():
-    """The pin that keeps the xfail above from hiding a NEW stale description.
+    """The pin that keeps the (now unconditional) property from hiding a NEW defect.
 
     An allowance keyed on "is the set non-empty" would silently absorb a fourth
     entry. Pinned by EQUALITY instead: the measured set may only change when this
@@ -992,17 +949,15 @@ def test_the_stale_description_set_is_exactly_what_was_measured():
 
 
 def test_the_stale_description_set_says_which_half_is_the_connectors():
-    """The measured set is 1 tool / 1 name, and it IS advertised.
+    """The measured set is 0 tools / 0 names at the #11609 lane P12 head, and it is EMPTY.
 
     `#12948` re-measured this split. The previous reading was 2 tools / 3 names,
     with the second tool (`tortoise_index_files`) `http_policy=False`; that tool
     has since been RETIRED into `tortoise_index_sources_from_directory`, so the
-    only surviving stale description belongs to an ADVERTISED tool. The constant
-    and the `xfail` reason above could read as though several *advertised*
-    descriptions were stale — a count that would itself be an artifact of the
-    substring matcher (`tortoise_get` counted as "named" because
-    it prefixes `tortoise_get_point`). It is 1 tool / 1 name, and a ChatGPT-style
-    tool-grant client is mis-instructed once.
+    only surviving stale description belonged to an ADVERTISED tool
+    (`tortoise_query` → `tortoise_get_point`, 1 tool / 1 name). `#11609` lane P12
+    then ARCHIVED `tortoise_query`, so even that row left the measurement: the
+    connector-facing half is now 0 / 0.
 
     Both halves are asserted by equality, so a tool changing `http_policy` (or a
     second stale description appearing on either side) forces a re-measure instead
@@ -1015,11 +970,13 @@ def test_the_stale_description_set_says_which_half_is_the_connectors():
     http_facing = {name: names for name, names in measured.items()
                    if name in advertised}
     stdio_only = sorted(set(measured) - advertised)
-    assert http_facing == {"tortoise_query": ("tortoise_get_point",)}, (
+    assert http_facing == {}, (
         "the CONNECTOR-facing half of the stale-description defect changed — "
-        f"advertised stale tools: {http_facing!r}. Only an HTTP-advertised tool's "
-        "description can mis-instruct a tool-grant client; re-measure before "
-        "re-wording the xfail reason")
+        f"advertised stale tools: {http_facing!r}. It measured EMPTY at #11609 lane "
+        "P12, when the archive retired the last stale description (a description no "
+        "longer live cannot mis-instruct anyone); a non-empty set here is a NEW "
+        "defect on an HTTP-advertised door, so fix the description — do not widen "
+        "this pin")
     assert stdio_only == [], (
         "which stale descriptions belong to stdio-only tools changed: "
         f"{stdio_only!r}. Those are real defects for a stdio client, but they "
