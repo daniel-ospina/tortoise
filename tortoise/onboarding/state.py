@@ -95,11 +95,18 @@ FWW = "first-write-wins"      # step edges: idempotent keyed MERGE {org_id, step
 SET_ONCE = "set-once"         # compact: first write wins, changed → 409
 #: ``fork`` — #14907 stage 6. The first write still wins as the DEFAULT, but a
 #: DIFFERENT value is accepted while the Organization's onboarding is still open
-#: (``status = active``) and refused (409 ``fork_already_set``) once it is
-#: complete. It is a distinct value, not ``SET_ONCE``, deliberately: this module
+#: (``status = active``) **and it did not INHERIT its fork** (a ``compact`` org
+#: is never asked the card — #2005 ind.4 — so its inherited answer stays
+#: set-once), and refused (409 ``fork_already_set``) once it is complete.
+#: ⛔ STATE BOTH CONDITIONS. "Open ⇒ changeable" is FALSE: a compact org with
+#: ``status = active`` is refused, exactly as ``write_fork_unsure_at`` refuses a
+#: deferral for it. `write_fork`'s CASE and its ``SET`` arm spell the same two
+#: predicates, so the outcome and the write cannot disagree.
+#: It is a distinct value, not ``SET_ONCE``, deliberately: this module
 #: is the single place the key semantics are declared, so a reader must be able
 #: to see that the fork is NOT permanent.
-#: ⛔ **OVERRIDES:** the fork's server-side set-once rule (``_SEMANTICS['fork']``
+#: ⛔ **OVERRIDES:** the fork's server-side set-once rule
+#: (``PER_KEY_SEMANTICS['fork']``
 #: = SET_ONCE, first write wins, changed → 409) — a permanent answer is too
 #: costly for a question that changes one checklist item (``_GATE_SELF`` vs
 #: ``_GATE_BUILD`` differ by the single ``decide-completed`` step). Owner
@@ -975,11 +982,15 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
     value on a COMPLETE Organization → 409).
 
     ⛔ #14907 stage 6 — **OVERRIDES:** the fork's server-side set-once rule
-    (``_SEMANTICS['fork']`` = SET_ONCE: first write wins, changed → 409). Owner
+    (``PER_KEY_SEMANTICS['fork']`` = SET_ONCE: first write wins, changed → 409).
+    Owner
     decision 2026-11-30: a permanent answer is too costly for a question that
     changes ONE checklist item — ``_GATE_SELF`` and ``_GATE_BUILD`` differ by
-    the single ``decide-completed`` step — so the answer stays changeable for
-    as long as setup is unfinished, and becomes permanent when it is.
+    the single ``decide-completed`` step — so the answer stays changeable while
+    setup is unfinished **and it did not INHERIT its fork** (see the ``compact``
+    paragraph at the end of this docstring: a compact org is never asked the
+    card, so its inherited answer stays set-once), and becomes permanent when
+    setup completes.
 
     WHY ``status`` IS THE GATE, not a second stored flag: ``status`` is the
     server-owned verdict that says the Organization finished onboarding

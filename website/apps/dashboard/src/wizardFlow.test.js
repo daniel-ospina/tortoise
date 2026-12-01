@@ -172,7 +172,8 @@ test('#1998 forkStepState: fork card ASKS when unset, renders SET summary when p
 test('#2407 forkStepState: an unsure answer never consumes the fork — the card keeps ASKING', () => {
   // "Not sure yet — decide later" records fork_unsure_at; fork stays None, so
   // the card must keep rendering as an ask (and 'unsure' is never a stored
-  // fork value). A later explicit pick lands as a fresh set-once write.
+  // fork value). A later explicit pick lands as a fresh fork write (200 —
+  // #14907 stage 6 makes the answer changeable while setup is open).
   assert.equal(forkStepState('unsure'), 'ask')
 })
 

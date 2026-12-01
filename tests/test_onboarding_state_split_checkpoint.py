@@ -2,7 +2,8 @@
 
 TestCheckpoint: the checkpoint endpoint contract — created/no-op signals,
 unknown-step 422, team-named rejection, set-once `compact` with a `fork` that is
-changeable while setup is open (#14907 stage 6), server-owned
+changeable while setup is open unless the org INHERITED it (`compact`), and
+final once complete (#14907 stage 6), server-owned
 status 403, last-decide-attempt LWW, member-progress auth/shape/merge,
 two-ops and extra-forbid 400s, self/build journey completion, restart-pending
 both directions, cross-org isolation.
@@ -510,7 +511,7 @@ class TestForkUnsureAt:
                         json={"fork_unsure_at": True})
             assert r.status_code == 200, r.text
             body = r.json()["onboarding"]
-            assert body["fork"] is None  # set-once fork NOT consumed
+            assert body["fork"] is None  # the deferral stores no fork value
             at = body["fork_unsure_at"]
             assert isinstance(at, str) and "T" in at  # server-stamped ISO
             node = _read_node(org_id)
@@ -536,7 +537,7 @@ class TestForkUnsureAt:
 
     def test_later_explicit_fork_no_409_and_clears_marker(self):
         """Indicator-4 pin: an unsure org answers the fork LATER — the pick is
-        a fresh set-once write (200, never a 409) and clears the marker."""
+        a fresh fork write (200, never a 409) and clears the marker."""
         tc, _org_id = _registered_client()
         try:
             r0 = tc.post("/v1/onboarding/state/checkpoint",

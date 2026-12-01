@@ -163,9 +163,10 @@ property). It gets its own declared sidecar sections instead:
   (**#4641**). The onboarding writers (`tortoise/onboarding/state.py`) use raw
   Cypher that rides no journal record, and `projection` never re-derives any
   of it; the loss is not benign — `fork` is changeable while setup is open and
-  final once it is complete (#14907 stage 6), so it CAN move and a lost change is
-  a wrong checklist, not a cosmetic one; `status` is server-owned and
-  gate-written; `member_progress`/`compact` are
+  the Organization did not inherit its fork (a `compact` org's inherited answer
+  stays set-once), and final once setup is complete (#14907 stage 6), so it CAN
+  move and a lost change is a wrong checklist, not a cosmetic one; `status` is
+  server-owned and gate-written; `member_progress`/`compact` are
   per-org progress. A node-only registry row would have restored the node and
   silently dropped the step edges, so the class rides a section **pair**: the
   node property maps, and `(org_id, step_id)` link pairs. The `onboards` edge

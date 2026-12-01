@@ -337,7 +337,7 @@ export function forkStepState(fork) {
 
 // #14907 stage 6 — the fork answer is CHANGEABLE while setup is unfinished.
 //
-// **OVERRIDES:** the fork's server-side set-once rule (`_SEMANTICS['fork']` = SET_ONCE,
+// **OVERRIDES:** the fork's server-side set-once rule (`PER_KEY_SEMANTICS['fork']` = SET_ONCE,
 // a changed value → 409 `fork_already_set`) — a permanent answer is too costly
 // for a question that changes one checklist item (`_GATE_SELF` vs `_GATE_BUILD`
 // differ by the single `decide-completed` step). Owner decision 2026-11-30,

@@ -2063,7 +2063,7 @@ def test_resume_door_lands_on_the_fork_card_instead_of_org_create(page: Page) ->
 def test_fork_answer_is_changeable_while_setup_is_open(page: Page) -> None:
     """#14907 stage 6 — the fork answer is CHANGEABLE while setup is unfinished.
 
-    **OVERRIDES:** the fork's server-side set-once rule (`_SEMANTICS['fork']` =
+    **OVERRIDES:** the fork's server-side set-once rule (`PER_KEY_SEMANTICS['fork']` =
     SET_ONCE, changed → 409 `fork_already_set`); owner decision 2026-11-30,
     recorded on #14907. A permanent answer is too costly for a question that
     moves one checklist item, so the card states the changeability and the
