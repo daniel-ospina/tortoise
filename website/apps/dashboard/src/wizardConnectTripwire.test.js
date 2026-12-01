@@ -622,12 +622,18 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
   // never resolving the marker it named. Slice from the ROW'S OPENING TAG.
   const advanceIdx = owner.indexOf('disabled={wizardConnectBusy || !wizardHarness}')
   assert.ok(advanceIdx > -1, 'the picker arm keeps its advance button')
-  const rowStart = owner.lastIndexOf('<div className="wizard-nav-actions">', advanceIdx)
-  assert.ok(rowStart > -1 && advanceIdx > rowStart,
-    'the advance button sits in the picker arm\'s wizard-nav-actions row')
-  const pickerNav = owner.slice(rowStart, owner.indexOf('</div>', advanceIdx))
-  assert.ok(pickerNav.endsWith('</button>') || pickerNav.includes('</button>'),
-    'the slice must cover the row containing the advance button')
+  // ⛔ review cycle 4: ending the slice at the ACTIONS ROW left a resurrected
+  // skip free to sit as the row's SIBLING (still inside `wizard-nav`) and render
+  // on page 3 with every suite green. Slice the whole `wizard-nav` BLOCK of the
+  // picker branch instead — it starts above the actions row and runs to the end
+  // of `owner` (which `ownerBranch()` bounds at the mint-cap arm, so the arms
+  // that legitimately keep a skip are outside it by construction; the only
+  // other `Skip for now` inside is in a block comment `stripComments` removes).
+  const navStart = owner.lastIndexOf('<div className="wizard-nav">', advanceIdx)
+  assert.ok(navStart > -1 && advanceIdx > navStart,
+    'the advance button sits in the picker arm\'s wizard-nav block')
+  const pickerNav = owner.slice(navStart)
+  assert.match(pickerNav, /wizard-nav-actions/, 'the slice reaches the actions row')
   assert.doesNotMatch(pickerNav, /Skip for now/,
     "the picker arm's nav row must offer NO skip — the advance is its only forward " +
     'control (the build-fork and mint-cap arms are the recorded exception)')
@@ -642,9 +648,16 @@ test('#14907: the wizard mount excludes the recording tile and the sessions pane
   const src = stripComments(mainJsx)
   // `MemorySources` is one component mounted on both surfaces, so the exclusion
   // is the call site's argument — not a helper capability.
+  // #14918 review cycle 4: the list is now derived ONCE (`gridExclude`) and
+  // handed to BOTH groups, because the coming-soon group the mount actually
+  // renders is built separately from `orderedTiles`. Pin the list AND both uses.
   assert.match(src,
-    /const shippedGridTiles = orderedTiles\(order, \{\s*exclude: surface === DEMAND_SURFACE_WIZARD \? \['agent_sessions'\] : \[\],\s*\}\)/,
-    'the wizard mount excludes agent_sessions from the grid at the CALL SITE')
+    /const gridExclude = surface === DEMAND_SURFACE_WIZARD \? \['agent_sessions'\] : \[\]/,
+    'the wizard mount derives the exclusion at the CALL SITE')
+  assert.match(src, /orderedTiles\(order, \{ exclude: gridExclude \}\)/,
+    'the SHIPPED arm reads it')
+  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
+    'and the COMING-SOON arm — the one that actually renders — reads the SAME list')
   // The panel half: sessions toggle, extract switch and HarnessStatusCard are
   // SETTINGS ONLY. A component unit test cannot prove reachability.
   assert.match(src, /\{surface !== DEMAND_SURFACE_WIZARD && \(<>\s*\n\s*<div className="toggle-row integration-panel" id="integration-panel-sessions"/,

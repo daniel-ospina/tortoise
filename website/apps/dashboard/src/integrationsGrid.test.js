@@ -7,6 +7,9 @@
 // lost state label fails here without a browser.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import {
   COMING_SOON_VISIBLE_LIMIT,
   DATA_SOURCES_ORDER,
@@ -18,10 +21,10 @@ import {
   shippedTiles,
   tileActionLabel,
   tileAriaLabel,
+  visibleComingSoon,
   tileByKey,
   tileMark,
   tileStatus,
-  visibleComingSoon,
 } from './integrationsGrid.js'
 
 test('#3513: the inventory declares the three shipped tiles in the pinned ship order', () => {
@@ -195,6 +198,32 @@ test('#14918 review: `exclude` reaches the coming-soon arm too, not just the shi
   assert.ok(!excluded.includes('agent_sessions'), 'and the shipped case still works')
   assert.deepEqual(excluded, all.filter((k) => k !== 'agent_sessions' && k !== comingSoonKey),
     'exclusion removes exactly the named keys and nothing else')
+})
+
+// ⛔ #14918 review cycle 4. The pin above is a HELPER-level pin, and this file's
+// own cycle-2 note records that class of pin as insufficient: `orderedTiles`
+// returns a coming-soon arm that the wizard mount DISCARDS (`.filter(SHIPPED)`),
+// building the rendered coming-soon group from `visibleComingSoon` instead. So
+// threading `exclude` through `orderedTiles` alone excluded nothing a user can
+// see — measured: with `exclude: ['agent_sessions','notion']` the rendered grid
+// still carried `notion`. Both the helper's visible group AND the call site are
+// pinned here, because either one alone was green while the product was wrong.
+test('#14918 review: `exclude` reaches the group the mount actually renders', () => {
+  const all = visibleComingSoon({ expanded: true }).shown.map((t) => t.key)
+  const comingSoonKey = all[0]
+  assert.ok(comingSoonKey, 'the fixture assumption: at least one coming-soon tile exists')
+  const shown = visibleComingSoon({ expanded: true, exclude: [comingSoonKey] }).shown.map((t) => t.key)
+  assert.ok(!shown.includes(comingSoonKey),
+    'visibleComingSoon must honour `exclude` — it is what the grid renders')
+  assert.deepEqual(shown, all.filter((k) => k !== comingSoonKey))
+
+  // …and the CALL SITE must actually pass it, with the same list the shipped
+  // arm gets (a helper that honours `exclude` is dead if nothing supplies one).
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
+    'the wizard/Settings grid must hand the coming-soon group the same exclusion')
+  assert.match(src, /orderedTiles\(order, \{ exclude: gridExclude \}\)/,
+    'and the shipped arm must read the SAME list — two lists would drift')
 })
 
 test('#3513: tileMark prefers a real logo once a brand kit is added', () => {

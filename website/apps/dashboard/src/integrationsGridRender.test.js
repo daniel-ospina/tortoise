@@ -189,7 +189,11 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
 })
 
 test('#3513: the bound is enforced and the expansion resets per open', () => {
-  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded \}\)/, 'the group is bounded')
+  // #14918 review cycle 4: the call also carries the per-mount `exclude` now,
+  // because THIS group (not `orderedTiles`, whose coming-soon arm the page
+  // discards) is what the grid renders — the exclusion has to reach it here.
+  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
+    'the group is bounded, and carries the same per-mount exclusion as the shipped arm')
   assert.match(src, /comingSoon\.overBound && \(/, 'Show more renders only when it reveals something')
   assert.match(src, /const closeComingSoon = \(\) => \{\s*setComingSoonKey\(null\)\s*setComingSoonExpanded\(false\)/,
     'the expanded state resets on close (per-open, never persisted)')

@@ -219,8 +219,14 @@ export function orderedTiles(order = [], { exclude = [] } = {}) {
 // most `limit`; expanded it shows all. Returns the slice plus whether a "Show
 // more" control is needed at all — a control that reveals nothing must never
 // render (an inert control is worse than an absent one).
-export function visibleComingSoon({ expanded = false, limit = COMING_SOON_VISIBLE_LIMIT } = {}) {
-  const all = comingSoonTiles()
+export function visibleComingSoon({ expanded = false, limit = COMING_SOON_VISIBLE_LIMIT,
+  exclude = [] } = {}) {
+  // ⛔ review cycle 4: this group is what the wizard mount ACTUALLY renders, and
+  // it took no `exclude` — so threading the list through `orderedTiles`, whose
+  // coming-soon arm the page discards, excluded nothing visible. Both groups
+  // now read the same per-call exclusion.
+  const skip = new Set(Array.isArray(exclude) ? exclude : [])
+  const all = comingSoonTiles().filter((t) => !skip.has(t.key))
   const shown = expanded ? all : all.slice(0, Math.max(0, limit))
   return { shown, hidden: all.length - shown.length, overBound: all.length > Math.max(0, limit) }
 }

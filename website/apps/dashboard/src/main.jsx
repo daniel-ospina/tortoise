@@ -10932,7 +10932,7 @@ function claimIntentInFlight() {
                         </p>
                       )}
                       <pre className="snippet" style={{ marginTop: '0.75rem' }}>
-                        {HARNESS_INSTALL[wizardHarness](harnessKey)}
+                        {HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey)}
                         {HARNESS_SKILLS(wizardHarness)}
                         {welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''}
                       </pre>
@@ -10940,7 +10940,7 @@ function claimIntentInFlight() {
                         <button type="button" className="ghost" onClick={() => setWelcomeOriented(false)}>← Back</button>
                         <div className="wizard-nav-actions">
                           <button type="button" className={wizardCopied === 'harness' ? 'ghost' : 'btn-primary'}
-                            onClick={() => wizardCopy(HARNESS_INSTALL[wizardHarness](harnessKey) + HARNESS_SKILLS(wizardHarness) + (welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''), 'harness')}>
+                            onClick={() => wizardCopy(HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey) + HARNESS_SKILLS(wizardHarness) + (welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''), 'harness')}>
                             {wizardCopied === 'harness' ? 'Copied ✓' : (wizardCopied === COPY_FAILED ? 'Copy failed' : (HARNESS_COPY_LABEL[wizardHarness] || 'Copy setup'))}
                           </button>
                           {wizardCopied === 'harness' && (
@@ -13683,10 +13683,14 @@ function MemorySources(props) {
   // #14907: the wizard mount does not show the recording tile — recording is
   // decided on the harness step (block 4). Settings keeps it: that page is the
   // only place the choice can be changed later.
-  const shippedGridTiles = orderedTiles(order, {
-    exclude: surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : [],
-  }).filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
-  const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded })
+  const shippedGridTiles = orderedTiles(order, { exclude: gridExclude })
+    .filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
+  // ⛔ review cycle 4: the coming-soon group is built HERE, not inside
+  // `orderedTiles` — whose coming-soon arm this page filters away immediately
+  // (`.filter(SHIPPED)` below). So threading `exclude` through `orderedTiles`
+  // alone excluded nothing that RENDERS. The same list goes to both groups.
+  const gridExclude = surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : []
+  const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded, exclude: gridExclude })
   const gridTiles = [...shippedGridTiles, ...comingSoon.shown]
   const comingSoonTile = comingSoonKey ? tileByKey(comingSoonKey) : null
 

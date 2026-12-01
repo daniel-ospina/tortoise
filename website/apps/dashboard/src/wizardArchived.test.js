@@ -18,6 +18,30 @@ import { dirname, join } from 'node:path'
 // here would drift from the probe's `plugins`.
 import { parseModule } from './wizardRenderedCopy.js'
 
+// ⛔ #14918 review cycle 4. `wizardHarness` starts NULL now (nothing is
+// pre-selected) and #14907 deleted the mount effect that used to re-seat it.
+// The archived rollback block is the ONE place that dereferences it as a KEY —
+// `HARNESS_INSTALL[null](harnessKey)` THROWS, and with the flag on plus a key in
+// hand the `!harnessKey && !HARNESS_OAUTH.includes(...)` guard is false, so the
+// throw lands before a tab can be clicked: a white screen on the A0 rollback
+// path this whole file exists to protect. Measured at `48b16901b1`:
+// `HARNESS_INSTALL[null] === undefined` and calling it throws TypeError.
+test('#14918: the archived block never dereferences the potentially-null wizard harness', () => {
+  // strip line comments: this pin NAMES the crash in prose, and a comment
+  // must never satisfy (or fail) a source pin about code.
+  const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+  const src = raw.replace(/^\s*\/\/.*$/gm, '')
+  // The two sites that THROW: `HARNESS_INSTALL[null]` is undefined, so calling
+  // it is a TypeError. (Measured for the neighbours: `HARNESS_SKILLS(null)`
+  // returns its normal string, every other table read is undefined behind a
+  // `&&` guard, and `HARNESS_OAUTH.includes(null)` is false — so those are
+  // safe and must NOT be "fixed" into noise.)
+  assert.equal((src.match(/HARNESS_INSTALL\[wizardHarness \|\| 'claude'\]\(harnessKey\)/g) || []).length, 2,
+    'both HARNESS_INSTALL call sites must fall back to a real leaf on a null pick')
+  assert.doesNotMatch(src, /HARNESS_INSTALL\[wizardHarness\]\(/,
+    'a bare table lookup on the raw state throws (a white screen on rollback)')
+})
+
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(__dirname, 'main.jsx'), 'utf8')
 // #3726 cycle 5: main.jsx (12k lines) is parsed ONCE for every AST pin below, and

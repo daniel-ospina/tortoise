@@ -127,10 +127,12 @@ export function wizardStageLabel(step, { hasOrg = false, paused = false, connect
     // can be connected-and-capturing under a screen reading "Not connected
     // yet".
     //
-    // Both forks now print the observation phrasing, so the fork no longer
-    // SELECTS a string here in THAT sense. `buildFork` stays in the signature
-    // deliberately: both call sites pass it (that call shape is pinned in
-    // wizardArchived.test.js) and it records the fork input.
+    // ⛔ #14918 review cycle 4: this paragraph used to say "both forks now print
+    // the observation phrasing", which the paragraphs BELOW falsify — those
+    // phrases are deleted. Nothing here SELECTS on the fork (nor on `paused`,
+    // which is retained only because both call sites pass it — that call shape
+    // is pinned in wizardArchived.test.js — not because it picks a string);
+    // `buildFork` stays in the signature for the same reason.
     //
     // ⛔ #14907 (owner direction) — BOTH observation phrases are DELETED:
     // "No connection observed yet" and "Setup paused — no connection observed
