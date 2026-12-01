@@ -8698,8 +8698,14 @@ def _cmd_record(args) -> int:
 
     Exit codes: 0 for changed AND for the declarative no-op (recording is
     already in the requested state — a verb named for the function is
-    idempotent); 1 for a refusal or a failure, with the reason on stderr and
-    nothing half-done.  The no-op never prints a success sentence over itself.
+    idempotent); 1 for a refusal or a failure, with the reason on stderr.  A
+    REFUSAL removes nothing at all (every check runs in a verify pass before
+    any write).  A FAILURE can still have landed the work it reports above,
+    because some failure paths act before they give up — so exit 1 means "not
+    fully done", NEVER "no change": read the `action` lines printed above it
+    and `tortoise hooks status`.
+
+    The no-op never prints a success sentence over itself.
     """
     import sys as _sys
     from pathlib import Path as _P

@@ -3684,7 +3684,8 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
-def _removal_refusal(dst: Path, shipped: bytes) -> str:
+def _removal_refusal(dst: Path, shipped: bytes, *,
+                     name_is_ownership: bool = False) -> str:
     """Refusal when a deletion target is present but not provably ours.
 
     ⛔ A DELETE HAS NO UNDO, so this test is STRICTER than the one this module
@@ -3693,12 +3694,35 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     whose own contract says so in as many words: it is "FAIL-OPEN toward
     'ours'", the installer that uses it "never a silent overwrite, never a
     **delete**", and "do not read the tuple as a security boundary".  A
-    substring sniff is therefore NOT evidence a delete may stand on — a
-    user's own hook that exports ``TORTOISE_API_KEY`` would be classified
-    ours and removed, registration and all.  A delete requires POSITIVE proof
-    of authorship: the exact shipped bytes, or our column-0
-    ``tortoise-hook-version: N`` marker (:func:`read_hook_version`), which is
-    what a genuinely old install carries.
+    substring sniff is therefore NOT evidence a delete may stand on — a user's
+    own hook that exports ``TORTOISE_API_KEY`` would be classified ours and
+    removed, registration and all.
+
+    A delete requires POSITIVE proof of authorship, in this order:
+
+    * ``name_is_ownership`` — the file sits at a name ENUMERATED from the
+      shipped artifact set, inside an artifact root this installer creates (the
+      Pi extensions dir's uniquely-named ``.ts`` pair, OpenClaw's plugin
+      directory).  The name IS the proof there, because the enumeration comes
+      from our own source rather than from the file's contents; three of
+      OpenClaw's four payloads carry no authorship marker at all, so a
+      content test would refuse a locally edited ``package.json`` and leave the
+      provably-ours ``index.mjs`` behind (#14935 review round 3).
+    * the exact shipped bytes, or
+    * our column-0 ``tortoise-hook-version: N`` marker
+      (:func:`read_hook_version`) — a marker is a claim the artifact makes
+      about itself, read by the same reader the install/verify paths use.  A
+      local EDIT keeps the marker, so it stays provably ours and
+      :func:`_backup_before_remove` then preserves it.
+
+    ⛔ A PRE-#3795 INSTALL CARRIES NO MARKER, and is refused here rather than
+    sniffed into a delete.  It is indistinguishable from a user's own hook that
+    merely mentions a Tortoise identifier (that is what the sniff's own contract
+    says), and the two cannot be separated by content.  The refusal names the
+    CONVERGING remedy instead: ``tortoise hooks upgrade`` writes the marker on a
+    real install, after which ``off`` removes it.  On a user's own file the
+    upgrade is the ordinary replace path (which keeps a ``.bak``), so the file
+    is never silently lost.
 
     ``dst`` must also be a REGULAR file: a symlink is refused rather than
     unlinked — unlinking it would destroy a link the user made, and a link at
@@ -3714,14 +3738,23 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     if not dst.is_file():
         return (f"Refusing: {dst} exists but is not a regular file — nothing "
                 "was removed. Move it aside yourself.")
+    if name_is_ownership:
+        # The name came from the shipped payload enumeration, inside a root this
+        # installer creates — see the docstring.
+        return ""
     if _is_regular_unchanged(dst, shipped):
         return ""
-    # ⛔ THE AUTHORSHIP MARKER, not the fail-open sniff: a marker is a claim the
-    # artifact makes about itself, and `read_hook_version` is the same reader
-    # the install/verify paths use. A local EDIT keeps the marker, so it stays
-    # provably ours — and `_backup_before_remove` then preserves it.
     if hook_install.read_hook_version(dst) is not None:
         return ""
+    if hook_install._looks_like_our_script(dst):
+        return (
+            f"Refusing: {dst} carries no Tortoise authorship marker — its body "
+            "merely mentions a Tortoise identifier, which is also what a "
+            "user's own hook can look like, so it is not provably ours and "
+            "nothing was removed. If it IS ours (a pre-#3795 install with no "
+            "marker), run `tortoise hooks upgrade` — that writes the marker, "
+            "and `tortoise record off` then removes it. If it is yours, leave "
+            "it as it is.")
     return (f"Refusing: {dst} exists but carries neither the shipped bytes "
             "nor a Tortoise authorship marker, so it is not provably ours — "
             "nothing was removed. Move it aside yourself, so another "
@@ -3900,6 +3933,13 @@ def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
             f"shipped artifact not found for {missing_src} — this install is "
             "incomplete (broken package?), so NOTHING was removed."))
     for dst, shipped in artifacts:
+        # ⛔ CONTENT proof, NOT the name: the Pi extensions directory is SHARED
+        # with every other extension the user installed, so a foreign file at
+        # our artifact's path is not ours to delete (the seam's own P0 arm
+        # drives that). The Pi artifacts carry our `// tortoise-hook-version`
+        # marker, so a locally edited copy stays provably ours and is backed
+        # up. `name_is_ownership` is reserved for seam roots this installer
+        # CREATES and enumerates — see `_remove_openclaw`.
         refusal = _removal_refusal(dst, shipped)
         if refusal:
             return InstallResult(harness, checked=checked, error=refusal)
@@ -4286,7 +4326,7 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
                     f"Refusing: {path} is not a file this installer writes — "
                     "the plugin directory holds something else, so nothing "
                     "was removed. Move that file out and re-run."))
-            refusal = _removal_refusal(path, shipped)
+            refusal = _removal_refusal(path, shipped, name_is_ownership=True)
             if refusal:
                 return InstallResult(harness, checked=checked, error=refusal)
             present.append(path.name)

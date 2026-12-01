@@ -327,6 +327,89 @@ def test_claude_off_refuses_a_settings_shape_it_cannot_subtract_from(
             "registration document that still invokes them")
 
 
+def test_claude_off_refuses_a_markerless_hook_and_names_the_converging_remedy(
+        cli, root, home):
+    """⛔ A PRE-#3795 INSTALL IS REFUSED, NOT SNIFFED INTO A DELETE — and the
+    refusal must not be a dead end (#14935 review round 3).
+
+    A pre-#3795 hook carries our body but no `tortoise-hook-version` marker, so
+    it is indistinguishable from a user's own hook that merely mentions a
+    Tortoise identifier — the sniff's own contract says it is fail-open and is
+    not a boundary a DELETE may stand on. Refusing is therefore right; telling
+    the user only "move it aside" is not, because the file IS ours. The
+    message names the converging remedy, and this arm proves the convergence:
+    after `tortoise hooks upgrade` the marker exists and `record off` removes
+    the hook.
+
+    Mutation: delete on `_looks_like_our_script` (the user-file hazard comes
+    back), or drop the remedy from the message (the refusal becomes a dead
+    end for owners of old installs)."""
+    assert cli("record", "on", "--harness", "claude").returncode == 0
+    start = root / ".claude" / "hooks" / "session-start.sh"
+    # Peel the install back to its pre-#3795 shape: the body (and so the
+    # signatures) survive, the authorship marker does not.
+    body = [ln for ln in start.read_text(encoding="utf-8").splitlines()
+            if "tortoise-hook-version" not in ln]
+    start.write_text("\n".join(body) + "\n", encoding="utf-8")
+    assert hook_install.read_hook_version(start) is None, "precondition"
+    assert hook_install._looks_like_our_script(start), (
+        "precondition: the body signatures still identify it")
+    before = _settings(root)
+
+    result = cli("record", "off", "--harness", "claude")
+    assert result.returncode != 0, (
+        "a markerless file is not provably ours — a delete may not stand on "
+        "the fail-open sniff")
+    assert "tortoise hooks upgrade" in result.stderr, (
+        "the refusal must name the CONVERGING remedy, not just 'move it "
+        f"aside' for a file this installer wrote; got: {result.stderr}")
+    assert start.is_file(), "a refusal removes nothing"
+    assert _settings(root) == before, "no registration was touched"
+
+    # …and the named remedy converges: upgrade writes the marker, then `off`
+    # removes the hook.
+    upgraded = hook_install.upgrade_install(root, "claude", home=home)
+    assert upgraded.refused is None, upgraded.refused
+    assert hook_install.read_hook_version(start) is not None, (
+        "`hooks upgrade` must write the marker the verb then recognises")
+    assert cli("record", "off", "--harness", "claude").returncode == 0
+    assert not start.exists(), "after the upgrade, `off` removes it normally"
+
+
+def test_openclaw_off_removes_a_locally_edited_unmarkered_payload(cli, home):
+    """Three of OpenClaw's four payloads carry NO authorship marker, so a
+    content test refuses a locally edited one and strands the provably-ours
+    `index.mjs` beside it — the backup path unreachable for the very case it
+    exists for (#14935 review round 3).
+
+    The plugin DIRECTORY is this installer's, and the payload names come from
+    the shipped enumeration, so the NAME is the ownership proof: a
+    bytes-differing copy is backed up and then removed.
+
+    Mutation: apply the content test to the artifact seams too — the whole
+    removal refuses and no `.bak` is written."""
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(
+        json.dumps({"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    edited = plugin_dir / "package.json"
+    assert hook_install.read_hook_version(edited) is None, (
+        "precondition: this payload carries no marker")
+    edited.write_text(edited.read_text(encoding="utf-8") + "\n",
+                      encoding="utf-8")
+
+    result = cli("record", "off", "--harness", "openclaw")
+    assert result.returncode == 0, result.stderr
+    assert not edited.exists(), "the edited payload is removed"
+    assert not (plugin_dir / "index.mjs").exists(), (
+        "the provably-ours entry must not be stranded by a refused sibling")
+    backups = list(plugin_dir.glob("package.json.bak*")) if plugin_dir.exists() else []
+    assert backups, (
+        "a locally edited payload must be preserved as a .bak before removal")
+
+
 def test_claude_off_refuses_a_symlink_at_our_path_and_removes_nothing(root, tmp_path):
     """A symlink at our path is not evidence that the LINK is ours; unlinking it
     would destroy a user's link. Refuse, remove nothing.
