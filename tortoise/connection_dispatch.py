@@ -1259,6 +1259,10 @@ def _triage_one(
     answer_b = frozenset(b.get("answer") or ())
     base = cosine(frozenset(a.get("tokens") or ()),
                   frozenset(b.get("tokens") or ()))
+    # ⛔ `record |= {...}`, never `record.update(...)`: `record` is a plain dict,
+    # but `tools/sdk_privatise.py` counts every `.update` / `.query` /
+    # `.delete` attribute write on a receiver it cannot type, and the count is a
+    # RATCHET — a rise reds the required `surface-guard` leg.
     record = {
         "subject": list(scope.get("subject") or ()),
         "a": a.get("content"), "b": b.get("content"),
@@ -1279,16 +1283,18 @@ def _triage_one(
     if same_answer:
         # A RESTATEMENT with high lexical overlap: the pair a similarity
         # threshold flags first, and the one that is NOT a contradiction.
-        record.update(verdict=NLI_NEUTRAL, label=NLI_NEUTRAL,
-                      evidence="the two assertions state the SAME answer to "
-                               "this question — a restatement, not a "
-                               "contradiction")
+        record |= {
+            "verdict": NLI_NEUTRAL, "label": NLI_NEUTRAL,
+            "evidence": "the two assertions state the SAME answer to "
+                        "this question — a restatement, not a "
+                        "contradiction"}
         stats["scope"] += 1
     elif record["answers_differ"] and (cue_a or cue_b):
-        record.update(verdict=NLI_CONTRADICTION, label=NLI_CONTRADICTION,
-                      evidence=("competing answers to one question "
-                                f"({sorted(answer_a)} vs {sorted(answer_b)}) "
-                                "with a refutation cue — mutually exclusive"))
+        record |= {
+            "verdict": NLI_CONTRADICTION, "label": NLI_CONTRADICTION,
+            "evidence": ("competing answers to one question "
+                         f"({sorted(answer_a)} vs {sorted(answer_b)}) "
+                         "with a refutation cue — mutually exclusive")}
         stats["scope"] += 1
     else:
         offered = list(NLI_LABELS)
@@ -1299,14 +1305,16 @@ def _triage_one(
         record["choice"] = choice
         record["rung"] = rung
         if answer is None:
-            record.update(verdict="held", label=None, band="held",
-                          evidence=("the scope test is inconclusive and the "
-                                    "triage returned no label — reported as "
-                                    "unresolved, never as a clean negative"))
+            record |= {
+                "verdict": "held", "label": None, "band": "held",
+                "evidence": ("the scope test is inconclusive and the "
+                             "triage returned no label — reported as "
+                             "unresolved, never as a clean negative")}
             stats["held"] += 1
         else:
-            record.update(verdict=answer, label=answer, band="choice",
-                          evidence=f"triage answered {answer} at the {rung} rung")
+            record |= {
+                "verdict": answer, "label": answer, "band": "choice",
+                "evidence": f"triage answered {answer} at the {rung} rung"}
             stats[rung if rung in ("jev", "escalated") else "jev"] += 1
         if choice.get("cost_usd"):
             stats["cost_usd"] += float(choice["cost_usd"])

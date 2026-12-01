@@ -88,7 +88,7 @@ def test_the_parent_edge_is_written_when_the_story_states_it(sdk, monkeypatch):
     res = _capture_with(sdk, monkeypatch, embed)
     assert res.get("errors") == [], res.get("errors")
     proj = sdk._get_proj()
-    edges = proj.g.query(
+    edges = proj.g.ro_query(
         "MATCH (a:Object)-[r]->(b:Object) "
         "WHERE r.hasPart IS NOT NULL OR type(r) IN ['hasPart','contains'] "
         "RETURN type(r), a.name, b.name").result_set
@@ -126,7 +126,7 @@ def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
     res = _capture_with(sdk, monkeypatch, embed)
     assert res.get("errors") == [], res.get("errors")
     proj = sdk._get_proj()
-    names = {r[0] for r in proj.g.query(
+    names = {r[0] for r in proj.g.ro_query(
         "MATCH (n:Object) RETURN n.name").result_set}
     assert "Tortoise" in names, names
     assert "build #812" not in names, names
