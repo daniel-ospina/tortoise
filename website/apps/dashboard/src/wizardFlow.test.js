@@ -394,7 +394,12 @@ test('#14907: the choice clause names what was chosen, and nothing for an open c
     "'unsure' is a deferral, not a fork value — it has no chosen-state clause")
 })
 
-test('#14907: the options lock on completion, never on "an answer exists"', () => {
+test('#14907/#14935: `forkAnswerLocked` names COMPLETION; the card locks on completion AND an answer', () => {
+  // #14935: the helper answers half of the rendered lock, and the card applies the
+  // other half (`wizardForkLocked && !!wizardFork`, mirroring the server's
+  // `n.fork IS NULL OR NOT $os_wire_complete`). Read this title with that: a
+  // complete org with no answer is NOT locked, and `wizardForkCardEscapable.test.js`
+  // executes the rendered consequence of both halves.
   // The reported defect: after one click every option was disabled, so a
   // misclick could only be corrected by being refused. The gate and the copy are
   // two surfaces of ONE fact, and they must agree.

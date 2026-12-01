@@ -9430,15 +9430,17 @@ function claimIntentInFlight() {
   //
   // ⛔ #14935 review (P1, blocking): "setup is finished" is NOT the whole bound.
   // Completion says the ORG is finished; it says nothing about whether an ANSWER
-  // exists, and a complete org can carry `fork = NULL` — `state.py` reads
+  // exists, and a complete org can carry `fork = NULL` — the projection reads
   // `fork=None` as its read-time default, and `wizardResume.js` deliberately lands
   // a complete org whose graph is missing on THIS card (the remaining work is
   // connect, the step whose write creates the graph). Locking on completion ALONE
-  // therefore shipped a card with three dead buttons and no Continue — `:10085`
-  // renders Continue only for an answer — i.e. an unrecoverable screen, reachable
-  // from the done page's own Back chain. The server's predicate is
+  // therefore shipped a card with three dead buttons and no Continue — the nav's
+  // `wizardForkChosen || (onboarding && onboarding.fork)` gate renders it only for
+  // an answer — i.e. an unrecoverable screen, reachable from the done page's own
+  // Back chain. The server's predicate is
   // `SET n.fork = … WHEN n.fork IS NULL OR NOT $os_wire_complete`
-  // (`state.py:1024-1032`): a FIRST answer on a complete org is ACCEPTED. The lock
+  // (`tortoise/onboarding/state.py:1027-1034`): a FIRST answer on a complete org
+  // is ACCEPTED. The lock
   // is `wizardForkLocked && !!wizardFork` — exactly that predicate. `wizardForkLocked`
   // keeps its own meaning ("setup is finished"); the answer half is applied where
   // the controls are rendered. The rendered consequence (an unanswered complete
@@ -10071,7 +10073,7 @@ function claimIntentInFlight() {
                           // ⛔ #14935 review (P1): `wizardForkLocked && !!wizardFork`, never
                           // `wizardForkLocked` alone — a change is refused only when an answer
                           // EXISTS and the org is complete, which is the server's own condition
-                          // (`state.py:1024-1032`). Without the `!!wizardFork` half, a complete
+                          // (`tortoise/onboarding/state.py:1027-1034`). Without the `!!wizardFork` half, a complete
                           // org with `fork = NULL` — which the server still accepts a first
                           // answer from — got three disabled buttons and no Continue: a card with
                           // no way forward. `wizardForkCardEscapable.test.js` executes this card

@@ -233,9 +233,17 @@ export function forkChangeabilityNote(onboardingComplete) {
     : ' You can change this until setup is finished.'
 }
 
-//: Whether the fork card's options are dead. ONLY a completed setup locks them:
+//: Whether a completed setup forbids a fork CHANGE (`onboarding_complete === true`):
 //: the pre-#14907 gate was "a fork value exists", which made a misclick
 //: uncorrectable from the card that caused it.
+//:
+//: ⛔ #14935: this answers HALF the question and must not be read as the whole
+//: lock. The rendered lock is `forkAnswerLocked(...) && !!wizardFork` — completion
+//: AND an answer existing — because that is exactly what the server refuses
+//: (`tortoise/onboarding/state.py:1027-1034`: `SET n.fork = … WHEN n.fork IS NULL
+//: OR NOT $os_wire_complete`), and a complete org may legally carry `fork = NULL`.
+//: Completion alone disables the options of a card `Continue` cannot advance,
+//: which is the dead end #14935 repaired.
 export function forkAnswerLocked(onboardingComplete) {
   return onboardingComplete === true
 }
@@ -365,8 +373,11 @@ export function orgNameError(name) {
 //   'set'  — fork already persisted (chosen earlier, or INHERITED by org B at
 //            creation — compact orgs never re-ask): the card renders a
 //            read-only summary + Continue. #14907: this state does NOT disable
-//            the options — they lock on `onboarding_complete === true`
-//            (`forkAnswerLocked`), never on an answer merely existing.
+//            the options while setup is open. #14935: the rendered lock is
+//            completion AND an answer existing (`forkAnswerLocked(...) &&
+//            !!wizardFork`), so an answered card on a COMPLETE org locks and
+//            shows Continue, while an answered card on an OPEN org stays
+//            changeable — never "an answer merely exists".
 // fork values are 'self' | 'build' (state.py FORK_VALUES) — 'unsure' is a
 // fork-card ANSWER, never a fork value (forkStepState('unsure') === 'ask').
 export function forkStepState(fork) {

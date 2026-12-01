@@ -139,10 +139,13 @@ async function renderCard(source, world) {
       wizardForkError: "''",
       onboarding: JSON.stringify(world.onboarding),
       wizardForkChosen: JSON.stringify(world.chosen),
-      // main.jsx:2436 — the HOISTED derivation; both sides of the card read it.
+      // `wizardForkChosen || (onboarding && onboarding.fork) || ''` — main.jsx's
+      // HOISTED derivation, which BOTH sides of the card read. The call site is
+      // pinned below so this copy cannot drift from the app.
       wizardFork: "wizardForkChosen || (onboarding && onboarding.fork) || ''",
       wizardForkBusy: 'false',
-      // main.jsx:9446 — `forkAnswerLocked(onboarding && onboarding.onboarding_complete)`.
+      // `forkAnswerLocked(onboarding && onboarding.onboarding_complete)` — the
+      // app's own lock derivation (its call site is pinned below).
       wizardForkLocked: 'forkAnswerLocked(onboarding && onboarding.onboarding_complete)',
       wizardCatalog: 'null',
       handleWizardFork: '() => {}',
@@ -189,6 +192,20 @@ test('#14935 P1: the ANSWERED complete org is locked, and Continue is on screen'
   const continueControl = card.buttons.find((b) => b.label.startsWith('Continue'))
   assert.ok(continueControl && !continueControl.disabled,
     'Continue must be enabled for an answered org — it is the ONLY forward control once the options lock')
+})
+
+test('#14935 P1: the probe\'s world is the app\'s derivation, pinned at the call sites', () => {
+  // The rendered worlds above bind `wizardFork` and `wizardForkLocked` from source
+  // text copied out of main.jsx. Copied text drifts: a call-site edit would leave
+  // both worlds rendering from the stale copy while the app ships something else,
+  // and this file — the one that exists to catch a dead card — would stay green on
+  // exactly the re-opened defect. So the copies are pinned to their call sites.
+  assert.match(mainJsxSrc,
+    /const wizardForkLocked = forkAnswerLocked\(onboarding && onboarding\.onboarding_complete\)/,
+    'the WORLD binds `wizardForkLocked` from this derivation — change both together')
+  assert.match(mainJsxSrc,
+    /const wizardFork = wizardForkChosen \|\| \(onboarding && onboarding\.fork\) \|\| ''/,
+    'the WORLD binds `wizardFork` from this derivation — change both together')
 })
 
 test('#14935 P1 falsifiability: the pre-fix predicate renders a dead end, and this checker says so', async () => {

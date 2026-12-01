@@ -16,7 +16,7 @@ import {
   captureRowStateWordForHarness,
   lastErrorForHarness,
 } from './captureStatus.js'
-import { HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
+import { HARNESS_CAPTURE_STATUS_LABEL, HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
 
 test('canonical 4-state vocabulary is off → install-pending → waiting → active', () => {
   assert.deepEqual(CAPTURE_STATES, ['off', 'install-pending', 'waiting', 'active'])
@@ -386,16 +386,19 @@ test('#3700/#14907: the failure sub-line is the alert alone, and renders only fo
   // observed" — the owner's original complaint, still rendered on the page that
   // complaint was about, while Settings said `No sessions yet` for the same state.
   // The done sentence now uses the row's words plus the clause that explains them,
-  // so the pin below also serves as the one-vocabulary guard: reverting it to a
-  // second spelling reddens here.
+  // and the guard below reads the LABEL TABLE the sentence interpolates (not a
+  // literal declared in this test), so a reintroduction of the complaint string
+  // anywhere in that table reddens here.
   const NOTHING_FILED_YET = 'on, but there are no sessions yet — nothing is filed until your agent runs one'
   assert.equal(captureStatusLabelForHarness({ session_recording: true }, 'cursor'), NOTHING_FILED_YET)
   // `waiting` (an install probe, no receipt) is the same fact to a reader and is
   // worded identically — the row collapses the pair too (`CAPTURE_ROW_STATE_WORD`).
   assert.equal(captureStatusLabelForHarness({ session_recording: true, install_probe_cursor: true }, 'cursor'),
     NOTHING_FILED_YET)
-  assert.ok(!NOTHING_FILED_YET.includes('not yet observed'),
-    'the owner\'s complaint string must not survive in the done sentence')
+  const complaint = 'not yet observed'
+  assert.deepEqual(
+    Object.entries(HARNESS_CAPTURE_STATUS_LABEL).filter(([, v]) => v.includes(complaint)), [],
+    'the owner\'s complaint string must not survive in the done sentence table')
   assert.equal(captureStatusLabelForHarness(null, 'claude'), 'off')
   assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'off')
 })

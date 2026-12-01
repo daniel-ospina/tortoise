@@ -2191,11 +2191,13 @@ def _connected_projection(*, receipt: str | None = None, probe: str | None = Non
     projection must be WRAPPED by `_wire` (`{"onboarding": …}`) — the app reads
     `st.onboarding`.
 
-    `fork` is deliberately ABSENT: #14935 made the fork card's options lock on
+    `fork` is deliberately ABSENT: #14935 made the card's options lock on
     `onboarding_complete === true AND an answer exists` (the server's own
-    predicate), so a fork on an INCOMPLETE org no longer disables them — but
-    `_walk_to_connect` must still pick, and a projection that carried `fork`
-    would make the pick a no-op the assertions here never exercise.
+    predicate), so a fork on an INCOMPLETE org no longer disables them — the
+    point of omitting it here is that these projections are the UNANSWERED arm,
+    and a `fork` key would silently move every journey below onto the answered
+    arm (the click still writes and still advances — it is simply a different
+    state than the one each docstring claims to walk).
     """
     proj = {"org_id": "team_o", "status": "active",
             "onboarding_complete": False,
