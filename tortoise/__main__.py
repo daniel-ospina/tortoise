@@ -7309,6 +7309,113 @@ def _install_capture_seam(args, install_capture) -> int:
     return 0
 
 
+def _cmd_record(args) -> int:
+    """`tortoise record on|off --harness <h>` — the per-machine switch (#14907).
+
+    ``on`` installs the capture seam (the same call `tortoise install` makes —
+    idempotent, and a re-run is the upgrade path); ``off`` is its merge-inverse
+    (:func:`tortoise.capture_install.remove_capture`). Both directions report
+    ONLY what they actually did: an already-stopped machine prints the no-op
+    rather than a claim, which is the #3808 R13 contract applied to the
+    destructive direction.
+
+    The Organization switch is NOT this verb. It is a server-side stop
+    (captures refused) and it lives in Settings → Memory sources; the served
+    onboarding instructions document both, because an agent asked to "stop
+    recording" that found only the Organization switch would stop it for every
+    machine in the org.
+
+    Exit: 0 on success (including a clean no-op), 1 on a refusal.
+    """
+    from pathlib import Path as _P
+
+    from tortoise.capture_consent import (
+        CAPTURE_OPT_IN_ENV,
+        capture_consent_enabled,
+    )
+    from tortoise.capture_install import CONSENT_GATED_SEAMS
+
+    harness = args.harness
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    if args.state == "on":
+        from tortoise.capture_install import install_capture
+
+        result = install_capture(
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+    else:
+        from tortoise.capture_install import remove_capture
+
+        result = remove_capture(
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+
+    if not result.ok:
+        # Actions first, then the failure (#10241): a failed run can still have
+        # changed state (a registration removed, a script deleted), and a user
+        # told only FAILED cannot tell what is left on their machine.
+        for action in result.actions:
+            print(action)
+        print(f"record {args.state} FAILED for {harness}: {result.error}",
+              file=sys.stderr)
+        return 1
+    for action in result.actions:
+        print(action)
+
+    # ⛔ THE OUTCOME SENTENCES ARE GATED ON A REAL RUN AND ON THE REAL GATE
+    # (#14907 stage 5 review, two P1/P2 findings, both measured):
+    #   * `changed` keeps its WOULD-CHANGE meaning under `--dry-run`
+    #     (`InstallResult`'s own contract), so printing "now records" after a
+    #     dry run claims a write that did not happen;
+    #   * and on the three consent-gated seams the recorder is NOT the whole
+    #     gate — the machine must also export `TORTOISE_CAPTURE` — so "now
+    #     records" printed over a closed gate was the "instructions that fail"
+    #     defect this stage removes, contradicting its own next line.
+    gated = harness in CONSENT_GATED_SEAMS
+    opt_in_present = capture_consent_enabled() if gated else True
+
+    if dry_run:
+        print("(dry run — nothing was changed)")
+        return 0
+
+    if args.state == "on":
+        if gated and not opt_in_present:
+            # The recorder IS installed (that is what this verb did); recording
+            # is not yet happening, and the sentence says exactly that.
+            print(f"{harness}'s recorder is installed on this machine — it "
+                  "files nothing until the machine opts in.")
+            print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
+                  f"launches {harness} (a credential alone never enables it).")
+        elif result.changed:
+            print(f"{harness} now records Tortoise sessions on this machine.")
+        else:
+            print(f"{harness} already records on this machine — nothing to do.")
+        if gated and opt_in_present:
+            print(f"This shell has the capture opt-in ({CAPTURE_OPT_IN_ENV}), "
+                  "so captures from it are filed.")
+        if harness == "pi" and result.changed:
+            print(_PI_RESTART_GUIDANCE)
+    else:
+        if result.changed:
+            print(f"{harness} no longer records Tortoise sessions on this "
+                  "machine.")
+        else:
+            # An ABSENCE is not a verdict, and this verb only inspected ONE
+            # root: Claude's seam is project-scoped, so "no recorder on this
+            # machine" would be a claim about every other checkout made from a
+            # single directory. Name the root that was read.
+            scope = (f"{Path(getattr(args, 'dir', '.')).resolve()}"
+                     if harness == "claude" else "the HOME-scoped config")
+            print(f"No {harness} recorder found in {scope} — nothing to stop "
+                  "here (re-run with --dir if it was installed elsewhere).")
+        # The copied sentence in Settings promises exactly this, so the verb
+        # that carries it must keep the promise (and be seen to).
+        print(f"The MCP connection is untouched — {harness} still reaches "
+              "Tortoise memory. To stop capture for the WHOLE Organization "
+              "instead, turn off Agent session recording in Settings → "
+              "Memory sources.")
+    return 0
+
+
 def _install_read_hook(args) -> int:
     """`tortoise install <harness>` read half — the read-hook registration.
 
@@ -19221,6 +19328,33 @@ def main(argv: list[str] | None = None) -> int:
     hooks_upgrade.add_argument(
         "--dry-run", action="store_true",
         help="Print the planned writes without touching anything")
+    # tortoise record on|off — the per-MACHINE recording switch (#14907 stage 5).
+    # The Organization switch is a different, server-side stop (captures
+    # refused); this one starts or stops the RECORDER on this machine. It is
+    # its own verb because the recording decision now lives on the onboarding
+    # harness step (block 4), and the user must be able to change their mind
+    # later without re-running the wizard. Deliberately NOT an MCP tool
+    # (#14907: "we don't add it to the MCP") — stopping a recorder is a local
+    # act that needs the shell.
+    rec = sp.add_parser(
+        "record",
+        help="Start or stop recording Tortoise sessions on THIS machine "
+             "(the Organization-wide switch is Settings → Memory sources)")
+    rec.add_argument(
+        "state", choices=["on", "off"],
+        help="on = install the recorder for this harness; off = remove it")
+    rec.add_argument(
+        "--harness", required=True,
+        choices=["claude", "codex", "cursor", "pi"],
+        help="Harness whose recorder to start or stop")
+    rec.add_argument(
+        "--dir", default=".",
+        help="Project directory the Claude Code recorder installs into "
+             "(default: cwd). Ignored by the HOME-scoped harnesses, which "
+             "resolve $CODEX_HOME / ~/.cursor / ~/.pi")
+    rec.add_argument(
+        "--dry-run", action="store_true",
+        help="Print what would change without touching anything")
     # tortoise volunteer — per-turn volunteering-memory reflex (epic #2080
     # end-state platform seams, #2119/#2123 et al). ONE thin CLI over the
     # shared canonical pipeline (POST /v1/context hosted / SDK
@@ -19525,6 +19659,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_context(args)
     elif args.cmd == "install":
         return _cmd_install_hooks(args)
+    elif args.cmd == "record":
+        return _cmd_record(args)
     elif args.cmd == "hooks":
         return _cmd_hooks(args)
     elif args.cmd == "volunteer":

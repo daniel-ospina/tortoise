@@ -1,0 +1,449 @@
+"""#14907 stage 5 — `tortoise record on|off --harness <h>`.
+
+The Settings → Memory sources rows promise, in a copied sentence, that
+`tortoise record off --harness <h>` stops recording on THAT machine and leaves
+the MCP connection in place. Every test here drives the REAL library call or the
+REAL CLI and asserts the **resolved outcome on disk** — file bytes, the merged
+registration, exit code, stdout — never source text.
+
+The property that matters most is the inverse one: a removal that leaves a live
+recorder is WORSE than none, because the user was told recording stopped. So the
+round trip is asserted per harness (install → remove → the seam is gone AND the
+registration is gone), and the guards (a foreign artifact is never deleted, a
+foreign hook in the same event survives) are asserted where they are.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tortoise import capture_install
+from tortoise.capture_install import install_capture, remove_capture
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_HOOKS_DIR = _REPO_ROOT / "tortoise" / "claude-hooks"
+_PY = sys.executable
+_END = (_HOOKS_DIR / "session-end.sh").read_bytes()
+
+
+def _run(argv, env, cwd, timeout=180):
+    return subprocess.run(
+        [_PY, "-m", "tortoise", *argv],
+        env=env, cwd=str(cwd), capture_output=True, text=True,
+        timeout=timeout,
+    )
+
+
+@pytest.fixture
+def home(tmp_path) -> Path:
+    h = tmp_path / "home"
+    h.mkdir()
+    return h
+
+
+@pytest.fixture
+def root(tmp_path) -> Path:
+    r = tmp_path / "proj"
+    r.mkdir()
+    return r
+
+
+@pytest.fixture
+def cli(tmp_path, home, root):
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        # Hermetic: an ambient CODEX_HOME would send the codex half into the
+        # REAL ~/.codex. Empty ⇒ ~/.codex under the temp HOME.
+        "CODEX_HOME": "",
+        "TORTOISE_DB_URI": "",
+        "TORTOISE_SECRET_PEPPER": "test-static-pepper",
+    }
+    # A capture opt-in in the ambient environment would flip the printed
+    # guidance, so the consent matrix below owns that variable.
+    env.pop("TORTOISE_CAPTURE", None)
+    return (lambda *argv: _run(argv, env, root)), env
+
+
+def _settings(root: Path) -> dict:
+    return json.loads((root / ".claude" / "settings.json").read_text())
+
+
+# ── the round trip: install → remove ────────────────────────────────────
+
+
+def test_claude_round_trip_removes_scripts_and_registrations(root):
+    """Mutation: remove only the scripts (the registration survives and Claude
+    Code executes a missing hook at every session end) — or only the
+    registrations (an orphan script whose recorder is still on disk)."""
+    assert install_capture("claude", root=root).ok
+    hooks_dir = root / ".claude" / "hooks"
+    assert (hooks_dir / "session-end.sh").is_file()
+    events = _settings(root)["hooks"]
+    assert all(events.get(e) for e in ("SessionStart", "SessionEnd",
+                                      "UserPromptSubmit"))
+
+    res = remove_capture("claude", root=root)
+    assert res.ok, res.error
+    assert res.changed is True
+    assert not (hooks_dir / "session-end.sh").exists()
+    assert not (hooks_dir / "session-start.sh").exists()
+    assert not (hooks_dir / "session-turn.sh").exists()
+    # Every event we registered under is gone (we emptied it), and the file
+    # itself survives — removing a recorder is not deleting a user's settings.
+    assert _settings(root).get("hooks", {}).get("SessionEnd") is None
+    assert (root / ".claude" / "settings.json").is_file()
+
+
+def test_claude_round_trip_is_idempotent_in_both_directions(root):
+    """Mutation: report `changed=True` when there was nothing to remove (the
+    user is told something stopped that was never running)."""
+    assert install_capture("claude", root=root).ok
+    assert remove_capture("claude", root=root).changed is True
+    again = remove_capture("claude", root=root)
+    assert again.ok and again.changed is False
+    assert again.actions == ()
+    # And re-installing after a removal restores the seam (the verb is a
+    # toggle, not a one-way door).
+    back = install_capture("claude", root=root)
+    assert back.ok and back.changed is True
+    assert (root / ".claude" / "hooks" / "session-end.sh").is_file()
+
+
+def test_claude_removal_keeps_a_foreign_hook_in_the_same_event(root):
+    """Mutation: treat any entry under SessionEnd as ours and drop the whole
+    event list — which silently deletes somebody else's hook."""
+    foreign = {"matcher": "", "hooks": [
+        {"type": "command", "command": "/opt/other/notify.sh"}]}
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionEnd": [foreign]}, "model": "opus"}))
+    assert install_capture("claude", root=root).ok
+
+    res = remove_capture("claude", root=root)
+    assert res.ok, res.error
+    doc = _settings(root)
+    assert doc["model"] == "opus", "unrelated settings must survive"
+    assert doc["hooks"]["SessionEnd"] == [foreign], (
+        "the foreign hook must survive byte-identically")
+    assert not (root / ".claude" / "hooks" / "session-end.sh").exists()
+
+
+def test_claude_removal_keeps_a_foreign_sibling_inside_OUR_entry(root):
+    """Mutation: drop the matcher ENTRY when it holds our command, taking a
+    co-registered foreign handler with it (#3700's row is about the same
+    'is this ours' question)."""
+    shared = {"matcher": "", "hooks": [
+        {"type": "command", "command": "/opt/other/notify.sh"}]}
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionEnd": [shared]}}))
+    assert install_capture("claude", root=root).ok
+    # The installer appended a second entry; make the FIRST one carry both.
+    doc = _settings(root)
+    ours = next(e for e in doc["hooks"]["SessionEnd"]
+                if "session-end.sh" in json.dumps(e))
+    doc["hooks"]["SessionEnd"] = [{"matcher": "", "hooks": [
+        {"type": "command", "command": "/opt/other/notify.sh"},
+        *ours["hooks"],
+    ]}]
+    (root / ".claude" / "settings.json").write_text(json.dumps(doc))
+
+    res = remove_capture("claude", root=root)
+    assert res.ok, res.error
+    entries = _settings(root)["hooks"]["SessionEnd"]
+    flat = json.dumps(entries)
+    assert "session-end.sh" not in flat, "our handler must be gone"
+    assert "/opt/other/notify.sh" in flat, "the foreign sibling must survive"
+
+
+def test_claude_removal_refuses_to_delete_a_foreign_script(root):
+    """Mutation: unlink whatever sits at the script path. A user's own
+    `session-end.sh` is not ours to delete."""
+    hooks_dir = root / ".claude" / "hooks"
+    assert install_capture("claude", root=root).ok
+    foreign = hooks_dir / "session-end.sh"
+    # Now make it foreign (an edited file that no longer looks like ours).
+    foreign.write_text("#!/bin/sh\necho something else entirely\n")
+
+    res = remove_capture("claude", root=root)
+    assert res.ok, res.error
+    assert foreign.exists(), "a foreign artifact is never deleted"
+    assert any("left" in a and "in place" in a for a in res.actions), (
+        "the run must SAY it left the file, not report a clean removal")
+
+
+def test_claude_removal_unlinks_a_symlink_without_touching_its_target(root):
+    """Mutation: `Path.unlink()` on the resolved target (a dev checkout's
+    script vanishes)."""
+    target = root / "checkout" / "session-end.sh"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(_END)
+    assert install_capture("claude", root=root).ok
+    link = root / ".claude" / "hooks" / "session-end.sh"
+    link.unlink()
+    link.symlink_to(target)
+
+    res = remove_capture("claude", root=root)
+    assert res.ok, res.error
+    assert not link.exists() and not link.is_symlink()
+    assert target.is_file(), "the file the link pointed at is not ours"
+
+
+def test_claude_removal_dry_run_changes_nothing(root):
+    """Mutation: honour `--dry-run` only for the settings write."""
+    assert install_capture("claude", root=root).ok
+    before = sorted(p.name for p in (root / ".claude" / "hooks").iterdir())
+    res = remove_capture("claude", root=root, dry_run=True)
+    assert res.ok and res.changed is True
+    assert sorted(p.name for p in (root / ".claude" / "hooks").iterdir()) == before
+    assert _settings(root)["hooks"].get("SessionEnd"), "no registration removed"
+    assert all(a.startswith("[dry-run]") for a in res.actions if "left" not in a)
+
+
+def test_claude_removal_refuses_to_touch_unparsable_settings(root):
+    """Mutation: fail open on a broken settings.json and delete the scripts
+    anyway — leaving the registration pointing at nothing."""
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text("{not json")
+    (root / ".claude" / "hooks").mkdir()
+    (root / ".claude" / "hooks" / "session-end.sh").write_bytes(_END)
+    res = remove_capture("claude", root=root)
+    assert not res.ok
+    assert "Refusing" in res.error
+    assert (root / ".claude" / "hooks" / "session-end.sh").exists()
+
+
+def test_removal_leaves_a_foreign_script_when_the_shipped_copy_is_unreadable(
+        root, monkeypatch):
+    """Mutation: gate the ownership sniff on `shipped is not None` — with the
+    shipped artifact unreadable (a broken package, no checkout) the guard
+    vanishes and a wholly foreign file is DELETED (measured: the first cut did
+    exactly that)."""
+    hooks_dir = root / ".claude" / "hooks"
+    assert install_capture("claude", root=root).ok
+    foreign = hooks_dir / "session-end.sh"
+    foreign.write_text("#!/bin/sh\necho my OWN hook, not tortoise at all\n")
+
+    # Simulate a package whose shipped artifact cannot be read.
+    real_is_file = Path.is_file
+
+    def _no_source(self):
+        if self.name == "session-end.sh" and "claude-hooks" in str(self):
+            return False
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", _no_source)
+    res = remove_capture("claude", root=root)
+    monkeypatch.undo()
+    assert res.ok, res.error
+    assert foreign.exists(), "an unreadable SHIPPED copy is not ownership"
+
+
+# ── HOME-scoped seams (codex / cursor) ─────────────────────────────────
+
+
+def test_codex_round_trip_removes_the_home_registration(home):
+    """Mutation: resolve `root` from the cwd for a HOME-scoped harness, so the
+    removal inspects a path Codex never reads and reports success."""
+    assert install_capture("codex", home=home).ok
+    hooks = home / ".codex" / "hooks.json"
+    assert "tortoise-session-end.sh" in hooks.read_text()
+
+    res = remove_capture("codex", home=home)
+    assert res.ok, res.error
+    assert res.changed is True
+    assert not (home / ".codex" / "hooks" / "tortoise-session-end.sh").exists()
+    doc = json.loads(hooks.read_text())
+    assert json.dumps(doc).find("tortoise-session-end.sh") == -1
+
+
+def test_cursor_round_trip_drops_the_flat_entries(home):
+    """Mutation: read Cursor's FLAT entries with the nested reader, so nothing
+    is classified as ours and the removal reports a clean no-op over a live
+    recorder (#3819's shape)."""
+    assert install_capture("cursor", home=home).ok
+    reg = home / ".cursor" / "hooks.json"
+    doc = json.loads(reg.read_text())
+    assert doc["hooks"].get("sessionEnd") and doc["hooks"].get("sessionStart")
+
+    res = remove_capture("cursor", home=home)
+    assert res.ok, res.error
+    assert res.changed is True
+    doc = json.loads(reg.read_text())
+    assert not doc["hooks"].get("sessionEnd"), "the flat capture entry survives"
+    assert not doc["hooks"].get("sessionStart"), "the flat start entry survives"
+    assert not (home / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    # Cursor rejects the WHOLE file on a bad version key, so the key we set
+    # stays (removing a recorder must not invalidate the user's config).
+    assert doc["version"] == 1
+
+
+# ── Pi ─────────────────────────────────────────────────────────────────
+
+
+def test_pi_removal_deletes_the_capture_extension_only(home):
+    """Mutation: delete the extensions DIRECTORY (or the read seam with it) —
+    a recorder stop that silently removes per-turn memory injection."""
+    assert install_capture("pi", home=home).ok
+    ext = home / ".pi" / "agent" / "extensions"
+    assert (ext / capture_install.PI_EXTENSION_NAME).is_file()
+    read_seam = ext / capture_install.PI_VOLUNTEER_EXTENSION_NAME
+    assert read_seam.is_file()
+
+    res = remove_capture("pi", home=home)
+    assert res.ok, res.error
+    assert res.changed is True
+    assert not (ext / capture_install.PI_EXTENSION_NAME).exists()
+    assert read_seam.is_file(), "the read seam is a different capability"
+
+
+def test_pi_removal_is_a_clean_no_op_on_a_clean_machine(home):
+    """Mutation: report `changed=True` with empty actions."""
+    res = remove_capture("pi", home=home)
+    assert res.ok and res.changed is False
+
+
+# ── refusals ───────────────────────────────────────────────────────────
+
+
+def test_openclaw_is_refused_with_its_own_stop_path(home):
+    """Mutation: silently no-op for a seam this verb cannot stop, so a user
+    asking to stop OpenClaw recording believes it stopped."""
+    res = remove_capture("openclaw", home=home)
+    assert not res.ok
+    assert "openclaw plugins uninstall tortoise" in res.error
+
+
+def test_a_harness_with_no_recorder_is_refused(home):
+    """Mutation: accept `--harness chatgpt` and invent a removal."""
+    for h in ("chatgpt", "claude-web", "claude-desktop", "codexDesktop"):
+        res = remove_capture(h, home=home)
+        assert not res.ok, h
+        assert "no recorder" in res.error
+
+
+# ── the CLI ────────────────────────────────────────────────────────────
+
+
+def test_cli_off_then_on_round_trip(cli):
+    """Mutation: wire the verb to a library call that ignores `state`."""
+    run, _env = cli
+    # ⛔ With the consent gate CLOSED `record on` must NOT say "now records":
+    # the recorder is installed, but nothing is filed until the machine opts in.
+    # (Measured contradiction in the first cut: one output said both things.)
+    on = run("record", "on", "--harness", "claude")
+    assert on.returncode == 0, on.stderr
+    assert "now records Tortoise sessions on this machine" not in on.stdout, (
+        "the recorder is installed but the per-machine opt-in is closed — the "
+        "verb must not claim recording")
+    assert "recorder is installed on this machine" in on.stdout
+    assert "TORTOISE_CAPTURE=1" in on.stdout
+
+    off = run("record", "off", "--harness", "claude")
+    assert off.returncode == 0, off.stderr
+    assert "no longer records Tortoise sessions on this machine" in off.stdout
+    assert "MCP connection is untouched" in off.stdout
+    # The Organization switch is a DIFFERENT action and must be named as such.
+    assert "Settings → Memory sources" in off.stdout
+
+
+def test_cli_off_is_a_no_op_the_second_time(cli, root):
+    run, _env = cli
+    assert run("record", "off", "--harness", "claude").returncode == 0
+    second = run("record", "off", "--harness", "claude")
+    assert second.returncode == 0
+    assert "nothing to stop" in second.stdout
+    # AN ABSENCE IS NOT A VERDICT: the verb read ONE root, and it must say so
+    # rather than claim the whole machine has no recorder (Claude's seam is
+    # project-scoped, so another checkout may hold one).
+    assert str(root.resolve()) in second.stdout, (
+        "the no-op sentence must name the root it inspected")
+    assert "this machine has no" not in second.stdout
+
+
+def test_cli_on_claims_recording_only_when_the_opt_in_is_present(cli):
+    """With the opt-in present the verb may MAKE the recording claim; pi's
+    extension install IS its opt-in, so it claims it with no opt-in line at
+    all (printing `export TORTOISE_CAPTURE=1` there would be an instruction the
+    product does not need — the same defect class in reverse)."""
+    run, env = cli
+    res = run("record", "on", "--harness", "pi")
+    assert res.returncode == 0, res.stderr
+    assert "now records Tortoise sessions on this machine" in res.stdout
+    assert "TORTOISE_CAPTURE" not in res.stdout
+
+    opted_in = _run(("record", "on", "--harness", "claude"),
+                    {**env, "TORTOISE_CAPTURE": "1"}, Path(env["HOME"]))
+    assert opted_in.returncode == 0, opted_in.stderr
+    assert "now records Tortoise sessions on this machine" in opted_in.stdout
+
+
+def test_cli_on_reports_the_opt_in_as_present_when_the_shell_has_it(cli):
+    """Mutation: print the export instruction unconditionally, so a machine
+    that already opted in is told it has not."""
+    _run_unused, env = cli
+    env2 = {**env, "TORTOISE_CAPTURE": "1"}
+    res = _run(("record", "on", "--harness", "claude"), env2, Path(env["HOME"]))
+    assert res.returncode == 0, res.stderr
+    assert "This shell has the capture opt-in" in res.stdout
+
+
+def test_cli_dry_run_writes_nothing_and_claims_nothing(cli, root):
+    """Mutation: key the outcome sentence off `changed`, which keeps its
+    would-change meaning under `--dry-run` (`InstallResult`'s contract) — the
+    verb then reports a write that did not happen."""
+    run, _env = cli
+    res = run("record", "on", "--harness", "claude", "--dry-run")
+    assert res.returncode == 0, res.stderr
+    assert "[dry-run]" in res.stdout
+    assert "nothing was changed" in res.stdout
+    assert "now records" not in res.stdout
+    assert not (root / ".claude" / "hooks" / "session-end.sh").exists()
+    # and the same for the destructive direction
+    assert run("record", "on", "--harness", "claude").returncode == 0
+    off = run("record", "off", "--harness", "claude", "--dry-run")
+    assert off.returncode == 0, off.stderr
+    assert "no longer records" not in off.stdout
+    assert (root / ".claude" / "hooks" / "session-end.sh").exists()
+
+
+def test_cli_refusal_exits_nonzero_with_the_reason(cli, root):
+    """Mutation: exit 0 on a refused removal (the caller concludes the
+    recorder stopped)."""
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text("{broken")
+    run, _env = cli
+    res = run("record", "off", "--harness", "claude")
+    assert res.returncode == 1
+    assert "record off FAILED for claude" in res.stderr
+
+
+def test_cli_rejects_an_unknown_harness():
+    """The parser's choices are the set the library can actually act on — a
+    harness accepted here but refused by `remove_capture` reads as a bug."""
+    assert set(capture_install.RECORD_SEAMS) == {"claude", "codex", "cursor", "pi"}
+    # And every recordable seam is a real capture seam.
+    assert set(capture_install.RECORD_SEAMS) <= set(capture_install.CAPTURE_SEAM)
+    # The consent-gated subset is exactly the seams whose shipped artifact gates
+    # on TORTOISE_CAPTURE (claude's hooks read it in bash; codex/cursor shell out
+    # to the gated CLI primitive). Pinned so a new seam must decide.
+    assert set(capture_install.CONSENT_GATED_SEAMS) == {"claude", "codex", "cursor"}
+
+
+def test_mcp_config_is_never_touched(cli, root):
+    """The copied sentence promises 'Leave the MCP connection in place'."""
+    mcp = root / ".mcp.json"
+    mcp.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "command": "python3", "args": ["-m", "tortoise.mcp_bridge"]}}}))
+    before = mcp.read_bytes()
+    run, _env = cli
+    assert run("record", "on", "--harness", "claude").returncode == 0
+    assert run("record", "off", "--harness", "claude").returncode == 0
+    assert mcp.read_bytes() == before

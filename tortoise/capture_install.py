@@ -3608,6 +3608,292 @@ def install_capture(
     return result
 
 
+# ── `tortoise record on|off --harness <h>` — the per-machine recorder (#14907)
+#
+# WHY THIS EXISTS.  #14907's Settings → Memory sources turns the per-harness
+# rows from STATUSES into ACTIONS: each row states one plain state word and
+# offers the one real action, as a sentence the user hands to their agent.  The
+# "stop" action has to name a function the CLI actually has, or the product
+# ships instructions that fail — the exact defect class #14907 removes.  Until
+# this, `install --uninstall` removed only the per-turn READ hook and printed
+# manual `rm` instructions for the capture seam, so there was no way to stop
+# recording on one machine.
+#
+# WHAT "THE SWITCH" IS.  Turning recording off for ONE harness is a LOCAL act
+# (the Organization switch is the server-side stop, and it is a different
+# thing): the recorder is not installed on that machine, or the per-machine
+# consent opt-in (`TORTOISE_CAPTURE`) is not exported.  There is no other local
+# store, so this module does not invent one — `remove_capture` is the
+# merge-inverse of `install_capture`, and the presence of the artifacts IS the
+# per-machine switch.  Idempotent in both directions: stopping an
+# already-stopped machine writes nothing and reports the no-op.
+
+#: The harnesses `tortoise record` can start and stop on THIS machine.
+#:
+#: A seam belongs here iff its capture artifacts can be removed by us.  The
+#: four below are the seams with a recorder (``CAPTURE_SEAM``) minus
+#: ``openclaw``, whose stop path is OpenClaw's own plugin manager
+#: (``openclaw plugins uninstall tortoise``) rather than a file set we wrote —
+#: the same reason `install --uninstall` already prints a manual instruction for
+#: it instead of editing the plugin.  ``codexDesktop`` is not a harness: it is a
+#: wizard LEAF that installs the ``codex`` recorder, so it stops with
+#: ``--harness codex`` and the CLI does not grow a second name for one seam.
+RECORD_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor", "pi"})
+
+#: Seams whose capture is gated on the per-machine consent opt-in IN ADDITION
+#: to the recorder being installed (`tortoise/capture_consent.py`).  ``pi`` and
+#: ``openclaw`` are NOT here: installing that extension IS the opt-in (nothing
+#: further gates it), which is why `record on` prints the opt-in line for these
+#: three and stays silent for the others.
+#:
+#: The three are checked against the shipped artifacts, not asserted: the
+#: claude hooks read ``TORTOISE_CAPTURE`` in bash, and the codex/cursor hooks
+#: shell out to `tortoise session capture`, whose primitive gate is
+#: ``capture_consent.capture_declined_reason``.  Pinned by
+#: ``tests/test_record_verb.py`` (the opt-in line appears for exactly these).
+CONSENT_GATED_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor"})
+
+
+def _remove_capture_registration(data: dict, *, script_name: str, event: str,
+                                 root: Path, hooks_dir: str,
+                                 flat: bool) -> bool:
+    """Remove ONLY our handler(s) for ``script_name`` from ``event``.
+
+    The merge-inverse of :func:`_merge_capture_hooks` (and, for Claude, of
+    :func:`merge_capture_hooks`), sharing the ONE entry-shape reader
+    (``hook_install._entry_command_dicts``) with it: whatever the installer
+    classified as ours is exactly what stops being ours here, so a foreign
+    hook in the same event, or a foreign sibling inside the SAME matcher
+    group, survives untouched.  Returns whether anything was removed.
+
+    Two shapes, because the two file formats differ:
+
+    * nested (Claude/Codex) — drop our child command dict from the entry's
+      ``hooks`` array; drop the ENTRY only when nothing else was left in it
+      (deleting a foreign hook's wrapper would delete the foreign hook);
+    * flat (Cursor) — the entry IS the command dict, so our entry is dropped.
+
+    An event whose list we emptied is dropped from ``hooks`` rather than left
+    as ``[]``: an empty event list is a shape we never wrote.
+    """
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    entries = hooks.get(event)
+    if not isinstance(entries, list):
+        return False
+    kept: list = []
+    removed = False
+    for entry in entries:
+        ours = hook_install._entry_command_dicts(
+            entry, script_name, hooks_dir, root, flat=flat)
+        if not ours:
+            kept.append(entry)
+            continue
+        if flat:
+            removed = True
+            continue
+        children = entry.get("hooks")
+        remaining = ([child for child in children
+                      if not any(child is mine for mine in ours)]
+                     if isinstance(children, list) else None)
+        if remaining:
+            kept.append({**entry, "hooks": remaining})
+        # `remaining` empty or unreadable but `ours` non-empty cannot happen
+        # for the nested shape (`ours` comes from `children`); the entry is
+        # dropped either way, which is the fail-closed direction for a
+        # removal: no registration of ours survives.
+        removed = True
+    if not removed:
+        return False
+    if kept:
+        hooks[event] = kept
+    else:
+        hooks.pop(event, None)
+    return True
+
+
+def _remove_artifact(dst: Path, shipped: bytes | None, *,
+                     dry_run: bool, actions: list[str]) -> bool:
+    """Delete ONE installed artifact, and only when it is ours.
+
+    Returns whether a removal actually changed something.  The guards mirror
+    the installer's, in the direction that matters for a DELETE:
+
+    * a SYMLINK is unlinked — the link, never its target (the checkout a dev
+      install points at is not ours to delete, #3713's rule);
+    * a regular file is deleted when its bytes match the shipped artifact or
+      it otherwise looks like ours (``hook_install._looks_like_our_script``),
+      which covers the stale generation that most needs removing;
+    * a differing file that does NOT look like ours is LEFT IN PLACE with a
+      note, never deleted — a foreign artifact at our path is somebody else's
+      work, and silently deleting it is worse than leaving a recorder we did
+      not write;
+    * a directory / FIFO / socket at the path is left in place with a note
+      (never a recursive delete).
+    """
+    if not dst.exists() and not dst.is_symlink():
+        return False
+    if dst.is_symlink():
+        if dry_run:
+            actions.append(f"[dry-run] would unlink {dst} (the file it points "
+                           "at is untouched)")
+        else:
+            dst.unlink()
+            actions.append(f"unlinked {dst} (the file it pointed at is "
+                           "untouched)")
+        return True
+    if not dst.is_file():
+        actions.append(f"left {dst} in place — it is not a regular file, so "
+                       "it is not a recorder this verb wrote")
+        return False
+    # ⛔ THE SNIFF IS UNCONDITIONAL, and it must be: `shipped is None` means only
+    # that the SHIPPED copy could not be read from disk (a broken package, or a
+    # test with no checkout), never that the installed file is ours. Gating the
+    # guard on `shipped is not None` made the whole ownership check disappear in
+    # that case and DELETED a wholly foreign file — measured on
+    # `_remove_artifact(p, None, ...)` against a script that says "not tortoise
+    # at all" — which is the opposite of this function's contract and of what
+    # the served onboarding skill promises the agent. Sound ownership is
+    # therefore: bytes match the shipped artifact, OR the file looks like ours.
+    unchanged = shipped is not None and dst.read_bytes() == shipped
+    if not unchanged and not hook_install._looks_like_our_script(dst):
+        actions.append(f"left {dst} in place — it does not look like a "
+                       "Tortoise artifact, so it was not deleted")
+        return False
+    if dry_run:
+        actions.append(f"[dry-run] would delete {dst}")
+    else:
+        dst.unlink()
+        actions.append(f"deleted {dst}")
+    return True
+
+
+def _remove_layout_seam(harness: str, root: Path, *,
+                        dry_run: bool) -> InstallResult:
+    """Stop capture for a layout-backed seam (claude / codex / cursor).
+
+    The layout supplies the hooks dir, the registration file, the entry shape
+    and every installed script name, so one body serves all three — the same
+    reason ONE installer body serves Codex and Cursor (#4024).
+    """
+    layout = hook_install.get_layout(harness)
+    hooks_dir = layout.hooks_root(root)
+    settings_path = layout.settings_path(root)
+    assert settings_path is not None  # every layout seam declares one
+
+    data, refusal = _load_settings(settings_path)
+    if refusal:
+        return InstallResult(harness, error=f"Refusing: {refusal}")
+    if data is None:  # unreachable — a refusal is set whenever data is None
+        return InstallResult(harness, error=(
+            f"Refusing: {settings_path} could not be read — refusing to touch "
+            "it. Remove the registrations manually."))
+
+    before = json.dumps(data, sort_keys=True)
+    for spec in layout.scripts:
+        _remove_capture_registration(
+            data, script_name=spec.name, event=spec.event, root=root,
+            hooks_dir=layout.hooks_dir, flat=layout.flat_entry)
+
+    actions: list[str] = []
+    changed = False
+    # Registrations FIRST, artifacts second.  A half-removal that deletes the
+    # script and leaves the registration is the one order that makes the
+    # harness log a missing-hook error on every session; the other order merely
+    # leaves an orphan script, which files nothing.
+    if before != json.dumps(data, sort_keys=True):
+        events = "/".join(spec.event for spec in layout.scripts)
+        if dry_run:
+            actions.append(f"[dry-run] would remove our {events} hook "
+                           f"registrations from {settings_path}")
+        else:
+            _atomic_bytes(settings_path,
+                          (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+                          0o644 if not settings_path.exists()
+                          else settings_path.stat().st_mode & 0o777)
+            actions.append(f"removed our {events} hook registrations from "
+                           f"{settings_path}")
+        changed = True
+
+    for spec in layout.scripts:
+        shipped = spec.source.read_bytes() if spec.source.is_file() else None
+        changed = _remove_artifact(hooks_dir / spec.name, shipped,
+                                   dry_run=dry_run,
+                                   actions=actions) or changed
+    return InstallResult(harness, changed=changed, actions=tuple(actions))
+
+
+def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
+    """Stop capture for Pi by removing OUR capture extension.
+
+    The read seam (``PI_VOLUNTEER_EXTENSION_NAME``) is NOT removed: it is a
+    different capability with its own verb (``install pi --uninstall``), and
+    stopping recording must not silently take away per-turn memory injection.
+    The legacy/second-producer artifacts the installer retired are likewise left
+    retired — re-enabling a producer the user turned off (or that #14342 exists
+    to keep as ONE) would change behaviour this verb was not asked to change.
+    """
+    harness = "pi"
+    ext_dir = pi_home(home)
+    dst = ext_dir / PI_EXTENSION_NAME
+    src = hook_install.ARTIFACT_CONTRACTS[harness].source
+    payload = src.read_bytes() if src.is_file() else None
+    actions: list[str] = []
+    changed = _remove_artifact(dst, payload, dry_run=dry_run, actions=actions)
+    return InstallResult(harness, changed=changed, actions=tuple(actions))
+
+
+def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
+                   home: str | os.PathLike[str] | None = None,
+                   dry_run: bool = False) -> InstallResult:
+    """Stop recording this harness on THIS machine (``tortoise record off``).
+
+    ``root`` is the project directory Claude's seam lives in; ``home`` is the
+    home directory Codex/Cursor/Pi install under (default: the running user's
+    ``~``), exactly as :func:`install_capture` resolves them.
+
+    Idempotent: an already-stopped machine writes nothing and reports
+    ``changed=False`` with no error.  A refusal (an unparsable settings file, a
+    differing foreign artifact at a path we would delete) returns a populated
+    :attr:`InstallResult.error` and changes nothing further — the same
+    fail-loudly contract the installer has, applied to the destructive
+    direction.  ``actions`` additionally carries "left in place" notes: for a
+    removal the user must be told what did NOT get removed, and that is not a
+    write that landed.
+
+    The MCP config is never touched (``.mcp.json`` / the harness's own MCP
+    wiring): stopping capture is not disconnecting Tortoise, and the product's
+    copied sentence promises exactly that.
+    """
+    if harness not in RECORD_SEAMS:
+        return InstallResult(harness, error=(
+            f"{harness} has no recorder `tortoise record` can stop on this "
+            f"machine (recordable: {', '.join(sorted(RECORD_SEAMS))}). "
+            + ("Stop OpenClaw's plugin with `openclaw plugins uninstall "
+               "tortoise` — its enablement lives in openclaw.json, which "
+               "this verb does not edit."
+               if harness == "openclaw" else
+               "Tortoise files no sessions from this harness, so there is "
+               "nothing to stop.")))
+    try:
+        if harness == "pi":
+            return _remove_pi(
+                Path(home) if home is not None else Path.home(),
+                dry_run=dry_run)
+        layout = hook_install.get_layout(harness)
+        if harness == "claude":
+            resolved_root = Path(root)
+        else:
+            resolved_root = hook_install.default_root(
+                layout, Path(home) if home is not None else Path.home())
+        return _remove_layout_seam(harness, resolved_root, dry_run=dry_run)
+    except MemoryError:
+        raise  # resource exhaustion is not a refusal; the handler allocates
+    except Exception as e:
+        return _install_failed(harness, e)
+
+
 __all__ = [
     "CAPTURE_SEAM",
     "CLAUDE_CAPTURE_HOOKS",
@@ -3617,6 +3903,7 @@ __all__ = [
     "CODEX_EVENT",
     "CODEX_REGISTRATION_FILE",
     "CODEX_SCRIPT_NAME",
+    "CONSENT_GATED_SEAMS",
     "CURSOR_EVENT",
     "CURSOR_REGISTRATION_FILE",
     "CURSOR_SCRIPT_NAME",
@@ -3626,6 +3913,7 @@ __all__ = [
     "OPENCLAW_ENTRY_NAME",
     "OPENCLAW_PLUGIN_DIRNAME",
     "PI_EXTENSION_NAME",
+    "RECORD_SEAMS",
     "InstallResult",
     "assert_seam_target",
     "codex_home",
@@ -3636,5 +3924,6 @@ __all__ = [
     "merge_cursor_capture_hooks",
     "openclaw_home",
     "pi_home",
+    "remove_capture",
     "startup_seam_report",
 ]
