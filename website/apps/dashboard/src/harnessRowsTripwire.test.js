@@ -1,38 +1,33 @@
-// harnessDisclosureTripwire.test.js — #3700 static tripwire.
+// harnessRowsTripwire.test.js — the static half of the Settings → Memory
+// sources recording rows (#3700 → #4915 → #14907).
 // (CI-run via dashboard-js-tests.)
 //
-// #3700's deliverable is a DISCLOSURE the user can see: the harness a per-harness
-// row names is a caller declaration, not something Tortoise verified.
-// captureStatus.test.js executes the DECISIONS behind it.
+// WHAT CHANGED AND WHY THIS FILE IS NOT JUST DELETED. Its subject used to be
+// #3700's DISCLOSURE ("· harness reported by your agent"), which #14907 deleted
+// from every row. A deleted deliverable's tests go with it — but this file also
+// carries the only guard on two things the DOM lane structurally cannot see,
+// because they are about `main.jsx` and about COMMENT truth rather than about a
+// rendered component:
 //
-// SCOPE AFTER #4915. The row markup now lives in `harnessStatusCard.jsx` (the
-// module `MemorySources` mounts), and the RENDER of that disclosure is asserted
-// in a real DOM by `harnessDisclosureDom.test.jsx` (vitest + jsdom, `npm run
-// test:dom`). This file keeps the cheap half the DOM lane cannot do: it pins the
-// SHAPE and the WIRING as text — the expression, the bindings, the support gate,
-// the a11y linkage, and that `main.jsx` still MOUNTS the card at all (a DOM test
-// renders the component, so an unmounted component leaves it green). It is a
-// tripwire, not a proof: it cannot see CSS or a DOM-level edit — that is what
-// the DOM lane is for, and #4915 exists because each hardening of a source pin
-// invited the next evasion (see that file for the PR #4890 round-by-round list).
+//   1. that `main.jsx` still MOUNTS the row component at all, once, inside
+//      `MemorySources`, forwarding the props it reads (a DOM test renders the
+//      component, so an unmounted component leaves the DOM lane green);
+//   2. that the copy-carrier claims a reader consults — the `#3802`
+//      reference-only block, the mount-site comment, and the three "what
+//      renders this" notes (harnesses.test.js, captureStatus.js, the snapshot
+//      generator) — still describe the code, including after #14907 moved the
+//      row's wording again.
 //
-// WHAT THIS FILE PINS. Reading `harnessStatusCard.jsx` as comment-stripped text:
-// the row's disclosure expression, the two bindings the row reads, that it names
-// neither `HARNESS_ATTRIBUTION` nor `HARNESS_CAPTURE_STATUS_LABEL` in code, the
-// row's support gate, that the failure line sits inside it, and that the alert
-// is described by the row name group. Plus: `main.jsx` mounts the card once, with
-// the four props it needs (`state`, `sessionsOn`, `wizardHarness`, `surface`), and
-// the Settings disclosure's summary is named per row and reads its label from the
-// copy module rather than a literal. Finally, the two CLAIMS the code contradicts
-// are pinned as text: the mount-site comment must not reassert that the card's
-// output is unchanged, and the `#3802` reference-only block must name
-// `harnessStatusCard.jsx` (not `main.jsx`) as `HARNESS_CAPTURE_INSTALL`'s carrier.
-// Both were stale after `#3513` §2 and the DOM lane cannot see either one. The
-// same two claims are also pinned in the three places a reader goes to ask "what
-// renders this / what does this test prove": the `#3802` rationale in
-// `harnesses.test.js`, the attribution note in `captureStatus.js`, and the
-// coverage list in `scripts/gen-wizard-prompts-snapshot.mjs` (the documented ONLY
-// copy guard), each of which still named `main.jsx` as the recipe's render site.
+// So the file is NARROWED, not kept whole: every attribution assertion is gone,
+// and what replaces it pins the #14907 row — the state word comes from the copy
+// module, the action sentence comes from the copy module (never a literal), the
+// deleted words are not rendered by the card, and the support gate still decides
+// whether a row carries a claim or a reason. The RENDER-level proof is
+// `harnessRowsDom.test.jsx` (vitest + jsdom); it and this file are complementary.
+//
+// WHAT THIS FILE DOES NOT DO: it cannot see CSS or a DOM-level edit. That is the
+// DOM lane's job, and #4915 exists because each hardening of a source pin invited
+// the next evasion (see that file for the PR #4890 round-by-round list).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -47,6 +42,11 @@ const harnessesJs = readFileSync(join(here, 'harnesses.js'), 'utf8')
 // Every scan below reads comment-stripped source.
 const mainCode = stripComments(mainJsx)
 const cardCode = stripComments(cardJsx)
+
+// The state words #14907 DELETED from the product, spelled as literals on
+// purpose: they are no longer exported by any copy module, and a test that reads
+// its expectation from the code under test cannot catch a rename back.
+const DELETED_WORDS_PATTERN = 'not yet observed|installed — waiting for first capture'
 
 // The harness-status card's head — from its class attribute to that div's own
 // close (the head's children are <span>s, so the first `</div>` after the class
@@ -94,13 +94,19 @@ test('#3700/#4915: the comment strip kept the files it is scanning', () => {
 // #4915: the DOM lane renders the COMPONENT. Only a source read can see that the
 // application still mounts it, and where — an unmounted card would leave the DOM
 // suite green while the user sees nothing.
-test('#4915: main.jsx mounts the card once, inside MemorySources, with its four props', () => {
+test('#4915/#14907: main.jsx mounts the card once, inside MemorySources, with the props it reads', () => {
   const mounts = [...mainCode.matchAll(/<HarnessStatusCard\b[\s\S]{0,240}?\/>/g)].map((m) => m[0])
   assert.equal(mounts.length, 1,
     'exactly one mount — a second one would render a second, unpinned card')
   assert.match(mounts[0], /\bstate=\{state\}/, 'the mount must pass the live state')
-  assert.match(mounts[0], /\bsessionsOn=\{sessionsOn\}/,
-    'the mount must pass the recording switch the install-pointer render is gated on')
+  // ⛔ `sessionsOn` is GONE from the mount (#14907) and its absence is pinned:
+  // the switch's effect on the row lives inside the ONE status derivation
+  // (`captureStatusForHarness` reads `state.session_recording`), so a forwarded
+  // prop would be a second, silently ignored input to a claim about recording —
+  // exactly the `install-pending && sessionsOn` pointer gate that this change
+  // deleted along with the pointer.
+  assert.doesNotMatch(mounts[0], /\bsessionsOn=/,
+    'the mount must not pass a recording-switch prop the component does not read')
   assert.match(mounts[0], /\bwizardHarness=\{wizardHarness\}/,
     'the mount must pass the wizard pick the `current` row marker is keyed to')
   // #3513 §2: the surface decides whether the manual-install recipe renders at
@@ -119,16 +125,49 @@ test('#4915: main.jsx mounts the card once, inside MemorySources, with its four 
     'the card must be mounted INSIDE MemorySources — the one Settings/wizard source list')
 })
 
-test('#3700: the row renders the harness disclosure from the helper', () => {
-  // ONE assertion over the whole JSX expression — guard, consequent and close —
-  // rather than a guard pattern and a fragment pattern, which leave the guard's
-  // own consequent free.
-  assert.match(
-    head,
-    /\{\s*harnessAttribution\(h\)\s*&&\s*\(\s*<span\s+className="dim\s+small"\s*>\s*·\s*(?:\{\s*['"] ['"]\s*\}\s*)?\{\s*harnessAttribution\(h\)\s*\}\s*<\/span>\s*\)\s*\}/,
-    'the head must render the helper\'s VALUE as the guarded consequent of its own return, so a literal, a re-derived test, or an `&& (false && …)` around the fragment fails')
-  assert.match(head, /captureStatusLabelForHarness\(\s*state\s*,\s*h\s*,?\s*\)/,
-    'the state word\'s source must be the shared label helper')
+test('#14907: the head renders the state word from the copy module, and no attribution', () => {
+  // The head is the name group plus the state word — that is all #14907 leaves
+  // there. Both halves are pinned: the word must come from the row-vocabulary
+  // helper (never a literal re-typed in the card, and never the raw table), and
+  // the deleted attribution must not reappear in the head in ANY form.
+  assert.match(head, /\{\s*supported\s*&&\s*<span className="capture-state">\{\s*stateWord\(h\)\s*\}<\/span>\}/,
+    'the state word must be the row-vocabulary helper\'s value, rendered under the support gate')
+  assert.doesNotMatch(head, /harnessAttribution|HARNESS_ATTRIBUTION|harness reported by your agent/,
+    'the head must carry no attribution — #14907 deleted it from the product')
+  assert.match(cardCode, /captureRowStateWordForHarness\(\s*state\s*,\s*h\s*,?\s*\)/,
+    'the state word\'s source must be the shared row-vocabulary helper')
+})
+
+test('#14907: the action sentence comes from the copy module, with the Copy control beside it', () => {
+  // ONE assertion over the render expression: the sentence must be the helper's
+  // value (so a literal, a re-derivation or a `false &&` fails), the control must
+  // be the row's own component with the SAME sentence (a control that copied a
+  // reconstruction would paste text the user never saw), and the whole thing must
+  // sit under the support gate — a harness with no recorder gets no control.
+  assert.match(cardCode,
+    /\{\s*supported\s*&&\s*sentence\s*&&\s*\([\s\S]{0,400}?\{\s*sentence\s*\}[\s\S]{0,200}?<RecordSentenceCopy\s+harness=\{\s*h\s*\}\s+sentence=\{\s*sentence\s*\}\s*\/>/,
+    'the action must render the copy module\'s sentence and hand THAT value to the Copy control')
+  assert.match(cardCode, /const\s+recordSentence\s*=\s*\(h\)\s*=>\s*captureRecordSentenceForHarness\(\s*state\s*,\s*h\s*,?\s*\)/,
+    'the sentence must come from captureRecordSentenceForHarness(state, h)')
+  assert.doesNotMatch(cardCode, /tortoise record (?:on|off)/,
+    'harnessStatusCard.jsx authors no copy: the `tortoise record` verb lives in captureStatus.js')
+  assert.doesNotMatch(cardCode, new RegExp(DELETED_WORDS_PATTERN),
+    'the deleted state words must not be re-authored in the card')
+  assert.doesNotMatch(cardCode, /CAPTURE_INSTALL_POINTER/,
+    'the pointer is deleted — the action sentence replaced it')
+})
+
+test('#14907: the attribution constant and its helper are GONE from the codebase', () => {
+  // Not merely unreferenced: deleted. A surviving constant is an invitation to
+  // re-render it, and the words were the owner's complaint.
+  const captureStatusJs = readFileSync(join(here, 'captureStatus.js'), 'utf8')
+  const harnessesCode = stripComments(harnessesJs)
+  assert.doesNotMatch(harnessesCode, /export const HARNESS_ATTRIBUTION/,
+    'HARNESS_ATTRIBUTION must be deleted from harnesses.js')
+  assert.doesNotMatch(stripComments(captureStatusJs), /harnessAttributionForHarness/,
+    'harnessAttributionForHarness must be deleted from captureStatus.js')
+  assert.doesNotMatch(harnessesCode, /harness reported by your agent/,
+    'the deleted words must not survive anywhere in the copy module')
 })
 
 test('#3513 §2: the Settings summary is named per row and its label comes from the copy module', () => {
@@ -151,17 +190,20 @@ test('#3513 §2: the Settings summary is named per row and its label comes from 
     'harnessStatusCard.jsx authors no copy: the label lives in captureStatus.js')
 })
 
-test('#3700: the card renders the helper, never the copy constant', () => {
-  // The attribution's definition lives in harnesses.js.
-  // These assertions fail if the card (or the app) names either constant in code.
-  assert.doesNotMatch(cardCode, /HARNESS_ATTRIBUTION/,
-    'harnessStatusCard.jsx must not reference HARNESS_ATTRIBUTION directly')
+test('#14907: the card indexes no raw table, in the card or the app', () => {
+  // The copy dictionaries are read through helpers so a state can never render a
+  // word nobody reviewed, and so the card authors no copy. Pinned on both files:
+  // `main.jsx` mounts the card and could otherwise reach around it.
   assert.doesNotMatch(cardCode, /HARNESS_CAPTURE_STATUS_LABEL/,
     'harnessStatusCard.jsx must not index the raw label table')
+  assert.doesNotMatch(cardCode, /CAPTURE_ROW_STATE_WORD/,
+    'harnessStatusCard.jsx must not index the raw row-word table')
   assert.doesNotMatch(mainCode, /HARNESS_ATTRIBUTION/,
-    'main.jsx must not reference HARNESS_ATTRIBUTION directly')
+    'main.jsx must not reference HARNESS_ATTRIBUTION — the constant is deleted')
   assert.doesNotMatch(mainCode, /HARNESS_CAPTURE_STATUS_LABEL/,
     'main.jsx must not index the raw label table')
+  assert.doesNotMatch(mainCode, /CAPTURE_ROW_STATE_WORD/,
+    'main.jsx must not index the raw row-word table')
 })
 
 test('#3700 / #4896: the row reads its facts through the module bindings', () => {
@@ -171,8 +213,9 @@ test('#3700 / #4896: the row reads its facts through the module bindings', () =>
   // Each binding must come from its helper call, and must not be re-declared: a
   // second declaration shadows the pinned binding.
   for (const [name, call] of [
-    ['harnessAttribution', 'harnessAttributionForHarness'],
     ['lastError', 'captureErrorForHarness'],
+    ['stateWord', 'captureRowStateWordForHarness'],
+    ['recordSentence', 'captureRecordSentenceForHarness'],
   ]) {
     assert.match(
       cardCode,
@@ -242,17 +285,19 @@ test('#3700 / #4896: the failure line renders only on a supported row', () => {
     'the alert must render the helper\'s value')
 })
 
-test('#3700: the alert is described by the row name group', () => {
-  // The accessibility half of the disclosure: the assertive alert carries the
-  // harness name and its disclosure as its accessible description. Both halves
-  // of the linkage are pinned and must MATCH, so renaming one side alone (the
-  // alert described by nothing) fails here.
+test('#14907: the failure alert stands alone inside its row', () => {
+  // #3700 made the alert `aria-describedby` the name group so the announcement
+  // carried the attribution. #14907 deletes the attribution, so the linkage has
+  // nothing left to carry: re-pointing it at the name group would make the
+  // assertive announcement read "Claude Code No sessions yet Last attempt —
+  // timed out", restating the row instead of leading with the failure. The alert
+  // is a child of its row, which is what identifies it.
+  //
+  // Mutation: keep an `aria-describedby` pointing at the (now bare) name group.
+  assert.doesNotMatch(cardCode, /role="alert"\s+aria-describedby/,
+    'the alert must not describe itself with the row name group — there is no caveat left to carry')
   const nameId = cardCode.match(/className="harness-status-name"\s+id=\{`([^`]+)`\}/)
-  assert.ok(nameId, 'the row name group must carry the describedby target id')
-  const describedBy = cardCode.match(/role="alert"\s+aria-describedby=\{`([^`]+)`\}/)
-  assert.ok(describedBy, 'the alert must carry aria-describedby')
-  assert.equal(describedBy[1], nameId[1],
-    'the alert must be described by the row name group it belongs to')
+  assert.ok(nameId, 'the row name group keeps its id — the Copy control and the summary name reference it')
 })
 
 test('#3513 §2: the mount-site comment does not claim the card\'s output is unchanged', () => {
@@ -266,7 +311,7 @@ test('#3513 §2: the mount-site comment does not claim the card\'s output is unc
   // byte-identical output, one import", so the first assertion fails on it.
   // The second arm keeps the replacement honest: it must say WHAT changed, not
   // merely drop the word.
-  const mountAt = mainJsx.indexOf('<HarnessStatusCard state={state} sessionsOn={sessionsOn} wizardHarness={wizardHarness} surface={surface} />')
+  const mountAt = mainJsx.indexOf('<HarnessStatusCard state={state} wizardHarness={wizardHarness} surface={surface} />')
   assert.notEqual(mountAt, -1, 'the MemorySources card mount must exist')
   const commentStart = mainJsx.lastIndexOf('{/*', mountAt)
   const commentEnd = mainJsx.indexOf('*/}', commentStart)
@@ -309,17 +354,17 @@ test('#3802: the reference-only block names the LIVE carrier of HARNESS_CAPTURE_
 })
 
 test('#3513 §2: no source still names `main.jsx` as the capture recipe\'s render site', () => {
-  // #3513 §2 took the recipe OUT of the shared capture row: the row renders
-  // `CAPTURE_INSTALL_POINTER` on every surface, the recipe renders ONLY in the
-  // Settings mount's collapsed `details.manual-install` (`harnessStatusCard.jsx`),
-  // and `main.jsx` has ZERO reads of `HARNESS_CAPTURE_INSTALL`. Three comments
-  // kept describing the pre-#3513 render, and each one sits exactly where a
-  // future editor asks "what renders this / what does this test prove" — the
-  // `#3802` rationale in `harnesses.test.js` (so the capability claim would name
-  // a file that renders nothing), the attribution note in `captureStatus.js`, and
-  // the coverage list in `scripts/gen-wizard-prompts-snapshot.mjs`, the file that
-  // calls itself the ONLY copy guard (so a surface would look pinned in a place
-  // that does not render it).
+  // #3513 §2 / #14907: the recipe renders ONLY in the Settings mount's collapsed
+  // `details.manual-install` (`harnessStatusCard.jsx`) — the row itself renders
+  // STATUS and the ACTION SENTENCE, and `main.jsx` has ZERO reads of
+  // `HARNESS_CAPTURE_INSTALL`. Three comments say where each constant renders, and
+  // each one sits exactly where a future editor asks "what renders this / what
+  // does this test prove" — the `#3802` rationale in `harnesses.test.js` (so the
+  // capability claim would name a file that renders nothing), the row-vocabulary
+  // note in `captureStatus.js`, and the coverage list in
+  // `scripts/gen-wizard-prompts-snapshot.mjs`, the file that calls itself the ONLY
+  // copy guard (so a surface would look pinned in a place that does not render
+  // it).
   //
   // These are read RAW, not comment-stripped: the claim IS the comment text.
   // Pre-fix each slice names `main.jsx` and none names `harnessStatusCard.jsx`,
@@ -342,17 +387,24 @@ test('#3513 §2: no source still names `main.jsx` as the capture recipe\'s rende
     'the failure message still calls this "the capture row a user receives" — the row renders ' +
     'the pointer; what renders the recipe is the Settings disclosure')
 
-  // (b) captureStatus.js — the attribution note's render-site pointer.
+  // (b) captureStatus.js — the row-vocabulary note that replaced the attribution
+  // note (#14907). It must still point at the module that renders the row, and
+  // must not resurrect the pointer's wording — the sentence replaced the pointer,
+  // so a note still describing a pointer would send an editor to a deleted
+  // constant.
   const captureStatus = read('captureStatus.js')
-  const attributionStart = captureStatus.indexOf('the per-row harness ATTRIBUTION')
-  assert.notEqual(attributionStart, -1, 'the attribution note must exist in captureStatus.js')
-  const attributionEnd = captureStatus.indexOf('export function harnessAttributionForHarness', attributionStart)
-  assert.notEqual(attributionEnd, -1, 'the attribution note must precede its function')
-  const attribution = captureStatus.slice(attributionStart, attributionEnd)
-  assert.match(attribution, /harnessStatusCard\.jsx/,
-    'the attribution note must point at the module that renders the row (#4915 moved it out of main.jsx)')
-  assert.doesNotMatch(attribution, /render sites in `?main\.jsx/,
-    'the attribution note still points at render sites in main.jsx, which only MOUNTS the card')
+  const rowsStart = captureStatus.indexOf('#14907: the row\'s own vocabulary')
+  assert.notEqual(rowsStart, -1, 'the #14907 row-vocabulary note must exist in captureStatus.js')
+  // The note ends where the vocabulary it documents begins — the words table.
+  const rowsEnd = captureStatus.indexOf('export const CAPTURE_ROW_STATE_WORD', rowsStart)
+  assert.notEqual(rowsEnd, -1, 'the row-vocabulary note must precede the words it documents')
+  const rowsNote = captureStatus.slice(rowsStart, rowsEnd)
+  assert.match(rowsNote, /harnessStatusCard/,
+    'the row-vocabulary note must name the module that renders the row (#4915 moved it out of main.jsx)')
+  assert.doesNotMatch(rowsNote, /render sites in `?main\.jsx/,
+    'the note still points at render sites in main.jsx, which only MOUNTS the card')
+  assert.doesNotMatch(captureStatus, /CAPTURE_INSTALL_POINTER/,
+    'the install pointer is deleted (#14907) — the action sentence replaced it')
 
   // (c) the snapshot generator's coverage list — the documented ONLY copy guard.
   const snapshotScript = read('../scripts/gen-wizard-prompts-snapshot.mjs')

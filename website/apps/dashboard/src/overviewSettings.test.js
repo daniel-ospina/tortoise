@@ -267,7 +267,7 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // read by the component (#3513 §2 — the wizard renders status + the pointer,
   // the Settings mount adds the collapsed manual-install disclosure), and it is
   // pinned at the mount sites by `integrationsGridRender.test.js` and by
-  // `harnessDisclosureTripwire.test.js` — NOT here, which is why only the two
+  // `harnessRowsTripwire.test.js` — NOT here, which is why only the two
   // spread sites are counted below. The archived block stays dead.
   assert.equal((src.match(/<MemorySources\s*\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
     'exactly two live mounts, both spreading the shared prop bundle')

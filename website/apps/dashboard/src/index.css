@@ -1153,6 +1153,14 @@ input::placeholder, textarea::placeholder {
 .harness-status.status-waiting .capture-state { color: var(--accent, #06b6d4); border-color: rgba(6, 182, 212, 0.4); }
 .harness-status.status-install-pending .capture-state { color: #facc15; border-color: rgba(196, 167, 60, 0.4); }
 .harness-status .snippet { margin-top: 8px; font-size: 12px; }
+/* #14907: the row's ONE real action — a sentence to hand the agent, with the
+   Copy control inside the same line. It sits under the head, above the folded
+   manual-install disclosure, and nothing here hides it: the DOM lane renders
+   this component with `index.css` loaded and reds on any rule that removes it
+   from the layout (`.harnessRowsDom.test.jsx`). */
+.harness-record-action { margin: 6px 0 0; line-height: 1.5; }
+.harness-record-action button { margin-left: 2px; vertical-align: baseline; }
+.harness-record-action .error.small { margin: 4px 0 0; }
 /* #3513 §2: the Settings mount's manual-install recipe, as a COLLAPSED
    disclosure (epic #1714 decision #2 — the WIZARD mount never carries the
    recipe; Settings carries it collapsed, regardless of install state and of the
