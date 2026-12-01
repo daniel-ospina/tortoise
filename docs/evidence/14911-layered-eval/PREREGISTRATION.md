@@ -259,7 +259,10 @@ same vacuous-pass class rows 8, 13 and 15 already guard. Two rules bound it:
   **20 %** (`NAND_UNSCORED_SHARE_MAX`) — the bound for diffuse degradation across many rows.
 
 Row 24 reports `value_unscored_share`, the bound, `population_ok`, `unscored_by_tier` (summed per
-tier) and `fully_unscored`. This is an admissibility rule, not a bar: the bar is untouched at ≥ 0.90,
+tier), `fully_unscored`, and — for the rows that graded nothing at all — `missing_rows` (no artifact
+was written) and `unmeasured_rows` (an artifact exists but is not `ok`: refused as stale, or crashed
+before writing). The last two are disjoint and each makes the row UNMEASURED. This is an
+admissibility rule, not a bar: the bar is untouched at ≥ 0.90,
 no earlier result moves (the committed run resolved all 23 of 23), and it was added because a reviewer
 found the row had the guard for ZERO resolved operators and none for ONE.
 

@@ -276,9 +276,12 @@ set, never a similarity threshold*). Three measurements of the rule failing:
 
 - **77.7 % of the counted operators (73 of 94) land on tiers that declare NO NAND pair at all** — the
   rule fires where nothing contradicts.
-- **61.7 % (58 of 94) have an EMPTY answer set on one side** (`answer_overlap: []`). An empty answer
-  "differs" from anything, so the set-difference test is satisfied by having no answer — the degenerate
-  case that a real NLI decision cannot have.
+- **61.7 % (58 of 94) have DISJOINT answer sets** (`answer_overlap: []` — the field is the
+  *intersection* of the two answer sets, so `[]` means the two sides share no answer; it does NOT mean
+  either side is empty). **4 of those 58 have an actually empty side**, and no dispatch row outside
+  those 4 is degenerate. The finding is therefore about the rule, not about a broken input: a
+  non-empty-vs-non-empty disjointness is what the token-set difference already asserts, so the rule
+  passes on inputs an NLI decision would call merely unrelated (see the cosine line below).
 - **Cosine median 0.207, minimum 0.0, and 10 of 94 ≥ 0.50.** The rule is not measuring similarity and
   is not measuring entailment; it is comparing token sets of two unrelated statements and calling the
   difference a contradiction.
@@ -357,9 +360,11 @@ grades).
   and `44 (37)`. It is reported and never graded, because the two populations are different objects:
   the audit enumerates `connection_dispatch.nand[]` (so its 94 is the counter's population), while
   row 24's denominator is the operator read-back — **63 / 52**, which is now exactly the census's
-  `distinct_graph_operators` (63 / 52) and NOT the same population as the 94. `missing_rows` is the
-  third case: a declared `(tier, profile)` that wrote no artifact at all makes the row UNMEASURED,
-  not smaller. An earlier revision of this section read the denominator as 61 / 51 because
+  `distinct_graph_operators` (63 / 52) and NOT the same population as the 94. Two MORE ways a declared
+  row can grade nothing, and they are disjoint: `missing_rows` is a `(tier, profile)` that wrote NO
+  artifact at all, and `unmeasured_rows` is one whose artifact EXISTS but is not `ok` — refused as
+  stale, or crashed before writing. Both make the row UNMEASURED rather than smaller; a row appears
+  in at most one of the two lists. An earlier revision of this section read the denominator as 61 / 51 because
   `point_relations` deduped by `(mechanism, src, dst)` and so merged two distinct operators that
   shared one directed pair; measured on the committed run artifacts, the read-back held 63 and 52
   operator ids. The graded precision therefore moved **0.295 → 0.286** and **0.235 → 0.231** (both

@@ -22,6 +22,8 @@ import importlib.util
 import json
 import re
 import subprocess
+
+import pytest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1651,7 +1653,9 @@ def test_row_24_is_unmeasured_when_a_declared_tier_profile_wrote_no_artifact(tmp
     assert row["value"] is None and row["verdict"] == "UNMEASURED", row
 
 
-def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(tmp_path):
+@pytest.mark.parametrize("arm", ["refused", "error"])
+def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(
+        tmp_path, arm):
     """⛔ THE ARTIFACT EXISTS AND GRADED NOTHING — the same rule as `missing_rows`, one step
     further in (review of e521762, P2).
 
@@ -1664,8 +1668,15 @@ def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(tmp
     stubs (one clean row kept): row 24 read `value 1.0 / PASS / population_ok true /
     missing_rows [] / fully_unscored []` over ONE operator. Both arms (refused and crashed) did.
 
-    Mutation that reds it: stop naming non-`ok` artifacts in `unmeasured_rows`, let a non-`ok`
-    artifact count as PRESENT, or drop `and not unmeasured` from `_nand_population_guard`.
+    ⛔ EACH ARM GETS ITS OWN FIXTURE (review of 3ba08f78, P3): the first version stubbed both arms in
+    ONE fixture that kept two REFUSED rows, so those two rows satisfied every assertion on their own
+    and the CRASHED arm could be reverted — measured — with the test still green (`unmeasured_rows`
+    fell 25 → 2 and the row stayed UNMEASURED only because `missing_rows` caught it). Parameterised
+    over the arm, so a regression of either one reds the case that owns it.
+
+    Mutation that reds it: restore the `and artifact["refused"]` condition (kills the `error` case),
+    stop naming non-`ok` artifacts in `unmeasured_rows`, or drop `and not unmeasured` from
+    `_nand_population_guard`.
     """
     import json as _json
     import shutil
@@ -1673,32 +1684,32 @@ def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(tmp
     runs = REPO / "docs" / "evidence" / "14911-rerun-stages14" / "after-run1"
     copy = tmp_path / "after-run1"
     shutil.copytree(runs, copy)
-    kept = None
+    stubbed = 0
     for path in sorted(copy.glob("tier-*.json")):
         payload = _json.loads(path.read_text())
-        if kept is None and payload.get("ok"):
-            kept = path
+        if not payload.get("ok"):
             continue
-        # both unmeasured arms, so neither can regress behind the other
-        payload = {"tier": payload["tier"], "profile": payload["profile"], "ok": False}
-        if path.name.endswith("t_mitigation.json"):
-            payload["refused"] = "artifact is stale (test stub)"
-        else:
-            payload["error"] = "RuntimeError: test stub"
+        # THIS ARM ONLY: a refused stub carries `refused`, a crashed one carries `error`.
+        payload = {"tier": payload["tier"], "profile": payload["profile"], "ok": False,
+                   arm: "test stub"}
         path.write_text(_json.dumps(payload))
-    assert kept is not None, "the fixture must keep at least one ok artifact"
+        stubbed += 1
+    assert stubbed == 26, f"the fixture stubs every ok artifact ({stubbed} of 26)"
 
     out = tmp_path / "scores.json"
     done = _run_bundle_script(BUNDLE / "score_tiers.py", "--artifacts", str(copy), "--out", str(out))
     assert done.returncode == 0, done.stderr
     row = next(r for r in _json.loads(out.read_text())["thresholds"] if r["ref"] == "24")
-    assert row["unmeasured_rows"], (
-        "a declared (tier, profile) whose artifact is not ok graded NOTHING and must be named: "
-        f"{row}")
-    assert "T-mitigation/core" in row["unmeasured_rows"], row["unmeasured_rows"]
+    assert len(row["unmeasured_rows"]) == stubbed, (
+        f"every declared row whose artifact is `ok: false` (arm={arm}) graded NOTHING and must be "
+        f"named — {len(row['unmeasured_rows'])} of {stubbed}: {row}")
+    # ⛔ DISJOINT from `missing_rows`: the file EXISTS, it just graded nothing. A row in both lists
+    # means the published definition ("produced NO artifact at all") is false.
+    assert not (set(row["unmeasured_rows"]) & set(row["missing_rows"])), (
+        f"a row with an artifact on disk was reported as MISSING as well: "
+        f"{sorted(set(row['unmeasured_rows']) & set(row['missing_rows']))}")
     assert row["population_ok"] is False, (
-        "a refused/crashed artifact graded as a smaller population instead of an unmeasured one: "
-        f"{row}")
+        f"a {arm} artifact graded as a smaller population instead of an unmeasured one: {row}")
     assert row["value"] is None and row["verdict"] == "UNMEASURED", row
 
 

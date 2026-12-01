@@ -1320,11 +1320,19 @@ def main(argv: list[str]) -> int:
     # guard family exists to prevent, so every non-`ok` artifact is now named in
     # `unmeasured_rows`, which makes `population_ok` False exactly as `missing_rows` does.
     unmeasured_rows: list[str] = []
+    # ⛔ `missing_rows` and `unmeasured_rows` MUST STAY DISJOINT (review of 3ba08f78, P3): the
+    # published definition of `missing_rows` is "a declared `(tier, profile)` that produced NO
+    # artifact at all", and a non-`ok` artifact DOES exist — it simply graded nothing. Filtering
+    # `present` on `artifact_ok` (the first version of this fix) put those rows in BOTH lists and
+    # made the published definition false. `seen_rows` therefore records what was ON DISK, and
+    # only a row absent from it is `missing`.
+    seen_rows: set = set()
     for artifact in artifacts:
         tier = tiers.get(artifact.get("tier"))
         profile = profiles.get(artifact.get("profile"))
         if not (tier and profile):
             continue
+        seen_rows.add((artifact["tier"], artifact["profile"]))
         if not artifact.get("ok"):
             refused = artifact.get("refused")
             scores.append({"tier": artifact["tier"], "profile": artifact["profile"],
@@ -1344,13 +1352,12 @@ def main(argv: list[str]) -> int:
     # `population_ok: true`, `fully_unscored: []` over 53 operators, silently. The cross-product
     # is the corpus's own (every tier × every pack profile), so nothing is inferred from what
     # happens to be on disk.
-    # only a row that actually GRADED something may count as present; a non-`ok` artifact is
-    # named in `unmeasured_rows` above and must not mask its slot in the cross-product.
-    present = {(s.get("tier"), s.get("profile")) for s in scores
-               if s.get("artifact_ok") is not False}
+    # a row counts as PRESENT when ANY artifact backed it — graded or not. The two absences are
+    # distinct and are reported separately: no file at all (`missing_rows`) vs a file that graded
+    # nothing (`unmeasured_rows`). Both make the population UNMEASURED, in `_nand_population_guard`.
     missing_rows = sorted(f"{tier_id}/{profile_id}"
                           for tier_id in tiers for profile_id in profiles
-                          if (tier_id, profile_id) not in present)
+                          if (tier_id, profile_id) not in seen_rows)
 
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0,
              "cost_usd": 0.0, "calls_without_cost": 0, "wall_s": 0.0}
@@ -1617,7 +1624,10 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
                   "way a row can be absent: a declared `(tier, profile)` that produced NO "
                   "artifact at all was graded by nothing, so it makes the population "
                   "UNMEASURED rather than smaller — the same absolute rule as "
-                  "`fully_unscored`, one level up")},
+                  "`fully_unscored`, one level up. `unmeasured_rows` is the SECOND such way "
+                  "and is disjoint from `missing_rows`: the artifact EXISTS but is not `ok` "
+                  "(refused as stale, or crashed before writing), so it graded nothing. Same "
+                  "verdict, distinct cause — a row in one list is never in the other")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
@@ -1686,7 +1696,8 @@ def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None,
 
     `unmeasured_rows` names the rows whose artifact exists but is NOT `ok` — refused, or
     crashed before it could write. Same rule, same verdict: graded by nothing, so the
-    population is unmeasured (see `main`, review of e521762 P2).
+    population is unmeasured (see `main`, review of e521762 P2). The two lists are DISJOINT:
+    `missing_rows` is "no file", `unmeasured_rows` is "a file that graded nothing".
     """
     written = scored = correct = unscored = 0
     dispatch_total = 0
