@@ -601,3 +601,54 @@ def test_openclaw_off_refuses_a_symlinked_plugin_dir_and_deletes_nothing(home, t
         "be reported as the directory being non-empty")
     assert (state / "openclaw.json").read_text() == before, (
         "the enablement must not be rewritten when the removal refuses")
+
+
+def test_pi_off_refuses_a_symlinked_seam_ANCESTOR_and_deletes_nothing(home, tmp_path):
+    """The leaf check is not enough: `~/.pi/agent` sits ABOVE the seam dir, so a
+    guard rooted at the seam dir cannot see it, while the INSTALLER (rooted at
+    the home, making it an intermediate component) refuses the same tree. One
+    component up is exactly where the two verbs used to disagree.
+
+    Mutation: guard with `root_dir` (the seam dir) instead of
+    `_install_guard()`'s root — `off` then reports success and deletes both
+    extensions inside the link's target, which install refuses to write."""
+    assert install_capture("pi", home=home).ok
+    agent_dir = home / ".pi" / "agent"
+    elsewhere = tmp_path / "elsewhere-agent"
+    agent_dir.rename(elsewhere)
+    agent_dir.symlink_to(elsewhere, target_is_directory=True)
+
+    extensions = elsewhere / "extensions"
+    capture_ext = extensions / capture_install.PI_EXTENSION_NAME
+    read_ext = extensions / capture_install.PI_VOLUNTEER_EXTENSION_NAME
+    assert capture_ext.is_file() and read_ext.is_file()
+
+    result = remove_capture("pi", home=home)
+    assert not result.ok, "a symlinked ancestor must refuse, not follow"
+    assert capture_ext.is_file() and read_ext.is_file(), (
+        "nothing may be deleted through the link — install refuses this shape")
+
+
+def test_openclaw_off_refuses_a_symlinked_extensions_ancestor(home, tmp_path):
+    """Same shape one component up from the plugin dir: `~/.openclaw/extensions`
+    is above the plugin dir, so OpenClaw's own root check cannot see it and the
+    parent-component check at the installer's root is what refuses it."""
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(json.dumps(
+        {"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    extensions = state / "extensions"
+    elsewhere = tmp_path / "elsewhere-extensions"
+    extensions.rename(elsewhere)
+    extensions.symlink_to(elsewhere, target_is_directory=True)
+
+    entry = elsewhere / "tortoise" / capture_install.OPENCLAW_ENTRY_NAME
+    assert entry.is_file()
+    before = (state / "openclaw.json").read_text()
+
+    result = remove_capture("openclaw", home=home)
+    assert not result.ok, "a symlinked ancestor must refuse, not follow"
+    assert entry.is_file(), "nothing may be deleted through the link"
+    assert (state / "openclaw.json").read_text() == before, (
+        "the enablement must not be rewritten when the removal refuses")

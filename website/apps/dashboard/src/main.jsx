@@ -10027,7 +10027,7 @@ function claimIntentInFlight() {
                           You chose <strong>{forkChoiceClause(wizardFork)}</strong>.{forkChangeabilityNote(onboarding.onboarding_complete)}
                         </p>
                       )}
-                      {onboarding && !onboarding.fork && onboarding.fork_unsure_at && (
+                      {onboarding && !wizardFork && onboarding.fork_unsure_at && (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
                           You told us you're <strong>not sure yet</strong> — pick an option now, or continue without choosing.
                         </p>
@@ -10048,7 +10048,7 @@ function claimIntentInFlight() {
                           </button>
                         ))}
                       </div>
-                      {(wizardForkChosen === 'build' || (onboarding && onboarding.fork === 'build')) && (
+                      {wizardFork === 'build' && (
                         <div className="catalog-placeholder" style={{ marginBottom: '1rem', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8 }}>
                           <p className="dim small" style={{ margin: '0 0 0.5rem' }}><strong>Build catalog</strong> — the indexers and extractors you can build with:</p>
                           {resolveBuildCatalog(wizardCatalog).map((mod) => (
