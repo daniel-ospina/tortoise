@@ -428,6 +428,8 @@
      "Event": 2,
      "Source": 1
     },
+    "comparable": true,
+    "series_len": 2,
     "fact_points": [
      "pt_8b732c316dabae9fd77b1f8738e4b9c04bdb91dfe9544eeb960a1d24be1034",
      "pt_de8064b9b0d4036b82f21c9773f646bb226bd65e84bb697c39dc34c3f54d2f",
@@ -458,11 +460,6 @@
     "entity_recall": null,
     "nand_recall": 0.0,
     "nand_unresolved": 0,
-    "nand_false_positives": 0,
-    "paraphrase_unresolved": 0,
-    "nand_false_positives_label_corrected": 0,
-    "nand_negatives_resolved": 0,
-    "nand_negatives_undisputed": 0,
     "ep_order_correct": 1.0
    },
    "unmeasured": [],
@@ -887,6 +884,11 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_false_positives": 0,
+    "paraphrase_unresolved": 0,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 1,
     "noop_correct": 0.0
    },
    "unmeasured": [],
@@ -1669,6 +1671,8 @@
      "Event": 2,
      "Source": 1
     },
+    "comparable": true,
+    "series_len": 2,
     "fact_points": [
      "pt_8b732c316dabae9fd77b1f8738e4b9c04bdb91dfe9544eeb960a1d24be1034",
      "pt_de8064b9b0d4036b82f21c9773f646bb226bd65e84bb697c39dc34c3f54d2f"
@@ -1717,11 +1721,6 @@
     "entity_recall": null,
     "nand_recall": 1.0,
     "nand_unresolved": 0,
-    "nand_false_positives": 0,
-    "paraphrase_unresolved": 0,
-    "nand_false_positives_label_corrected": 0,
-    "nand_negatives_resolved": 0,
-    "nand_negatives_undisputed": 0,
     "ep_order_correct": 0.0
    },
    "unmeasured": [],
@@ -2169,6 +2168,11 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_false_positives": 0,
+    "paraphrase_unresolved": 1,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 0,
+    "nand_negatives_undisputed": 0,
     "noop_correct": 0.0
    },
    "unmeasured": [],
@@ -2905,7 +2909,9 @@
    "bar": 0.6,
    "value": 0.2,
    "verdict": "FAIL",
-   "note": "planted edge pairs / every persisted entity edge, endpoints both declared"
+   "value_preregistered": 0.12,
+   "verdict_preregistered": "FAIL",
+   "note": "planted edge pairs / every persisted entity edge, endpoints both declared (the implemented rule) \u2014 5 / 25. PREREGISTRATION \u00a73 words the quantity as found / written-and-tested, which is 3 / 25 = 0.12; the same bar, the same verdict, and both numbers are reported rather than one standing in for the other"
   },
   {
    "ref": "23a",
@@ -2982,61 +2988,76 @@
  },
  "deterministic_decisions": {
   "entity_match": {
-   "n": 4,
-   "agreement": 0.5,
+   "n": 3,
+   "declared": 4,
+   "unexercised": 1,
+   "agreement": 0.3333,
    "rows": [
     {
      "expected": "merge",
      "observed": "keep-apart",
+     "exercised": true,
      "tier": "T-alias",
      "profile": "core",
      "subject": [
       "Acme",
       "Acme Corp"
-     ]
+     ],
+     "correct": false
     },
     {
      "expected": "keep-apart",
-     "observed": "keep-apart",
+     "observed": null,
+     "exercised": false,
+     "guard": "over-merge",
      "tier": "T-same-name-different-parent",
      "profile": "core",
      "subject": [
       "login",
       "Alpha",
       "Beta"
-     ]
+     ],
+     "correct": null
     },
     {
      "expected": "merge",
      "observed": "keep-apart",
+     "exercised": true,
      "tier": "T-alias",
      "profile": "product-strategy",
      "subject": [
       "Acme",
       "Acme Corp"
-     ]
+     ],
+     "correct": false
     },
     {
      "expected": "keep-apart",
      "observed": "keep-apart",
+     "exercised": true,
+     "guard": "over-merge",
      "tier": "T-same-name-different-parent",
      "profile": "product-strategy",
      "subject": [
       "login",
       "Alpha",
       "Beta"
-     ]
+     ],
+     "correct": true
     }
    ]
   },
   "predicate_selection": {
    "n": 16,
+   "declared": 16,
+   "unexercised": 0,
    "agreement": 0.1875,
    "rows": [
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-cross-document",
      "profile": "core"
     },
@@ -3044,6 +3065,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-cross-paragraph",
      "profile": "core"
     },
@@ -3051,6 +3073,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-cross-sentence",
      "profile": "core"
     },
@@ -3058,6 +3081,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-easy",
      "profile": "core"
     },
@@ -3065,6 +3089,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-portfolio-reuse",
      "profile": "core"
     },
@@ -3072,6 +3097,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-portfolio-reuse",
      "profile": "core"
     },
@@ -3079,6 +3105,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-same-name-different-parent",
      "profile": "core"
     },
@@ -3086,6 +3113,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-same-name-different-parent",
      "profile": "core"
     },
@@ -3093,6 +3121,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-cross-document",
      "profile": "product-strategy"
     },
@@ -3100,6 +3129,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-cross-paragraph",
      "profile": "product-strategy"
     },
@@ -3107,6 +3137,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-cross-sentence",
      "profile": "product-strategy"
     },
@@ -3114,6 +3145,7 @@
      "expected": "hasPart",
      "observed": "hasPart",
      "correct": true,
+     "exercised": true,
      "tier": "T-easy",
      "profile": "product-strategy"
     },
@@ -3121,6 +3153,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-portfolio-reuse",
      "profile": "product-strategy"
     },
@@ -3128,6 +3161,7 @@
      "expected": "hasPart",
      "observed": "",
      "correct": false,
+     "exercised": true,
      "tier": "T-portfolio-reuse",
      "profile": "product-strategy"
     },
@@ -3135,6 +3169,7 @@
      "expected": "hasPart",
      "observed": "hasPart",
      "correct": true,
+     "exercised": true,
      "tier": "T-same-name-different-parent",
      "profile": "product-strategy"
     },
@@ -3142,19 +3177,23 @@
      "expected": "hasPart",
      "observed": "hasPart",
      "correct": true,
+     "exercised": true,
      "tier": "T-same-name-different-parent",
      "profile": "product-strategy"
     }
    ]
   },
   "nli_triage": {
-   "n": 10,
-   "agreement": 0.7,
+   "n": 7,
+   "declared": 10,
+   "unexercised": 3,
+   "agreement": 0.5714,
    "rows": [
     {
      "expected": "contradiction",
      "observed": "no-call",
      "correct": false,
+     "exercised": true,
      "tier": "T-evidence-ordering",
      "profile": "core"
     },
@@ -3162,6 +3201,7 @@
      "expected": "contradiction",
      "observed": "contradiction",
      "correct": true,
+     "exercised": true,
      "tier": "T-nand",
      "profile": "core"
     },
@@ -3169,6 +3209,15 @@
      "expected": "not-contradiction",
      "observed": "contradiction",
      "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": null,
+     "correct": null,
+     "exercised": false,
      "tier": "T-nand",
      "profile": "core"
     },
@@ -3176,13 +3225,7 @@
      "expected": "not-contradiction",
      "observed": "no-call",
      "correct": true,
-     "tier": "T-nand",
-     "profile": "core"
-    },
-    {
-     "expected": "not-contradiction",
-     "observed": "no-call",
-     "correct": true,
+     "exercised": true,
      "tier": "T-noop",
      "profile": "core"
     },
@@ -3190,6 +3233,7 @@
      "expected": "contradiction",
      "observed": "contradiction",
      "correct": true,
+     "exercised": true,
      "tier": "T-evidence-ordering",
      "profile": "product-strategy"
     },
@@ -3197,6 +3241,7 @@
      "expected": "contradiction",
      "observed": "contradiction",
      "correct": true,
+     "exercised": true,
      "tier": "T-nand",
      "profile": "product-strategy"
     },
@@ -3204,20 +3249,23 @@
      "expected": "not-contradiction",
      "observed": "contradiction",
      "correct": false,
+     "exercised": true,
      "tier": "T-nand",
      "profile": "product-strategy"
     },
     {
      "expected": "not-contradiction",
-     "observed": "no-call",
-     "correct": true,
+     "observed": null,
+     "correct": null,
+     "exercised": false,
      "tier": "T-nand",
      "profile": "product-strategy"
     },
     {
      "expected": "not-contradiction",
-     "observed": "no-call",
-     "correct": true,
+     "observed": null,
+     "correct": null,
+     "exercised": false,
      "tier": "T-noop",
      "profile": "product-strategy"
     }
@@ -3236,7 +3284,9 @@
   "written": 25,
   "planted": 5,
   "unplanted": 20,
+  "found": 3,
   "precision": 0.2,
+  "precision_preregistered": 0.12,
   "by_predicate": {
    "related": 11,
    "IMPL": 5,

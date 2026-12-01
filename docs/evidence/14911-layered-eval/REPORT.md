@@ -230,39 +230,56 @@ and reported `hasPart` precision 0.500 when every `hasPart`-labelled edge was pl
 written edges: 25 written, **5 planted, 20 unplanted → global precision 0.200** (the pre-registered
 row 19, which counts every written edge, including labels no family owns).
 
+⛔ **The bar is pre-registered; the metric is not, and row 19 now discloses both.**
+`PREREGISTRATION.md` §3 opens with "`precision` = found / written-and-tested, computed over the
+relations the receipts wrote whose endpoints resolve to a declared entity". The scorer implements
+`planted / written` (`RULE_PRECISION`) — stricter about what earns the credit of a true positive —
+so the two quantities are not the same one, and an earlier version of `global_thresholds`' docstring
+called them "quoted from PREREGISTRATION.md verbatim". Both are now reported in
+`scores.json → thresholds` row 19 (`value` 0.200; `value_preregistered` **0.120** = 3 found / 25
+written-and-tested), and **the verdict is FAIL under either reading**, which is why the deviation is
+disclosed rather than repaired by re-wording a bar after the run.
+
 Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dependsOn` 4. The
 `related` bucket is the #14691 T6 collapse at tier granularity — it is never credited to a family,
 and its 11 occurrences are why global precision and `hasPart` precision differ so sharply.
 
-Of the 20 unplanted edges, **6 name an endpoint that is not a declared entity of that tier** — the
-invention axis the issue's T5 asked about:
+Of the 20 unplanted edges, **9 name at least one endpoint that does not occur in that tier's own
+source text** — the invention axis the issue's T5 asked about. The table names the absent endpoint,
+because an edge can carry one phrase the text does contain and one it does not, and calling the
+whole edge "invented" would be the wrong claim.
 
-⛔ **THE SIX ARE NOT ALL INVENTED TOKENS**, and the earlier spelling of this paragraph said they
-were (corrected on review, #14913 round 2, P2, verified against `corpus/corpus.json`):
-`the launch` and `slow onboarding` ARE substrings of their own tier's text (`Acme is our launch
-customer`; `onboarding is slow`), so what the extractor did there is promote a span to an entity,
-not invent a phrase. The three that name no text at all — `durable memory across redeploys`,
-`agent-memory for production agents` and `customer churn` — are the actual invention signal. The
-population is unchanged (an edge naming no DECLARED entity of its tier), which is why the table
-below is unchanged.
+⛔ **This paragraph has now been wrong twice, in both directions, and the count is re-measured from
+`corpus/corpus.json` rather than asserted.** The first spelling said "6 … the tier's own text does
+not contain" and listed six rows while the corpus yields **9**. A round-2 correction then restated
+the criterion as "not a declared entity of that tier" and kept the number 6 — but measured against
+the tiers' `expect.entities`, **all 20 unplanted edges carry a non-declared endpoint**, so that
+criterion selects everything and discriminates nothing. The criterion that is both stated and true
+is textual: an endpoint that does not appear in the tier's own turns. Two of the nine also contain
+a phrase the text DOES contain (`the launch`, `slow onboarding`) — they qualify on their *other*
+endpoint, so "the launch is invented" would be false while "this edge names something absent" is
+not. The three endpoints that belong to no tier's text at all — `durable memory across redeploys`,
+`agent-memory for production agents`, `customer churn` — are the strongest invention signal;
+absence from the text is not by itself proof of fabrication, because the extractor RENARRATES (§6,
+G6).
 
-| tier | profile | predicate | endpoints |
-|---|---|---|---|
-| T-alias | product-strategy | dependsOn | `private deployment in Acme's own region` → `the launch` |
-| T-alias | product-strategy | dependsOn | `one-year schema freeze` → `the launch` |
-| T-cross-document | product-strategy | dependsOn | `platform teams running agents in production` → `durable memory across redeploys` |
-| T-cross-document | product-strategy | hasPart | `agent-memory for production agents` → `durable memory across redeploys` |
-| T-mitigation | core | IMPL | `slow onboarding` → `customer churn` |
-| T-mitigation | product-strategy | IMPL | `slow onboarding` → `customer churn` |
+| tier | profile | predicate | endpoints | absent from the tier's text |
+|---|---|---|---|---|
+| T-alias | product-strategy | dependsOn | `private deployment in Acme's own region` → `the launch` | `private deployment in Acme's own region` |
+| T-alias | product-strategy | dependsOn | `one-year schema freeze` → `the launch` | `one-year schema freeze` |
+| T-cross-document | product-strategy | dependsOn | `platform teams running agents in production` → `durable memory across redeploys` | both |
+| T-cross-document | product-strategy | hasPart | `agent-memory for production agents` → `durable memory across redeploys` | both |
+| T-mitigation | core | IMPL | `slow onboarding` → `customer churn` | `customer churn` |
+| T-mitigation | product-strategy | IMPL | `slow onboarding` → `customer churn` | `customer churn` |
+| T-nand | core | related | `blue dashboard palette` → `dashboard palette` | `blue dashboard palette` |
+| T-nand | core | related | `red dashboard palette` → `dashboard palette` | `red dashboard palette` |
+| T-nand | product-strategy | related | `blue dashboard palette` → `the dashboard` | `blue dashboard palette` |
 
-The remaining 14 are *stated but unplanted* — real phrases from the text that connect entities the
-tier's ground truth does not plant (e.g. `Kimmy → 12 March design review`, `hot-region compaction →
-the read path`). **The 0.200 is therefore a floor, not a verdict on invention**: the precision rule
-is deliberately conservative (it credits only the tier's planted pair), and three of those six
-endpoints name text that does not exist at all — `durable memory across redeploys`,
-`agent-memory for production agents`, `customer churn` — which is the honest signal that the
-extractor still manufactures entities. The other three are spans the text DOES contain, promoted to
-entities (§2's correction), which is a different defect: over-promotion rather than invention.
+The other **11** carry both endpoints verbatim in the tier's text — they are *stated but unplanted*,
+real phrases that connect entities the tier's ground truth does not plant (`Kimmy → 12 March design
+review`, `hot-region compaction → the read path`). **The 0.200 is therefore a floor, not a verdict on
+invention**: the precision rule is deliberately conservative (it credits only the tier's planted
+pair).
 
 ## 5. The two baselines, and what they can and cannot support
 
@@ -305,11 +322,16 @@ product's own decisions against the adjudicated answer:
 
 | decision type | n | agreement | what it means |
 |---|---|---|---|
-| entity match (merge vs keep-apart) | 4 | **0.500** | the two over-merge cases are correctly kept apart; both alias cases are losses (§3.3) |
+| entity match (merge vs keep-apart) | 3 | **0.333** | both alias cases are losses (§3.3); ONE over-merge case is correctly kept apart. `n` is 3, not 4: the other over-merge case never ran (`ids_a` and `ids_b` both empty, `over_merge_unresolved` 1), and `keep-apart` there is the absence of a test — the same reason row 8 for it is UNMEASURED |
 | predicate selection (family correct) | 16 | **0.188** | 3 of 16 — the orientation and missing-edge findings above |
-| NLI triage (contradiction vs not) | 10 | **0.700** | 7 of 10; the 3 misses are the `T-evidence-ordering` direct red↔blue pair on **core only** (`no-call`) and the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction) |
+| NLI triage (contradiction vs not) | 7 | **0.571** | 4 of 7. `n` is 7, not 10: three of the ten pairs never resolved, and `not flagged` on an unresolved pair is not a `not-contradiction` call. Of the 3 misses, one is the `T-evidence-ordering` direct red↔blue pair on **core only** (`no-call`), and two are the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction) |
 
-⛔ None of those three numbers is a JEV reliability figure and none is reported as one.
+⛔ None of those three numbers is a JEV reliability figure and none is reported as one. Each
+`n` is the **EXERCISED** denominator, and `scores.json → deterministic_decisions.*.declared` keeps
+the unexercised rows beside it (`entity_match` declared 4, `nli_triage` declared 10). An
+unexercised row is stored with `observed: null` and `correct: null` rather than read as agreement —
+the earlier table scored `keep-apart` off `not same_id`, which is False both when two parents
+resolved to different ids AND when neither resolved to anything.
 
 ## 6. Gaps, and the doors that could not answer
 

@@ -665,6 +665,18 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         result["measured"]["nand_recall"] = round(
             sum(1 for r in pair_rows if r["found"]) / len(pair_rows), 4)
         result["measured"]["nand_unresolved"] = sum(1 for r in pair_rows if not r["resolved"])
+    # ⛔ THE NEGATIVE POPULATION IS INDEPENDENT OF THE POSITIVE ONE, and while these
+    # counters sat inside `if pair_rows:` two separate wrong things happened:
+    #   1. a tier with NO positive pair still reported `nand_false_positives: 0` — a
+    #      clean zero over an EMPTY negative population (`T-evidence-ordering` declares
+    #      no `paraphrase_pairs` at all, and the committed run reported 0 for it on both
+    #      profiles, with `nand_negatives_resolved` 0 right beside it);
+    #   2. `T-noop` DOES declare a paraphrase pair — PREREGISTRATION §2.5 names the NOOP
+    #      restatements as half the negative class — and those rows were computed and
+    #      then DISCARDED, because `T-noop` declares no positive `nand_pairs`.
+    # The counts are emitted whenever the tier declares a negative, and the row-13 guard
+    # (`nand_negatives_undisputed`) then refuses to grade a population that is untestable.
+    if para_rows:
         result["measured"]["nand_false_positives"] = sum(1 for r in para_rows if r["flagged"])
         result["measured"]["paraphrase_unresolved"] = sum(
             1 for r in para_rows if not r.get("resolved"))
@@ -677,9 +689,7 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         # ⛔ THE POPULATION THE `<=` BAR IS A CLAIM ABOUT, counted so the threshold can
         # refuse to PASS over an empty one. A count of 0 FLAGGED pairs is a PASS whether
         # the negatives were tested or merely absent, and the difference is the whole
-        # claim: `test_the_vacuous_pass_...` (tests/test_14911_layered_eval.py) pins that
-        # a tier with no resolved, undisputed negative reports UNMEASURED rather than a
-        # clean zero. `undisputed` excludes pairs a reviewer has declared mislabelled,
+        # claim. `undisputed` excludes pairs a reviewer has declared mislabelled,
         # because a pair whose label is conceded cannot testify that the mechanism was
         # right to stay silent.
         result["measured"]["nand_negatives_resolved"] = sum(
@@ -740,19 +750,28 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     enrich_spec = expect.get("enrich")
     if enrich_spec:
         series = artifact.get("taxonomy_series") or []
-        before = taxonomy_at(artifact, len(series) - 2)
-        after = taxonomy_at(artifact, len(series) - 1)
-        delta = {k: after.get(k, 0) - before.get(k, 0)
-                 for k in ("Point", "Object", "Subject", "Event", "Source")}
+        # ⛔ The same guard as `noop` above, on the same reasoning: `taxonomy_at` answers
+        # `{}` on both sides of a series shorter than two, so `entity_delta` is 0 by
+        # arithmetic and `enrich_correct` was TRUE for a tier that wrote nothing. It is
+        # UNMEASURED when there is no before/after pair to compare.
+        comparable = len(series) >= 2
+        before = taxonomy_at(artifact, len(series) - 2) if comparable else {}
+        after = taxonomy_at(artifact, len(series) - 1) if comparable else {}
+        delta = ({k: after.get(k, 0) - before.get(k, 0)
+                  for k in ("Point", "Object", "Subject", "Event", "Source")}
+                 if comparable else {})
         fact_points, _ft = resolve_statements(pt, enrich_spec.get("fact_contains"))
-        entity_delta = delta.get("Object", 0) + delta.get("Subject", 0)
-        correct = (entity_delta == 0 and len(fact_points) == 1
+        entity_delta = (delta.get("Object", 0) + delta.get("Subject", 0)
+                        if comparable else None)
+        correct = (comparable and entity_delta == 0 and len(fact_points) == 1
                    and delta.get("Source", 0) >= 1)
         result["enrich"] = {"before": before, "after": after, "delta": delta,
+                             "comparable": comparable, "series_len": len(series),
                              "fact_points": fact_points, "entity_delta": entity_delta,
-                             "correct": correct,
+                             "correct": correct if comparable else None,
                              "measure": enrich_spec.get("measure")}
-        result["measured"]["enrich_correct"] = 1.0 if correct else 0.0
+        result["measured"]["enrich_correct"] = (
+            (1.0 if correct else 0.0) if comparable else None)
 
     # 8. EP ordering
     ep_spec = expect.get("ep_order")
@@ -940,16 +959,32 @@ def deterministic_decisions(scores: list[dict]) -> dict:
 
     ⛔ This is NOT a JEV reliability number and is never reported as one. It runs on
     the same denominators, so the day a credential exists the two sit side by side.
+
+    ⛔ A ROW THE PRODUCT WAS NEVER ASKED TO DECIDE IS NOT AN AGREEMENT. `keep-apart`
+    is read off `not same_id`, and `same_id` is False BOTH when the two parents
+    resolved to different ids AND when neither resolved to anything — so the
+    unexercised over-merge guard (`T-same-name-different-parent` core: `ids_a` and
+    `ids_b` both `[]`, `over_merge_unresolved` 1) scored as a CORRECT keep-apart and
+    lifted `entity_match` agreement, while threshold row 8 for that same guard is
+    UNMEASURED for exactly that reason. Every row carries `exercised`, and the
+    agreement is taken over the exercised rows only; `declared` keeps the rest visible.
+    The same rule applies to a negative NLI pair whose two sides did not resolve:
+    `not flagged` there is the absence of a call, not a `not-contradiction` decision.
     """
     entity_rows = []
     for score in scores:
         for row in score.get("alias_groups") or []:
-            entity_rows.append({"expected": "merge", "observed": "merge" if row["merged"] else "keep-apart",
+            entity_rows.append({"expected": "merge",
+                                "observed": "merge" if row["merged"] else "keep-apart",
+                                "exercised": True,
                                 "tier": score["tier"], "profile": score["profile"],
                                 "subject": row["names"]})
         for row in score.get("must_stay_distinct") or []:
+            exercised = bool(row.get("both_resolved"))
             entity_rows.append({"expected": "keep-apart",
-                                "observed": "merge" if row["same_id"] else "keep-apart",
+                                "observed": (("merge" if row["same_id"] else "keep-apart")
+                                             if exercised else None),
+                                "exercised": exercised, "guard": "over-merge",
                                 "tier": score["tier"], "profile": score["profile"],
                                 "subject": [row["name"], row["parent_a"], row["parent_b"]]})
     predicate_rows = []
@@ -957,36 +992,49 @@ def deterministic_decisions(scores: list[dict]) -> dict:
         for row in score.get("relations") or []:
             predicate_rows.append({
                 "expected": row["family"], "observed": row.get("predicate") or "",
-                "correct": bool(row["found"]), "tier": score["tier"],
-                "profile": score["profile"]})
+                "correct": bool(row["found"]), "exercised": True,
+                "tier": score["tier"], "profile": score["profile"]})
     nli_rows = []
     for score in scores:
         for row in score.get("nand_pairs") or []:
             nli_rows.append({"expected": "contradiction",
                              "observed": "contradiction" if row["found"] else "no-call",
-                             "correct": bool(row["found"]), "tier": score["tier"],
-                             "profile": score["profile"]})
+                             "correct": bool(row["found"]),
+                             # A positive pair is a test even unresolved: a missed
+                             # contradiction is a real miss.
+                             "exercised": True,
+                             "tier": score["tier"], "profile": score["profile"]})
         for row in score.get("paraphrase_pairs") or []:
+            exercised = bool(row.get("resolved"))
             nli_rows.append({"expected": "not-contradiction",
-                             "observed": "contradiction" if row["flagged"] else "no-call",
-                             "correct": not row["flagged"], "tier": score["tier"],
-                             "profile": score["profile"]})
+                             "observed": (("contradiction" if row["flagged"] else "no-call")
+                                          if exercised else None),
+                             "correct": exercised and not row["flagged"],
+                             "exercised": exercised,
+                             "tier": score["tier"], "profile": score["profile"]})
 
     def agreement(rows, key="correct"):
         if not rows:
             return None
         return round(sum(1 for r in rows if r[key]) / len(rows), 4)
 
+    def summarise(rows):
+        """`n` is the EXERCISED denominator; `declared` keeps the unexercised visible."""
+        for r in rows:
+            r.setdefault("exercised", True)
+            if not r["exercised"]:
+                r["correct"] = None
+            else:
+                r.setdefault("correct", r["expected"] == r["observed"])
+        live = [r for r in rows if r["exercised"]]
+        return {"n": len(live), "declared": len(rows),
+                "unexercised": len(rows) - len(live),
+                "agreement": agreement(live), "rows": rows}
+
     return {
-        "entity_match": {"n": len(entity_rows),
-                        "agreement": agreement([{"correct": r["expected"] == r["observed"]}
-                                                for r in entity_rows]),
-                        "rows": entity_rows},
-        "predicate_selection": {"n": len(predicate_rows),
-                                "agreement": agreement(predicate_rows),
-                                "rows": predicate_rows},
-        "nli_triage": {"n": len(nli_rows), "agreement": agreement(nli_rows),
-                       "rows": nli_rows},
+        "entity_match": summarise(entity_rows),
+        "predicate_selection": summarise(predicate_rows),
+        "nli_triage": summarise(nli_rows),
     }
 
 
@@ -1244,17 +1292,39 @@ def relation_prf(scores: list[dict], profiles: dict) -> dict:
 
 def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
     """The two pre-registered rows that are not per-tier: precision over ALL written
-    edges (row 19) and the cost ceiling (row 23). Both are quoted from
-    PREREGISTRATION.md verbatim and neither is adjusted here."""
+    edges (row 19) and the cost ceiling (row 23).
+
+    ⛔ THE BAR IS QUOTED VERBATIM; THE METRIC IS NOT, AND THIS SAYS SO. PREREGISTRATION
+    §3 defines the quantity as "`precision` = found / written-and-tested, computed over
+    the relations the receipts wrote whose endpoints resolve to a declared entity". The
+    scorer implements `planted / written` (RULE_PRECISION) — stricter about what earns
+    the credit of a true positive — so an earlier version of this docstring, which said
+    BOTH were "quoted from PREREGISTRATION.md verbatim", was false about the metric.
+    Both ratios are reported: the implemented one carries the verdict, and
+    `precision_preregistered` sits beside it so a reader can see that the deviation does
+    not move the verdict. Repairing the bar after seeing the results would be tuning;
+    naming the deviation is not.
+    """
     tokens = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
     precision = aggregate.get("precision")
+    prereg = aggregate.get("precision_preregistered")
+    def _grade(value):
+        return ("UNMEASURED" if value is None else
+                "PASS" if value >= 0.60 else "FAIL")
     return [
         {"ref": "19", "tier": "(all tiers)", "profile": "(all)",
          "metric": "relation_precision", "op": ">=", "bar": 0.60,
          "value": precision,
-         "verdict": ("UNMEASURED" if precision is None else
-                     "PASS" if precision >= 0.60 else "FAIL"),
-         "note": "planted edge pairs / every persisted entity edge, endpoints both declared"},
+         "verdict": _grade(precision),
+         "value_preregistered": prereg,
+         "verdict_preregistered": _grade(prereg),
+         "note": ("planted edge pairs / every persisted entity edge, endpoints both "
+                  f"declared (the implemented rule) — {aggregate.get('planted')} / "
+                  f"{aggregate.get('written')}. PREREGISTRATION §3 words the quantity as "
+                  "found / written-and-tested, which is "
+                  f"{aggregate.get('found')} / {aggregate.get('written')} = {prereg}; the "
+                  "same bar, the same verdict, and both numbers are reported rather "
+                  "than one standing in for the other")},
         {"ref": "23a", "tier": "(all tiers)", "profile": "(all)", "metric": "cost_usd",
          "op": "<=", "bar": 2.00, "value": round(usage.get("cost_usd") or 0.0, 6),
          "verdict": ("PASS" if (usage.get("cost_usd") or 0.0) <= 2.00 else "FAIL"),
@@ -1267,18 +1337,25 @@ def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
 
 
 def _aggregate_edges(scores: list[dict]) -> dict:
-    written = planted = unplanted = 0
+    written = planted = unplanted = found = 0
     by_pred: dict = {}
     for score in scores:
         rows = score.get("relation_edges") or {}
         written += rows.get("written") or 0
         planted += rows.get("planted") or 0
         unplanted += rows.get("unplanted") or 0
+        found += sum(1 for r in score.get("relations") or [] if r.get("found"))
         for key, count in (rows.get("by_predicate") or {}).items():
             by_pred[key] = by_pred.get(key, 0) + count
     precision = round(planted / written, 4) if written else None
+    # PREREGISTRATION §3's own ratio: declared relations an edge was FOUND for /
+    # the written edges whose endpoints resolve to a declared entity (`written` is
+    # already exactly that population — `edge_rows` with both endpoints in the index).
+    precision_preregistered = round(found / written, 4) if written else None
     return {"written": written, "planted": planted, "unplanted": unplanted,
-            "precision": precision, "by_predicate": by_pred}
+            "found": found, "precision": precision,
+            "precision_preregistered": precision_preregistered,
+            "by_predicate": by_pred}
 
 
 def _render(report: dict) -> str:

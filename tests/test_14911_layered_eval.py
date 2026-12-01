@@ -680,3 +680,237 @@ def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
             assert rendered in tier_text, (
                 f"the report's {tier} rows do not quote the artifact's value {rendered} "
                 f"— the row states a number the scorer did not produce")
+
+
+# ── round-3 findings: the denominators, the negative population, row 19 ──────
+
+def test_an_unexercised_over_merge_guard_is_not_counted_as_agreement():
+    """PRE-FIX `entity_match` read `n=4, agreement=0.500` for 3 real decisions.
+
+    `keep-apart` is read off `not same_id`, and `same_id` is False BOTH when the two
+    parents resolved to different ids AND when neither resolved to anything — so an
+    unexercised over-merge guard (`ids_a` and `ids_b` both empty,
+    `over_merge_unresolved` 1) scored as a CORRECT decision while threshold row 8 for
+    the same guard is UNMEASURED for exactly that reason.
+    """
+    module = _module()
+    art = artifact(entities=[{"id": "a", "name": "Alpha", "kind": "product"},
+                             {"id": "b", "name": "Beta", "kind": "product"}])
+    score = module.score_tier(
+        tier({"must_stay_distinct": [{"name": "login", "parent_a": "Alpha",
+                                      "parent_b": "Beta"}]},
+             "T-same-name-different-parent"), art, PROFILE)
+    assert score["measured"]["over_merge_unresolved"] == 1
+    dd = module.deterministic_decisions([score])
+    assert dd["entity_match"]["declared"] == 1
+    assert dd["entity_match"]["n"] == 0, "a guard that never ran is not a decided row"
+    assert dd["entity_match"]["unexercised"] == 1
+    assert dd["entity_match"]["agreement"] is None
+    row = dd["entity_match"]["rows"][0]
+    assert row["exercised"] is False
+    assert row["observed"] is None and row["correct"] is None
+
+
+def test_an_unresolved_negative_is_not_counted_as_nli_agreement():
+    """The same rule on the NLI axis: `not flagged` on an unresolved pair is not a call."""
+    module = _module()
+    art = artifact(points=[{"id": "p1", "text": "The renewal is worth 40,000 pounds a year."}])
+    score = module.score_tier(
+        tier({"paraphrase_pairs": [{"a_contains": "renewal is worth 40,000 pounds a year",
+                                    "b_contains": "a statement the tier never wrote"}]},
+             "T-noop"), art, PROFILE)
+    dd = module.deterministic_decisions([score])
+    assert dd["nli_triage"]["declared"] == 1
+    assert dd["nli_triage"]["n"] == 0
+    assert dd["nli_triage"]["rows"][0]["exercised"] is False
+
+
+def test_committed_decision_agreement_is_over_the_exercised_rows():
+    """The committed artifact, not a fixture: `n` must be the exercised denominator."""
+    dd = _score()["deterministic_decisions"]
+    for key in ("entity_match", "nli_triage"):
+        block = dd[key]
+        assert block["n"] < block["declared"], (
+            f"{key}: the committed run has unexercised rows, so `n` must be smaller than "
+            f"`declared` (n={block['n']}, declared={block['declared']}) — an equal pair "
+            "means the unexercised rows are being counted again")
+        exercised = [r for r in block["rows"] if r["exercised"]]
+        assert len(exercised) == block["n"]
+        assert all(r["observed"] is not None for r in exercised)
+        assert all(r["observed"] is None for r in block["rows"] if not r["exercised"])
+    agree = dd["entity_match"]["agreement"]
+    correct = sum(1 for r in dd["entity_match"]["rows"]
+                  if r["exercised"] and r["correct"])
+    assert abs(agree - round(correct / dd["entity_match"]["n"], 4)) < 1e-9
+
+
+def test_a_noop_restatement_pair_is_scored_as_a_negative_population():
+    """PRE-FIX these counters did not exist for `T-noop` at all.
+
+    PREREGISTRATION §2.5 makes the `T-noop` restatements half the negative class. The
+    counters were emitted inside `if pair_rows:`, and `T-noop` declares no positive
+    pair, so its negative rows were computed and then DISCARDED.
+    """
+    module = _module()
+    art = artifact(points=[{"id": "p1", "text": "The renewal is worth 40,000 pounds a year."},
+                           {"id": "p2", "text": "The renewal term runs twelve months from April."}],
+                   tax={"Point": 4}, tax_series=[{"Point": 2}, {"Point": 4}])
+    score = module.score_tier(
+        tier({"noop": {"kind": "invariance", "restated_doc": "d2"},
+              "paraphrase_pairs": [{"a_contains": "renewal is worth 40,000 pounds a year",
+                                    "b_contains": "renewal term runs twelve months"}]},
+             "T-noop"), art, PROFILE)
+    assert score["nand_pairs"] == []
+    assert score["measured"]["nand_negatives_undisputed"] == 1
+    assert score["measured"]["nand_false_positives"] == 0
+
+
+def test_a_positive_only_tier_does_not_claim_zero_false_positives():
+    """PRE-FIX `T-evidence-ordering` reported `nand_false_positives: 0` — a clean zero
+    over an EMPTY negative population (it declares no paraphrase pair at all)."""
+    module = _module()
+    art = artifact(points=[{"id": "p1", "text": "Red reads as urgent."},
+                           {"id": "p2", "text": "Red was wrong for an alerting surface."}])
+    score = module.score_tier(
+        tier({"nand_pairs": [{"a_contains": "red reads as urgent",
+                              "b_contains": "red was wrong for an alerting surface"}]},
+             "T-evidence-ordering"), art, PROFILE)
+    for key in ("nand_false_positives", "nand_false_positives_label_corrected",
+                "paraphrase_unresolved", "nand_negatives_resolved",
+                "nand_negatives_undisputed"):
+        assert key not in score["measured"], (
+            f"{key} claims a measurement over a tier that declares no negative")
+
+
+def test_enrich_is_unmeasured_when_the_artifact_records_no_snapshot_pair():
+    """The same vacuous PASS as `noop`, on the other series metric: `entity_delta` is 0
+    by arithmetic over two `{}` snapshots, so `enrich_correct` was 1.0."""
+    module = _module()
+    art = artifact(tax={"Point": 0})
+    art["taxonomy_series"] = [{"Point": 0}]      # one snapshot is still not a pair
+    score = module.score_tier(
+        tier({"enrich": {"fact_contains": "nothing here"}}, "T-enrich"), art, PROFILE)
+    assert score["enrich"]["comparable"] is False
+    assert score["measured"]["enrich_correct"] is None
+    rows = [r for r in module.apply_thresholds([score]) if r["metric"] == "enrich_correct"]
+    assert rows and rows[0]["verdict"] == "UNMEASURED"
+
+
+def test_row_19_reports_the_preregistered_ratio_beside_the_implemented_one():
+    """PRE-FIX the docstring claimed BOTH the bar and the metric were verbatim, and only
+    the implemented ratio was reported.
+
+    PREREGISTRATION §3 words the quantity as `found / written-and-tested`; the scorer
+    implements `planted / written`. The bar is untouched either way, so the honest move
+    is to report both and say which one carries the verdict.
+    """
+    module = _module()
+    agg = {"written": 25, "planted": 5, "unplanted": 20, "found": 3,
+           "precision": 0.2, "precision_preregistered": 0.12}
+    rows = module.global_thresholds({"prompt_tokens": 1, "completion_tokens": 1}, agg)
+    row19 = [r for r in rows if r["ref"] == "19"][0]
+    assert row19["value"] == 0.2 and row19["value_preregistered"] == 0.12
+    assert row19["verdict"] == "FAIL" and row19["verdict_preregistered"] == "FAIL"
+    doc = (module.global_thresholds.__doc__ or "").lower()
+    assert "was false" in doc, "the docstring must repudiate the old 'verbatim' claim"
+    assert "found / written-and-tested" in doc and "planted / written" in doc
+
+
+def test_the_committed_row_19_carries_both_precision_ratios():
+    row19 = [r for r in _score()["thresholds"] if r["ref"] == "19"][0]
+    agg = _score()["aggregate_edges"]
+    assert row19["value"] == agg["precision"]
+    assert row19["value_preregistered"] == agg["precision_preregistered"]
+    assert row19["value_preregistered"] == round(agg["found"] / agg["written"], 4)
+    assert row19["verdict"] == row19["verdict_preregistered"]
+
+
+def test_the_reports_endpoint_count_matches_the_corpus_measurement():
+    """The report has stated this count wrong twice (6, then 6 under a criterion that
+    selects 20). Pin it to a measurement rather than to prose.
+
+    Criterion: an unplanted edge names at least one endpoint that does not occur in the
+    tier's own source text. Measured per row from `scores.json` + `corpus.json`.
+    """
+    corpus = {t["tier"]: t for t in _corpus()["tiers"]}
+    score = _score()
+
+    def tier_text(name):
+        docs = corpus[name].get("docs") or []
+        return "\n".join((turn.get("content") or "") for d in docs
+                         for turn in (d.get("turns") or []))
+
+    def norm(s):
+        return " ".join(s.lower().split())
+
+    measured, listed = set(), []
+    for row in score["scores"]:
+        edges = row.get("relation_edges") or {}
+        text = norm(tier_text(row["tier"]))
+        for edge in edges.get("unplanted_rows") or []:
+            absent = [e for e in (edge["src"], edge["dst"]) if norm(e) not in text]
+            if absent:
+                measured.add((row["tier"], row["profile"], edge["predicate"],
+                              edge["src"], edge["dst"]))
+    assert measured, "the measurement selected nothing — the fixture or the artifact moved"
+
+    report = _report()
+    stated = re.search(r"Of the (\d+) unplanted edges, \*\*(\d+) name at least one endpoint",
+                       report)
+    assert stated, "the report states no verifiable endpoint count"
+    assert int(stated.group(1)) == score["aggregate_edges"]["unplanted"]
+    assert int(stated.group(2)) == len(measured), (
+        f"the report claims {stated.group(2)} unplanted edges name an absent endpoint; "
+        f"the corpus yields {len(measured)}")
+
+    # The endpoint table lives in §3.4; parse its rows locally (no shared helper), and key
+    # on the profile column so the §2 verdict table cannot be mistaken for it.
+    # ⛔ `report.split("## 3.")` is WRONG here: `### 3.1` CONTAINS the substring `## 3.`
+    # (offset 1), so the split fragments the document at every sub-heading and yields a
+    # 45-character "section" with no table. Split on a line-start `## ` instead.
+    parts = re.split(r"^## ", report, flags=re.M)
+    # The endpoint table is in §4 ("Per-relation-type precision … and the invention axis");
+    # §3 holds the five findings and no such table.
+    section = next(p for p in parts if p.startswith("4."))
+    for line in section.splitlines():
+        if not line.strip().startswith("| T-"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 5 and cells[1] in ("core", "product-strategy"):
+            listed.append((cells[0], cells[1], cells[2]))
+    assert len(listed) == len(measured), (
+        f"the report's table lists {len(listed)} rows, the measurement found {len(measured)}")
+
+
+def test_the_reports_decision_table_quotes_the_exercised_numbers():
+    """The §5 table's `n` and agreement come from `scores.json`, not from prose.
+
+    PRE-FIX the report stated `entity match 4 / 0.500` and `NLI triage 10 / 0.700`
+    while the exercised denominators are 3 and 7 — the report was quoting the DECLARED
+    counts as if every row had been decided.
+    """
+    dd = _score()["deterministic_decisions"]
+    report = _report()
+    parts = re.split(r"^## ", report, flags=re.M)
+    section = next(p for p in parts if p.startswith("5."))
+    rows = {}
+    for line in section.splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 3:
+            rows[cells[0]] = cells
+    for label, key in (("entity match", "entity_match"),
+                       ("predicate selection", "predicate_selection"),
+                       ("NLI triage", "nli_triage")):
+        cells = next((c for k, c in rows.items() if k.startswith(label)), None)
+        assert cells, f"the report has no §5 decision row for {label}"
+        want = dd[key]
+        assert int(cells[1]) == want["n"], (
+            f"{label}: the report says n={cells[1]}, the artifact's EXERCISED n is "
+            f"{want['n']} (declared {want['declared']})")
+        quoted = re.search(r"\*\*([\d.]+)\*\*", cells[2])
+        assert quoted, f"{label}: the report quotes no agreement figure"
+        assert abs(float(quoted.group(1)) - want["agreement"]) < 0.001, (
+            f"{label}: the report says {quoted.group(1)}, the artifact holds "
+            f"{want['agreement']}")
