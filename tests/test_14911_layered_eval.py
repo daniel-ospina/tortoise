@@ -1397,8 +1397,17 @@ def test_an_unknown_argument_never_reaches_the_write_path(tmp_path):
     operators = copy / "nand-operators.json"
     # perturb it: a write now RESTORES the committed bytes, so `--help` doing a write is visible
     # as a byte change rather than as an invisible no-op.
-    operators.write_text(operators.read_text().replace(
-        '"tier_profiles_with_operators": 20', '"tier_profiles_with_operators": 19', 1))
+    # ⛔ AND ASSERT THE PERTURBATION TOOK (review of 869a5cc, P3): when the committed census was not
+    # the literal `20` the replace NO-OPED, `perturbed` was the pristine bytes, and the ordering
+    # claim this test exists for went unpinned while it stayed green — measured as a control pair
+    # (write-order defect → FAILED on the shipped census, `1 passed` in a no-drift world). The
+    # census is a regenerable measurement (it has already moved 63/52 ↔ 61/51 in this PR), so the
+    # literal WILL drift again; the sibling fixture 140 lines up already guards this way.
+    perturbed = operators.read_text().replace('"tier_profiles_with_operators": 20',
+                                              '"tier_profiles_with_operators": 19', 1)
+    assert '"tier_profiles_with_operators": 19' in perturbed, (
+        "the fixture did not perturb the census — pick a field the build writes")
+    operators.write_text(perturbed)
     perturbed = operators.read_bytes()
 
     for argv in (["--help"], ["--chek"], ["--write"]):
