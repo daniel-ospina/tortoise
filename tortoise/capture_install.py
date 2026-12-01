@@ -3724,18 +3724,29 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     the whole rule: a REFUSAL leaves the user a file and a next step, while a
     DELETE on a guess has no undo.
 
-    ⛔ AND THE REFUSAL DOES NOT PRESCRIBE ITS OWN REPAIR (#14935 review). This
-    gate cannot see the seam's SCOPE: ``_remove_hook_seam`` is reached with the
-    project root, so a printed ``record on --harness claude`` would write into
-    the CALLER's cwd when the user ran ``record off --dir <proj>`` elsewhere —
-    leaving their project unmarked and a recorder installed somewhere they
-    never asked for. Nor is the installer inert: for Cursor and Pi it also
-    installs the per-turn READ half, and ``__main__`` already records that
-    pointing a pre-#2122 install at ``record on`` for that reason is wrong. So
-    the message names the surface that owns the repair (``tortoise hooks
-    status`` reports the file as ``unversioned-artifact`` and prints that
-    seam's own repair) plus the escape that is true for every seam: move it
-    aside.
+    ⛔ AND THE REFUSAL PRESCRIBES NO COMMAND AT ALL (#14935 review). Every
+    candidate is wrong here, and both wrongnesses are measured:
+
+    * SCOPE. This gate cannot see a seam's scope. ``_remove_hook_seam`` is
+      reached with the project root, and both ``record on`` and ``hooks
+      status`` default their target to the CURRENT DIRECTORY — so a user who
+      ran ``record off --dir ~/proj`` from ``~`` and followed a printed
+      command marked nothing in the project and installed a recorder in
+      ``~``, leaving every later ``off --dir ~/proj`` re-refusing: the
+      unbreakable loop the advice was meant to end.
+    * BLAST RADIUS. The installer is not inert: for Cursor and Pi it also
+      writes the per-turn READ half, and ``__main__`` already records that
+      pointing a pre-#2122 install at ``record on`` for that reason is wrong.
+    * COVERAGE. ``tortoise hooks status`` grades only a seam's INSTALL NAME
+      (``index.mjs``), so it prints "are current" over an OpenClaw DATA file
+      that this gate is refusing — the surface does not even see the file.
+
+    So the message gives the DIAGNOSIS (a pre-marker Tortoise artifact looks
+    exactly like a foreign one, which is why the answer is a refusal rather
+    than a delete), the universally-true escape (move it aside and re-run),
+    and the two things a re-install must get right (the directory it lives in,
+    and the read half it also writes) — without printing a command whose
+    scope and blast radius this function cannot know.
 
     ``dst`` must also be a REGULAR file: a symlink is refused rather than
     unlinked — unlinking it would destroy a link the user made, and a link at
@@ -3761,11 +3772,13 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
         return ""
     return (f"Refusing: {dst} exists but carries neither the shipped bytes "
             "nor a Tortoise authorship marker, so it is not provably ours — "
-            "nothing was removed. If it is a Tortoise install from before the "
-            "marker generation, `tortoise hooks status` reports it as an "
-            "unversioned artifact and prints that seam's repair; otherwise "
-            f"move {dst} aside yourself, so a file this installer did not "
-            "write is never deleted.")
+            "nothing was removed. That is also exactly how a Tortoise artifact "
+            "from BEFORE the marker generation looks, which is why this is a "
+            "refusal and not a delete: move it aside yourself and re-run, or "
+            "re-install that harness's recorder FROM THE DIRECTORY IT WAS "
+            "INSTALLED INTO — the installer targets the current directory, "
+            "and it also adds the seam's per-turn read half where the seam "
+            "has one — and this command can then take it back.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,

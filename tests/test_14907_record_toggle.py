@@ -1197,14 +1197,16 @@ def test_the_refusal_names_the_repair_surface_and_no_scoped_command(cli, root):
     per-turn READ half, which `__main__` already records as a reason not to
     point a pre-#2122 install at it.
 
-    So the message names the surface that OWNS the repair (`tortoise hooks
-    status`, whose unversioned-artifact finding prints that seam's own repair)
-    and the escape that is true for every seam. Both directions are pinned here
-    so neither can be dropped silently.
+    So the message prescribes NO command: it gives the diagnosis, the escape
+    that is true for every seam, and the two things a re-install must get right
+    (the directory, and the read half). `tortoise hooks status` is not a
+    substitute either — it grades only a seam's INSTALL NAME, so it prints "are
+    current" over an OpenClaw DATA file this gate is refusing.
 
-    Mutation: restore a printed `record on --harness …` remedy (it is wrong for
-    `--dir` and wider than the sentence says) — this REDs on the first assert;
-    or drop the repair surface — the second."""
+    Mutation: restore ANY printed command as the remedy — `record on` (wrong
+    for `--dir`, and it also writes the read half) or `tortoise hooks status`
+    (scope-blind, and it does not even see the data files) — the second assert
+    REDs; drop the diagnosis/escape and the first does."""
     assert cli("record", "on", "--harness", "claude").returncode == 0
     hooks = root / ".claude" / "hooks"
     mine = hooks / "session-end.sh"
@@ -1214,12 +1216,21 @@ def test_the_refusal_names_the_repair_surface_and_no_scoped_command(cli, root):
     result = cli("record", "off", "--harness", "claude")
 
     assert result.returncode == 1
-    assert "tortoise hooks status" in result.stderr, (
-        "the refusal must name the surface that owns the repair; got:\n"
+    assert "BEFORE the marker generation" in result.stderr, (
+        "the refusal states WHY a genuine Tortoise artifact can be refused; "
+        f"got:\n{result.stderr}")
+    assert "move it aside yourself and re-run" in result.stderr, (
+        "the refusal carries the escape that is true for every seam; got:\n"
         f"{result.stderr}")
-    assert "record on" not in result.stderr, (
-        "the refusal may not prescribe a command whose SCOPE it cannot see — "
-        f"`record on` would default to the caller's cwd; got:\n{result.stderr}")
+    assert "FR OM THE DIRECTORY" not in result.stderr  # sanity: no stray splice
+    assert "FROM THE DIRECTORY IT WAS INSTALLED INTO" in result.stderr, (
+        "a re-install's SCOPE is the trap this message exists to name; got:\n"
+        f"{result.stderr}")
+    for banned in ("record on", "hooks status", "hooks upgrade"):
+        assert banned not in result.stderr, (
+            f"the refusal may not prescribe `{banned}`: every candidate is "
+            "scope-blind (it defaults to the caller's cwd) and `record on` "
+            f"also writes the read half; got:\n{result.stderr}")
     assert str(mine) in result.stderr
     assert mine.read_text(encoding="utf-8").endswith("my-tool\n")
 
@@ -1250,10 +1261,13 @@ def test_openclaw_off_refuses_a_locally_edited_data_file(home):
 
     assert not result.ok, "an edited data file is not provably ours"
     assert "Refusing" in result.error and str(data_file) in result.error
-    assert "tortoise hooks status" in result.error, (
-        "the message names the surface that owns the repair")
-    assert "record on" not in result.error, (
-        "and not a command whose scope/blast radius it cannot see")
+    for banned in ("record on", "hooks status", "hooks upgrade"):
+        assert banned not in result.error, (
+            f"the message may not prescribe `{banned}` — `hooks status` grades "
+            "only the seam's INSTALL NAME, so it reports this file's directory "
+            "as current and never mentions the file")
+    assert "move it aside yourself and re-run" in result.error, (
+        "and it must still leave a way out")
     assert data_file.read_text(encoding="utf-8") == edited, (
         "the user's edit is untouched")
     assert (plugin_dir / "index.mjs").is_file(), (
