@@ -690,16 +690,37 @@ SCENARIOS: list[Scenario] = [
         derivation="analytic-exact-sum",
         note=(
             "⛔ THE PLATEAU-NEAR-ZERO TRAP, which `MIN_REFINEMENTS` does NOT close: the "
-            "sequence climbs 2.9e-40 -> 1.5e-16 -> 1.4e-9 -> 1.3e-8, so every step from "
-            "a near-zero plateau is itself smaller than the absolute `1e-11` test and "
-            "the loop declares convergence on a value 9e7 too small (measured before "
-            "the fix: `1.486618e-16` against the exact `1.3330223e-8`). A value AT OR "
-            "BELOW the tolerance scale is now accepted only if one further refinement "
-            "confirms it, so this row passes by returning the exact value or by "
-            "REFUSING — it can never return the plateau. Reference is an exact "
-            "rational (`exact_sum`), not another estimate."
+            "sequence climbs 1.2e-151 -> 7.6e-46 -> 1.5e-16 -> 1.4e-9 -> 1.3e-8, so every "
+            "step from a near-zero plateau is itself smaller than the absolute `1e-11` "
+            "test and the loop declares convergence on a value 9e7 too small (measured "
+            "before the fix: `1.486618e-16` against the exact `1.3330223e-8`). A value AT "
+            "OR BELOW the tolerance scale is now REFUSED outright — `tol` is the "
+            "instrument's resolution, and a probability that cannot be shown to exceed it "
+            "is not reported. So this row passes by returning the exact value or by "
+            "REFUSING, never by returning the plateau. Reference is an exact rational "
+            "(`exact_sum`), not another estimate."
         ),
         tol=1e-12,
+        may_refuse=True,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="premature-convergence-deeper-climb",
+        candidate=(3.0, 2.0),
+        baseline=(60000.0, 1.0),
+        # E[c^N] for c ~ Beta(3,2) and a Beta(N,1) baseline whose CDF is x**N:
+        #   integral_0^1 12 c^2 (1-c) c^N dc = 12 * (1/(N+3) - 1/(N+4)) = 12/((N+3)(N+4)).
+        expected=12.0 / ((60000 + 3) * (60000 + 4)),
+        derivation="analytic-closed-form",
+        note=(
+            "⛔ THE SAME TRAP ONE DECADE DEEPER, and the row that defeated the first fix: "
+            "a CONFIRMING refinement compared absolutely is fooled here too, because the "
+            "plateau sits far below `tol` and the climb steps (`1.5e-27` -> `2.08e-12`) are "
+            "below it as well — that version returned `2.0789e-12` against a truth of "
+            "`3.3329e-9` (1600x too small). The resolution-limit refusal is what closes it. "
+            "Derivation is the closed form `12/((N+3)(N+4))` — no quadrature, no estimator."
+        ),
+        tol=1e-15,
         may_refuse=True,
         bug_class_catcher=True,
     ),
