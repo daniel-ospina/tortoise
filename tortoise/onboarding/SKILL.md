@@ -938,10 +938,14 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   RECEIPT the server saw (`session_capture_receipt_<harness>`), and
   `tortoise record off` is a local act that makes no API call — so the server's
   last observation stands, and no new receipt is filed by this machine until
-  recording is turned back on (or the Organization switch stops accepting
-  captures at all). Say it that way — "stopped on this machine; Settings still
-  shows the last session the server saw" — and never tell the user the row will
-  flip on its own.
+  recording is turned back on. Say it that way — "stopped on this machine;
+  Settings still shows the last session the server saw" — and never tell the user
+  the row will flip on its own. If they ask what WOULD change it, there are
+  exactly two server-side conditions: the Organization's recording switch goes
+  off (the row reads `Off` before the receipt is even read), or the last captured
+  session for that harness is deleted (`DELETE /v1/sessions/{id}` recomputes the
+  bucket and clears an orphaned receipt). Anything else they try locally will
+  leave the row as it is, and that is the honest answer.
 - **These are NOT MCP tools** (#14907: "we don't add it to the MCP"). Stopping a
   recorder is a local act that needs the shell, and the dashboard's Settings row
   hands the user the sentence to give you rather than a button that cannot reach

@@ -132,15 +132,22 @@ export const CAPTURE_COPY_FAILED_LABEL = 'Copy failed'
 // (`session_capture_receipt_<h>`), i.e. a PAST observation, rendered as the
 // present-tense `Recording`. That is the owner-approved word (stage 4) and it is
 // kept — but it is not live state, and `tortoise record off` (stage 5) is a
-// LOCAL act that makes no API call, so nothing clears this receipt. A user who
-// just stopped recording therefore still sees `Recording` and is still offered
-// the STOP action until the ORGANIZATION switch is turned off. (A newer receipt
-// does NOT clear it: `active` keys on the receipt's PRESENCE, not on its age.)
+// LOCAL act that makes no API call, so IT does not clear this receipt. A user
+// who just stopped recording therefore still sees `Recording` and is still
+// offered the STOP action until one of the two SERVER-side conditions is met:
+// the Organization's recording switch goes off (`session_recording` false ⇒
+// `off`, checked before the receipt is read), or the last captured session for
+// that harness is DELETED — `DELETE /v1/sessions/{id}` recomputes the bucket and
+// clears an orphaned receipt (`hosted_api.py::_reconcile_capture_receipts`, the
+// delete-side half of the T1-P12 invariant; reachable from this product's own
+// Settings → Captured-sessions list). (A newer receipt does NOT clear it:
+// `active` keys on the receipt's PRESENCE, not on its age.)
 // ⛔ Do NOT “fix” that by guessing at the local state: the dashboard cannot stat
 // the user's filesystem, so any local-truth claim here would be the #3502 class
 // (advertising a fact we did not observe). The reconciling sentence lives where
-// its readers are — `tortoise record off`'s OWN OUTPUT (it prints "Settings →
-// Memory sources keeps showing the last session the server saw…") and the served
+// its readers are — `tortoise record off`'s OWN OUTPUT (it prints "If Settings →
+// Memory sources still shows a session this machine filed, that row keeps showing
+// the last session the server saw …") and the served
 // SKILL's “Stopping” section.
 export function captureStatusForHarness(state, harness) {
   if (!state) return 'off'
