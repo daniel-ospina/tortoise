@@ -41,6 +41,7 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 import re
@@ -466,21 +467,37 @@ def _pi_extension_entries(project_dir: Path | None) -> list[str]:
 _PI_OVERRIDE_PREFIXES = ("!", "+", "-")
 
 
-def _pi_extension_override_tokens(project_dir: Path | None) -> list[str]:
-    """Every resource-override token pi would see for this box."""
-    # ⛔ GLOBAL FIRST, PROJECT LAST: pi documents a PROJECT `+builtin:<name>` overriding
-    # the user setting, and the built-in evaluation below takes the LAST matching token.
-    tokens: list[str] = []
-    for path in reversed(_pi_settings_files(project_dir)):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        listed = data.get("extensions") if isinstance(data, dict) else None
-        if isinstance(listed, list):
-            tokens.extend(str(item).strip() for item in listed
-                          if str(item).strip()[:1] in _PI_OVERRIDE_PREFIXES)
-    return tokens
+def _pi_override_tokens(path: Path) -> list[str]:
+    """The resource-override tokens in ONE settings file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    listed = data.get("extensions") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        return []
+    return [str(item).strip() for item in listed
+            if str(item).strip()[:1] in _PI_OVERRIDE_PREFIXES]
+
+
+def _pi_builtin_state(tokens: list[str], name: str) -> bool | None:
+    """pi's answer for one BUILTIN from one settings list: True / False / None (undecided).
+
+    `!` is a GLOB matched against the builtin's resource string (`!**`, `!*`,
+    `!builtin:*` all exclude it — pi runs builtins through the same
+    `isEnabledByOverrides`); `+`/`-` are EXACT and `-` is applied last.
+    """
+    decided = False
+    enabled = True
+    globs = [t[1:] for t in tokens if t.startswith("!")]
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in globs):
+        enabled = False
+        decided = True
+    for token in tokens:
+        if token[:1] in ("+", "-") and token[1:].strip() == name:
+            enabled = token.startswith("+")
+            decided = True
+    return enabled if decided else None
 
 
 def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
@@ -506,16 +523,33 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
         otherwise: the install still works, through a loader we can prove, and no file is
         ever written for a loader we only guessed at.
     """
-    tokens = _pi_extension_override_tokens(project_dir)
+    agent_dir = Path.home() / ".pi" / "agent"
+    global_tokens = _pi_override_tokens(agent_dir / "settings.json")
+    project_tokens: list[str] = []
+    if project_dir is not None:
+        base = Path(project_dir).resolve()
+        if pi_project_trust(base) is True:
+            project_tokens = _pi_override_tokens(base / ".pi" / "settings.json")
+    tokens = [*global_tokens, *project_tokens]
     if ":" in name:
-        # Built-ins: pi documents `-builtin:<name>` / `+builtin:<name>`, with a PROJECT
-        # entry overriding the user setting. Only those two exact forms are modelled.
-        state = True
-        for token in tokens:
-            if token[1:].strip() != name:
-                continue
-            state = token.startswith("+")
-        return not state
+        # ⛔ A `!` TOKEN IS A GLOB, EVEN FOR A BUILTIN. pi runs the builtin through the
+        # same `isEnabledByOverrides`, whose `!` arm is a minimatch against the basename
+        # — and for a builtin the "path" IS the string `builtin:<name>`, so `!**`,
+        # `!*` and `!builtin:*` all exclude it (measured with pi's own matcher). Reading
+        # `!` as an exact string left `!**` crediting the built-in: `tortoise onboard`
+        # then wrote `~/.pi/agent/mcp.json` and greened it while pi loaded NO MCP
+        # extension at all — #14904 verbatim, through the arm the delegation rule routes
+        # to. `+`/`-` stay EXACT (pi's `matchesAnyExactPattern`), with `-` vetoing last,
+        # which is also the order pi applies them in.
+        # ⛔ PROJECT DECIDES FIRST. pi evaluates the project settings for a builtin and
+        # lets that answer WIN over the global one (`??`), so `-builtin:mcp` globally
+        # with `+builtin:mcp` in a trusted project is ENABLED. Merging both lists into
+        # one last-match-wins loop inverted that.
+        for state in (_pi_builtin_state(project_tokens, name),
+                      _pi_builtin_state(global_tokens, name)):
+            if state is not None:
+                return not state
+        return False
     return any(token[1:].strip() for token in tokens)
 
 
@@ -547,9 +581,16 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
             # read its own write back — the #14904 chain verbatim, one path over from
             # the MCP config.
             roots.append(base / ".pi" / "extensions")
+    # ⛔ ON DISK IS NOT ENOUGH — pi needs an ENTRY FILE. `resolveExtensionEntries` loads a
+    # subdirectory only when it carries `index.ts`, `index.js`, or a `package.json` whose
+    # `pi.extensions` resolves (`dist/core/package-manager.js`). A stale
+    # `extensions/mcp-client/` holding README/tests credits a loader pi SKIPS, and the
+    # installer then writes `.mcp.json` and greens it: measured, that was #14904 again.
     for root in roots:
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
-            if candidate.exists():
+            if candidate.is_file():
+                return True
+            if candidate.is_dir() and _pi_extension_dir_is_loadable(candidate):
                 return True
     # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
     # may point at a path outside its two extension roots; deciding "not installed"
@@ -557,13 +598,37 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     # extension is also running and reading `.mcp.json`. The setting is the authority
     # on what loads, so an entry whose basename is the extension counts.
     for entry in _pi_extension_entries(project_dir):
-        if entry.startswith("-"):
+        if entry[:1] in ("-", "!", "+"):
             continue
         # Any path COMPONENT naming it: `.../mcp-client/index.ts` and
         # `.../mcp-client.ts` are both the extension, and neither is the basename.
-        if _PI_MCP_CLIENT in Path(entry).parts or Path(entry).name == f"{_PI_MCP_CLIENT}.ts":
+        names_it = (_PI_MCP_CLIENT in Path(entry).parts
+                    or Path(entry).name == f"{_PI_MCP_CLIENT}.ts")
+        # ⛔ AND IT MUST EXIST. pi's `collectFilesFromPaths` skips a path that is not
+        # there, so crediting a settings entry alone credited a loader with nothing to
+        # load: `extensions: ["extensions/mcp-client"]` with an empty disk resolved
+        # through `mcp-client` and greened `.mcp.json`.
+        if names_it and Path(entry.replace("~", str(Path.home()))).exists():
             return True
     return False
+
+
+def _pi_extension_dir_is_loadable(directory: Path) -> bool:
+    """Would pi load this extension DIRECTORY? An entry file, or `pi.extensions`."""
+    for name in ("index.ts", "index.js"):
+        if (directory / name).is_file():
+            return True
+    try:
+        package = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    declared = package.get("pi") if isinstance(package, dict) else None
+    entries = declared.get("extensions") if isinstance(declared, dict) else None
+    if isinstance(entries, str):
+        entries = [entries]
+    if not isinstance(entries, list):
+        return False
+    return any((directory / str(item)).exists() for item in entries)
 
 
 def pi_builtin_mcp_enabled(project_dir: Path | None = None) -> bool:

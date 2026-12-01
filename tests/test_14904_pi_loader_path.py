@@ -87,13 +87,27 @@ def test_a_DISABLED_extension_is_not_installed(project, tmp_path, monkeypatch):
 
 def test_an_extension_enabled_from_outside_pis_roots_counts_as_installed(
         tmp_path, monkeypatch):
-    """The `extensions` setting is the authority on what loads, not the directory."""
+    """The `extensions` setting is the authority on what loads — when the path EXISTS.
+
+    ⛔ A settings entry naming a path that is not there is not a loader: pi's
+    `collectFilesFromPaths` skips it. Crediting the entry alone resolved through
+    `mcp-client` with nothing to load and greened `.mcp.json`.
+    """
     home = _home_without_extension(tmp_path, monkeypatch)
+    outside = tmp_path / "opt" / "pi-ext" / "mcp-client"
+    outside.mkdir(parents=True)
+    (outside / "index.ts").write_text("// elsewhere\n", encoding="utf-8")
     (home / ".pi" / "agent" / "settings.json").write_text(
-        json.dumps({"extensions": ["/opt/pi-ext/mcp-client/index.ts"]}), encoding="utf-8")
+        json.dumps({"extensions": [str(outside / "index.ts")]}), encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed() is True
     assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == [
         "mcp-client", "pi-builtin"]
+
+    # …and a MISSING path is not one.
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": [str(tmp_path / "gone" / "mcp-client" / "index.ts")]}),
+        encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed() is False
 
 
 def test_the_builtin_loader_can_be_disabled_by_name(tmp_path, monkeypatch):
@@ -906,8 +920,14 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
             json.dumps({"extensions": tokens}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
             f"`{tokens}` cannot be resolved here, so the extension must not be credited")
-        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
-            "pi-builtin"], tokens
+        # ⛔ A GLOB THAT EXCLUDES EVERYTHING EXCLUDES THE BUILTIN TOO. `!**` (and `!*`)
+        # match the builtin's own resource string, so the box has NO loader and
+        # `write_config` must refuse rather than write; `!*.ts` does not name it.
+        if tokens in (["!**"],):
+            assert mcp_selfcheck.active_loaders("pi", project) == (), tokens
+        else:
+            assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+                "pi-builtin"], tokens
 
     # The INSTALLER therefore writes the layer the BUILT-IN reads, never the extension's.
     (home / ".pi" / "agent" / "settings.json").write_text(
@@ -976,3 +996,51 @@ def test_an_extension_left_ON_keeps_the_BASE_RULE_for_builtin_names(
     assert mcp_selfcheck.active_loaders("pi", project) == ()
 
 
+
+
+def test_a_GLOB_that_excludes_the_builtin_leaves_NO_loader_and_refuses(
+        project, tmp_path, monkeypatch):
+    """`!**` excludes `builtin:mcp` too — pi loads NO MCP extension, so write nothing.
+
+    ⛔ THE FALSE GREEN THIS CLOSES: reading `!` as an exact string credited the builtin
+    on `extensions: ["!**"]`, so `tortoise onboard` wrote `~/.pi/agent/mcp.json` and
+    greened it while pi had no MCP loader at all. `!` is minimatch against the builtin's
+    own resource string (`dist/core/package-manager.js`), so `!**`/`!*`/`!builtin:*` all
+    exclude it.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["!**"]}), encoding="utf-8")
+    assert mcp_selfcheck.active_loaders("pi", project) == ()
+    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False
+    assert harness_onboard.write_config("pi", project, scope="auto").wrote == [], (
+        "no loader is enabled, so nothing may be written")
+
+    # A glob that does NOT name it leaves the builtin alone.
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["!*.ts"]}), encoding="utf-8")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"]
+
+
+def test_an_extension_DIRECTORY_without_an_entry_file_is_not_credited(
+        project, tmp_path, monkeypatch):
+    """pi loads a subdirectory only with `index.ts`/`index.js`/`pi.extensions`.
+
+    ⛔ A stale `extensions/mcp-client/` holding README/tests credited a loader pi skips,
+    and the installer then wrote `.mcp.json` and greened it (#14904 again).
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    stale = home / ".pi" / "agent" / "extensions" / "mcp-client"
+    stale.mkdir(parents=True)
+    (stale / "README.md").write_text("# stale\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
+
+    (stale / "index.ts").write_text("// entry\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+    (stale / "index.ts").unlink()
+    (stale / "package.json").write_text(
+        json.dumps({"pi": {"extensions": ["./main.ts"]}}), encoding="utf-8")
+    (stale / "main.ts").write_text("// entry\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
