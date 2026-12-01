@@ -453,11 +453,13 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   `quadrature.gauss_jacobi_01(n, alpha, beta)` — **its** parameter is `n`; `n_quad` is
   `tilted_moments`' parameter and is where EP's own edge projection calls it, so `n_quad=8` names the
   *convention*, not an evaluator. ⛔ **Three traps, all measured, and the "a few lines" summary below is
-  wrong without them** (the arithmetic is `tortoise/confidence_comparison.py`; every **probability**
-  here is re-proven by `eval/confidence-comparison/run.py`, which derives each expected value
-  independently of that module — ⛔ the grid's own **weight sums** (`Σw`) are stated arithmetic, not
-  among the eval's expectations, because a weight sum is not a probability and no scenario can
-  assert it as one):
+  wrong without them** (the arithmetic is `tortoise/confidence_comparison.py`; every probability that
+  appears as a **scenario expectation** in `eval/confidence-comparison/run.py` is re-proven there, with
+  each expected value derived independently of that module — ⛔ the **other** figures in this block are
+  hand-measured illustrations and are NOT asserted by the eval: the weight sums (`Σw`), the two
+  wrong-pairing readings (`0.0826978`, `0.5000000`), the fixed-`n` readings (`0.500033`, `0.899949`,
+  `6.7e-5`, `3.7e-4`) and the refusal set below (`0.896765`, `0.9544`). They are stated so the traps are
+  legible; a reader who wants any of them re-derivable derives it from the recipe, not from the eval):
   **(i) the weights are UN-NORMALISED.** `gauss_jacobi_01` returns weights for the raw Beta kernel, so
   `Σw = 2^(α+β−2)·B(α,β)` — for `Beta(8.1, 1.9)` that is `Σw = 4.186035`. A plain weighted sum is **not**
   a probability: on the fixture's own pair it returns `3.84…` instead of `0.917`, and the error is
@@ -477,9 +479,10 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   `P(B>A) + P(A>B)` is off by up to `6.7e-5`, and the worst measured error on a steep pair is `3.7e-4` —
   comparable to how close a real pair can sit to the `0.90` bar. Measured label flip: `A = Beta(0.5,0.5)`
   against `B = Beta(66.7574,1.9)` reads `0.899949` at `n=8` (not credible) where the truth is
-  `0.900000` (credible). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-10`, capped at 512**, which costs a few
-  hundred `betainc` calls and makes the two identities hold. The steep `Beta(0.5,0.5)` pair converges
-  algebraically and lands at `1.3e-8` at the cap — stated, not hidden, because it is the worst case.
+  `0.900000` (credible). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-11`, capped at 512**, which costs a few
+  hundred `betainc` calls and makes the two identities hold. ⛔ The steep `Beta(0.5,0.5)` pair does **not**
+  converge and is not assigned a residual: it refuses in BOTH orientations (no `n ≤ 512` certifies it),
+  which is why the cap is paired with a refusal rather than with a number.
   **(iv) the weight sum can OVERFLOW a double, and the overflow is silent.** `Σw = 2^(α+β−2)·B(α,β)`
   leaves the double range once `α+β` passes ~1035 on a skewed belief: a `Beta(1500, 1)` posterior — an
   ordinary, well-evidenced certainty — gives `Σw = inf`, so `inf/inf` is `nan`, and a
@@ -500,7 +503,7 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   the evidence is too thin"*, a different claim from *"the arithmetic cannot tell"*, and only the former
   belongs on a line. (For the `leader_flipped ∧ ¬leader_credible` case in §4.2's four cases, only a
   returned `false` may be printed.) Measured reachable pairs it refuses: `Beta(0.2,0.3)` against
-  `Beta(0.1003, 30.116)` (true value `0.8969`; the earlier cap-exit returned a confident `0.9007`), and
+  `Beta(0.1003, 30.116)` (true value `0.896765`; the earlier cap-exit returned a confident `0.9007`), and
   `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). That refusal is the **point**: the defect
   this section was opened for is a number that looked like a probability and was not, and a refusal is
   visible where an attenuation is not.
