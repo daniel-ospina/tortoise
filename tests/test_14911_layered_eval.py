@@ -447,13 +447,89 @@ def test_verdicts_are_a_closed_set_and_an_unmeasured_metric_never_reads_as_a_pas
             assert row["verdict"] == "UNMEASURED", row
 
 
+def test_the_bars_are_the_ones_the_preregistration_fixed():
+    """⛔ A PRE-REGISTRATION IS ONLY ONE IF A BAR CANNOT MOVE AFTER THE RESULTS.
+
+    `score_tiers.THRESHOLDS` is a hand transcription of `PREREGISTRATION.md` §3, and it
+    was graded by NOTHING: the purity arm pins `out/scores.json`, which is regenerable
+    from the same commit — so a bar retuned after seeing the numbers, with the artifact
+    regenerated beside it, passed every other arm in this file. This reds on that, in
+    either direction: a bar moved in `score_tiers.py` and a bar moved in the written
+    pre-registration both land here.
+
+    Only the NUMBER, the TIER and the OPERATOR are compared. The metric is spelled in
+    prose in §3 (`mechanism recall − cosine best-τ recall`) and as a key in THRESHOLDS
+    (`nand_minus_cosine_best`); a comparison of those two spellings would grade a
+    naming convention, not the pre-registered bar.
+    """
+    module = _module()
+    prereg = (BUNDLE / "PREREGISTRATION.md").read_text()
+    section = prereg.split("## 3. Pre-registered thresholds", 1)
+    assert len(section) == 2, (
+        "PREREGISTRATION.md no longer carries the `## 3. Pre-registered thresholds` "
+        "heading this arm reads — the table it grades has moved, so fix the anchor rather "
+        "than letting the arm grade an empty population")
+    table = section[1].split("### 3.1", 1)[0]
+
+    fixed: dict[int, tuple[str, str, float]] = {}
+    for line in table.splitlines():
+        m = re.match(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|[^|]*\|\s*([^|]+?)\s*\|\s*$", line)
+        if not m:
+            continue
+        ref = int(m.group(1))
+        if ref > 18:
+            # 19 is the all-tier precision row and 20–23 are the conditional JEV rows and
+            # the cost ceiling: none of them is a per-tier numeric bar, so none is
+            # transcribed into THRESHOLDS. They are graded where they are applied.
+            continue
+        flat = m.group(3).replace("*", "").replace("`", "").strip()
+        for glyph, op in (("\u2265", ">="), ("\u2264", "<="), ("==", "==")):
+            if glyph in flat:
+                number = re.search(r"[-+]?\d+(?:\.\d+)?", flat[flat.index(glyph):])
+                assert number is not None, f"§3 row {ref} states no figure: {m.group(3)!r}"
+                fixed[ref] = (m.group(2), op, float(number.group(0)))
+                break
+        else:
+            raise AssertionError(
+                f"§3 row {ref} states no operator this arm can read: {m.group(3)!r}")
+
+    assert set(fixed) == set(range(1, 19)), (
+        f"§3 rows parsed as {sorted(fixed)}, not 1–18 — the table's shape moved and this "
+        "arm would be grading a subset of the pre-registration. Fix the reader.")
+    committed = {int(ref): (tier, op, float(bar))
+                 for tier, _metric, op, bar, ref in module.THRESHOLDS}
+    assert set(committed) == set(fixed), (
+        f"THRESHOLDS carries refs {sorted(committed)}, the pre-registration states "
+        f"{sorted(fixed)} — a bar is present on one side only")
+    drift = {ref: (committed[ref], fixed[ref])
+             for ref in fixed if committed[ref] != fixed[ref]}
+    assert not drift, (
+        "score_tiers.THRESHOLDS is not the pre-registration — (committed, preregistered) "
+        f"per ref: {drift}. A bar that moved after the results were seen is the one thing "
+        "a pre-registration exists to prevent, so this reds rather than reporting the "
+        "verdicts against a moved bar.")
+
+
 def test_jev_is_reported_unmeasured_with_the_order_it_tried():
     """Reddens if a credential-less box starts reporting a JEV number, or if the
-    metric is quietly dropped from the artifact instead of named."""
+    metric is quietly dropped from the artifact instead of named.
+
+    ⛔ THIS ARM USED TO BE A NO-OP IN ONE DIRECTION. It read the status, and `if
+    jev["status"] == "unmeasured":` with NO `else` — so flipping the committed status to
+    a measured number left the whole file GREEN, which is exactly the falsification the
+    docstring claims to catch. The assertion is now unconditional: this run was taken on
+    a box where §3.1 MEASURED no key, so a measured status in THIS artifact is an edit
+    after the run, not a measurement. If a key is provisioned and the run re-taken, the
+    artifact changes and this message is the instruction to update it with it.
+    """
     jev = _score()["jev"]
-    if jev["status"] == "unmeasured":
-        assert jev["tried"], "an unmeasured metric must name what it tried"
-        assert "no credential" in jev["reason"] or "unimportable" in jev["reason"]
+    assert jev["status"] == "unmeasured", (
+        f"out/scores.json records JEV status {jev['status']!r}, but this run was taken on a box "
+        "with no `$TYPESAFE_API_KEY` / `$JEV_API_KEY` / `~/.pi/agent/jev-config.json` / repo "
+        "`.env` (PREREGISTRATION.md §3.1) — rows 20–22 would then report an agreement rate this "
+        "box cannot have measured. Re-run with a key and update this arm with the artifact.")
+    assert jev["tried"], "an unmeasured metric must name what it tried"
+    assert "no credential" in jev["reason"] or "unimportable" in jev["reason"]
 
 
 def test_deterministic_agreement_is_never_labelled_as_jev():
@@ -512,8 +588,21 @@ def test_the_report_quotes_the_numbers_the_artifacts_hold():
     assert f"{tokens:,}" in report or str(tokens) in report, \
         f"report does not quote the run's {tokens} tokens"
     agg = score["aggregate_edges"]
-    assert f"{agg['written']}" in report and f"{agg['planted']}" in report, \
-        "report does not quote the written/planted edge counts"
+    # ⛔ ADJACENCY, not a bare substring. `f"{agg['written']}" in report` was the first
+    # cut and it discriminated NOTHING: measured, mutating `written` to 24, 26, 27 or 30
+    # and `planted` to 7 all stayed GREEN, because a one- or two-digit string occurs
+    # somewhere in a 300-line report ("26 tier runs", "3 of 16", …). The guard has to
+    # read the figure WHERE THE REPORT ASSERTS IT, so the three counts must appear, in
+    # order, inside one sentence.
+    triple = re.compile(
+        rf"\b{agg['written']}\b written\b.{{0,40}}?\b{agg['planted']}\b planted\b"
+        rf".{{0,40}}?\b{agg['unplanted']}\b unplanted",
+        re.DOTALL)
+    assert triple.search(report) is not None, (
+        "the report does not state the written/planted/unplanted counts as ONE sentence "
+        f"({agg['written']} written, {agg['planted']} planted, {agg['unplanted']} unplanted) — "
+        "a bare number elsewhere in the prose cannot pin them, which is how the counts drift "
+        "while this arm stays green. Restate the sentence from `out/scores.json`.")
     for row in score["thresholds"]:
         if row["verdict"] == "FAIL" and row["value"] is not None:
             where = row["tier"] if row["tier"] != "(all tiers)" else row["metric"].replace("_", " ")

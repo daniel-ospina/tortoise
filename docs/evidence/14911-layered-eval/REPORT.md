@@ -1,7 +1,7 @@
 # #14911 — the layered synthetic eval set: mechanism conformance, measured
 
 **Head measured:** `96e6fd833a52` (`test/14911-layered-eval`) · **Corpus:** `corpus/corpus.json`,
-13 tiers, 24 documents, 1 corpus run under **2 pack profiles** · **Graphs:** one per
+13 tiers, 17 documents, 1 corpus run under **2 pack profiles** · **Graphs:** one per
 (profile, tier), `t14911_<profile>_<tier>` on this lane's own container
 (`docker://:@127.0.0.1:16416`, `fdb-lane-285a61b6f6`) — **never `live-v5`, never the shared 6379
 instance** · **Model:** `deepseek-v4-flash` (the extraction default; the provider served
@@ -87,10 +87,12 @@ On `T-easy` (core) the extractor **did** extract the relation and then discarded
 > "the endpoint 'Tortoise' names no entity this capture wrote — an edge to nothing is not written
 > (#11237)"}]`
 
-`graph_overview("taxonomy")` after the run: `Point 8, Object 0, Subject 0, Event 0, Source 1` — the
+`graph_overview("taxonomy")` after the run: `Point 8, Object 0, Subject 0, Event 1, Source 1` — the
 node layer is empty. Across all 13 tiers the core profile produced **17 Objects and 5 Subjects**
-against the business pack's **38 Objects and 6 Subjects**, and in five tiers it produced **none at
-all** (`T-easy`, `T-cross-sentence`, `T-cross-paragraph`, `T-nand`, `T-minutiae`).
+against the business pack's **38 Objects and 6 Subjects**, and in four tiers it produced **none at
+all** (`T-easy`, `T-cross-sentence`, `T-cross-paragraph`, `T-minutiae`). `T-nand` is NOT one of
+them: it wrote 3 Objects and is therefore excluded from this count, which is the tier-by-tier
+taxonomy in `out/tier-core-*.json::taxonomy_final`.
 
 This is the issue's "which packs work, which break" answered at the mechanism level: the admission
 path for an entity depends on a pack declaring its kind, and the core vocabulary does not declare
@@ -188,9 +190,12 @@ failure reproduced at tier granularity: `noop_correct` 0.000 on both profiles, a
 pre-registered bar of 0.90.
 
 `T-enrich` fails its second leg in the same direction: the restated fact becomes **3 points on core
-and 2 on the business pack** (`fact_points`), with `ΔObject +1`, `ΔSubject +2`, so "the same fact, a
-new source" arrives as new entities rather than as an added source. Entity growth and claim
-duplication are not separable here: both fail together.
+and 2 on the business pack** (`fact_points`), and BOTH profiles grew entities — core `ΔObject 0`,
+`ΔSubject +2`, the business pack `ΔObject +1`, `ΔSubject +2` — so "the same fact, a new source"
+arrives as new entities rather than as an added source. Entity growth and claim duplication are not
+separable here: both fail together. ⛔ The `ΔObject` figure is stated PER PROFILE because the two
+differ (`out/scores.json` → `scores[T-enrich].enrich.delta`): quoting one profile's `+1` beside the
+other profile's point count is how a zero-growth result reads as growth.
 
 ## 4. Per-relation-type precision / recall / F1, and the invention axis
 
@@ -275,7 +280,7 @@ product's own decisions against the adjudicated answer:
 |---|---|---|---|
 | entity match (merge vs keep-apart) | 4 | **0.500** | the two over-merge cases are correctly kept apart; both alias cases are losses (§3.3) |
 | predicate selection (family correct) | 16 | **0.188** | 3 of 16 — the orientation and missing-edge findings above |
-| NLI triage (contradiction vs not) | 10 | **0.700** | 7 of 10; the 3 misses are the `T-evidence-ordering` direct red↔blue pair (both profiles) and the mislabelled paraphrase in §7.2 |
+| NLI triage (contradiction vs not) | 10 | **0.700** | 7 of 10; the 3 misses are the `T-evidence-ordering` direct red↔blue pair on **core only** (`no-call`) and the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction) |
 
 ⛔ None of those three numbers is a JEV reliability figure and none is reported as one.
 
