@@ -448,7 +448,9 @@ loose to say anything. That looseness is exactly why the row below was added rat
 
 **9.3 Row 24 — NAND precision, over every operator every tier wrote (bar ≥ 0.90).** Ref 13 is a
 false-positive bar over `T-nand`'s **two** declared `paraphrase_pairs`; a run that minted fifty
-contradicting operators in the other eleven tiers still reported "NAND holds". Row 24 measures the
+contradicting operators across the rest of the corpus still reported "NAND holds" — the 50 counted
+operators of run 1 land on **10 tiers, 8 of them declaring no NAND pair** (9 of 10 in run 2), so the
+phrase "the two declaring tiers" describes a corpus, never the spread of this run. Row 24 measures the
 quantity that bar was about, over the population that matters: **every NAND operator the run wrote,
 in every tier**, scored against a per-tier `expect.nand_ground_truth` declaration that says, for each
 pair of statement roles, whether a NAND between them is correct — (a) a stated alternative, (b) two

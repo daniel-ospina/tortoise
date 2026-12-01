@@ -277,7 +277,7 @@ NLI-triage denominator moves n=7 → n=8. Every one of those is a measurement ch
 a matcher, and each is disclosed in `REPORT.md` §9. The new row reads **0.609 FAIL** on this bundle.
 
 **8.4 It is a bar, and it can fail.** Re-scored on the `#14922` after runs the same metric reads
-**0.295** and **0.235**, against **0.609** on the head before them. That is the number row 13
+**0.286** and **0.231**, against **0.609** on the head before them. That is the number row 13
 was never able to produce.
 
 ⛔ **The `before/` sample was reported as 0.565 in an earlier revision of this bundle and that is

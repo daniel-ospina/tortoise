@@ -43,7 +43,7 @@ the option reading supplies at most two correct operators per run, four across b
 granting all of them the most generous bound is **8 of 98 = 0.082**, against 90 spurious ones in the
 counted population. `REPORT.md` §2.1 states the corrected arithmetic and the row-by-row evidence.
 
-NAND precision over every operator written drops **0.609 → 0.295 / 0.235** across the
+NAND precision over every operator written drops **0.609 → 0.286 / 0.231** across the
 regression, and fails the new pre-registered bar (≥ 0.90) in every sample. ⚠️ The `before/` re-score is
 **UNMEASURED**, not 0.565: the row-24 population guard refuses a sample in which one `(tier, profile)`
 row wrote an operator whose role pair the declared matrix has no cell for

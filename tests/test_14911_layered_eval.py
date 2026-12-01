@@ -1580,3 +1580,107 @@ def test_the_three_check_modes_pass_on_the_PRISTINE_tree(tmp_path):
         "a `--check` mode REWROTE a committed artifact — a check that writes can never report "
         f"drift against the committed bytes. Changed: "
         f"{sorted(k for k in before if before[k] != after.get(k))}")
+
+
+def test_two_distinct_operators_on_one_directed_pair_are_both_counted():
+    """⛔ `point_relations` KEYED ON `(mechanism, src, dst)`, so a pair carrying two DISTINCT NAND
+    operator ids kept only the first (review of a526e1fa, P1).
+
+    `score_tier` dedupes "ONCE, by id" (its own comment) — which it could never do for a pair whose
+    second id was dropped upstream. Measured on the committed runs: the artifact read-backs hold
+    **63** distinct operator ids in after-run 1 and **52** in after-run 2, while row 24's
+    denominator read **61** and **51**. All three collapsed operators are class (c), so the graded
+    precision was the FLATTERING one — `18/61 = 0.2951` where the declared population gives
+    `18/63 = 0.2857`, and `12/51 = 0.2353` where it gives `12/52 = 0.2308`.
+
+    Mutation that reds it: restore `key = (mech, pid, peer)` in `point_relations` (the count drops
+    to 1 and the pair-derived population shrinks by one).
+    """
+    module = _module()
+    art = artifact(
+        points=[{"id": "red", "text": "The dashboard palette is red."},
+                {"id": "blue", "text": "The dashboard palette is blue."}],
+        # the read-back reports the same directed pair from two distinct operators, and again
+        # from the far endpoint — exactly the shape the committed artifacts carry
+        expanded={"red": [{"mechanism": "NAND", "related_id": "blue", "operator_id": "op-1"},
+                          {"mechanism": "NAND", "related_id": "blue", "operator_id": "op-2"}],
+                  "blue": [{"mechanism": "NAND", "related_id": "red", "operator_id": "op-1"},
+                           {"mechanism": "NAND", "related_id": "red", "operator_id": "op-2"}]})
+    art["tier"], art["profile"] = "T-cross-document", "core"
+    core = {**PROFILE, "id": "core"}
+    score = module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-cross-document"), art, core)
+    assert score["measured"]["nand_operators"] == 2, (
+        f"two distinct operators on one directed pair must be TWO operators, not one: "
+        f"{score['measured']['nand_operators']}")
+    ids = {r["operator_id"] for r in score["nand_operators"]}
+    assert ids == {"op-1", "op-2"}, ids
+
+
+def test_row_24_is_unmeasured_when_a_declared_tier_profile_wrote_no_artifact(tmp_path):
+    """⛔ EVERY GUARD IN `_aggregate_nand` ITERATES THE ROWS IT WAS GIVEN, so a declared
+    `(tier, profile)` with NO artifact vanished from row 24's denominator with nothing naming it —
+    the "a tier would otherwise vanish unnoticed" failure the absolute per-row rule exists for, one
+    level up (review of a526e1fa, P2).
+
+    Reproduced on a copy of `after-run1/` with the two `t_mitigation` artifacts removed: the row
+    read `0.3396 FAIL`, `population_ok: true`, `fully_unscored: []` over 53 operators, silently.
+    `main` now compares the scored set against the corpus × profile cross-product and makes the row
+    UNMEASURED, naming the absent rows.
+
+    Mutation that reds it: drop `and not missing` from `_nand_population_guard`, or stop passing
+    `missing_rows` from `main`.
+    """
+    import json as _json
+    import shutil
+
+    runs = REPO / "docs" / "evidence" / "14911-rerun-stages14" / "after-run1"
+    copy = tmp_path / "after-run1"
+    shutil.copytree(runs, copy)
+    for name in ("tier-core-t_mitigation.json", "tier-product_strategy-t_mitigation.json"):
+        (copy / name).unlink()
+    out = tmp_path / "scores.json"
+    done = _run_bundle_script(BUNDLE / "score_tiers.py", "--artifacts", str(copy), "--out", str(out))
+    assert done.returncode == 0, done.stderr
+    row = next(r for r in _json.loads(out.read_text())["thresholds"] if r["ref"] == "24")
+    assert row["missing_rows"] == ["T-mitigation/core", "T-mitigation/product-strategy"], row
+    assert row["population_ok"] is False, (
+        "a declared (tier, profile) that wrote NO artifact graded as a smaller population "
+        f"instead of an unmeasured one: {row}")
+    assert row["value"] is None and row["verdict"] == "UNMEASURED", row
+
+
+def test_row_24_denominator_equals_the_read_backs_distinct_operator_count():
+    """The drift pin for the P1 above, at the bundle level: row 24's `value_written` must equal the
+    number of DISTINCT NAND operator ids the scored artifacts' read-backs hold (63 / 52 for the two
+    after runs), and the audit's census must agree with that same number.
+
+    This pins the committed FILES against the artifacts; the scorer regression that produced the
+    61 / 51 denominator is pinned by `test_two_distinct_operators_on_one_directed_pair_are_both_counted`
+    (a behavioural test on a synthetic artifact), and the reverse direction — a regenerated scorer
+    whose output was never written back to `rescored-*.json` — by
+    `test_the_rescored_artifacts_are_what_the_committed_scorer_emits`. Together they bracket it; this
+    one alone would stay green if the scorer regressed without the artifacts being regenerated.
+
+    Mutation that reds it: hand-edit a `rescored-*.json`'s `value_written`, or an audit census that
+    stops counting distinct operator ids.
+    """
+    import glob
+    audit = REPO / "docs" / "evidence" / "14911-nand-audit"
+    runs = REPO / "docs" / "evidence" / "14911-rerun-stages14"
+    census = json.loads((audit / "nand-operators.json").read_text())["census"]
+    for run, expected in (("after-run1", 63), ("after-run2", 52)):
+        ids = set()
+        for path in glob.glob(str(runs / run / "tier-*.json")):
+            art = json.loads(Path(path).read_text())
+            for pid, rows in (art.get("expanded") or {}).items():
+                for rel in rows:
+                    if (rel.get("mechanism") or "").upper() != "NAND":
+                        continue
+                    ids.add(rel.get("operator_id") or f"pair:{pid}:{rel.get('related_id')}")
+        assert len(ids) == expected, (run, len(ids))
+        rescored = json.loads((audit / f"rescored-{run}.json").read_text())
+        row = next(r for r in rescored["thresholds"] if r["ref"] == "24")
+        assert row["value_written"] == expected, (
+            f"{run}: row 24 grades {row['value_written']} operators but the read-back holds "
+            f"{expected} distinct ids — a pairwise dedupe is dropping operators")
+        assert census[run]["distinct_graph_operators"] == expected, census[run]

@@ -133,17 +133,26 @@ The "wrong denominator" worry was worth raising and is now closed with a count.
 
 ### 2.2 What the spurious ones actually are
 
-| subtype | rows | what it is | a worked row |
+| subtype | rows | what it is | a worked row (verbatim from `TABLE.md`) |
 |---|---|---|---|
-| `agreement` | 78 | one side restates, entails, or is the same claim restated | *"Tortoise ships memory re-injection…"* ↔ *"Memory re-injection is why renewal conversations start with the graph…"* |
-| `reason` | 10 | one side is the CAUSE / JUSTIFICATION of the other | *"A fix to the audit-log module ships to both"* ↔ *"…a single point of blast radius…"* |
+| `agreement` | 78 | one side restates, entails, or is the same claim restated | *"The nightly job is a capability called hot-region compaction, not routine maintenance."* ↔ *"The nightly job rewrites the hot region of the store, and that rewrite is what holds the read latency target."* (`after-run1·T-cross-document/core`) |
+| `reason` | 10 | one side is the CAUSE / JUSTIFICATION of the other | *"Tortoise ships memory re-injection, which re-surfaces a past decision when a related question is asked later"* ↔ *"Memory re-injection is why renewal conversations start with the graph rather than with a search box"* (`after-run2·T-easy/product-strategy`) |
 | `unrelated` | 9 | independent facts that share vocabulary | *"Acme Corp signed its renewal in March…"* ↔ *"…the contract is registered to Acme Corp, not the trading name"* |
-| `qualification` | 4 | one side weakens the other's *certainty* — the MITIGATES shape, not a refutation of its truth | *"the churn figure covers only the first quarter…"* ↔ *"the correlation is real within the measured slice, but the slice is partial, so the conclusion is not yet safe"* |
+| `qualification` | 4 | one side weakens the other's *certainty* — the MITIGATES shape, not a refutation of its truth | *"The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter…"* ↔ *"Slow onboarding causes customer churn: every account that reached value inside a week renewed…"* (`after-run1·T-mitigation/core`) |
 
-`qualification` deserves its own line: those four rows are `T-mitigation`, the tier built to test that
-an argument which **weakens an existing inference** lands as a mitigation on the bridge — **not** as a
-NAND on the claim. Writing NAND there is not a near miss; it is the wrong epistemic mechanism, and it
-moves EP in the wrong direction.
+⛔ **These worked rows are quoted from the committed `TABLE.md`, not written from memory** — an
+earlier revision of this table put the `reason` row under `agreement` and cited a
+`qualification` statement (*"the correlation is real within the measured slice…"*) that appears in
+**none** of `TABLE.md`, `nand-classification.json` or `nand-operators.json`. In a document whose §2
+promises "both statements verbatim and the reason", a citation that resolves to nothing is the
+defect this bundle exists to catch.
+
+`qualification` deserves its own line: **three of those four rows are `T-mitigation`** — the tier
+built to test that an argument which **weakens an existing inference** lands as a mitigation on the
+bridge — **not** as a NAND on the claim, and the **fourth is `T-evidence-ordering`**
+(`PALETTE_RED` ↔ `NEVER_CONFIRMED`: *"The dashboard palette is red"* ↔ *"Red was never confirmed by
+anyone"*), the same weakening shape about a claim's evidential status. Writing NAND there is not a
+near miss; it is the wrong epistemic mechanism, and it moves EP in the wrong direction.
 
 ## 3. The rate, per tier, and what it is a rate *of*
 
@@ -155,8 +164,8 @@ Two numbers, deliberately kept apart:
 | sample | operators written | scored | correct | **precision** | `stats.nand_contradictions` |
 |---|---|---|---|---|---|
 | `origin/main` before the regression (`before/`) | 24 | 23 | 13 | **UNMEASURED** (raw 13/23 = 0.565, *not graded* — see below) | **UNMEASURED** (key absent at that head) |
-| `#14922` after-run 1 | 61 | 61 | 18 | **0.295** | 50 |
-| `#14922` after-run 2 | 51 | 51 | 12 | **0.235** | 44 |
+| `#14922` after-run 1 | 63 | 63 | 18 | **0.286** | 50 |
+| `#14922` after-run 2 | 52 | 52 | 12 | **0.231** | 44 |
 | `#14913`'s recorded run | 23 | 23 | 14 | **0.609** | **UNMEASURED** (key absent at that head) |
 
 ⛔ **THE `before/` LEG IS UNMEASURED, and this row says so instead of quoting 0.565.** Re-scored with
@@ -174,8 +183,8 @@ future PR may adjudicate the pair on its own evidence; this one reports the gap.
 
 **Precision drops by roughly half — 0.61 → 0.24 / 0.30 — and the counted arm is 4 %.** The
 comparison now rests on the **one pre-regression sample that the instrument can grade**, `#14913`'s
-recorded run at **0.609** (`population_ok: true`), against the two after runs at **0.295** and
-**0.235**. All three fail the new bar, so the claim is unchanged: the over-firing is **not**
+recorded run at **0.609** (`population_ok: true`), against the two after runs at **0.286** and
+**0.231**. All three fail the new bar, so the claim is unchanged: the over-firing is **not**
 introduced by `#14912`; what `#14912` adds is **volume** (23 → 51–61 operators) and a counter that
 makes the volume visible. The `before/` leg is dropped from the comparison rather than moved to
 support it.
@@ -301,7 +310,7 @@ only that path**, which made the population look like 44–50 rather than 63 / 5
 
 **The hole.** Ref 13 (`nand_false_positives ≤ 1`) is a false-positive bar over `T-nand`'s **two**
 declared `paraphrase_pairs`, and it had **never fired**: no negative survived "resolved AND
-undisputed". A run that minted fifty contradicting operators across eleven other tiers still reported
+undisputed". A run that minted fifty contradicting operators across the other tiers still reported
 *NAND holds*. The re-run's §6 named this blind spot; this lane closed it.
 
 **Three instrument changes, all recorded in `PREREGISTRATION.md` §8 (written 2026-12-01, before the
@@ -327,8 +336,8 @@ next scoring run) — no pre-registered bar was moved and no ground truth was ed
 adjudication into the corpus and its `--check` mode fails if the corpus and the adjudication drift.
 
 **Re-scored existing artifacts** (`score_tiers.py --artifacts DIR --out FILE`, artifacts untouched):
-`before/` **UNMEASURED** (raw 13/23, ungraded — §3.1 states why), after-run1 **0.295**, after-run2
-**0.235**; the recorded `#14913` bundle **0.609**. All three graded samples fail the 0.90 bar. The
+`before/` **UNMEASURED** (raw 13/23, ungraded — §3.1 states why), after-run1 **0.286**, after-run2
+**0.231**; the recorded `#14913` bundle **0.609**. All three graded samples fail the 0.90 bar. The
 bundles are committed beside this report as `rescored-{before,after-run1,after-run2}.json`, and
 `tests/test_14911_layered_eval.py` re-derives row 24 from the committed artifacts and pins it to these
 files, so a stale re-score cannot survive a green suite again (the guard landed in `63d956f` and the
@@ -343,11 +352,19 @@ grades).
   Every count here is "operators the read-back holds", compared against the artifact's own
   `structure.operators` total, and never presented as the graph's absolute total. **Row 24 now names
   where that bound bites**: `read_back_shortfall` is the operators a `(tier, profile)`'s
-  `stats.nand_contradictions` attests that the read-back does not list — **7 in after-run 1, 5 in
+  `stats.nand_contradictions` attests that the read-back does not list — **6 in after-run 1, 4 in
   after-run 2**, one per affected row, while the audit's own census reads `dispatch=50 (in graph 40)`
   and `44 (37)`. It is reported and never graded, because the two populations are different objects:
   the audit enumerates `connection_dispatch.nand[]` (so its 94 is the counter's population), while
-  row 24's denominator is the read-back (61 / 51). The two must not be read as interchangeable.
+  row 24's denominator is the operator read-back — **63 / 52**, which is now exactly the census's
+  `distinct_graph_operators` (63 / 52) and NOT the same population as the 94. `missing_rows` is the
+  third case: a declared `(tier, profile)` that wrote no artifact at all makes the row UNMEASURED,
+  not smaller. An earlier revision of this section read the denominator as 61 / 51 because
+  `point_relations` deduped by `(mechanism, src, dst)` and so merged two distinct operators that
+  shared one directed pair; measured on the committed run artifacts, the read-back held 63 and 52
+  operator ids. The graded precision therefore moved **0.295 → 0.286** and **0.235 → 0.231** (both
+  still `FAIL`), and the three recovered operators are class (c) — the direction that had favoured the
+  mechanism.
 - **Direction was not audited.** A NAND records `->` (refutes) or `<->` (mutually exclusive); the
   read-back carries `direction` on the relationship rows but the dispatch decisions do not, so whether
   each operator was written in the intended direction is a separate question this lane did not measure.

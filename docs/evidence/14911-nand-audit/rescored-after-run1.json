@@ -793,11 +793,11 @@
     "entity_recall": null,
     "nand_recall": 1.0,
     "nand_unresolved": 0,
-    "nand_operators": 2,
-    "nand_operators_scored": 2,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
     "nand_operators_unscored": 0,
     "nand_operators_correct": 1,
-    "nand_precision": 0.5,
+    "nand_precision": 0.3333,
     "nand_dispatch_contradictions": 1,
     "ep_order_correct": 1.0
    },
@@ -869,6 +869,20 @@
     },
     {
      "operator_id": "1a231c9c821-30f9cc9d9db0",
+     "src_text": "The dashboard palette is red",
+     "dst_text": "Red was never confirmed by anyone",
+     "roles": [
+      "PALETTE_RED",
+      "NEVER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "a claim about evidential status, not about the colour \u2014 it weakens the red claim's warrant and does not deny it",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c9c83f-ce372d76bda6",
      "src_text": "The dashboard palette is red",
      "dst_text": "Red was never confirmed by anyone",
      "roles": [
@@ -1157,12 +1171,6 @@
       "via": "NAND",
       "operator_id": "1a231c91066-9f6dc04bb1fb",
       "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
-     },
-     {
-      "mitigation_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
-      "via": "NAND",
-      "operator_id": "1a231c91066-9f6dc04bb1fb",
-      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
      }
     ],
     "correct": true,
@@ -1194,11 +1202,11 @@
     "nand_false_positives_label_corrected": 1,
     "nand_negatives_resolved": 2,
     "nand_negatives_undisputed": 1,
-    "nand_operators": 8,
-    "nand_operators_scored": 8,
+    "nand_operators": 9,
+    "nand_operators_scored": 9,
     "nand_operators_unscored": 0,
     "nand_operators_correct": 2,
-    "nand_precision": 0.25,
+    "nand_precision": 0.2222,
     "nand_dispatch_contradictions": 9
    },
    "unmeasured": [],
@@ -1333,6 +1341,20 @@
      "why": "the summary reports the reversal of the belief the other side asserts",
      "scored": true,
      "correct": true
+    },
+    {
+     "operator_id": "1a231c8ddb5-c72252eb4051",
+     "src_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "dst_text": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+     "roles": [
+      "RED_BELIEF",
+      "URGENCY_GENERAL"
+     ],
+     "class": "c",
+     "subtype": "reason",
+     "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
+     "scored": true,
+     "correct": false
     },
     {
      "operator_id": "1a231c8dd35-2bd4b4d61995",
@@ -2920,12 +2942,6 @@
       "via": "NAND",
       "operator_id": "1a231cbdff6-2a309a409b7d",
       "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
-     },
-     {
-      "mitigation_id": "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485",
-      "via": "NAND",
-      "operator_id": "1a231cbdff6-2a309a409b7d",
-      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
      }
     ],
     "correct": true,
@@ -3971,39 +3987,39 @@
    "metric": "nand_precision",
    "op": ">=",
    "bar": 0.9,
-   "value": 0.2951,
+   "value": 0.2857,
    "verdict": "FAIL",
-   "value_written": 61,
-   "value_scored": 61,
+   "value_written": 63,
+   "value_scored": 63,
    "value_unscored": 0,
    "value_unscored_share": 0.0,
    "value_unscored_share_max": 0.2,
    "population_ok": true,
    "unscored_by_tier": {},
    "fully_unscored": [],
+   "missing_rows": [],
    "value_dispatch_contradictions": 50,
-   "read_back_shortfall": 7,
+   "read_back_shortfall": 6,
    "read_back_shortfall_rows": [
     "T-cross-document/core",
     "T-cross-sentence/core",
     "T-cross-sentence/product-strategy",
     "T-enrich/core",
     "T-enrich/product-strategy",
-    "T-nand/core",
     "T-same-name-different-parent/product-strategy"
    ],
    "by_class": {
     "a": 18,
     "b": 0,
-    "c": 43
+    "c": 45
    },
    "spurious_by_subtype": {
     "unrelated": 2,
     "agreement": 35,
-    "qualification": 3,
-    "reason": 3
+    "qualification": 4,
+    "reason": 4
    },
-   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way. \u26d4 UNMEASURED when the unscored share exceeds `value_unscored_share_max` (20%): a denominator the declaration cannot resolve is not a population this row can grade, and grading the remainder is how a tier whose text no longer matches the declared needles PASSes at \u2265 0.90 with its NANDs invisible. It is also UNMEASURED when ANY tier-profile row wrote operators and resolved NONE of them (`fully_unscored` names them) \u2014 absolutely, not proportionally, because a tier holding under the share of the corpus would otherwise vanish unnoticed. `unscored_by_tier` sums the unscored rows per tier. `read_back_shortfall` is the OTHER direction and is reported, never graded: `nand_operators` is the `expanded` read-back, declared a lower bound (REPORT \u00a76), so a (tier, profile) row whose `stats.nand_contradictions` attests more operators than the read-back lists is named in `read_back_shortfall_rows` \u2014 the guard can tell a shrink from a no-write only if the shortfall is visible. The cause is the one REPORT \u00a76 already declares: `expanded` is capped at 80 ids per artifact, so an operator whose endpoints were never expanded is counted by the artifact and absent from this denominator (the audit's own census reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected \u2014 it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are the counter's population and not this one"
+   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way. \u26d4 UNMEASURED when the unscored share exceeds `value_unscored_share_max` (20%): a denominator the declaration cannot resolve is not a population this row can grade, and grading the remainder is how a tier whose text no longer matches the declared needles PASSes at \u2265 0.90 with its NANDs invisible. It is also UNMEASURED when ANY tier-profile row wrote operators and resolved NONE of them (`fully_unscored` names them) \u2014 absolutely, not proportionally, because a tier holding under the share of the corpus would otherwise vanish unnoticed. `unscored_by_tier` sums the unscored rows per tier. `read_back_shortfall` is the OTHER direction and is reported, never graded: `nand_operators` is the `expanded` read-back, declared a lower bound (REPORT \u00a76), so a (tier, profile) row whose `stats.nand_contradictions` attests more operators than the read-back lists is named in `read_back_shortfall_rows` \u2014 the guard can tell a shrink from a no-write only if the shortfall is visible. The cause is the one REPORT \u00a76 already declares: `expanded` is capped at 80 ids per artifact, so an operator whose endpoints were never expanded is counted by the artifact and absent from this denominator (the audit's own census reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected \u2014 it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are the counter's population and not this one. `missing_rows` is the other way a row can be absent: a declared `(tier, profile)` that produced NO artifact at all was graded by nothing, so it makes the population UNMEASURED rather than smaller \u2014 the same absolute rule as `fully_unscored`, one level up"
   },
   {
    "ref": "23a",
@@ -4388,36 +4404,36 @@
   }
  },
  "nand": {
-  "written": 61,
-  "scored": 61,
+  "written": 63,
+  "scored": 63,
   "correct": 18,
   "unscored": 0,
   "unscored_by_tier": {},
   "fully_unscored": [],
-  "read_back_shortfall": 7,
+  "read_back_shortfall": 6,
   "read_back_shortfall_rows": [
    "T-cross-document/core",
    "T-cross-sentence/core",
    "T-cross-sentence/product-strategy",
    "T-enrich/core",
    "T-enrich/product-strategy",
-   "T-nand/core",
    "T-same-name-different-parent/product-strategy"
   ],
+  "missing_rows": [],
   "dispatch_contradictions": 50,
   "dispatch_contradictions_unmeasured_tiers": 0,
   "by_class": {
    "a": 18,
    "b": 0,
-   "c": 43
+   "c": 45
   },
   "spurious_by_subtype": {
    "unrelated": 2,
    "agreement": 35,
-   "qualification": 3,
-   "reason": 3
+   "qualification": 4,
+   "reason": 4
   },
-  "precision": 0.2951
+  "precision": 0.2857
  },
  "relation_prf": {
   "hasPart": {

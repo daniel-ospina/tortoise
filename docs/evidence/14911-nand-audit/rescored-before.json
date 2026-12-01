@@ -859,12 +859,6 @@
       "via": "NAND",
       "operator_id": "1a231c8ba08-08954b28be0d",
       "claim_id": "pt_555f10673b8865f2f501a0cb6d1663e4f81eadd4dd43459cf160c05c67d65e"
-     },
-     {
-      "mitigation_id": "pt_cbd77d69d0d0fbde5a900ac7b45269056d81edf1e2859a7843079a763936b2",
-      "via": "NAND",
-      "operator_id": "1a231c8ba08-08954b28be0d",
-      "claim_id": "pt_555f10673b8865f2f501a0cb6d1663e4f81eadd4dd43459cf160c05c67d65e"
      }
     ],
     "correct": true,
@@ -2385,12 +2379,6 @@
       "via": "NAND",
       "operator_id": "1a231cb5b4b-a31facef6615",
       "claim_id": "pt_555f10673b8865f2f501a0cb6d1663e4f81eadd4dd43459cf160c05c67d65e"
-     },
-     {
-      "mitigation_id": "pt_bec0da22fcd830a427218440352cdc5c3e62e7b3980bf015c600f58be577a3",
-      "via": "NAND",
-      "operator_id": "1a231cb5b4b-a31facef6615",
-      "claim_id": "pt_555f10673b8865f2f501a0cb6d1663e4f81eadd4dd43459cf160c05c67d65e"
      }
     ],
     "correct": true,
@@ -3446,6 +3434,7 @@
    "fully_unscored": [
     "T-cross-document/product-strategy"
    ],
+   "missing_rows": [],
    "value_dispatch_contradictions": null,
    "read_back_shortfall": 0,
    "read_back_shortfall_rows": [],
@@ -3460,7 +3449,7 @@
     "unrelated": 1,
     "reason": 1
    },
-   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way. \u26d4 UNMEASURED when the unscored share exceeds `value_unscored_share_max` (20%): a denominator the declaration cannot resolve is not a population this row can grade, and grading the remainder is how a tier whose text no longer matches the declared needles PASSes at \u2265 0.90 with its NANDs invisible. It is also UNMEASURED when ANY tier-profile row wrote operators and resolved NONE of them (`fully_unscored` names them) \u2014 absolutely, not proportionally, because a tier holding under the share of the corpus would otherwise vanish unnoticed. `unscored_by_tier` sums the unscored rows per tier. `read_back_shortfall` is the OTHER direction and is reported, never graded: `nand_operators` is the `expanded` read-back, declared a lower bound (REPORT \u00a76), so a (tier, profile) row whose `stats.nand_contradictions` attests more operators than the read-back lists is named in `read_back_shortfall_rows` \u2014 the guard can tell a shrink from a no-write only if the shortfall is visible. The cause is the one REPORT \u00a76 already declares: `expanded` is capped at 80 ids per artifact, so an operator whose endpoints were never expanded is counted by the artifact and absent from this denominator (the audit's own census reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected \u2014 it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are the counter's population and not this one"
+   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way. \u26d4 UNMEASURED when the unscored share exceeds `value_unscored_share_max` (20%): a denominator the declaration cannot resolve is not a population this row can grade, and grading the remainder is how a tier whose text no longer matches the declared needles PASSes at \u2265 0.90 with its NANDs invisible. It is also UNMEASURED when ANY tier-profile row wrote operators and resolved NONE of them (`fully_unscored` names them) \u2014 absolutely, not proportionally, because a tier holding under the share of the corpus would otherwise vanish unnoticed. `unscored_by_tier` sums the unscored rows per tier. `read_back_shortfall` is the OTHER direction and is reported, never graded: `nand_operators` is the `expanded` read-back, declared a lower bound (REPORT \u00a76), so a (tier, profile) row whose `stats.nand_contradictions` attests more operators than the read-back lists is named in `read_back_shortfall_rows` \u2014 the guard can tell a shrink from a no-write only if the shortfall is visible. The cause is the one REPORT \u00a76 already declares: `expanded` is capped at 80 ids per artifact, so an operator whose endpoints were never expanded is counted by the artifact and absent from this denominator (the audit's own census reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected \u2014 it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are the counter's population and not this one. `missing_rows` is the other way a row can be absent: a declared `(tier, profile)` that produced NO artifact at all was graded by nothing, so it makes the population UNMEASURED rather than smaller \u2014 the same absolute rule as `fully_unscored`, one level up"
   },
   {
    "ref": "23a",
@@ -3857,6 +3846,7 @@
   ],
   "read_back_shortfall": 0,
   "read_back_shortfall_rows": [],
+  "missing_rows": [],
   "dispatch_contradictions": null,
   "dispatch_contradictions_unmeasured_tiers": 26,
   "by_class": {

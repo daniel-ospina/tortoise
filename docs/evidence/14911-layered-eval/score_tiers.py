@@ -422,7 +422,18 @@ def point_relations(artifact: dict, point_texts: dict) -> list[dict]:
             peer = rel.get("related_id")
             if not peer:
                 continue
-            key = (mech, pid, peer)
+            # ⛔ KEYED BY OPERATOR, NOT BY PAIR (review of a526e1fa, P1). This `setdefault`
+            # used `(mech, pid, peer)`, so when two DISTINCT NAND operators joined the same
+            # directed pair only the first survived — and the survivor set is what `score_tier`
+            # then dedupes "ONCE, by id" (its own comment), which it could never do for a pair
+            # whose second id had already been dropped here. Measured on the committed runs:
+            # the read-back holds 63 distinct operator ids in after-run 1 and 52 in after-run 2,
+            # while row 24's denominator read 61 and 51 — the two collapsed operators are both
+            # class (c), so the graded precision was the FLATTERING one (0.2951 vs 18/63, and
+            # 0.2353 vs 12/52). Row 24's declared population is "every NAND operator the run
+            # wrote", and the audit's own census counts distinct ids (63 / 52), so the pair key
+            # was the thing that disagreed with the bundle.
+            key = (mech, rel.get("operator_id") or (pid, peer))
             found.setdefault(key, {
                 "mechanism": mech, "src_id": pid, "dst_id": peer,
                 "src_text": point_texts.get(pid, ""),
@@ -440,7 +451,7 @@ def point_relations(artifact: dict, point_texts: dict) -> list[dict]:
                 peer = rel.get("related_id")
                 if not (pid and peer):
                     continue
-                found.setdefault((mech, pid, peer), {
+                found.setdefault((mech, rel.get("operator_id") or (pid, peer)), {
                     "mechanism": mech, "src_id": pid, "dst_id": peer,
                     "src_text": point_texts.get(pid, ""),
                     "dst_text": point_texts.get(peer, ""),
@@ -1309,6 +1320,20 @@ def main(argv: list[str]) -> int:
             continue
         scores.append(score_tier(tier, artifact, profile))
 
+    # ⛔ A ROW WITH NO ARTIFACT IS NOT A ROW THAT WROTE NOTHING (review of a526e1fa, P2).
+    # Every guard in `_aggregate_nand` iterates the rows it WAS given, so a tier that crashed,
+    # was refused before writing, or was simply never swept disappeared from row 24's
+    # denominator with nothing naming it — the exact "a tier would otherwise vanish unnoticed"
+    # failure the absolute per-row rule exists for, one level up. Reproduced: drop the two
+    # `t_mitigation` artifacts from a copy of `after-run1/` and the row read `0.3396 FAIL`,
+    # `population_ok: true`, `fully_unscored: []` over 53 operators, silently. The cross-product
+    # is the corpus's own (every tier × every pack profile), so nothing is inferred from what
+    # happens to be on disk.
+    present = {(s.get("tier"), s.get("profile")) for s in scores}
+    missing_rows = sorted(f"{tier_id}/{profile_id}"
+                          for tier_id in tiers for profile_id in profiles
+                          if (tier_id, profile_id) not in present)
+
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0,
              "cost_usd": 0.0, "calls_without_cost": 0, "wall_s": 0.0}
     for artifact in artifacts:
@@ -1322,7 +1347,7 @@ def main(argv: list[str]) -> int:
 
     jev = jev_reliability(_run_index())
     thresholds = apply_thresholds(scores)
-    aggregates_nand = _aggregate_nand(scores)
+    aggregates_nand = _aggregate_nand(scores, missing_rows)
     thresholds += global_thresholds(usage, _aggregate_edges(scores), aggregates_nand)
     thresholds += jev_threshold_rows(jev)
     report = {
@@ -1529,6 +1554,8 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
          "population_ok": guard["population_ok"],
          "unscored_by_tier": (nand or {}).get("unscored_by_tier"),
          "fully_unscored": guard["fully_unscored"],
+         # ⛔ a declared (tier, profile) with NO artifact at all — unmeasured, never a zero
+         "missing_rows": guard["missing_rows"],
          "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
          # ⛔ REPORTED, never graded: the counter is a second witness over a population the
          # read-back can lose, so a (tier, profile) row whose counter exceeds its read-back is
@@ -1565,7 +1592,11 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
                   "by the artifact and absent from this denominator (the audit's own census "
                   "reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected — "
                   "it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are "
-                  "the counter's population and not this one")},
+                  "the counter's population and not this one. `missing_rows` is the other "
+                  "way a row can be absent: a declared `(tier, profile)` that produced NO "
+                  "artifact at all was graded by nothing, so it makes the population "
+                  "UNMEASURED rather than smaller — the same absolute rule as "
+                  "`fully_unscored`, one level up")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
@@ -1607,16 +1638,26 @@ def _nand_population_guard(nand: dict) -> dict:
     unscored = int(nand.get("unscored") or 0)
     share = round(unscored / written, 4) if written else None
     invisible = list(nand.get("fully_unscored") or [])
+    missing = list(nand.get("missing_rows") or [])
     return {"unscored_share": share,
             "unscored_share_max": NAND_UNSCORED_SHARE_MAX,
             "fully_unscored": invisible,
+            "missing_rows": missing,
+            # ⛔ ABSOLUTELY, like `invisible`: a declared row with no artifact was graded by
+            # nothing, so the population is unmeasured — not merely smaller (a526e1fa P2).
             "population_ok": (bool(written) and share is not None
-                              and share <= NAND_UNSCORED_SHARE_MAX and not invisible)}
+                              and share <= NAND_UNSCORED_SHARE_MAX
+                              and not invisible and not missing)}
 
 
-def _aggregate_nand(scores: list[dict]) -> dict:
+def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None) -> dict:
     """The corpus-wide NAND population: every operator every tier wrote, scored against
-    each tier's declared adjudication. Row 24's denominator."""
+    each tier's declared adjudication. Row 24's denominator.
+
+    `missing_rows` names the declared `(tier, profile)` rows that produced NO artifact. They
+    are not zero-write rows: nothing graded them at all, so they make the population
+    unmeasured rather than smaller (see `main`, review of a526e1fa P2).
+    """
     written = scored = correct = unscored = 0
     dispatch_total = 0
     dispatch_seen = dispatch_absent = 0
@@ -1685,6 +1726,7 @@ def _aggregate_nand(scores: list[dict]) -> dict:
             "fully_unscored": sorted(fully_unscored),
             "read_back_shortfall": read_back_shortfall,
             "read_back_shortfall_rows": sorted(read_back_shortfall_rows),
+            "missing_rows": sorted(missing_rows or []),
             "dispatch_contradictions": dispatch,
             "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
             "by_class": by_class, "spurious_by_subtype": by_subtype,
