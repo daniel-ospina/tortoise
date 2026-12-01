@@ -1329,7 +1329,16 @@ def main(argv: list[str]) -> int:
     # `population_ok: true`, `fully_unscored: []` over 53 operators, silently. The cross-product
     # is the corpus's own (every tier × every pack profile), so nothing is inferred from what
     # happens to be on disk.
-    present = {(s.get("tier"), s.get("profile")) for s in scores}
+    # `present` is built from rows that actually SCORED a NAND population, not from the mere
+    # existence of a score dict (review of e521762e, P2). A refused artifact is appended to
+    # `scores` with `"measured": {}` so it counted as present here — and it contributes 0 written
+    # and 0 unscored to the aggregate — which meant the class this guard was added for ("a tier
+    # that crashed, was refused before writing, or was simply never swept") could still vanish:
+    # reproduced with 20 of 26 artifacts marked `ok: false, refused: "…"`, row 24 read
+    # `0.4167 FAIL`, `population_ok: true`, `missing_rows: []`, precision RISING from 0.2857 while
+    # 20 tier-profiles disappeared. A refusal is not a zero-write row; it is a row nothing graded.
+    present = {(s.get("tier"), s.get("profile")) for s in scores
+               if s.get("artifact_ok", True) is not False and s.get("measured")}
     missing_rows = sorted(f"{tier_id}/{profile_id}"
                           for tier_id in tiers for profile_id in profiles
                           if (tier_id, profile_id) not in present)
@@ -1564,6 +1573,7 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
          # silent (review of 552f4e6, P2).
          "read_back_shortfall": (nand or {}).get("read_back_shortfall"),
          "read_back_shortfall_rows": (nand or {}).get("read_back_shortfall_rows"),
+         "read_back_shortfall_share": guard["shortfall_share"],
          "by_class": (nand or {}).get("by_class"),
          "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
          "note": ("correct NAND operators / every scored NAND operator the run wrote, "
@@ -1639,14 +1649,28 @@ def _nand_population_guard(nand: dict) -> dict:
     share = round(unscored / written, 4) if written else None
     invisible = list(nand.get("fully_unscored") or [])
     missing = list(nand.get("missing_rows") or [])
+    # ⛔ THE READ-BACK LOSS IS GRADED TOO, not merely reported (review of e521762e, P2). The other
+    # two routes (`fully_unscored`, `missing_rows`) are absolute; this one only accumulated a
+    # number a reader had to know to look at, so a read-back that lost operators it says were
+    # written could still PASS. Demonstrated on a copy of `after-run1/` with the read-back
+    # truncated to two correct rows: `value 1.0 / PASS`, `population_ok: true`, and
+    # `read_back_shortfall: 48` against a counter of 50. It cannot be ABSOLUTE the way the other
+    # two are: `expanded` is a DECLARED lower bound (REPORT §6 — 80 ids per artifact), so some
+    # shortfall is expected and legitimate (the audit's census reads `dispatch=50 (in graph 40)`),
+    # which is why the same 20 % bound the unscored share uses applies here.
+    shortfall = int(nand.get("read_back_shortfall") or 0)
+    shortfall_share = round(shortfall / written, 4) if written else None
     return {"unscored_share": share,
             "unscored_share_max": NAND_UNSCORED_SHARE_MAX,
+            "shortfall_share": shortfall_share,
             "fully_unscored": invisible,
             "missing_rows": missing,
             # ⛔ ABSOLUTELY, like `invisible`: a declared row with no artifact was graded by
             # nothing, so the population is unmeasured — not merely smaller (a526e1fa P2).
             "population_ok": (bool(written) and share is not None
                               and share <= NAND_UNSCORED_SHARE_MAX
+                              and shortfall_share is not None
+                              and shortfall_share <= NAND_UNSCORED_SHARE_MAX
                               and not invisible and not missing)}
 
 

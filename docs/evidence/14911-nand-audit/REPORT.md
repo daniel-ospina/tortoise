@@ -122,9 +122,15 @@ dozens of *correct* operators. It cannot:
   already counted where it belongs: **5 are (a) stated alternatives** (the red belief and the blue
   correction — the corpus states the reversal outright) and **3 are (c) `agreement`**, because their
   second side is the *refutation* of the first rather than an alternative to it (*"red is wrong for an
-  alerting surface"* ↔ *"blue is the right palette for the dashboard"* — both true together). None of
-  these 8 asserts two options as jointly-exclusive alternatives. The one operator that DOES pair them
-  as option values is in the layered eval's own run, not in these 131, and is classed **(b)** there.
+  alerting surface"* ↔ *"blue is the right palette for the dashboard"* — both true together).
+  ⛔ **One of those 8 IS a literal option pair** — `after-run1 · T-evidence-ordering · core ·
+  graph_only`, class (a), `PALETTE_BLUE|PALETTE_RED` (*"The dashboard palette is blue…"* ↔ *"The
+  dashboard palette is red"*) — and an earlier revision of this paragraph claimed none of them was,
+  which its own `TABLE.md` refutes. The prediction is unchanged and the classification is defensible:
+  it is **(a)** and not (b) because the corpus states the reversal outright, so granting the option
+  reading adds **no numerator** — the counting question is whether such a pair is *correct*, and it
+  is already counted as such. Class (b) remains 0 in the 94 dispatch rows, and the 8-of-98 bound is
+  unchanged by this row.
 
   Reproduce: those 8 rows are in `TABLE.md` under `T-nand` / `T-evidence-ordering`; the palette
   question and its two answers are in `corpus/corpus.json` under `T-nand`.
@@ -354,7 +360,10 @@ grades).
   where that bound bites**: `read_back_shortfall` is the operators a `(tier, profile)`'s
   `stats.nand_contradictions` attests that the read-back does not list — **6 in after-run 1, 4 in
   after-run 2**, one per affected row, while the audit's own census reads `dispatch=50 (in graph 40)`
-  and `44 (37)`. It is reported and never graded, because the two populations are different objects:
+  and `44 (37)`. **It is bounded, not absolute** — the same 20 % the unscored share uses applies to
+  its share of the written population (6/63 = 9.5 % and 4/52 = 7.7 %, both inside it) — because
+  `expanded` is a DECLARED lower bound, so some shortfall is expected; an absolute rule would make
+  every recorded run UNMEASURED for a legitimate cap. It is also not the same object as the counter:
   the audit enumerates `connection_dispatch.nand[]` (so its 94 is the counter's population), while
   row 24's denominator is the operator read-back — **63 / 52**, which is now exactly the census's
   `distinct_graph_operators` (63 / 52) and NOT the same population as the 94. `missing_rows` is the

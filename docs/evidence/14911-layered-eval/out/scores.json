@@ -3428,6 +3428,7 @@
    "value_dispatch_contradictions": null,
    "read_back_shortfall": 0,
    "read_back_shortfall_rows": [],
+   "read_back_shortfall_share": 0.0,
    "by_class": {
     "a": 13,
     "b": 1,

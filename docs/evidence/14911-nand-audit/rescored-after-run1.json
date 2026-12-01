@@ -4008,6 +4008,7 @@
     "T-enrich/product-strategy",
     "T-same-name-different-parent/product-strategy"
    ],
+   "read_back_shortfall_share": 0.0952,
    "by_class": {
     "a": 18,
     "b": 0,

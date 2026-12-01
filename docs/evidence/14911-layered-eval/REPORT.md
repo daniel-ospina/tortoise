@@ -465,7 +465,7 @@ row by row with its reason in `docs/evidence/14911-nand-audit/TABLE.md`; it is w
 fails if the corpus and that adjudication drift.
 
 **Measured on this bundle:** 23 operators written, 23 scored, **14 correct → precision 0.609, FAIL**
-(the bar is 0.90). The same metric re-scored on the #14922 after runs reads **0.295** and **0.235** —
+(the bar is 0.90). The same metric re-scored on the #14922 after runs reads **0.286** and **0.231** —
 see `docs/evidence/14911-nand-audit/REPORT.md` §3, which is where the over-firing is measured.
 
 **The denominator has a declared floor.** Substring matching over hand-written prose means one

@@ -3818,6 +3818,7 @@
     "T-cross-sentence/core",
     "T-easy/product-strategy"
    ],
+   "read_back_shortfall_share": 0.0769,
    "by_class": {
     "a": 12,
     "b": 0,

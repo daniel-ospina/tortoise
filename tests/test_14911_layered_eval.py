@@ -1427,7 +1427,7 @@ def test_row_24_reports_the_read_back_shortfall_its_denominator_cannot_see():
     `nand_operators` is the `expanded` read-back, which `REPORT.md` §6 declares a LOWER BOUND (80
     ids per artifact). A `(tier, profile)` row whose `stats.nand_contradictions` attests operators
     the read-back does not list therefore counts as "wrote nothing" and passes. Measured in the
-    committed re-scores: 7 such rows in after-run 1 and 5 in after-run 2, one operator each — so
+    committed re-scores: 6 such rows in after-run 1 and 4 in after-run 2, one operator each — so
     the second witness is already in the dict and was simply not read.
 
     The shortfall is REPORTED and named, never graded: the audit enumerates
@@ -1440,11 +1440,14 @@ def test_row_24_reports_the_read_back_shortfall_its_denominator_cannot_see():
                            {"id": "blue", "text": "The dashboard palette is blue."}],
                    expanded={"red": [{"mechanism": "NAND", "related_id": "blue"}]})
     big["tier"], big["profile"] = "T-big", "core"
-    # the counter `score_tier` reads lives on the receipts, not on the artifact top level
-    big["receipts"] = [{"ok": True, "result": {"stats": {"nand_contradictions": 3}}}]
+    # the counter `score_tier` reads lives on the receipts — APPEND to the receipt `artifact()`
+    # already emitted, which is what carries the point texts; replacing the list empties the
+    # artifact and turns every operator UNSCORED (measured: it made this test pass for the wrong
+    # reason, via the unscored-share bound instead of the shortfall bound).
+    big["receipts"][0]["result"]["stats"] = {"nand_contradictions": 3}
     small = artifact(points=[{"id": "x", "text": "Nothing contradicts anything here."}])
     small["tier"], small["profile"] = "T-small", "core"
-    small["receipts"] = [{"ok": True, "result": {"stats": {"nand_contradictions": 2}}}]
+    small["receipts"][0]["result"]["stats"] = {"nand_contradictions": 2}
     core = {**PROFILE, "id": "core"}
     scores = [module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-big"), big, core),
               module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-small"), small, core)]
@@ -1684,3 +1687,75 @@ def test_row_24_denominator_equals_the_read_backs_distinct_operator_count():
             f"{run}: row 24 grades {row['value_written']} operators but the read-back holds "
             f"{expected} distinct ids — a pairwise dedupe is dropping operators")
         assert census[run]["distinct_graph_operators"] == expected, census[run]
+
+
+def test_a_REFUSED_artifact_is_an_unmeasured_row_not_a_smaller_population(tmp_path):
+    """⛔ A REFUSED ARTIFACT WAS SCORED AS PRESENT WITH ZERO OPERATORS (review of e521762e, P2), so the
+    `missing_rows` guard added for exactly this class could not see it.
+
+    `main` appends a refused artifact to `scores` as `{"measured": {}, …}`, which kept it inside
+    `present`, and `_aggregate_nand` then added 0 written and 0 unscored — a row nothing graded,
+    counted as a row that wrote nothing. Reproduced on a copy of `after-run1/` with 20 of its 26
+    artifacts marked `ok: false, refused: "retrieval_preflight: no dense leg"` (the real
+    `run_tiers.py` SystemExit path): row 24 read `0.4167 FAIL`, `value_written 24`,
+    `population_ok: true`, `fully_unscored: []`, `missing_rows: []` — precision RISING from 0.2857
+    while 20 tier-profiles vanished. That is the fail-open direction of the row's own absolute rule.
+
+    Mutation that reds it: build `present` from every score dict (drop the
+    `artifact_ok`/`measured` filter in `main`).
+    """
+    import json as _json
+    import shutil
+
+    runs = REPO / "docs" / "evidence" / "14911-rerun-stages14" / "after-run1"
+    copy = tmp_path / "after-run1"
+    shutil.copytree(runs, copy)
+    refused = ["T-alias/core", "T-nand/core", "T-mitigation/core"]
+    for path in sorted(copy.glob("tier-*.json")):
+        art = _json.loads(path.read_text())
+        key = f"{art.get('tier')}/{art.get('profile')}"
+        if key in refused:
+            art["ok"] = False
+            art["refused"] = "retrieval_preflight: no dense leg"
+            path.write_text(_json.dumps(art))
+    out = tmp_path / "scores.json"
+    done = _run_bundle_script(BUNDLE / "score_tiers.py", "--artifacts", str(copy), "--out", str(out))
+    assert done.returncode == 0, done.stderr
+    row = next(r for r in _json.loads(out.read_text())["thresholds"] if r["ref"] == "24")
+    assert row["missing_rows"] == sorted(refused), (
+        f"a refused artifact must be named as an unmeasured row, not scored as zero writes: {row}")
+    assert row["population_ok"] is False and row["value"] is None, row
+
+
+def test_row_24_is_unmeasured_when_the_read_back_lost_too_much_of_the_counter():
+    """⛔ `read_back_shortfall` WAS REPORTED AND NEVER GRADED (review of e521762e, P2), so the only
+    witness to a read-back loss the row's own metric cannot see was a field a reader had to know to
+    look at. Demonstrated: a copy of `after-run1/` whose read-back kept two correct rows graded
+    `value 1.0 / PASS`, `population_ok: true`, against `read_back_shortfall: 48` and a counter of 50.
+
+    It cannot be ABSOLUTE like `fully_unscored`/`missing_rows` — `expanded` is a DECLARED lower bound
+    (80 ids per artifact), so some shortfall is legitimate (the committed runs sit at 9.5 % and
+    7.7 %, and the audit's own census reads `dispatch=50 (in graph 40)`), which is why the same 20 %
+    bound as the unscored share applies.
+
+    Mutation that reds it: drop the `shortfall_share <= NAND_UNSCORED_SHARE_MAX` clause from
+    `_nand_population_guard`.
+    """
+    module = _module()
+    art = artifact(points=[{"id": "red", "text": "The dashboard palette is red."},
+                           {"id": "blue", "text": "The dashboard palette is blue."}],
+                   expanded={"red": [{"mechanism": "NAND", "related_id": "blue",
+                                      "operator_id": "op-1"}]})
+    art["tier"], art["profile"] = "T-cross-document", "core"
+    # APPENDED, not replaced: `artifact()` puts the point texts on this receipt
+    art["receipts"][0]["result"]["stats"] = {"nand_contradictions": 10}
+    core = {**PROFILE, "id": "core"}
+    score = module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-cross-document"), art, core)
+    agg = module._aggregate_nand([score])
+    assert agg["written"] == 1 and agg["read_back_shortfall"] == 9, agg
+    guard = module._nand_population_guard(agg)
+    assert guard["shortfall_share"] == 9.0, guard        # 9 short against 1 written
+    assert guard["population_ok"] is False, (
+        f"a read-back that lost 9 of 10 attested operators graded as a population: {guard}")
+    row = next(r for r in module.global_thresholds({}, {}, agg) if r["ref"] == "24")
+    assert row["verdict"] == "UNMEASURED" and row["value"] is None, row
