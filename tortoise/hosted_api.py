@@ -45379,7 +45379,8 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
                 raise HTTPException(status_code=422,
                                     detail="fork must be 'self' or 'build'")
             outcome = _os.write_fork(proj, org_id, body.fork,
-                                     status_from_mirror=legacy_mirror)
+                                     status_from_mirror=legacy_mirror,
+                                     legacy_complete=legacy_mirror)
             if outcome == "conflict":
                 raise HTTPException(
                     status_code=409,

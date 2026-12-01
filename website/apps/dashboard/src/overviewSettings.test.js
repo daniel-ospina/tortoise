@@ -264,8 +264,9 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // `memorySourcesProps` bundle (one order, one STATUS model), so the grid (not
   // a competing toggle list) is the single presentation at both. The two mounts
   // deliberately render DIFFERENT output on top of that bundle: `surface` IS
-  // read by the component (#3513 §2 — the wizard renders status + the pointer,
-  // the Settings mount adds the collapsed manual-install disclosure), and it is
+  // read by the component (#3513 §2 — the wizard renders status and the action
+  // sentence; the install pointer that used to render there was deleted in
+  // #14907, and the Settings mount adds the collapsed manual-install disclosure), and it is
   // pinned at the mount sites by `integrationsGridRender.test.js` and by
   // `harnessRowsTripwire.test.js` — NOT here, which is why only the two
   // spread sites are counted below. The archived block stays dead.

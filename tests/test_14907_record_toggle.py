@@ -547,16 +547,22 @@ def test_record_off_does_not_touch_the_read_hook_registration(root):
 # ── a linked SEAM ROOT is refused, not followed (#14907) ────────────────
 #
 # `_symlink_escape` walks the components of a target UNDER the root it is
-# given, so it structurally cannot see the root itself. The INSTALL is covered
-# anyway because it passes `home` as its guard root, making the seam directory
-# an intermediate component; REMOVAL passes the seam directory AS the root.
-# Without an explicit root check the two disagree about the same tree — install
-# refuses to write through the link, `off` follows it and deletes at the link's
-# target. A delete has no undo, so removal must be the stricter side.
+# given, so it structurally cannot see the root itself — when the target IS the
+# root, its parts list is empty and the loop does not run. Removal therefore runs
+# that guard at the INSTALLER's root (`_install_guard`) as well, which is what
+# makes a symlinked ANCESTOR (`~/.pi/agent`, `~/.openclaw/extensions`) refuse.
+# `_refuse_symlinked_root` covers the one case that genuinely differs from an
+# install: an in-root LEAF link, which `_symlink_escape` deliberately ACCEPTS
+# (right for a file `_atomic_bytes` replaces, wrong for a directory being
+# deleted).
 #
-# Mutation: drop the `_refuse_symlinked_root` call from `_remove_pi` /
-# `_remove_openclaw` — both tests then go green on a deletion inside the link
-# target, deleting files the installer refused to write.
+# MUTATIONS that must red these tests:
+#   * OpenClaw: drop the `_refuse_symlinked_root(plugin_dir, …)` call → the
+#     IN-ROOT link test below goes green on a through-the-link delete (an
+#     out-of-root link is caught by the escape guard, which is why that shape
+#     alone proves nothing about the leaf check).
+#   * Pi: point `_remove_pi` back at the seam dir as its guard root → the
+#     ancestor test deletes both extensions through a symlinked `~/.pi/agent`.
 
 
 def test_pi_off_refuses_a_symlinked_extensions_root_and_deletes_nothing(home, tmp_path):
@@ -578,18 +584,29 @@ def test_pi_off_refuses_a_symlinked_extensions_root_and_deletes_nothing(home, tm
         "installer would have refused to write")
 
 
-def test_openclaw_off_refuses_a_symlinked_plugin_dir_and_deletes_nothing(home, tmp_path):
+def test_openclaw_off_refuses_a_symlinked_plugin_dir_and_deletes_nothing(home):
+    """The shape `_refuse_symlinked_root` exists for: an IN-ROOT leaf link.
+
+    Linking the plugin dir to a path OUTSIDE `~/.openclaw` is caught by
+    `_symlink_escape` (it escapes the guard root), so that shape alone proves
+    nothing about the leaf check. Here the link points INSIDE the state dir,
+    where the escape guard accepts it — only the leaf refusal prevents the
+    delete going through the link.
+
+    Mutation: drop `_refuse_symlinked_root(plugin_dir, …)` → this returns ok,
+    deletes the plugin files through the link and rewrites `openclaw.json`.
+    """
     state = home / ".openclaw"
     state.mkdir()
     (state / "openclaw.json").write_text(json.dumps(
         {"plugins": {"entries": {}}}, indent=2) + "\n")
     assert install_capture("openclaw", home=home).ok
     plugin_dir = state / "extensions" / "tortoise"
-    elsewhere = tmp_path / "elsewhere-plugin"
-    plugin_dir.rename(elsewhere)
-    plugin_dir.symlink_to(elsewhere, target_is_directory=True)
+    in_root = state / "extensions" / "a-copy-of-the-plugin"
+    plugin_dir.rename(in_root)
+    plugin_dir.symlink_to(in_root, target_is_directory=True)
 
-    entry = elsewhere / capture_install.OPENCLAW_ENTRY_NAME
+    entry = in_root / capture_install.OPENCLAW_ENTRY_NAME
     assert entry.is_file()
     before = (state / "openclaw.json").read_text()
 

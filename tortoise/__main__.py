@@ -8765,10 +8765,13 @@ def _cmd_record(args) -> int:
               "was removed.")
         for path in result.checked:
             # The state per path is derived, not asserted: a path that did not
-            # exist is absent, and one that DID exist here can only be the
+            # exist is absent. A path that DID exist here is either the
             # registration document (every present artifact is removed in the
-            # pass that runs before this one), so the honest word is "present,
-            # no Tortoise recorder entry" rather than "not installed".
+            # pass that runs before this one) or a `<name>.bak` this tool kept
+            # beside an edited artifact — the removal skips its own backups so a
+            # second `off` stays a no-op. Neither is a recorder entry, so the
+            # honest word is "present, no Tortoise recorder entry" rather than
+            # "not installed".
             exists = _P(path).exists()
             print(f"  checked {path} — "
                   + ("present, no Tortoise recorder entry" if exists

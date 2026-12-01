@@ -2062,7 +2062,7 @@ def test_answered_fork_stays_changeable_until_setup_finishes(page: Page) -> None
     """#14907: an ANSWERED fork is changeable while setup is unfinished.
 
     The recorded `OVERRIDES:` marker on #14907 reopens the server rule
-    (`_SEMANTICS['fork']` was SET_ONCE; it is now SET_UNTIL_COMPLETE): a
+    (`PER_KEY_SEMANTICS['fork']` was SET_ONCE; it is now SET_UNTIL_COMPLETE): a
     different answer is accepted while onboarding is incomplete and refused once
     it is complete. This is the browser half — the CARD a user returning to it
     actually gets, which the unit tests cannot see:

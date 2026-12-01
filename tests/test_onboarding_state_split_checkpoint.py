@@ -145,6 +145,53 @@ class TestCheckpoint:
         finally:
             tc.__exit__(None, None, None)
 
+    def test_fork_frozen_when_the_WIRE_says_complete_but_the_node_does_not(self):
+        """#14935 review: "setup is finished" is `resolve_wire_completion`, NOT
+        ``n.status`` alone — and the frozen-fork guard has to agree with the
+        answer the wire gives.
+
+        The grandfathered window is real and documented: a node present and
+        `active` with ZERO *agent* step edges (`team-named` is auto-satisfied at
+        init and `connection-written` is a client-only trace, so neither counts)
+        plus the legacy jsonb `onboarding_complete=true` makes
+        `/v1/onboarding/state` answer `onboarding_complete: true`. Guarding on
+        `coalesce(n.status, …)` alone therefore let an org the product PRESENTS
+        as finished have its fork rewritten — and `resolve_init_fork_compact`
+        hands that value to the creator's NEXT org, so the wrong checklist
+        default carries forward.
+
+        Both directions are pinned, because the window is self-terminating: the
+        first SERVER-OBSERVED agent step hands control back to the node, and a
+        change is accepted again.
+
+        Mutation: guard on `coalesce(n.status, $os_active) <> $os_complete`
+        instead of `$os_wire_complete` (the first assertion REDs with
+        'changed')."""
+        tc, org_id = _registered_client()
+        try:
+            r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r1.status_code == 200, r1.text
+            proj = _make_sdk(namespace=org_id)._get_proj()
+
+            # The wire says complete (jsonb mirror true, no agent step edges),
+            # while the node is only `active`.
+            assert onboarding_state.write_fork(
+                proj, org_id, "build", legacy_complete=True) == "conflict", (
+                "a grandfathered-complete org must refuse the change — the wire "
+                "already answers onboarding_complete: true for it")
+            assert _read_node(org_id)["fork"] == "self"
+
+            # ...and the window self-terminates on the first server-observed act.
+            onboarding_state.write_completed_step(
+                proj, org_id, "first-points-filed", status_from_mirror=True)
+            assert onboarding_state.write_fork(
+                proj, org_id, "build", legacy_complete=True) == "changed", (
+                "once an AGENT step exists the wire is incomplete again, so the "
+                "answer is changeable")
+            assert _read_node(org_id)["fork"] == "build"
+        finally:
+            tc.__exit__(None, None, None)
+
     def test_compact_set_once_contract(self):
         """compact is computed eagerly (prior memberships); a checkpoint
         compact write on an init'd org is set-once: same-value 200, changed

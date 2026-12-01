@@ -35,7 +35,9 @@
 // verb), and a harness that cannot record gets one plain reason and NO control.
 // Copy lives in `captureStatus.js` / `harnesses.js`; this module renders their
 // values and authors none — the ONE user-visible string it holds is the
-// clipboard-failure explanation, and it comes from the copy module too.
+// clipboard-failure explanation, and it comes from the copy module too. (The
+// `Copied to clipboard` announcement in the same block is the stated exception:
+// it is an accessible-only status string, not a label.)
 //
 // #3513 §2 — THE `surface` PROP, AND WHY THE RECIPE IS NOT THE SHARED ROW'S.
 // Epic #1714's settled decision #2 (do not re-litigate): "The install runs in
@@ -203,7 +205,26 @@ export function HarnessStatusCard({ state, wizardHarness, surface = 'wizard' }) 
               </details>
             )}
             {supported && lastError(h) && (
-              <p className="error small" role="alert">{lastError(h)}</p>
+              <>
+                {/* The alert NAMES its harness through this name-only target.
+                    It must NOT describe itself with the row group
+                    (`harness-note-${h}`): that group carries the state word,
+                    so describing with it announced "Claude Code ·
+                    No sessions yet · Last attempt — timed out" — restating the
+                    row instead of leading with the failure (the tripwire pins
+                    this exact ban). Without ANY description, two rows that each
+                    recorded an error announce the identical "Last attempt —
+                    timed out" and a screen-reader user cannot tell which
+                    harness failed, because `captureErrorForHarness` names no
+                    harness either. */}
+                <span className="sr-only" id={`harness-alert-name-${h}`}>
+                  {HARNESS_NAMES[h]}
+                </span>
+                <p className="error small" role="alert"
+                   aria-describedby={`harness-alert-name-${h}`}>
+                  {lastError(h)}
+                </p>
+              </>
             )}
           </div>
         )
