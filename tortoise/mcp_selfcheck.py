@@ -602,10 +602,8 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         if _pi_extension_dir_is_loadable(root):
             continue
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
-            # ⛔ IGNORE RULES COME FIRST: pi filters the auto-scanned set through the
-            # root's ignore files, so an ignored child is not loaded even when it is
-            # perfectly loadable.
-            if _pi_child_is_ignored(root, candidate.name):
+            # ⛔ IGNORE RULES COME FIRST, AND AN UNEVALUABLE RULE MEANS "UNDECIDED".
+            if _pi_root_has_ignore_rules(root):
                 break
             # ⛔ NO DESCENT IN THE ROOTS SCAN: these are pi's AUTO-DISCOVERED children.
             if _pi_extension_path_is_loadable(candidate, descend=False,
@@ -619,6 +617,12 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     # on what loads, so an entry whose basename is the extension counts.
     for entry in _pi_extension_entries(project_dir):
         if entry[:1] in ("-", "!", "+"):
+            continue
+        # ⛔ AND IT MUST BE A PATH WE CAN RESOLVE THE WAY PI DOES. pi resolves a settings
+        # entry against its `baseDir` (`<cwd>/.pi` / the agent dir), never against this
+        # process's cwd — resolving a RELATIVE entry here credited a path pi would look
+        # for somewhere else. Only absolute and `~`-rooted entries are credited.
+        if not (entry.startswith("~") or Path(entry).is_absolute()):
             continue
         # Any path COMPONENT naming it: `.../mcp-client/index.ts` and
         # `.../mcp-client.ts` are both the extension, and neither is the basename.
@@ -634,24 +638,28 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     return False
 
 
-def _pi_child_is_ignored(root: Path, child_name: str) -> bool:
-    """Does an ignore file in `root` exclude `child_name`? Over-match is fail-closed."""
+def _pi_root_has_ignore_rules(root: Path) -> bool:
+    """Do ignore files in this extensions root make its membership UNDECIDABLE here?
+
+    ⛔ WE DO NOT EVALUATE THESE PATTERNS, AND THAT IS THE POINT. pi applies
+    `.gitignore`/`.ignore`/`.fdignore` with `ignore`-package semantics
+    (`addIgnoreRules` + `ig.ignores`): `**/mcp-client`, `**/mcp-client.ts` and
+    `**/*client*` all exclude the extension there, and NONE of them matches under
+    `fnmatch` — so a hand-rolled matcher read them as "not ignored" and credited a
+    loader pi skips, writing and greening `.mcp.json` for it (#14904, review round 16).
+
+    This is the same rule the `!` tokens get: a matcher this module does not
+    reproduce leaves the answer UNDECIDED, and undecided is never credited. The cost
+    is a fail-closed false DOWN on a root that carries any ignore rule at all — the
+    installer then targets the built-in, whose file pi reads.
+    """
     for ignore_name in (".gitignore", ".ignore", ".fdignore"):
         try:
             lines = (root / ignore_name).read_text(encoding="utf-8").splitlines()
         except OSError:
             continue
-        for raw in lines:
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            pattern = line.lstrip("!").strip().rstrip("/")
-            if not pattern:
-                continue
-            if fnmatch.fnmatchcase(child_name, pattern) or pattern == child_name:
-                return True
-            if pattern.startswith("/") and pattern.lstrip("/") == child_name:
-                return True
+        if any(line.strip() and not line.strip().startswith("#") for line in lines):
+            return True
     return False
 
 

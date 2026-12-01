@@ -1177,3 +1177,47 @@ def test_the_shapes_pi_RESOLVER_drops_are_not_credited(project, tmp_path, monkey
     (ext / "package.json").write_text(
         json.dumps({"pi": {"extensions": ["src/entry.ts"]}}), encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_an_IGNORE_FILE_in_the_extension_root_leaves_the_answer_UNDECIDED(
+        project, tmp_path, monkeypatch):
+    """`**/mcp-client` excludes it in pi; `fnmatch` says it does not — so we do not decide.
+
+    ⛔ THE FALSE GREEN THIS CLOSES: pi applies the extensions root's ignore files with
+    `ignore`-package semantics, where `**/mcp-client`, `**/mcp-client.ts` and
+    `**/*client*` all exclude the extension. A hand-rolled `fnmatch` read them as "not
+    ignored", credited the loader, and wrote + greened `<repo>/.mcp.json` — while pi's
+    resolver enabled only `builtin:mcp`. Same rule the `!` tokens get: an unevaluated
+    matcher means UNDECIDED, and undecided is not credited.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    root = home / ".pi" / "agent" / "extensions"
+    (root / "mcp-client").mkdir(parents=True)
+    (root / "mcp-client" / "index.ts").write_text("// entry\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+    for pattern in ("**/mcp-client", "**/mcp-client.ts", "**/*client*"):
+        (root / ".gitignore").write_text(pattern + "\n", encoding="utf-8")
+        assert mcp_selfcheck.pi_mcp_client_installed(project) is False, pattern
+        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+            "pi-builtin"], pattern
+
+    # Comments and blank lines are not rules.
+    (root / ".gitignore").write_text("# nothing here\n\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_a_RELATIVE_settings_entry_is_not_credited(project, tmp_path, monkeypatch):
+    """pi resolves a settings entry against ITS baseDir, not this process's cwd."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    named = tmp_path / "vendor" / "mcp-client"
+    named.mkdir(parents=True)
+    (named / "index.ts").write_text("// entry\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    settings = home / ".pi" / "agent" / "settings.json"
+    settings.write_text(json.dumps({"extensions": ["vendor/mcp-client"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
+        "a relative entry resolves against pi's baseDir, which this module does not model")
+
+    settings.write_text(json.dumps({"extensions": [str(named)]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
