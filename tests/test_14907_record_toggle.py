@@ -819,3 +819,34 @@ def test_cursor_off_does_not_claim_the_read_half_on_a_capture_only_install(
         "the read half was not installed — claiming it was removed is false, "
         "and the advice would install a seam the user never had")
     assert "not installed here" in combined
+
+
+def test_cursor_off_says_the_read_half_went_when_it_did(cli, home):
+    """The POSITIVE polarity of the Cursor derivation (#14935 review round 5).
+
+    Its sibling above pins the fail-dangerous direction (a capture-only install
+    must not be told the read half went). This one pins the other side, for the
+    same reason the Pi pair does: with only the negative arm covered, a refactor
+    of the action strings (`removed {dst}`) or of the substring match would flip
+    every REAL Cursor `record off` onto the else-arm — telling a user whose
+    memory-injection seam was just deleted that it "was not installed here" —
+    and the suite would stay green.
+
+    Mutation: make the derivation never match an action (the sentence then never
+    prints, and this REDs while the negative test still passes)."""
+    layout = hook_install.get_layout("cursor")
+    assert install_capture("cursor", home=home).ok
+    start_name = next(s.name for s in layout.scripts
+                      if s.name.endswith("session-start.sh"))
+    root = hook_install.default_root(layout, home)
+    start_script = root / layout.hooks_dir / start_name
+    assert start_script.is_file(), "precondition: the full two-half install landed"
+
+    result = cli("record", "off", "--harness", "cursor")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "Also removed" in combined, (
+        "the read half WAS here and was removed — the run must say so, or the "
+        f"user's memory injection disappears unmentioned; got:\n{combined}")
+    assert start_script.name in combined
+    assert not start_script.exists()
