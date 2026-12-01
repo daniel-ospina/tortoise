@@ -3980,7 +3980,7 @@
     "qualification": 3,
     "reason": 3
    },
-   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a77) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way"
+   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way"
   },
   {
    "ref": "23a",

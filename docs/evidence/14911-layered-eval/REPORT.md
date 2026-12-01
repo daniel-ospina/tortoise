@@ -415,6 +415,15 @@ A one-line check a reviewer can run:
 git diff --ignore-blank-lines -w 8cded3eb160b -- docs/evidence/14911-layered-eval/PREREGISTRATION.md
 ```
 
+## 8. What would falsify this report
+
+- Re-running at a later head and finding `T-same-name` over-merges → the guard's mechanism changed.
+- Finding `hasPart` stored in the declared direction on `T-cross-sentence` → §3.2's orientation
+  finding was a head-specific defect, and the tier now passes.
+- A NAND recall below token-cosine on a larger T-nand set → §3.4/§5's unanimous margin was an
+  artifact of N = 1.
+- `T-noop` reaching ΔPoint = 0 → §3.5 is fixed and this report is stale.
+
 ## 9. Instrument addendum — added 2026-12-01, after the run, BEFORE the next scoring run
 
 ⛔ **No pre-registered bar was changed and no ground-truth expectation was edited.** Two defects were
@@ -462,16 +471,7 @@ profile; row 24 added FAIL), and the deterministic NLI-triage denominator moved 
 declared-token fix resolves one more pair — both are measurement changes, recorded here rather than
 diffed away.
 
-## 8. What would falsify this report
-
-- Re-running at a later head and finding `T-same-name` over-merges → the guard's mechanism changed.
-- Finding `hasPart` stored in the declared direction on `T-cross-sentence` → §3.2's orientation
-  finding was a head-specific defect, and the tier now passes.
-- A NAND recall below token-cosine on a larger T-nand set → §3.4/§5's unanimous margin was an
-  artifact of N = 1.
-- `T-noop` reaching ΔPoint = 0 → §3.5 is fixed and this report is stale.
-
-## 9. Reproduce
+## 10. Reproduce
 
 ```bash
 # 1. a private lane container (never 6379, never live-v5)

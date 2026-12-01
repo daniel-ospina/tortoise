@@ -1506,7 +1506,7 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
          "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
          "note": ("correct NAND operators / every scored NAND operator the run wrote, "
                   "against each tier's declared adjudication (`expect.nand_ground_truth`). "
-                  "ROW ADDED 2026-12-01 (PREREGISTRATION §7) AFTER row 13 was found never "
+                  "ROW ADDED 2026-12-01 (PREREGISTRATION §8) AFTER row 13 was found never "
                   "to have fired; no existing bar was changed. `value_unscored` counts "
                   "operators whose statements the declaration cannot resolve — they are "
                   "reported and excluded, never assumed either way")},
