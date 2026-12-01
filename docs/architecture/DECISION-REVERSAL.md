@@ -482,7 +482,11 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   comparable to how close a real pair can sit to the `0.90` bar. Measured label flip: `A = Beta(0.5,0.5)`
   against `B = Beta(66.7574,1.9)` reads `0.899949` at `n=8` (not credible) where the truth is
   `0.900000` (credible). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-11`, capped at 512**, which costs a few
-  hundred `betainc` calls and makes the two identities hold. ⛔ **And never believe that test on the
+  hundred `betainc` calls and makes the two identities hold. ⛔ **`max_nodes` is a budget the caller may
+  TIGHTEN only, floored at 33** (the coupled form: `65` for `max_nodes` and `129` for `max_inner`): the
+  doubling CLAMPS at the cap, so a smaller cap makes the loop compare a grid with ITSELF and report a
+  vacuous convergence — a cap below the floor raises `ValueError` rather than silently answering `None`
+  for every pair. ⛔ **And never believe that test on the
   first few doublings.** Two consecutive estimates can both be ≈0 whose *difference* satisfies the
   test while the answer is `1e-3`: on `(3,1)` vs `(6000,3)` the `n=8` estimate is `3e-40` and `n=16`
   is `7e-12`, so the pair "converged" at `n=16` and returned a value `2e8` times too small — a step
