@@ -815,14 +815,34 @@ export const HARNESS_CAPTURE_REASON = {
 // bearing beacon and the capture receipt.
 export const HARNESS_CAPTURE_STATUS_LABEL = {
   off: 'off',
-  // Reads as: "Session capture is on, but there are no sessions yet — nothing is
-  // filed until your agent runs one." `on` is not an inference: this state is only
-  // reachable while the team's `session_recording` switch is on
-  // (`captureStatusForHarness` returns `off` first), and neither sentence claims an
-  // INSTALL either way (#5450) — the absence of a beacon is not evidence of
-  // non-installation.
-  'install-pending': 'on, but there are no sessions yet — nothing is filed until your agent runs one',
-  waiting: 'on, but there are no sessions yet — nothing is filed until your agent runs one',
+  // Reads as: "Session capture is on, but there are no sessions yet — nothing has
+  // been observed from this machine, so the Settings row is where to start the
+  // recorder." `on` is not an inference: this state is only reachable while the
+  // team's `session_recording` switch is on (`captureStatusForHarness` returns
+  // `off` first), and the sentence claims neither an install NOR a
+  // non-installation (#5450) — the absence of a beacon is not evidence either way.
+  //
+  // ⛔ #14935 review (P2), the second pass over this string. The first version read
+  // "…— nothing is filed until your agent runs one", which ACCOUNTS for the empty
+  // state by naming the missing ingredient as a session. The state cannot
+  // establish that: `install-pending` is the fall-through when NEITHER per-harness
+  // key is present (`captureStatus.js`), and the recorder may simply not be
+  // installed, or the machine may not export `TORTOISE_CAPTURE` — which is a
+  // per-machine opt-in this derivation says nothing about (`captureStatus.js`
+  // header). It also contradicted Settings for the same state, where
+  // `captureRecordSentenceForHarness` offers START (no recorder was ever observed,
+  // `captureStatus.js:164`): the done page told the user to wait for a session
+  // while the row told them to start the recorder. So the sentence now states only
+  // what WAS observed and points at the row that carries the action.
+  'install-pending': 'on, but there are no sessions yet — nothing has been observed from this machine, so the Settings row is where to start the recorder',
+  // `waiting` is the arm where the install PROBE reached the server, so here the
+  // install IS observed and the missing ingredient is only the session (#14907: the
+  // row collapses the pair to one word, `No sessions yet`; the SENTENCES differ
+  // because the facts behind them do). No render path today — the only reader
+  // interpolates the label when the claim is `install-pending` (`captureStatus.js`)
+  // — so this value is pinned, never user-visible; it stays total over
+  // `CAPTURE_STATES` rather than becoming a `KeyError` the day a path appears.
+  waiting: 'on, but there are no sessions yet — the recorder is installed and has not filed a session yet',
   active: 'active',
 }
 
@@ -832,16 +852,22 @@ export const HARNESS_CAPTURE_STATUS_LABEL = {
 // attribution here: this sentence renders inside a `role="alert"` live region,
 // where an assertive announcement must carry only the failure the user has to
 // act on, and where a trailing caveat would collide with server detail that
-// itself ends in a parenthesis or a full stop. The row already carries the
-// attribution (see above).
+// itself ends in a parenthesis or a full stop.
 //
-// The sentence deliberately names no HARNESS either, even though an assertive
-// announcement then reaches the screen reader without the row it belongs to:
-// the harness is the caller's own declaration, so naming it here would restate
-// a declared label OUTSIDE the disclosure above, in a region that cannot carry
-// it — re-creating the #3700 misreading the disclosure exists to prevent. The
-// alert is a child of the row, so its harness is the row's, named in the
-// head beside that disclosure.
+// ⛔ #14907 DELETED the row's attribution disclosure (and `HARNESS_ATTRIBUTION`,
+// and the helper that fed it — the tripwire in `harnessRowsTripwire.test.js`
+// pins the deletion), so there is no longer a disclosure "above" for this
+// comment to defer to, and no head that names a harness beside one. This
+// paragraph used to say the row already carried the attribution and that the
+// alert's harness was "named in the head beside that disclosure" — both true
+// before #14907 and false after it, which is why they are gone (#14935 P3).
+// What still holds, and is the whole reason the sentence names no harness: it
+// deliberately names no HARNESS, because an assertive announcement reaches the
+// screen reader WITHOUT the row it belongs to, and the harness is the caller's
+// own declaration — restating it in a region nobody reads in context is the
+// #3700 misreading, which #14907 answered by deleting the claim rather than
+// re-caveating it. The alert is a child of the row, so the harness a reader
+// needs is the row's own.
 export const HARNESS_CAPTURE_LAST_ATTEMPT = (detail) =>
   `Last attempt — ${detail}`
 

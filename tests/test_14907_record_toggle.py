@@ -1116,6 +1116,46 @@ def test_a_removal_that_dies_mid_pass_still_reports_the_writes_that_landed(
         f"{result.actions}")
 
 
+def test_a_backup_refusal_in_pass_two_does_not_claim_the_run_was_a_no_op(
+        root, monkeypatch):
+    """#14935 review (P2): the refusal must not assert a state it cannot know.
+
+    `_backup_before_remove` is reached only AFTER pass 2 has written the
+    registration document, so when the backup write itself fails the user has
+    already lost the registrations while the old message ended "nothing was
+    removed" — printing that on stderr in the same run whose stdout reported
+    "removed 3 registration(s) from …/settings.json". The half-removal shape
+    the two-pass contract exists to prevent, reported as a no-op.
+
+    Mutation: restore the "nothing was removed" clause in
+    `_backup_before_remove` -> this REDs."""
+    assert install_capture("claude", root=root).ok
+    # A LOCAL edit is what makes the backup path reachable: the shipped bytes
+    # differ, while the authorship marker keeps it provably ours.
+    script = root / ".claude" / "hooks" / "session-start.sh"
+    script.write_text(script.read_text(encoding="utf-8") + "\n# local edit\n",
+                      encoding="utf-8")
+    real_atomic = capture_install._atomic_bytes
+
+    def refuse_the_backup(dst, data, mode):
+        if str(dst).endswith(".bak"):
+            raise OSError(13, "Permission denied")
+        return real_atomic(dst, data, mode)
+
+    monkeypatch.setattr(capture_install, "_atomic_bytes", refuse_the_backup)
+    result = remove_capture("claude", root=root)
+    monkeypatch.setattr(capture_install, "_atomic_bytes", real_atomic)
+
+    assert not result.ok, "a backup that cannot be written must fail closed"
+    assert "cannot preserve the local edits" in result.error
+    assert "nothing was removed" not in result.error, (
+        "pass 2 already wrote the registration document, so the refusal must "
+        f"not claim the whole run was a no-op; got: {result.error}")
+    assert any("registration(s) from" in action for action in result.actions), (
+        "the landed registration write must still be rendered; got "
+        f"{result.actions}")
+
+
 # ── The POSITIVE polarity of the removal sentence ───────────────────────
 # `changed` is the union and `changed_artifacts` is "what did this run
 # REMOVE". Only the negative direction (a config-only run must not claim a

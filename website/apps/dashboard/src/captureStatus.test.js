@@ -389,12 +389,29 @@ test('#3700/#14907: the failure sub-line is the alert alone, and renders only fo
   // and the guard below reads the LABEL TABLE the sentence interpolates (not a
   // literal declared in this test), so a reintroduction of the complaint string
   // anywhere in that table reddens here.
-  const NOTHING_FILED_YET = 'on, but there are no sessions yet — nothing is filed until your agent runs one'
+  //
+  // ⛔ IT MOVED A SECOND TIME in the same review (#14935 P2, second pass), and the
+  // reason is the difference between WHAT WAS OBSERVED and WHY it is empty. The
+  // first fix read "…— nothing is filed until your agent runs one", which names
+  // the missing ingredient as a session. This state cannot establish that: no
+  // probe and no receipt is exactly the state in which the recorder may not be
+  // installed at all (#5450), and it is the state whose ACTION in Settings is
+  // START, not wait. So the sentence now claims only the observation and defers
+  // the action to the row that carries it. Both values are still pinned exactly:
+  // `install-pending` and `waiting` share the row WORD but not the sentence
+  // (the probe is what distinguishes them), so the pair is asserted separately.
+  const NOTHING_FILED_YET = 'on, but there are no sessions yet — nothing has been '
+    + 'observed from this machine, so the Settings row is where to start the recorder'
   assert.equal(captureStatusLabelForHarness({ session_recording: true }, 'cursor'), NOTHING_FILED_YET)
-  // `waiting` (an install probe, no receipt) is the same fact to a reader and is
-  // worded identically — the row collapses the pair too (`CAPTURE_ROW_STATE_WORD`).
+  // `waiting` (an install probe, no receipt) is the same WORD to a reader — the row
+  // collapses the pair (`CAPTURE_ROW_STATE_WORD`) — but the install IS observed, so
+  // its sentence may say so and must not repeat the nothing-observed clause.
+  const INSTALLED_NO_SESSION = 'on, but there are no sessions yet — the recorder is '
+    + 'installed and has not filed a session yet'
   assert.equal(captureStatusLabelForHarness({ session_recording: true, install_probe_cursor: true }, 'cursor'),
-    NOTHING_FILED_YET)
+    INSTALLED_NO_SESSION)
+  assert.notEqual(INSTALLED_NO_SESSION, NOTHING_FILED_YET,
+    'the pair must not collapse to one sentence: only one of the two states observed an install')
   const complaint = 'not yet observed'
   assert.deepEqual(
     Object.entries(HARNESS_CAPTURE_STATUS_LABEL).filter(([, v]) => v.includes(complaint)), [],

@@ -2432,7 +2432,7 @@ function claimIntentInFlight() {
   // connection observed yet" while the sr-only announcement kept "Not connected
   // yet" — none of the effect's other deps change on that flip. Both surfaces
   // must share the one derivation; declaring the consts here makes the dep legal.
-  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — set once per org (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
+  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — the org's answer; RE-answerable until setup finishes (#14935 made it set-until-complete, not set-once: `handleWizardFork` sets it on every non-'unsure' answer, and #2407: 'unsure' never sets it, so fork stays None and the card keeps asking)
   const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
   const isBuildFork = wizardFork === 'build'
 
@@ -10980,15 +10980,32 @@ function claimIntentInFlight() {
                                     claims the install signal, not the harness;
                                     'install-pending' — recording on, nothing
                                     observed for this harness — prints the
-                                    `No sessions yet` sentence, worded in the
-                                    Settings row's own vocabulary
-                                    (`CAPTURE_ROW_STATE_WORD`) plus the clause that
-                                    says what it means. ⛔ #14935 review (P2): it
+                                    `No sessions yet` sentence, in the Settings
+                                    row's own WORDS (`CAPTURE_ROW_STATE_WORD`).
+                                    ⛔ THE STRING IS NOT DERIVED FROM THAT TABLE
+                                    and cannot be: this file is forbidden to
+                                    read the row table
+                                    (`harnessRowsTripwire.test.js`), so the
+                                    sentence is authored in
+                                    `HARNESS_CAPTURE_STATUS_LABEL` and pinned
+                                    against the row word by
+                                    `captureStatus.test.js`. One phrase, two
+                                    homes, and a test holding them together —
+                                    not the "worded in the row's vocabulary"
+                                    claim this comment used to make (#14935 P3).
+                                    It claims only what this state OBSERVED
+                                    (nothing) and defers the action to the row
+                                    that carries it. ⛔ #14935 review (P2): it
                                     used to print "not yet observed" here while
                                     Settings said `No sessions yet` — two
                                     vocabularies for one state, and the first is
                                     the owner's original complaint verbatim, on
-                                    the page that complaint was about. It never promises
+                                    the page that complaint was about. The
+                                    second pass removed a second defect: the
+                                    clause named a missing SESSION as the cause,
+                                    which this state cannot establish (#5450)
+                                    and which contradicted Settings' own START
+                                    action for it. It never promises
                                     a capture the server never saw (#3782: live,
                                     probe AND receipt were null while Settings
                                     said the same — #5450: the wording states

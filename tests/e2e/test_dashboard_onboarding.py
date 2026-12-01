@@ -2187,7 +2187,8 @@ def _connected_projection(*, receipt: str | None = None, probe: str | None = Non
     PROBE was observed (install confirmed server-side, capture not fired yet).
     With NEITHER, the projection is the #3782 live state — recording on with
     nothing observed for the harness — which must read the same "no sessions yet"
-    wording Settings uses (plus its explanation), never a future promise. The
+    wording Settings uses, and must claim only what was OBSERVED (nothing) while
+    pointing at the row that carries the action. It is never a future promise. The
     projection must be WRAPPED by `_wire` (`{"onboarding": …}`) — the app reads
     `st.onboarding`.
 
@@ -2299,8 +2300,15 @@ def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page
     receipt must not promise a capture the server never observed. The screen
     states it in the vocabulary Settings uses for the same fact
     (`CAPTURE_ROW_STATE_WORD['install-pending'] === 'No sessions yet'`) plus the
-    clause that explains it — one state, one set of words (#14935 P2) — and
-    neither the present- nor the future-tense sentence."""
+    clause that says what was observed — one state, one set of words (#14935 P2) —
+    and neither the present- nor the future-tense sentence.
+
+    ⛔ #14935 review, second pass (P2): the clause used to read "nothing is filed
+    until your agent runs one", which accounts for the empty state by naming a
+    session — a cause this projection cannot establish (no probe and no receipt is
+    also the shape of "the recorder was never installed", #5450) and the opposite
+    of what Settings offers for it (START). It now claims only the observation and
+    points at the Settings row."""
     _seed_cookie(page, "u-b3-no-probe-no-receipt")
     _wire(page, role="owner", onboarding_projection=_connected_projection())
     _walk_to_connect(page)
@@ -2310,10 +2318,14 @@ def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page
     expect(done).to_contain_text("Connected", timeout=10_000)
     # #14935 P2: the owner's complaint was that these words meant nothing, and
     # "not yet observed" survived here after Settings had been fixed. The sentence
-    # now says what the state IS and what happens next, in the row's own words.
+    # now says what the state IS, in the row's own words, and points at the row
+    # that carries the action — it does not claim WHY nothing has arrived (the
+    # recorder may not be installed; this projection cannot tell, #5450) and it no
+    # longer tells the user to wait for a session Settings would ask them to start.
     expect(done).to_contain_text(
         "Session capture is on, but there are no sessions yet"
-        " — nothing is filed until your agent runs one.")
+        " — nothing has been observed from this machine, so the Settings row is"
+        " where to start the recorder.")
     text = done.inner_text()
     assert "Tortoise is capturing your agent's sessions." not in text, \
         "#3782: no receipt — the present-tense claim is false"

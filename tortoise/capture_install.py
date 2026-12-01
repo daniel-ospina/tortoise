@@ -3801,6 +3801,19 @@ def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
 
     Returns ``""`` on success, a refusal message when the backup could not be
     written (fail closed: no backup, no delete).
+
+    ⛔ THE REFUSAL CLAIMS NO STATE, because it cannot know one (#14935 review,
+    P2).  Every caller reaches this AFTER the pass has already landed writes:
+    :func:`_remove_hook_seam` writes the registration document before it walks
+    the scripts, and :func:`_remove_artifact_seam` / :func:`_remove_openclaw`
+    unlink earlier artifacts before they reach this one.  The message used to
+    end "-- nothing was removed", so `record off` printed "removed 3
+    registration(s) from .../settings.json" on stdout and, in the same run,
+    "nothing was removed" on stderr: the half-removal shape the two-pass
+    contract exists to prevent, reported as a no-op.  Same rule
+    :func:`_remove_failed` states -- a failure result must not claim a state it
+    cannot know, and the CLI renders ``actions`` precisely so the user can see
+    what did land.
     """
     if _is_regular_unchanged(dst, shipped):
         return ""
@@ -3812,9 +3825,8 @@ def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
         _atomic_bytes(backup, dst.read_bytes(), 0o600)
     except OSError as e:
         return (f"Refusing: cannot preserve the local edits in {dst} before "
-                f"removing it ({e.__class__.__name__}: {e}) — nothing was "
-                f"removed. Move {dst} aside yourself, or re-run once "
-                f"{dst.parent} is writable.")
+                f"removing it ({e.__class__.__name__}: {e}). Move {dst} aside "
+                f"yourself, or re-run once {dst.parent} is writable.")
     actions.append(f"backed up {dst} → {backup}")
     return ""
 
