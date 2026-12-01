@@ -16833,8 +16833,13 @@ durations:
   # extension and a built-in disabled by name; the install writing the built-in's USER layer with
   # its own eager key (`exposure`/`timeout`, no `lazy`/`timeoutMs`) and the extension's project
   # layer on a fleet box; the three refusal/abstention verdict classes (`loader-ignores-file`,
-  # `project-not-trusted`, `no-loader`) with `Verdict.loader` naming the mechanism; and the
-  # `HARNESS_CONFIG_PATHS`↔`HARNESS_LOADERS` agreement over every harness. ⛔ No local seconds figure
+  # `project-not-trusted`, `no-loader`) with `Verdict.loader` naming the mechanism. ⛔ What this row
+  # does NOT cover, said because an earlier revision of it claimed the shape: the suite's
+  # `test_every_harness_has_a_loader_model` grades `HARNESS_CONFIG_PATHS` against
+  # `HARNESS_LOADERS`, and the former is DERIVED from the latter (`mcp_selfcheck.py:258-260`), so
+  # that arm compares a derivation with itself and cannot fail (found at #14933's review — the
+  # loader/harness consistency property is graded by nothing while reading as covered).
+  # ⛔ No local seconds figure
   # and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it
   # came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is
   # the authority).
