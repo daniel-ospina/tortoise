@@ -34294,9 +34294,13 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
     is orderable for the same reason the progress keys are — monotonic along a
     copy chain, not a guess about what the value means:
 
-    * ``fork`` — SET-ONCE (`write_fork` answers 'conflict' rather than
-      overwrite), copied forward, so a snapshot carrying one is strictly later
-      than a snapshot that has none;
+    * ``fork`` — never NULL once answered and copied forward, so a snapshot
+      carrying one is strictly later than a snapshot that has none. ⚠️ #14907
+      changed the WRITE rule (set-until-complete: a different answer replaces
+      the value while onboarding is open) but NOT this ordering property: the
+      rank reads presence (None → a value), never which value it is, so it stays
+      monotonic along a chain. Do not "fix" this into a value comparison — one
+      answer is not later than another;
     * ``fork_unsure_at`` — LWW while the fork is unset, and CLEARED when the fork
       is answered, so among snapshots still awaiting a choice a later stamp is a
       later state;

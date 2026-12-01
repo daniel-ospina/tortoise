@@ -21,6 +21,7 @@ from tortoise.onboarding.state import (
     PER_KEY_SEMANTICS,
     SERVER_OWNED,
     SET_ONCE,
+    SET_UNTIL_COMPLETE,
     STATUS_ACTIVE,
     STATUS_COMPLETE,
     STEP_IDS,
@@ -178,8 +179,17 @@ class TestSemanticsTable:
         for step in STEP_IDS:
             assert PER_KEY_SEMANTICS[step] == FWW
 
-    def test_fork_compact_set_once(self):
-        assert PER_KEY_SEMANTICS["fork"] == SET_ONCE
+    def test_fork_set_until_complete_compact_set_once(self):
+        """#14907: the fork left the set-once family. A permanent answer cost a
+        whole checklist item (``_GATE_SELF`` vs ``_GATE_BUILD`` vary by
+        ``decide-completed``) for a question the card renders as two buttons, so
+        a different answer is accepted while onboarding is incomplete and still
+        refused once it is complete. ``compact`` is unchanged — it is computed
+        from real memberships, not asked.
+
+        Mutation: put ``fork`` back to ``SET_ONCE`` (this REDs) — or flip
+        ``compact`` to the new semantic (the second assertion REDs)."""
+        assert PER_KEY_SEMANTICS["fork"] == SET_UNTIL_COMPLETE
         assert PER_KEY_SEMANTICS["compact"] == SET_ONCE
 
     def test_last_decide_attempt_lww(self):

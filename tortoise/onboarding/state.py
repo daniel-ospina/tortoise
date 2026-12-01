@@ -91,7 +91,15 @@ FORK_VALUES = {FORK_SELF, FORK_BUILD}
 
 # per-key semantics enum
 FWW = "first-write-wins"      # step edges: idempotent keyed MERGE {org_id, step_id}
-SET_ONCE = "set-once"         # fork / compact: first write wins, changed → 409
+SET_ONCE = "set-once"         # compact: first write wins, changed → 409
+# #14907: the fork is answerable until SETUP IS FINISHED, then frozen. It used to
+# be SET_ONCE, which made a two-option question permanent — and the two answers
+# differ by ONE checklist item (`_GATE_SELF` vs `_GATE_BUILD`), so the cost of a
+# mistyped first answer was a checklist the user could not complete and a card
+# whose buttons were dead. The value still never goes BACK to NULL, and it still
+# freezes once onboarding completes ('conflict', 409) — the relaxation is
+# bounded by completion, not by count.
+SET_UNTIL_COMPLETE = "set-until-complete"
 LWW = "last-write-wins"       # last_decide_attempt; fork_unsure_at (re-stamp on re-ask)
 SERVER_OWNED = "server-owned" # status / version: never client-writable, monotonic
 MAP_MERGE = "map-merge"       # member_progress: user-scoped JSON-string merge
@@ -109,7 +117,7 @@ FLOW_KEYS: frozenset[str] = frozenset({
 
 PER_KEY_SEMANTICS: dict[str, str] = {step: FWW for step in STEP_IDS}
 PER_KEY_SEMANTICS.update({
-    "fork": SET_ONCE,
+    "fork": SET_UNTIL_COMPLETE,
     "compact": SET_ONCE,
     "last_decide_attempt": LWW,
     "fork_unsure_at": LWW,
@@ -953,14 +961,40 @@ def write_completed_step(graph: Any, org_id: str, step_id: str, *,
 def write_fork(graph: Any, org_id: str, fork: str, *,
                compact: bool = False,
                status_from_mirror: bool | None = None) -> str:
-    """Set-once fork write. Returns 'set' (first write), 'same' (replay of
-    the same value → 200), or 'conflict' (different value → 409).
+    """Answer the fork. Returns ``'set'`` (first write), ``'same'`` (replay of
+    the same value → 200), ``'changed'`` (a DIFFERENT value while onboarding is
+    incomplete → 200, the value is replaced) or ``'conflict'`` (a different
+    value on a COMPLETE org → 409).
+
+    ⛔ #14907: this was SET_ONCE. The owner's spec reopens it while setup is
+    open ("You can change this until setup is finished"), because the two
+    answers differ by a single checklist item (``_GATE_SELF`` vs ``_GATE_BUILD``
+    — the decide step) and a permanent answer to a reversible question locked
+    the wizard's fork card into dead buttons after the first click. The
+    recorded ``OVERRIDES:`` marker on #14907 carries the reason:
+
+        OVERRIDES: the fork's server-side set-once rule — a permanent answer is
+        too costly for a question that changes one checklist item; it becomes
+        changeable while onboarding is incomplete.
+
+    WHAT IS DELIBERATELY UNCHANGED: ``fork`` never regresses to NULL, a complete
+    org still refuses a change, and the answer itself is still never a client
+    status write — the node's ``status`` remains SERVER_OWNED and monotonic, so
+    a re-answer can never re-open a completed org (``recompute_completion`` does
+    not regress either). ``'changed'`` is a THIRD outcome rather than a reuse
+    of ``'set'`` on purpose: a caller that reports what happened (the checkpoint
+    response, the audit) must be able to tell a first answer from a revision.
+
     Atomic single statement; creates the node on write if absent (the
-    create-on-write seam applies to every FLOW write)."""
+    create-on-write seam applies to every FLOW write).  A node with NO
+    ``status`` is read as ACTIVE (``coalesce``): the only way to be complete is
+    the server-owned status, so an absent one is not evidence of completion.
+    """
     if fork not in FORK_VALUES:
         raise ValueError(f"invalid fork: {fork!r}")
     status = STATUS_COMPLETE if status_from_mirror is True else STATUS_ACTIVE
-    params = {"org_id": org_id, "fork": fork, "os_status": status}
+    params = {"org_id": org_id, "fork": fork, "os_status": status,
+              "os_complete": STATUS_COMPLETE, "os_active": STATUS_ACTIVE}
     params.update(_node_init_params(compact=compact))
     with _org_lock(org_id):
         res = _run(graph,
@@ -968,10 +1002,13 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
                    "ON CREATE SET n.status = $os_status, n.version = 1, "
                    "n.member_progress = $os_member_progress "
                    f"WITH n, CASE WHEN n.fork IS NULL THEN 'set' "
-                   "WHEN n.fork = $fork THEN 'same' ELSE 'conflict' END "
+                   "WHEN n.fork = $fork THEN 'same' "
+                   "WHEN coalesce(n.status, $os_active) <> $os_complete "
+                   "THEN 'changed' ELSE 'conflict' END "
                    "AS outcome "
-                   "SET n.fork = CASE WHEN n.fork IS NULL THEN $fork "
-                   "ELSE n.fork END "
+                   "SET n.fork = CASE WHEN n.fork IS NULL "
+                   "OR coalesce(n.status, $os_active) <> $os_complete "
+                   "THEN $fork ELSE n.fork END "
                    f"MERGE (s_tn:{ONBOARDING_STEP_LABEL} "
                    "{org_id: $org_id, step_id: 'team-named'}) "
                    f"MERGE (n)-[:{COMPLETED_STEP_EDGE}]->(s_tn) "
