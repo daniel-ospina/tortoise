@@ -321,7 +321,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'one encloses the picker AND the region, which gates the region on the pick (same paint '
     + 'frame as its child, so no announcement) while the window between them stays clean')
 
-  // ── the child condition, pinned LITERALLY ────────────────────────────────────────────
+  // ── the child condition AND the element it gates, pinned LITERALLY ──────────────────
   // ⛔ Four review rounds tried to assert the PROPERTY over source text and every
   // approximation produced BOTH errors — it certified a regression
   // (`{(serverHarnessConnected || wizardHarness) && (`) and it red-ed correct code (a
@@ -331,12 +331,33 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // rewrite — reds, and the message says RE-DERIVE. Cost: friction when someone
   // intentionally rewrites it. Benefit: this pin cannot certify a regression, which is the
   // property that matters. A quieter pin was not.
+  // ⛔ AND THE ANCHOR COVERS THE CAPTION, NOT JUST THE CONDITION. The literal used to stop at
+  // the gate's `(` — so a gate kept VERBATIM around a different element, with the caption
+  // printed ungated beside it, matched the prefix and stayed 12 pass / 0 fail while printing
+  // the #14907 P1 sentence with no harness picked (the review's own M-A mutant, re-measured
+  // here). The literal therefore runs through the caption's opening tag: the caption must be
+  // the FIRST thing inside that condition, which is what "the caption IS the gated thing"
+  // means in source text.
   const regionBody = mainJsx.slice(mainJsx.indexOf('>', statusAt) + 1, navAt)
-  assert.match(regionBody, /^\s*\{wizardHarness && serverHarnessConnected && \(/,
-    'the live region\'s child condition changed — RE-DERIVE THIS PIN, do not just make it '
-    + 'pass. The requirement: the caption renders only when a harness is picked AND the server '
-    + 'has observed the connection; printing on the connection alone is #14907 P1. '
-    + 'observed: ' + JSON.stringify(regionBody.slice(0, 120)))
+  assert.match(regionBody, /^\s*\{wizardHarness && serverHarnessConnected && \(\s*<p className="wizard-caption">/,
+    'the live region\'s child condition or the element it gates changed — RE-DERIVE THIS PIN, '
+    + 'do not just make it pass. The requirement: the caption element is the FIRST thing '
+    + 'inside `{wizardHarness && serverHarnessConnected && (` — the caption renders only when '
+    + 'a harness is picked AND the server has observed the connection, and printing it on the '
+    + 'connection alone (or ungated beside a gated sibling) is #14907 P1. '
+    + 'observed region body: ' + JSON.stringify(regionBody.slice(0, 160)))
+  // ⛔ AND THE SENTENCE ITSELF, COUNTED OVER THE WHOLE FILE. The condition above binds ONE
+  // site; a SECOND copy of the sentence — inside this region, right after `.harness-connect`
+  // opens, or inside `.wizard-nav`, gated or not — prints it with no harness picked and
+  // leaves every offset and every assert above intact (all three placements re-measured at
+  // 12 pass / 0 fail before this count). Counted on the RAW source on purpose: the previous
+  // version of this pin read a comment-stripped view, and that made a copy placed after a
+  // `https://` invisible to the negative assert.
+  const sentenceCount = (mainJsx.match(/Success\. Your agent called Tortoise\./g) || []).length
+  assert.equal(sentenceCount, 1,
+    'the connected sentence must appear EXACTLY ONCE in main.jsx — a second occurrence '
+    + 'renders it with no harness picked (#14907 P1) wherever it is placed, and the gated site '
+    + 'above cannot see it. observed count: ' + sentenceCount)
 })
 
 test('#14907 P2-6 (applied at #14918 c18): the capture disclosure survives on the Settings mount', () => {
