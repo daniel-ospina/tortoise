@@ -38,9 +38,11 @@ The traps this module is built to survive (each measured)
    ``Beta(1500, 1)`` posterior — a perfectly ordinary well-evidenced certainty —
    gives ``sum(w) = inf``). Dividing by it yields ``inf/inf = nan``, and a naive
    ``min(1.0, max(0.0, nan))`` clamp turns that into ``0.0``: a credible option
-   reported as certainly not credible. ⇒ the weights are converted to a
-   PROBABILITY measure by scaling on their maximum before summing, so no
-   intermediate can leave the double range.
+   reported as certainly not credible. ⇒ two rules, in this order: a grid whose
+   RAW weights are already ``inf`` cannot be rescued by any normalisation
+   (``w / max(w)`` is ``inf/inf``), so it makes that orientation unusable; and a
+   FINITE grid is converted to a probability measure by scaling on its maximum
+   before summing, so the running sum cannot itself leave the double range.
 5. **High-order grids go bad, silently.** ``roots_jacobi`` returns non-finite
    nodes/weights for large ``beta`` at high order (measured: first failing ``n``
    is 310 for ``(9, 991)`` and 204 for ``(2600, 2400)``). ⇒ every grid is
@@ -175,9 +177,12 @@ def _probability_weights(n: int, alpha: float, beta: float) -> tuple[np.ndarray,
 
     ``gauss_jacobi_01`` returns the raw kernel weights, which sum to
     ``2**(a+b-2) * B(a,b)`` — trap 1 — and that sum leaves the double range for a
-    skewed belief with ``a+b`` over ~1035 — trap 4. Scaling on the maximum FIRST
-    makes every intermediate bounded, and the result still satisfies
-    ``E[g] = sum(p * g)`` because a common factor cancels in the ratio.
+    skewed belief with ``a+b`` over ~1035 — trap 4. ⛔ Scaling on the maximum only
+    rescues a FINITE grid: when the raw weights are already ``inf`` the scale is
+    ``inf`` too and ``w / max(w)`` is ``nan``, so the finiteness check below runs
+    first and a non-finite grid is refused outright. For a finite grid, scaling
+    before the sum keeps every intermediate bounded, and the result still
+    satisfies ``E[g] = sum(p * g)`` because a common factor cancels in the ratio.
 
     Returns ``None`` for a grid that is not finite (trap 5) — the caller treats that
     orientation as unusable rather than as a number.
@@ -223,7 +228,25 @@ def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float
             and refinements >= MIN_REFINEMENTS
             and abs(current - previous) <= tol * max(1.0, abs(current))
         ):
-            return current, n
+            if abs(current) > tol:
+                return current, n
+            # ⛔ A value INDISTINGUISHABLE FROM ZERO has one failure mode the absolute
+            # test cannot see (trap 6): the sequence may still be CLIMBING from a
+            # plateau near zero, since every step of a slow climb is itself smaller
+            # than `tol`. Measured: `(3,2)` against `(30000,1)` "converged" at n=64 on
+            # `1.4866e-16` where the truth is `1.333e-8` — 9e7 too small. One
+            # CONFIRMING refinement separates a true zero from a climb, and a plateau
+            # that does not survive it is not an answer.
+            confirm_n = min(n * 2, max_nodes)
+            confirm = _at(weight_side, cdf_side, confirm_n) if confirm_n > n else None
+            if confirm is not None and abs(confirm - current) <= tol:
+                return confirm, confirm_n
+            if confirm is None:
+                return None, n
+            previous = current
+            n = confirm_n
+            refinements += 1
+            continue
         if current is not None:
             previous = current
         if n >= max_nodes:
@@ -309,7 +332,19 @@ def probability_of_superiority(
         # because its raw weights overflow, i.e. the estimator answered "cannot
         # tell" to a certainty. Short-circuit before any weights are built.
         return 0.5
-    value, reason = _estimate(cand, base, tol=tol, max_nodes=max_nodes)
+    value, reason = _estimate(
+        cand,
+        base,
+        tol=tol,
+        # ⛔ A cap below the point where the convergence test can first fire makes the
+        # refinement loop refuse EVERY distinct pair — a dead zone that looks like a
+        # numerical refusal rather than a misconfigured bound (measured: at the old
+        # `max_nodes=32` this answered `None` for the doc fixture that `max_nodes=48`
+        # resolves, while the coupled form answered normally at 32). The floor is the
+        # node count reached after `MIN_REFINEMENTS` doublings, so `max_nodes` can
+        # only ever make the estimator STRICTER than that, never silently dead.
+        max_nodes=max(max_nodes, MIN_NODES * 2**MIN_REFINEMENTS),
+    )
     if value is None:
         if strict:
             raise SuperiorityUnverifiable(
@@ -487,7 +522,20 @@ def _coupled_one(
             and refinements >= MIN_REFINEMENTS
             and abs(current - previous) <= tol * max(1.0, abs(current))
         ):
-            return float(min(1.0, max(0.0, current)))
+            if abs(current) > tol:
+                return float(min(1.0, max(0.0, current)))
+            # Same near-zero plateau rule as `_refine` (trap 6): a zero in this form
+            # is only an answer if a further refinement confirms it.
+            confirm_n = min(n * 2, max_nodes)
+            confirm = outer_and_inner(confirm_n, min(m * 2, max_inner)) if confirm_n > n else None
+            if confirm is not None and abs(confirm - current) <= tol:
+                return float(min(1.0, max(0.0, confirm)))
+            if confirm is None:
+                return None
+            previous = current
+            n, m = confirm_n, min(m * 2, max_inner)
+            refinements += 1
+            continue
         if current is not None:
             previous = current
         if n >= max_nodes and m >= max_inner:
