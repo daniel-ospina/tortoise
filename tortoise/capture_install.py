@@ -766,6 +766,34 @@ def _symlink_escape(root: Path, target: Path, *, label: str) -> str:
     return ""
 
 
+def _refuse_symlinked_root(root: Path, label: str) -> str:
+    """Refusal message when a removal's ROOT is itself a symlink.
+
+    :func:`_symlink_escape` walks the components of ``target`` *under* ``root``
+    (``target.relative_to(root).parts``), so it structurally can never see
+    ``root`` itself — when the target IS the root, ``rel_parts`` is empty and
+    the loop does not run. That is harmless for the INSTALL, because install
+    passes ``home`` as its guard root (``_install_guard``), which makes the
+    seam directory an *intermediate* component and therefore visible to the
+    check. Removal passes the seam directory AS the root, so without this the
+    two disagree about the same tree: ``install`` refuses to write through a
+    symlinked ``~/.pi/agent/extensions``, while ``off`` would follow it and
+    delete the files at the link's target (and, for OpenClaw's plugin
+    directory, then fail ``rmdir`` with a reason that blamed the wrong thing).
+
+    A delete has no undo, so removal is the stricter side, not the looser one:
+    a linked root is refused, never followed. Returns ``""`` when safe.
+    """
+    if root.is_symlink():
+        return (
+            f"Refusing: {root} is a symlink, and this removal does not follow "
+            f"a linked {label} — it deletes, and a link is not evidence that "
+            "what it points at is ours. Replace the symlink with a real "
+            "directory and re-run, or remove the files yourself."
+        )
+    return ""
+
+
 def _preflight_probe(dirs: list[Path]) -> str:
     """The WRITE-FREE half of the pre-flight: could ``dirs`` be installed to?
 
@@ -4046,6 +4074,9 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
             "incomplete (broken package?), so own-vs-foreign cannot be "
             "decided and NOTHING was removed. Reinstall tortoise."))
     escape = ""
+    refusal = _refuse_symlinked_root(root_dir, "Pi extensions directory")
+    if refusal:
+        return InstallResult(harness, error=refusal)
     for dst, _shipped in artifacts:
         escape = _symlink_escape(root_dir, dst, label="pi extensions dir")
         if escape:
@@ -4082,6 +4113,9 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
             "package?), so NOTHING was removed. Reinstall tortoise."))
 
     # ── pass 1: verify everything, write nothing ──────────────────────────
+    refusal = _refuse_symlinked_root(plugin_dir, "OpenClaw plugin directory")
+    if refusal:
+        return InstallResult(harness, checked=checked, error=refusal)
     if plugin_dir.exists() and not plugin_dir.is_dir():
         return InstallResult(harness, checked=checked, error=(
             f"Refusing: {plugin_dir} exists but is not a directory — nothing "
@@ -4162,8 +4196,10 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
                         harness, changed=changed, actions=tuple(actions),
                         checked=checked,
                         error=(f"Removed every Tortoise file but cannot remove "
-                               f"{plugin_dir}: {e.__class__.__name__}: {e} — "
-                               "it is no longer empty"))
+                               f"{plugin_dir}: {e.__class__.__name__}: {e}. "
+                               "The files are gone; the directory itself "
+                               "survived — remove it yourself if you want it "
+                               "gone."))
                 actions.append(f"removed {plugin_dir}")
         else:
             actions.append(

@@ -5,7 +5,8 @@ step list, the card subset, the per-key-type semantics table, the fork-aware
 completion gate, and the graph read/write primitives (OnboardingState node +
 per-step OnboardingStep nodes + COMPLETED_STEP edges, all keyed by org_id).
 
-Pins (scope doc §4, plan T1): per-step FWW edges; fork/compact set-once;
+Pins (scope doc §4, plan T1): per-step FWW edges; fork set-until-complete,
+compact set-once;
 last_decide_attempt LWW; status/version server-owned + monotonic;
 member_progress JSON-string map-merge (FalkorDB maps-not-storable, #498);
 FLOW keys never enter jsonb (the router strips them — see hosted_api).
@@ -338,7 +339,8 @@ def resolve_init_fork_compact(prior_active: bool,
     """Eager-init discriminator (scope pin 11): compact = the creator has
     prior memberships; fork = the earliest prior org's fork, 'self' fallback
     (never re-asks the fork card); None when the creator has NO prior orgs
-    (first org → the fork card is asked exactly once, set-once persists)."""
+    (first org → the fork card is asked exactly once, and its answer stays
+    changeable while setup is open)."""
     if not prior_active:
         return None, False
     return (earliest_prior_fork if earliest_prior_fork in FORK_VALUES else FORK_SELF), True
@@ -424,8 +426,9 @@ def _org_lock(org_id: str) -> threading.Lock:
 #     fourth replay engine with no onboarding capture, so a snapshot-less
 #     restore drops this class. That is this class's pre-existing recovery
 #     hole, not something the declaration creates or hides.
-#  2. THE WRITERS' CONTRACTS MAKE A SILENT LOSS EXPENSIVE. `fork` is set-once
-#     and never re-asked; `status` is server-owned and gate-written. Journalling
+#  2. THE WRITERS' CONTRACTS MAKE A SILENT LOSS EXPENSIVE. `fork` is asked
+#     once and is then changeable until setup completes (SET_UNTIL_COMPLETE);
+#     `status` is server-owned and gate-written. Journalling
 #     them would be better if it were cheap — and (b) is the right destination —
 #     but (b) is a migration of the FLOW state machine into the record, not a
 #     line in this funnel, and it is not what unblocks `#9079`.
@@ -1061,7 +1064,7 @@ def write_fork_unsure_at(graph: Any, org_id: str, at: str, *,
 def clear_fork_unsure_at(graph: Any, org_id: str) -> None:
     """Remove the node's fork_unsure_at marker (#2407 invariant: the marker
     is meaningful only while fork IS NULL — the checkpoint clears it the
-    moment a later self/build answer consumes the set-once fork)."""
+    moment a later self/build answer consumes the fork answer)."""
     with _org_lock(org_id):
         _run(graph,
              f"MATCH (n:{ONBOARDING_NODE_LABEL} {{org_id: $org_id}}) "
@@ -1071,7 +1074,12 @@ def clear_fork_unsure_at(graph: Any, org_id: str) -> None:
 
 def write_compact(graph: Any, org_id: str, compact: bool, *,
                   status_from_mirror: bool | None = None) -> str:
-    """Set-once compact write (same contract as write_fork)."""
+    """Set-once compact write.
+
+    ``compact`` stays ``SET_ONCE`` and does NOT follow ``write_fork``'s
+    ``SET_UNTIL_COMPLETE``: it is computed from real memberships and never
+    asked, so a changed value is still a 409.
+    """
     status = STATUS_COMPLETE if status_from_mirror is True else STATUS_ACTIVE
     params = {"org_id": org_id, "compact": bool(compact),
               "os_status": status}

@@ -542,3 +542,62 @@ def test_record_off_does_not_touch_the_read_hook_registration(root):
         "matcher": "",
         "hooks": [{"type": "command", "command": read_hook, "timeout": 30}],
     }], "the read hook is not the recorder — it must survive"
+
+
+# ── a linked SEAM ROOT is refused, not followed (#14907) ────────────────
+#
+# `_symlink_escape` walks the components of a target UNDER the root it is
+# given, so it structurally cannot see the root itself. The INSTALL is covered
+# anyway because it passes `home` as its guard root, making the seam directory
+# an intermediate component; REMOVAL passes the seam directory AS the root.
+# Without an explicit root check the two disagree about the same tree — install
+# refuses to write through the link, `off` follows it and deletes at the link's
+# target. A delete has no undo, so removal must be the stricter side.
+#
+# Mutation: drop the `_refuse_symlinked_root` call from `_remove_pi` /
+# `_remove_openclaw` — both tests then go green on a deletion inside the link
+# target, deleting files the installer refused to write.
+
+
+def test_pi_off_refuses_a_symlinked_extensions_root_and_deletes_nothing(home, tmp_path):
+    assert install_capture("pi", home=home).ok
+    extensions = home / ".pi" / "agent" / "extensions"
+    elsewhere = tmp_path / "elsewhere"
+    extensions.rename(elsewhere)
+    extensions.symlink_to(elsewhere, target_is_directory=True)
+
+    capture_ext = elsewhere / capture_install.PI_EXTENSION_NAME
+    read_ext = elsewhere / capture_install.PI_VOLUNTEER_EXTENSION_NAME
+    assert capture_ext.is_file() and read_ext.is_file()
+
+    result = remove_capture("pi", home=home)
+    assert not result.ok, "a symlinked seam root must refuse, not follow"
+    assert "symlink" in result.error
+    assert capture_ext.is_file() and read_ext.is_file(), (
+        "nothing may be deleted through the link — these are files the "
+        "installer would have refused to write")
+
+
+def test_openclaw_off_refuses_a_symlinked_plugin_dir_and_deletes_nothing(home, tmp_path):
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(json.dumps(
+        {"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    elsewhere = tmp_path / "elsewhere-plugin"
+    plugin_dir.rename(elsewhere)
+    plugin_dir.symlink_to(elsewhere, target_is_directory=True)
+
+    entry = elsewhere / capture_install.OPENCLAW_ENTRY_NAME
+    assert entry.is_file()
+    before = (state / "openclaw.json").read_text()
+
+    result = remove_capture("openclaw", home=home)
+    assert not result.ok, "a symlinked plugin dir must refuse, not follow"
+    assert "symlink" in result.error
+    assert entry.is_file(), (
+        "nothing may be deleted through the link — and the failure must not "
+        "be reported as the directory being non-empty")
+    assert (state / "openclaw.json").read_text() == before, (
+        "the enablement must not be rewritten when the removal refuses")
