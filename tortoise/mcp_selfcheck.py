@@ -661,8 +661,28 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         # there, so crediting a settings entry alone credited a loader with nothing to
         # load: `extensions: ["extensions/mcp-client"]` with an empty disk resolved
         # through `mcp-client` and greened `.mcp.json`.
-        if names_it and _pi_extension_path_is_loadable(
-                Path(entry.replace("~", str(Path.home())))):
+        # ⛔ AND IT MUST RESOLVE TO AN ENTRY, NOT MERELY TO A FILE. A settings entry
+        # naming `…/mcp-client/README.md` (or `helper.ts`, or the package.json) has the
+        # extension's name in a path COMPONENT and an existing target, so the previous
+        # cut credited it — while pi's loader adds a configured file verbatim and
+        # `jiti.import` of a non-module fails, so the extension never runs. The chain
+        # then wrote and greened `<repo>/.mcp.json` (#14904, review round 19).
+        #
+        # A named FILE is the extension only when it is the entry module
+        # (`<…>/mcp-client/index.ts|index.js`, or `mcp-client.ts`); a named DIRECTORY
+        # goes through the same loadable-entry test the roots scan uses, keeping the
+        # one-level descent pi applies to a NAMED directory.
+        resolved = Path(entry.replace("~", str(Path.home())))
+        if not names_it:
+            continue
+        if resolved.is_file():
+            if resolved.name in ("index.ts", "index.js") and \
+                    resolved.parent.name == _PI_MCP_CLIENT:
+                return True
+            if resolved.name in (f"{_PI_MCP_CLIENT}.ts", f"{_PI_MCP_CLIENT}.js"):
+                return True
+            continue
+        if _pi_extension_path_is_loadable(resolved):
             return True
     return False
 

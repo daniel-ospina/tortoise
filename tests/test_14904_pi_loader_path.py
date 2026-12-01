@@ -1294,3 +1294,35 @@ def test_an_UNDECIDED_project_answer_blocks_the_global_credit(
     (project / ".pi" / "settings.json").write_text(
         json.dumps({"extensions": ["-skills/legacy"]}), encoding="utf-8")
     assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is True
+
+
+def test_a_NAMED_file_that_is_not_the_entry_module_is_not_credited(
+        project, tmp_path, monkeypatch):
+    """`…/mcp-client/README.md` has the name in a component; it is not the extension.
+
+    ⛔ pi adds a configured FILE path verbatim and `jiti.import` of a non-module fails,
+    so the extension never runs. Crediting it wrote and greened `<repo>/.mcp.json`
+    (measured: pi's own run emitted zero `[mcp-client]` lines while the verifier reported
+    `loader: mcp-client`).
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    vendor = home / ".pi" / "agent" / "vendor" / "mcp-client"
+    vendor.mkdir(parents=True)
+    (vendor / "README.md").write_text("# docs\n", encoding="utf-8")
+    (vendor / "helper.ts").write_text("// helper\n", encoding="utf-8")
+    (vendor / "index.ts").write_text("// entry\n", encoding="utf-8")
+    settings = home / ".pi" / "agent" / "settings.json"
+
+    for name in ("README.md", "helper.ts"):
+        settings.write_text(
+            json.dumps({"extensions": [str(vendor / name)]}), encoding="utf-8")
+        assert mcp_selfcheck.pi_mcp_client_installed(project) is False, name
+
+    # The ENTRY module of that directory IS the extension.
+    settings.write_text(
+        json.dumps({"extensions": [str(vendor / "index.ts")]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+    # …and so is the directory itself (its own entry file is loadable).
+    settings.write_text(json.dumps({"extensions": [str(vendor)]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
