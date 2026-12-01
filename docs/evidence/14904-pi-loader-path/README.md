@@ -142,7 +142,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 33 tests. The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 37 tests. The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -151,7 +151,7 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `33 passed`.
+At the fix's head: `37 passed`.
 
 ⛔ THE NINE TESTS ADDED SINCE ARE THE TRUST ARMS, AND THEY ARE RED ON THE BASE BY CONSTRUCTION:
 they call `mcp_selfcheck.pi_project_trust`, which does not exist at `c83f59b67d`, so the base run reds

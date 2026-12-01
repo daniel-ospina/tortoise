@@ -129,6 +129,11 @@ PROJECT_NOT_TRUSTED = "project-not-trusted"
 #: what `/mcp` writes when a user turns a server off). A DOWN, not an abstention: the
 #: tools are definitively absent, and the fix is one field.
 ENTRY_DISABLED = "entry-disabled"
+#: The entry is well-formed enough to read and its loader DROPS it anyway, because a
+#: field fails the loader's own validator (`dist/core/mcp-servers.js`: `enabled must
+#: be a boolean`, `timeout must be a positive number of seconds`). A DOWN, for the
+#: same reason as `ENTRY_DISABLED`: nothing connects, and the fix is one field.
+ENTRY_INVALID = "entry-invalid"
 #: No loader for this harness is enabled at all (e.g. pi with its built-in MCP
 #: support disabled and no extension installed). Nothing can read anything.
 NO_LOADER = "no-loader"
@@ -136,7 +141,7 @@ NO_LOADER = "no-loader"
 CLASSES = (
     OK, RESOLVES_UNPROBED, ENTRY_ABSENT, ENV_UNSET, COMMAND_MISSING, CWD_MISSING,
     PYTHON_LACKS_TORTOISE, NO_CREDENTIAL,
-    LOADER_IGNORES_FILE, PROJECT_NOT_TRUSTED, NO_LOADER, ENTRY_DISABLED,
+    LOADER_IGNORES_FILE, PROJECT_NOT_TRUSTED, NO_LOADER, ENTRY_DISABLED, ENTRY_INVALID,
     UNREACHABLE, AUTH_REJECTED, SERVER_ERROR, PROBE_UNKNOWN,
 )
 
@@ -204,6 +209,15 @@ class Loader:
     #: which is exactly what `/mcp` writes when a user turns a server off);
     #: `mcp-client` honours no `enabled` key at all.
     disable_field: str | None = None
+    #: How the loader combines a PROJECT entry with a USER entry of the same name.
+    #: `"field-delta"` — the more specific layer supplies the fields it sets and
+    #: inherits the rest (`mcp-client`'s `mergeMcpLayers`). `"replace"` — the
+    #: project entry REPLACES the user one WHOLE (pi's built-in: "A project entry
+    #: replaces a user-level entry with the same name", `docs/mcp.md`). ⛔ Grading a
+    #: replace-mode loader with the delta merge reports a config pi never loads: with
+    #: credentials in the user file and a bare `{"url": …}` in the project file, the
+    #: verifier inherited `headers` and probed WITH a bearer pi never sends.
+    merge_mode: str = "field-delta"
 
 
 #: Every loader each harness can have. `pi` has TWO, and both can be enabled on
@@ -240,6 +254,7 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
             runs_when="pi's built-in MCP support is enabled (the default)",
             walkup_project=False,
             disable_field="enabled",
+            merge_mode="replace",
         ),
     ),
     # Claude Code: project `.mcp.json`; user scope lives in `~/.claude.json`
@@ -325,8 +340,12 @@ def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
     if project_dir is not None:
         base = Path(project_dir).resolve()
         if pi_project_trust(base) is True:
-            root = _repo_root(base) or base
-            files.insert(0, root / ".pi" / "settings.json")
+            # ⛔ THE CWD, NOT THE GIT ROOT. pi joins the working directory for its
+            # project settings file (`join(resolvedCwd, ".pi", "settings.json")`), so
+            # reading `<repo>/.pi/settings.json` from `<repo>/sub` made a repo-level
+            # `-builtin:mcp` produce `no-loader` — and a REFUSED install — on a box
+            # whose built-in runs at the cwd the command was run from.
+            files.insert(0, base / ".pi" / "settings.json")
     return tuple(files)
 
 
@@ -472,7 +491,14 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         # vendoring `.pi/extensions/mcp-client` with no trust decision resolved
         # through `mcp-client` and greened on `--live`.
         if pi_project_trust(base) is True:
-            roots.append((_repo_root(base) or base) / ".pi" / "extensions")
+            # ⛔ THE CWD, NOT THE GIT ROOT — pi joins the working directory for its
+            # project extension root (`join(this.cwd, ".pi")`). Reading `<repo>/sub` as
+            # `<repo>` credited `<repo>/.pi/extensions/mcp-client` for a session started
+            # in `sub`, which loads extensions from `sub/.pi/extensions` (absent): the
+            # installer then wrote a file that session never opens and the verifier
+            # read its own write back — the #14904 chain verbatim, one path over from
+            # the MCP config.
+            roots.append(base / ".pi" / "extensions")
     for root in roots:
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
             if candidate.exists():
@@ -854,6 +880,7 @@ def _js_falsy(value: object) -> bool:
 def _read_entry_for_layers(harness: str, project_dir: Path,
                            rels: tuple[str, ...], *,
                            walkup: bool = True,
+                           merge_mode: str = "field-delta",
                            ) -> tuple[str | None, dict | None, list[str], str]:
     """Find the `tortoise` entry within ONE loader's layers, MERGED across them.
 
@@ -906,6 +933,18 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
             layers.append((str(path), entry))
     if not layers:
         return None, None, read, ENTRY_ABSENT
+    if merge_mode == "replace" and len(layers) > 1:
+        # ⛔ THE PROJECT ENTRY WINS WHOLE. pi's built-in does not merge field by field
+        # (`docs/mcp.md`: "A project entry replaces a user-level entry with the same
+        # name"), so the most specific layer IS the effective config. Reading the
+        # pair as a delta manufactured an entry pi never loads — measured with the
+        # documented split (credentials in `~/.pi/agent/mcp.json`, a bare `{"url"}`
+        # requiring the server in `.pi/mcp.json`): the verifier inherited `headers`,
+        # said "carries a credential", probed WITH a bearer pi never sends, and could
+        # print `ok` for an install that gets 401. It also made a project entry that
+        # declares BOTH transports read as an "ambiguous delta" (base stands) while
+        # pi simply runs the project entry over `url`.
+        layers = layers[:1]
     # Merge the way `mergeMcpLayers` does, most specific layer first.
     #
     # ⛔ A FIELD-WISE `dict.update` IS NOT THIS MERGE, and it is not a near miss: the
@@ -1168,7 +1207,8 @@ def read_entry_ex(harness: str, *, project_dir: Path | None = None
         rels = loader.user if drops_project else _union_layers((loader,))
         source, entry, files, status = _read_entry_for_layers(
             harness, base, rels,
-            walkup=loader.walkup_project is not False)
+            walkup=loader.walkup_project is not False,
+            merge_mode=loader.merge_mode)
         for path in files:
             if path not in read:
                 read.append(path)
@@ -1539,11 +1579,13 @@ def _entry_in_inactive_layer(harness: str, project_dir: Path | None
             if rel.startswith("~"):
                 path: Path | None = Path(rel.replace("~", str(Path.home())))
             else:
-                path = _project_layer(base, rel)
+                path = _project_layer(base, rel,
+                                     walkup=loader.walkup_project is not False)
             if path is None or not path.exists():
                 continue
             _src, entry, _read, status = _read_entry_for_layers(
-                harness, base, (rel,))
+                harness, base, (rel,), walkup=loader.walkup_project is not False,
+                merge_mode=loader.merge_mode)
             if entry is not None and status != PROBE_UNKNOWN:
                 return path, loader
     return None
@@ -1585,21 +1627,34 @@ def _project_trust_gate(harness: str, project_dir: Path | None,
             if target is not None and layer.resolve() != target:
                 continue
             _src, entry, _read, _status = _read_entry_for_layers(
-                harness, base, (rel,), walkup=loader.walkup_project is not False)
+                harness, base, (rel,), walkup=loader.walkup_project is not False,
+                merge_mode=loader.merge_mode)
             if entry is not None:
                 return loader, str(layer), decision
     return None
 
 
-def _entry_disabled_by_its_loader(harness: str, project_dir: Path | None,
-                                  entry: dict | None) -> tuple[str, str] | None:
-    """`(loader, path)` when the OWNING loader reads `enabled: false` as "do not connect".
+def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
+                                  entry: dict | None
+                                  ) -> tuple[str, str, str, str] | None:
+    """`(loader, path, kind, why)` when the OWNING loader refuses this entry.
+
+    `kind` is `"disabled"` for an explicit `enabled: false` — how pi records "keep
+    this server, do not connect it" (`docs/mcp.md`; what `/mcp` writes when a user
+    turns a server off) — or `"invalid"` for a value pi's own validator REJECTS and
+    DROPS the whole entry over (`dist/core/mcp-servers.js`: `enabled must be a
+    boolean`, `timeout must be a positive number of seconds`). Both mean the tools are
+    absent, which a green would contradict.
 
     ⛔ THE KEY IS LOADER-SPECIFIC, which is why it is read from the loader's own model
-    rather than asked of every harness: pi's built-in honours it (`docs/mcp.md`:
-    "`enabled: false`: keep the entry without connecting to it", which `/mcp` writes
-    when a user disables a server), `mcp-client` honours no `enabled` key. Reporting
-    DOWN for a key a loader ignores would be a false block.
+    rather than asked of every harness: pi's built-in honours it, `mcp-client` honours
+    no `enabled` key. Reporting DOWN for a key a loader ignores would be a false block.
+
+    ⛔ THE PATH IS THE LAYER THAT DECLARED THE VALUE, not the resolved source. With
+    `enabled: false` as a PROJECT override (`/mcp` → "Disable in this project"), the
+    merge records `<repo>/.pi/mcp.json` as the origin of that field while the source
+    file is the user layer — and a fix that names the user file prescribes an edit
+    that changes nothing.
     """
     if not entry:
         return None
@@ -1610,12 +1665,31 @@ def _entry_disabled_by_its_loader(harness: str, project_dir: Path | None,
     for loader in HARNESS_LOADERS.get(harness, ()):
         if loader.name != loader_name or not loader.disable_field:
             continue
-        value = entry.get(loader.disable_field)
-        # Only an EXPLICIT false disables. Absent means "connect" to pi, and a
-        # non-boolean there is a malformed value the config gate reports, not this.
+        field = loader.disable_field
+        origin = entry.get("_origin") or {}
+        where = origin.get(field) or source
+        value = entry.get(field)
         if value is False:
-            return loader.name, source
+            return loader.name, where, "disabled", "enabled"
+        if field in entry and not isinstance(value, bool):
+            return (loader.name, where, "invalid",
+                    f"{field} must be a boolean (got {value!r})")
+        timeout = entry.get("timeout")
+        if timeout is not None and not (
+                isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+                and timeout > 0):
+            return (loader.name, origin.get("timeout") or source, "invalid",
+                    f"timeout must be a positive number of seconds (got {timeout!r})")
     return None
+
+
+def _entry_disabled_by_its_loader(harness: str, project_dir: Path | None,
+                                  entry: dict | None) -> tuple[str, str] | None:
+    """Backwards-compatible view of `_entry_rejected_by_its_loader` for `disabled`."""
+    rejected = _entry_rejected_by_its_loader(harness, project_dir, entry)
+    if rejected is None or rejected[2] != "disabled":
+        return None
+    return rejected[0], rejected[1]
 
 
 def _loader_for_source(harness: str, project_dir: Path | None,
@@ -1739,21 +1813,33 @@ def _classify(harness: str, *, project_dir: Path | None = None
                     f"harness reads (read: {', '.join(read) or 'none present'})"),
             fix=(f"register it: `tortoise onboard --harness {harness}`"),
             configs_read=read)
-    disabled = _entry_disabled_by_its_loader(harness, project_dir, entry)
-    if disabled is not None:
-        # ⛔ A FILE THAT READS AND AN ENTRY THAT DOES NOT CONNECT. `enabled: false` is
-        # how pi's built-in records "keep this server, do not connect it" — and `/mcp`
-        # writes exactly that when a user turns a server off — while `mcp-client`
-        # honours no such key. Greening it (the pre-fix behaviour) reports tools the
-        # agent never gets.
-        loader_name, path = disabled
+    rejected = _entry_rejected_by_its_loader(harness, project_dir, entry)
+    if rejected is not None:
+        # ⛔ A FILE THAT READS AND AN ENTRY THAT DOES NOT CONNECT. Both kinds are the
+        # same wrong outcome (the tools are absent) and both are DOWN, never green:
+        #   * `enabled: false` — pi keeps the entry and does not connect it;
+        #   * a value pi's validator REJECTS — it drops the WHOLE entry
+        #     (`dist/core/mcp-servers.js`), so nothing connects either.
+        # The path is the layer that DECLARED the value, so the remedy names the file
+        # an edit actually has to touch — a project-layer override switched off with
+        # `/mcp` is not fixed by rewriting the user file.
+        loader_name, path, kind, why = rejected
+        if kind == "disabled":
+            return Verdict(
+                status=ENTRY_DISABLED,
+                detail=(f"the `{SERVER_NAME}` entry's `{why}` is `false` in {path}, "
+                        f"and `{loader_name}` honours that key by keeping the entry "
+                        f"WITHOUT connecting to it — the tools are NOT present"),
+                fix=(f"drop the `{why}: false` field in {path} (or set it to `true`), "
+                     f"or re-register it: `tortoise onboard --harness {harness}`"),
+                source=path, loader=loader_name, configs_read=read)
         return Verdict(
-            status=ENTRY_DISABLED,
-            detail=(f"the `{SERVER_NAME}` entry in {path} sets `enabled: false`, and "
-                    f"`{loader_name}` honours that key by keeping the entry WITHOUT "
-                    f"connecting to it — the tools are NOT present"),
-            fix=(f"drop the `enabled: false` field (or set it to `true`) in {path}, "
-                 f"or re-register it: `tortoise onboard --harness {harness}`"),
+            status=ENTRY_INVALID,
+            detail=(f"the `{SERVER_NAME}` entry in {path} is REJECTED by "
+                    f"`{loader_name}`: {why} — pi drops the whole entry, so the "
+                    f"tools are NOT present"),
+            fix=(f"fix the field in {path} (or remove it), or re-register it: "
+                 f"`tortoise onboard --harness {harness}`"),
             source=path, loader=loader_name, configs_read=read)
     if status == ENTRY_ABSENT and entry:
         # ⛔ THE ENTRY WAS **DROPPED**, NOT MERGED. `read_entry` hands back the

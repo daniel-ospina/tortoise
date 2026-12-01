@@ -599,3 +599,115 @@ def test_a_SUBDIRECTORY_install_writes_where_that_session_READS(
         f"the repo-root layer is NOT read from `sub` by this loader: {result.wrote}")
     assert (sub / ".pi" / "mcp.json").exists(), (
         f"the install must write the cwd's own layer: wrote={result.wrote}")
+
+
+# ── 6 · what the loader DOES with the entry: replace, disable, reject ──────
+#
+# Round 4 of review found the verifier still manufacturing configs pi never loads:
+# it field-merged a REPLACE-mode loader, named the wrong file for a project-layer
+# `enabled: false` override, and greened values pi's validator drops the entry over.
+
+def test_the_BUILTIN_replaces_the_user_entry_whole(project, tmp_path, monkeypatch):
+    """`A project entry replaces a user-level entry with the same name` (pi docs).
+
+    ⛔ THE MEASURED FALSE GREEN: credentials in `~/.pi/agent/mcp.json`, a bare
+    `{"url"}` in `.pi/mcp.json` (the documented split). Field-merging them inherited
+    the user file's `headers`, so the verdict said the entry "carries a credential"
+    and a `--live` probe sent a bearer pi never sends — `ok` on an install that 401s.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://api.example.invalid/mcp",
+            "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}}}),
+        encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"url": "https://api.example.invalid/mcp"}}}),
+        encoding="utf-8")
+
+    _source, entry, _read, _status = mcp_selfcheck.read_entry(
+        "pi", project_dir=project)
+    assert entry is not None and "headers" not in entry, (
+        "pi REPLACES the user entry with the project one — inheriting `headers` grades "
+        f"a config it never loads: {entry}")
+    # ⛔ AND THE PROBE MUST NOT BORROW THE SHELL'S KEY. `_entry_declares_credential`
+    # is the switch that keeps a probe from sending a bearer the config never
+    # declares — the false PASS F6 of the #14617 review, one loader over.
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert mcp_selfcheck._entry_declares_credential(
+        "pi", verdict, project) is False, (
+        "pi replaces the entry, so no header is sent and the probe must not send one")
+
+
+def test_a_project_override_of_enabled_false_names_the_PROJECT_layer(
+        project, tmp_path, monkeypatch):
+    """`/mcp` → "Disable in this project" writes the override in `.pi/mcp.json`.
+
+    ⛔ The pre-fix verdict named `~/.pi/agent/mcp.json` (which does not say it) and its
+    remedy edited that file — inert in both scope arms, so the class could not be
+    cleared. The path must be the layer that DECLARED the value.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": harness_onboard.bridge_entry(
+            harness="pi", loader="pi-builtin")}}), encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"enabled": False}}}), encoding="utf-8")
+
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
+    assert ".pi/mcp.json" in verdict.detail, verdict.detail
+    assert str((project / ".pi" / "mcp.json")) in verdict.fix, (
+        f"the remedy must name the file that carries the override: {verdict.fix}")
+
+
+def test_a_value_pi_REJECTS_is_a_DOWN_not_a_green(project, tmp_path, monkeypatch):
+    """pi's validator DROPS the whole entry on a bad `enabled`/`timeout`.
+
+    ⛔ `enabled: "false"` / `0` / `"no"` and `timeout: 0` all classified
+    `resolves-unprobed` — green-able with `--live` — while pi registers no server.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    for field, bad in (("enabled", "false"), ("enabled", 0), ("enabled", "no"),
+                       ("timeout", 0), ("timeout", -5)):
+        entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
+        entry[field] = bad
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status == mcp_selfcheck.ENTRY_INVALID, (
+            f"pi drops the entry on `{field}: {bad!r}` — got {verdict.line()}")
+        assert verdict.exit_code == 1 and not verdict.ok
+
+
+def test_settings_and_extensions_are_resolved_at_the_CWD(project, tmp_path, monkeypatch):
+    """pi joins the WORKING DIRECTORY for `.pi/settings.json` and `.pi/extensions`.
+
+    ⛔ Round 3 fixed the cwd-join for `.pi/mcp.json` only; the other two were still
+    read at the git root, so from `<repo>/sub` a repo-root `-builtin:mcp` produced
+    `no-loader` and a REFUSED install on a box whose built-in runs at that cwd, and a
+    repo-root vendored `mcp-client` was credited to a session that cannot load it.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    sub = project / "sub"
+    sub.mkdir()
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "settings.json").write_text(
+        json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
+
+    assert mcp_selfcheck.active_loaders("pi", sub), (
+        "a repo-root settings file is NOT read by a session started in `sub`")
+    assert mcp_selfcheck.active_loaders("pi", project) == (), (
+        "at the repo root the same file IS read")
+
+    ext = project / ".pi" / "extensions" / "mcp-client"
+    ext.mkdir(parents=True)
+    (ext / "index.ts").write_text("// vendored\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(sub) is False, (
+        "the vendored extension lives at the repo root; `sub` loads `sub/.pi/extensions`")
