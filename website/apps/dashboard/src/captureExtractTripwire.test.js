@@ -404,46 +404,84 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // descendant combinator from another anchor, or a class hook that never names the role — are
   // out of scope for a text pin. Reading them needs a cascade-aware matcher (jsdom `matches()`),
   // which is not available in a checkout with no `node_modules`; that is #14941's structural work.
-  const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]:empty$/
+  // Trailing pseudo-classes are READ (`:empty:hover { margin: 0 }` is a hover-only regression and
+  // measured 12/0 when the fragment stopped at `:empty`).
+  const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]\s*:\s*empty(?:\s*:\s*[\w-]+(?:\([^)]*\))?)*$/i
   const emptyRegionRules = [...indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)]
     .filter(([, selectors]) => selectors.split(',')
       .some((one) => EMPTY_REGION_SELECTOR.test(one.trim())))
     .map(([, , body]) => body)
-  const emptyRegionMargin = { top: null, bottom: null }
+  // ⛔ NO CASCADE ARITHMETIC. An earlier revision of this assert computed the "effective" margin by
+  // folding declarations in file order, and that claim was measurably wrong twice: `!important` beats
+  // a LATER normal declaration, so `margin: 0 !important` placed ABOVE the shipped rule computed a
+  // margin of 0 while the fold reported -0.8rem and stayed GREEN (the dead-space regression, live).
+  // The rule is simpler and strictly stronger: on the empty region, EVERY margin declaration that
+  // touches the block axis must put BOTH sides at -0.8rem, wherever it sits, in whatever order, with
+  // or without `!important`. Order and importance then need no semantics at all, because no
+  // declaration is allowed to disagree in the first place.
+  const remValue = (token) => {
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))re?m?$/.exec(token)
+    return m ? Number(m[1]) : null
+  }
+  const emptyRegionMargins = [] // { prop, value, top, bottom }, one per declaration
+  const emptyRegionFinal = [] // { top, bottom } per rule, last declaration in the block wins
   for (const body of emptyRegionRules) {
+    const rule = { top: undefined, bottom: undefined }
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
       if (colon === -1) continue
-      const name = decl.slice(0, colon).trim().toLowerCase()
-      const value = decl.slice(colon + 1).replace(/\s*!important\s*$/i, '').trim()
-      if (name === 'margin') {
-        const parts = value.split(/\s+/)
-        emptyRegionMargin.top = parts[0]
-        emptyRegionMargin.bottom = parts.length >= 3 ? parts[2] : parts[0]
-      } else if (name === 'margin-block') {
-        const parts = value.split(/\s+/)
-        emptyRegionMargin.top = parts[0]
-        emptyRegionMargin.bottom = parts.length >= 2 ? parts[1] : parts[0]
-      } else if (name === 'margin-top' || name === 'margin-block-start') {
-        emptyRegionMargin.top = value
-      } else if (name === 'margin-bottom' || name === 'margin-block-end') {
-        emptyRegionMargin.bottom = value
+      const prop = decl.slice(0, colon).trim().toLowerCase()
+      const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
+      if (!/^margin(-block|-inline|-top|-bottom|-block-start|-block-end)$/.test(prop)
+        && prop !== 'margin') continue
+      if (prop === 'margin-inline') continue // never the block axis
+      const parts = value.split(/\s+/).map(remValue)
+      const one = { prop, value, top: undefined, bottom: undefined }
+      if (prop === 'margin' || prop === 'margin-block') {
+        one.top = parts[0]
+        one.bottom = parts.length >= (prop === 'margin' ? 3 : 2)
+          ? parts[prop === 'margin' ? 2 : 1]
+          : parts[0]
+      } else if (prop === 'margin-top' || prop === 'margin-block-start') {
+        one.top = parts[0]
+      } else {
+        one.bottom = parts[0]
       }
+      emptyRegionMargins.push(one)
+      if (one.top !== undefined) rule.top = one.top
+      if (one.bottom !== undefined) rule.bottom = one.bottom
     }
+    emptyRegionFinal.push(rule)
   }
-  assert.ok(emptyRegionRules.length,
-    'the `.harness-connect > div[role="status"]:empty` gap rule is gone — re-derive this pin: '
-    + 'it is the only CSS that touches the empty live region, and the region must stay mounted '
-    + 'and EMPTY (a region mounted with its child is announced by nothing)')
-  assert.deepEqual(emptyRegionMargin, { top: '-0.8rem', bottom: '-0.8rem' },
-    'the `:empty` gap rule must cancel exactly one 1.6rem rhythm with `-0.8rem` on top AND '
-    + 'bottom — the selector was pinned but its body was not, so `margin: 0` (25.6px of dead '
-    + 'space back above the nav on the state every user sees first), an over-cancel, a later rule '
-    + 'or selector list overriding it, and its logical `margin-block` spelling all measured 12/0. '
-    + 'RESIDUAL: a rule nested inside `@media`/`@supports` whose own body holds this rule is read '
-    + 'as one block and may be missed — @media is not scanned for this one property. '
-    + 'observed effective margin: ' + JSON.stringify(emptyRegionMargin)
-    + ' from ' + JSON.stringify(emptyRegionRules))
+  assert.ok(emptyRegionFinal.some((r) => r.top === -0.8 && r.bottom === -0.8),
+    'no `.harness-connect > div[role="status"]:empty` rule cancels the gap any more — re-derive '
+    + 'this pin: the rule must stay mounted and EMPTY (a region mounted with its child is announced '
+    + 'by nothing) and its one 1.6rem gap must be cancelled with `-0.8rem` on BOTH sides. rules '
+    + 'matched: ' + JSON.stringify(emptyRegionFinal))
+  assert.deepEqual(emptyRegionMargins.filter((d) => (d.top !== undefined && d.top !== -0.8)
+    || (d.bottom !== undefined && d.bottom !== -0.8)), [],
+    'every margin declaration on the empty live region must cancel the same single 1.6rem rhythm '
+    + '(-0.8rem on top AND bottom) — a different value ANYWHERE is the regression: `margin: 0` '
+    + 'restores 25.6px of dead space above the nav on the state every user sees first, an over-cancel '
+    + 'pulls the nav up, and both measured 12/0 under a first-match read. Because NO declaration may '
+    + 'disagree, position and `!important` are covered without modelling the cascade (`margin: 0 '
+    + '!important` ABOVE the rule also measured 12/0 against a file-order fold). Deprecated for this '
+    + 'reason: any other value, in any rule, in either physical or logical spelling — the block-axis '
+    + 'shorthand and longhands are all read, and `-.8rem` normalises to `-0.8rem`. observed: '
+    + JSON.stringify(emptyRegionMargins.filter((d) => (d.top !== undefined && d.top !== -0.8)
+      || (d.bottom !== undefined && d.bottom !== -0.8))))
+  // ⛔ DECLARED RESIDUALS for this arm (measured, not chased):
+  //   · a selector that reaches the element WITHOUT the plain `.harness-connect > div[role=status]:empty`
+  //     shape — `:is()`/`:where()`, a class hook, or an ancestor/descendant anchor
+  //     (`.wrap .harness-connect > div[role=status]:empty`) — is not read. The previous revision's
+  //     literal match DID catch the last one, so this arm trades that shape away deliberately: reading
+  //     it needs a cascade-aware matcher (jsdom `matches()`), which is #14941's work;
+  //   · a `@media`/`@supports`-scoped rule that overrides the margin REDS whether or not its query
+  //     applies (there is no query context in a text pin) — over-blocking, so a genuine breakpoint
+  //     tuning of this one gap must be re-derived;
+  //   · a state pseudo that changes the SHAPE further (`:empty:not(.x)`, `:empty:is(.y)`) is read only
+  //     as far as the fragment's `:pseudo`/`:pseudo(...)` tail goes; an override inside one of those
+  //     may be missed.
   // ⛔ SELECTOR SPELLINGS AND CASE (review P2 at f25ef6a): CSS property names, keywords and
   // attribute values are case-INSENSITIVE, and `[role = "status"]` is a legal stylelint spelling,
   // so `display: NONE`, `visibility: HIDDEN`, `DISPLAY: none`, `[role = "status"]` and
