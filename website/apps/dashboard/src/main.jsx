@@ -10638,8 +10638,9 @@ function claimIntentInFlight() {
                           {/* #14907: the live connection line. `serverHarnessConnected`
                               is the SERVER-observed edge (never a click), and it can
                               land while the user is still on this page — the
-                              harness page polls for it below. The advance button is
-                              unchanged.
+                              step-2 effect ABOVE polls for it (5 s, stopped on
+                              unmount or once the edge lands). The advance button
+                              is unchanged.
                               ⛔ #14918 review cycle 6: a `role="status"` region
                               mounted WITH its content is committed in ONE paint
                               frame and is NOT announced — the a11y reason the

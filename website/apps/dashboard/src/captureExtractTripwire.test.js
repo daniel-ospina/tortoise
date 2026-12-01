@@ -19,6 +19,16 @@ import { dirname, join } from 'node:path'
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
 
+// The harness page's live region, located by ROLE rather than by an exact tag.
+// `<div role="status" aria-live="polite">` is an a11y IMPROVEMENT, and an exact-tag
+// pin would report it as "the status region vanished" — a false diagnosis on correct
+// code, and one a future author would spend a cycle disproving.
+const STATUS_DIV = /<div\b[^>]*\brole="status"/
+function statusRegionAt(from = 0) {
+  const rel = mainJsx.slice(from).search(STATUS_DIV)
+  return rel === -1 ? -1 : from + rel
+}
+
 function slice(startMarker, endMarker, label) {
   const start = mainJsx.indexOf(startMarker)
   assert.notEqual(start, -1, `${label}: start marker not found (${startMarker})`)
@@ -157,10 +167,9 @@ test('#14907: the recording switch reads BOTH halves, so it is OFF when either i
 // Organization observed. The harness name stays on the done step's heading, where
 // a pick is actually established.
 test('#14918: the connect page states the ORG-scope observation, never a harness name', () => {
-  const caption = mainJsx.slice(
-    mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1),
-    mainJsx.indexOf('</div>', mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1)),
-  )
+  const captionFrom = statusRegionAt(mainJsx.indexOf('wizardStep === 2'))
+  assert.notEqual(captionFrom, -1, 'the live region vanished from the connect step — re-derive this pin')
+  const caption = mainJsx.slice(captionFrom, mainJsx.indexOf('</div>', captionFrom))
   assert.match(caption, /Success\. Your agent called Tortoise\./,
     'the success line is the org-scope sentence')
   assert.doesNotMatch(caption, /doneHarnessSentenceName|doneHarnessName/,
@@ -262,7 +271,9 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     'the neutral, non-recency sentence is the shipped one')
   const gateOpen = mainJsx.indexOf("{wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (")
   assert.notEqual(gateOpen, -1, 'the picker gate moved — re-derive this pin')
-  const statusAt = mainJsx.indexOf('<div role="status">', gateOpen)
+  // Searched from the gate open, so an earlier region elsewhere in the file cannot be
+  // picked up; `statusRegionAt` locates it by ROLE, so added attributes are fine.
+  const statusAt = statusRegionAt(gateOpen)
   assert.notEqual(statusAt, -1, 'the status region vanished — re-derive this pin')
   // The gate's close is the LAST fragment terminator before the nav. Taking the last
   // one keeps the pin off a `</>)}` that sits INSIDE the gate, above its own close (a
@@ -300,31 +311,53 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // green (measured at this head: 12 pass / 0 fail with that wrapper applied). The
   // property this pin is named for is that the region is a DIRECT SIBLING of the
   // picker gate, so assert the absence of anything between them.
-  assert.match(mainJsx.slice(gateClose + '</>)}'.length, statusAt), /^\s*$/,
-    'nothing may sit between the picker gate and the live connection region — a wrapper '
-    + 'of its own (e.g. `{wizardHarness && (<div role="status">`) gates the region on the '
-    + 'pick while `statusAt > gateClose` still holds, so the position assert alone does '
-    + 'not catch the announcement regression it is named for')
+  // ── the window: COMMENT-TOLERANT, element-intolerant.
+  // A comment moved between the gate and the region leaves the property intact and must
+  // NOT fail here, so comments are stripped before the check. An ELEMENT placed there
+  // does fail, for a reason worth stating precisely: an ungated `<div>` breaks the `>` in
+  // the `:empty` gap rule (index.css), and a gated one re-creates the same-paint
+  // regression. The message says both instead of blaming the pick gate for a wrapper that
+  // has no gate on it.
+  const between = mainJsx.slice(gateClose + '</>)}'.length, statusAt)
+  const betweenBare = between
+    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '')   // a JSX comment: {/* … */} — braces included
+    .replace(/\/\*[\s\S]*?\*\//g, '')             // a bare block comment
+    .replace(/\/\/[^\n]*/g, '')                   // a line comment
+  assert.match(betweenBare, /^\s*$/,
+    'only whitespace or comments may sit between the picker gate and the live connection '
+    + 'region. An element there means the region is no longer a direct child of '
+    + '`.harness-connect` (which silently drops the `:empty` gap cancellation); if that '
+    + 'element is gated on the pick, the region also mounts in the same paint frame as its '
+    + 'child so the announcement never fires — while `statusAt > gateClose` still holds. '
+    + 'observed: ' + JSON.stringify(betweenBare.slice(0, 80)))
   // ⛔ AND A WHITESPACE WINDOW IS NOT THE WHOLE STORY. A gate that encloses BOTH the
   // picker and the region leaves that window pristine: `{wizardHarness && (<div
   // className="harness-pick-area">` … picker … region … `</div>)}` closes on `)}`, so
   // `gateClose` still names the inner `</>)}` and the window is whitespace — while the
   // region is pick-gated again, in the same frame as its child (measured: 12 pass /
   // 0 fail). The container is the boundary that catches it: the FIRST pick gate inside
-  // `.harness-connect` must be the picker gate itself, so nothing can gate the pair.
+  // `.harness-connect` must be the picker gate itself.
+  // ⛔ THE LIMIT OF A TEXT PIN, STATED RATHER THAN OVERCLAIMED: this catches the shape
+  // written with `wizardHarness` as the condition. An outer gate spelled with a DIFFERENT
+  // identifier that means the same thing at this point (`{!!wizardHarness && (`, or
+  // `{harnessPickEstablished && (`) is textually a different gate and passes here
+  // (measured). Closing that needs an AST check of the JSX tree, which a file-text pin
+  // cannot do; the honest scope of this assertion is the literal spelling, and it says so
+  // rather than implying total coverage.
   const connectAt = mainJsx.lastIndexOf('<div className="harness-connect">', gateOpen)
   assert.ok(connectAt !== -1 && connectAt < gateOpen,
     'the connect container must open before the picker gate — re-derive this pin')
   assert.equal(mainJsx.indexOf('{wizardHarness &&', connectAt), gateOpen,
-    'the first pick gate inside .harness-connect must be the picker gate itself — an '
-    + 'earlier one wraps the region together with the picker, which gates the region on '
-    + 'the pick (same paint frame as its child, so no announcement) while the window '
-    + 'between the two stays whitespace-only')
+    'the first `{wizardHarness &&` gate inside .harness-connect must be the picker gate '
+    + 'itself — an earlier one wraps the region together with the picker, which gates the '
+    + 'region on the pick (same paint frame as its child, so no announcement) while the '
+    + 'window between the two stays whitespace-only. Scope: the literal spelling — a gate '
+    + 'written with an equivalent identifier is not caught by a text pin (see the comment)')
   const region = mainJsx.slice(statusAt, navAt)
-  assert.match(region, /\{wizardHarness && serverHarnessConnected && \(/,
+  assert.match(region, /\{\s*(?:wizardHarness\s*&&\s*serverHarnessConnected|serverHarnessConnected\s*&&\s*wizardHarness)\s*&&\s*\(/,
     'the caption inside the always-mounted region must itself require a picked harness AND '
-    + 'the connection — otherwise #14907 P1 returns and the sentence prints on a page where '
-    + 'no harness has been picked')
+    + 'the connection (either operand order) — otherwise #14907 P1 returns and the sentence '
+    + 'prints on a page where no harness has been picked')
   assert.doesNotMatch(region, /\{serverHarnessConnected && \(/,
     'a bare connection gate must not return — it prints the sentence with no harness picked, '
     + 'which is the #14907 P1 bug rather than its fix')
