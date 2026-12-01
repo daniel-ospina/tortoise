@@ -297,6 +297,71 @@ def test_pi_removal_unlinks_an_in_root_symlink_and_keeps_its_target(home):
     assert any("pointed at is untouched" in a for a in res.actions), res.actions
 
 
+def test_removal_backs_up_a_locally_edited_tortoise_hook(root):
+    """Mutation: unlink a differing Tortoise artifact outright — the installer
+    treats the same file as USER WORK and preserves it as `<name>.bak`, so a
+    delete without a backup would be the only verb in the module that destroys
+    it irrecoverably (review round 5, P2)."""
+    assert install_capture("claude", root=root).ok
+    hook = root / ".claude" / "hooks" / "session-end.sh"
+    edited = hook.read_bytes() + b"\n# my local edit\n"
+    hook.write_bytes(edited)
+
+    res = remove_capture("claude", root=root)
+    assert res.ok, res.error
+    assert not hook.exists()
+    backup = root / ".claude" / "hooks" / "session-end.sh.bak"
+    assert backup.is_file(), res.actions
+    assert backup.read_bytes() == edited, "the backup is the USER's bytes"
+    assert any(a.startswith("backed up ") for a in res.actions), res.actions
+
+
+def test_cli_on_for_codex_prints_the_trust_requirement_not_a_recording_claim(cli):
+    """Mutation: print "codex now records" — Codex refuses to RUN an untrusted
+    hook, so on a fresh machine that sentence is false until the user trusts it
+    (review round 5, P1). `tortoise install codex` has always said so; the newer
+    verb must read the SAME paragraph."""
+    run, _env = cli
+    res = run("record", "on", "--harness", "codex")
+    assert res.returncode == 0, res.stderr
+    assert "Codex runs a hook only after you TRUST it." in res.stdout
+    assert "$CODEX_HOME/hooks.json" in res.stdout
+    assert "now records Tortoise sessions" not in res.stdout, (
+        "the hook will not run until it is trusted")
+
+
+def test_cli_on_for_cursor_names_the_ide_only_limitation(cli):
+    """Mutation: claim cursor records, full stop — its seam is IDE-only, so a
+    hosted cloud-agent session is not captured (the `install` verb discloses it)."""
+    run, _env = cli
+    res = run("record", "on", "--harness", "cursor")
+    assert res.returncode == 0, res.stderr
+    assert "IDE-only" in res.stdout
+
+
+def test_injection_clause_needs_the_injection_artifact_to_have_been_removed(
+        cli, home):
+    """Mutation: gate the clause on `changed` (a union) — a Cursor install
+    predating the injection half removes only the capture script, and the run then
+    announces the loss of an injection that was never installed (round 5, P2)."""
+    run, _env = cli
+    # A pre-#8110 Cursor install: the capture half only.
+    hooks = home / ".cursor" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "tortoise-session-end.sh").write_bytes(
+        (_REPO_ROOT / "tortoise" / "cursor-hooks" / "session-end.sh").read_bytes())
+    (home / ".cursor" / "hooks.json").write_text(json.dumps({
+        "version": 1,
+        "hooks": {"sessionEnd": [{"command": str(hooks / "tortoise-session-end.sh")}]},
+    }))
+
+    off = run("record", "off", "--harness", "cursor")
+    assert off.returncode == 0, off.stderr
+    assert "no longer records" in off.stdout
+    assert "INJECTION" not in off.stdout, (
+        "there was no injection half on this box to remove")
+
+
 def test_cli_no_op_does_not_claim_a_live_mcp_connection(cli):
     """Mutation: print "still reaches Tortoise memory" on a run that inspected no
     MCP config at all (review round 4, P2)."""

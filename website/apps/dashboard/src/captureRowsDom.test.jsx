@@ -44,8 +44,13 @@
 // collected or does not pass. `npm run test:dom` runs it directly.
 import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { render, cleanup } from '@testing-library/react'
+
+const here = dirname(fileURLToPath(import.meta.url))
 
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
 import {
@@ -378,4 +383,16 @@ test('#14907: the state the row RENDERS is the derivation\'s, never a literal', 
     )
     unmount()
   }
+  // ⛔ AND THE RENDER ALONE CANNOT SEE A HARD-CODED WORD (review round 5, P2):
+  // a literal `'Recording'` / `'No sessions yet'` / `'Off'` in the component
+  // equals the table's value in every state, so the loop above passes. There is
+  // no render-level discriminator for "reads the table" — the table is the only
+  // source available at runtime — so this is the one place a SOURCE pin is the
+  // right tool: the component must call the helper, and must not carry the three
+  // words itself.
+  const src = readFileSync(join(here, 'harnessStatusCard.jsx'), 'utf8')
+  assert.ok(/captureStatusLabelForHarness\(\s*state\s*,\s*h\s*\)/.test(src),
+    'the row must READ the shared state-word derivation')
+  assert.ok(!/'Recording'|'No sessions yet'|'Off'/.test(src),
+    'the three state words must not be literals in the component')
 })

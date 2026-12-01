@@ -13959,10 +13959,12 @@ function MemorySources(props) {
   const docsLabel = docsIndexedLabel(state, now)
   const githubLastIndexed = formatRelativeTime(state.github_indexed_at, now)
 
-  // #4915: `status` / `lastError` / `harnessAttribution` moved into
-  // `HarnessStatusCard` with the rows that read them: the derivations are only
-  // ever consumed by a row, and keeping them here would have left three local
-  // bindings that nothing in this component calls.
+  // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
+  // that read them: the derivations are only ever consumed by a row, and keeping
+  // them here would have left local bindings that nothing in this component
+  // calls. #14907 then deleted the third derivation outright, with the
+  // attribution fragment it fed — the row is a state word plus one action now,
+  // so there is no binding to move.
 
   // #3513: the grid's data. The shipped group is ordered by the explicit
   // `order` prop; the coming-soon group is bounded (COMING_SOON_VISIBLE_LIMIT)
