@@ -21,11 +21,14 @@ const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The harness page's live region, located by ROLE *and* the `div` tag. The `div` is
-// load-bearing, not cosmetic: `main.jsx` holds several `role="status"` elements
-// (`<span class="sr-only" role="status">` at :1440/:9887/:9897, `<p … role="status">`
-// at :9624/:10984), so a tag-agnostic search would re-anchor to whichever of them came
-// first in the slice and silently stop reading the connect region at all. What IS
-// tolerated is the ATTRIBUTES on that div: `<div role="status" aria-live="polite">`
+// load-bearing, not cosmetic: `main.jsx` holds TEN `role="status"` elements (`<span
+// class="sr-only" role="status">` at :1440/:9887/:9897/:11577, `<p … role="status">` at
+// :9624/:10984/:11875/:13320/:13589, plus the region itself at :10695), and the two that can
+// actually come first in this helper's slice are :9887 and :9897 — both AFTER the
+// `wizardStep === 2` offset the caption caller searches from. A tag-agnostic search therefore
+// re-anchors to a `.sr-only` step announcer instead of the region and reds the caption
+// assertion with "the success line is the org-scope sentence" — loud, but mis-diagnosed.
+// What IS tolerated is the ATTRIBUTES on that div: `<div role="status" aria-live="polite">`
 // (or `aria-atomic`) is an a11y IMPROVEMENT and must not read as "the region vanished" —
 // a false diagnosis on correct code that a future author would spend a cycle disproving.
 const STATUS_DIV = /<div\b[^>]*\brole="status"/
@@ -328,13 +331,16 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //   · `key={wizardConnectHarness}` / `key={activeFamily && activeFamily.id}` — a changed
   //     `key` UNMOUNTS and remounts the region, so the new node mounts WITH its child: the
   //     exact one-frame commit this pin exists to prevent;
-  //   · `aria-hidden="true"` — removes the region from the a11y tree outright;
+  //   · `aria-hidden="true"` / `aria-hidden={!x}` — removes the region from the a11y tree;
   //   · `aria-live="off"` — silences the region while leaving it perfectly visible.
-  // None of these can appear on a CORRECT region tag, so pinning them costs no false red;
-  // `aria-live="polite"` / `aria-atomic` stay green (that is the tolerated improvement).
+  // Only a DYNAMIC key can change, so `key={` is what is forbidden and a constant
+  // `key="connect-status"` stays green; `aria-hidden="false"` / `aria-hidden={false}` likewise
+  // keep the element in the tree and stay green (both measured). `aria-live="polite"` /
+  // `aria-atomic` stay green — that is the tolerated improvement.
+  // (`(?<![\w-])` keeps `data-key={…}` out of the key check.)
   assert.doesNotMatch(
     regionTag,
-    /\bkey=|aria-hidden|aria-live="off"|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
+    /(?<![\w-])key=\{|aria-hidden=(?!["']?false|\{false\})|aria-live="off"|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
     'the live connection region TAG must not depend on the pick OR the connection, must not be '
     + 'remounted by a changing `key`, must not be `aria-hidden`, and must not silence itself with '
     + 'aria-live="off" — a pick- or connection-dependent attribute, or a key that changes on the '
@@ -343,22 +349,30 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'announcement never fires. observed tag: ' + JSON.stringify(regionTag))
   // ── the empty region must stay in the a11y tree, which is a CSS promise ───────────────
   // The fix works because the region is mounted EMPTY before its child arrives, and the only
-  // rule that touches it while empty is this `:empty` gap cancellation (index.css). Nothing
-  // else pins that rule, and the natural next edit — make the 25.6px of dead space above the
-  // nav go away completely — is `display: none`, which removes the region from the a11y tree
-  // and puts its child back in the same frame. `margin` is safe (it cannot), so the pin forbids
-  // only the declarations that can, and reds if the rule is renamed away entirely.
+  // rule that touches it while empty is this `:empty` gap cancellation. Nothing pins that rule,
+  // and the natural next edit — make the 25.6px of dead space above the nav go away completely —
+  // is `display: none`, which removes the region from the a11y tree and puts its child back in
+  // the same frame. `margin` is safe (it cannot), so the pin forbids only the declarations that
+  // can, and reds if the rule is renamed away entirely.
+  // ⛔ The scan is over the WHOLE stylesheet, not the first matching rule: CSS applies the LAST
+  // matching declaration, so a later rule that hides the region would win while a `match(...)[0]`
+  // check read the earlier, harmless one. Both appended shapes below were measured GREEN against
+  // a first-match pin (each now red): a second `:empty` rule, and a dual selector that needs no
+  // `:empty` at all.
   const emptyRegionRule = (indexCss.match(/\.harness-connect > div\[role="status"\]:empty \{[^}]*\}/)
     || [''])[0]
   assert.ok(emptyRegionRule,
     'the `.harness-connect > div[role="status"]:empty` gap rule is gone — re-derive this pin: '
     + 'it is the only CSS that touches the empty live region, and the region must stay mounted '
     + 'and EMPTY (a region mounted with its child is announced by nothing)')
-  assert.doesNotMatch(emptyRegionRule, /display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden/,
-    'the EMPTY live region must stay in the accessibility tree — hiding it with display:none / '
-    + 'visibility:hidden / content-visibility:hidden makes the region and its child enter the a11y '
+  assert.doesNotMatch(
+    indexCss,
+    /div\[role="status"\][^{]*\{[^}]*(display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)/,
+    'the live region must stay in the accessibility tree in EVERY rule that targets it — hiding it '
+    + 'with display:none / visibility:hidden / content-visibility:hidden (the LAST matching rule '
+    + 'wins, so a later override is the dangerous one) makes the region and its child enter the a11y '
     + 'tree in the same frame, so the connection is never announced (#14932). Cancel the gap with '
-    + 'margin instead. observed rule: ' + JSON.stringify(emptyRegionRule))
+    + 'margin instead.')
   // ── nothing on the pick may open between the container and the picker gate ──────────
   // A gate enclosing BOTH the picker and the region leaves the window above pristine: it
   // closes on `)}`, not `</>)}`, so `gateClose` still names the picker's own close while the
