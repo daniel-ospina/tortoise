@@ -349,7 +349,7 @@ Stated here rather than discovered in the middle of a build:
 | # | question | why it decides the design | state |
 |---|---|---|---|
 | **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** |
-| **2** | Is the **chain** actually written — segment → painpoint → feature? | If extraction does not emit those `IMPL` links, the fall cannot propagate and the feature case is unbuildable **regardless of this design**. §7 measures it on the corpus we have | **unmeasured** — and the `#14592` corpus has no segment or painpoint at all, so a **new corpus** is required |
+| **2** | Is the **chain** actually written — segment → painpoint → feature? | If extraction does not emit those `IMPL` links, the fall cannot propagate and the feature case is unbuildable **regardless of this design**. §7 **cannot** measure it on the corpus we have — see the right-hand column; a chain corpus is the follow-up | **unmeasured** — and the `#14592` corpus has no segment or painpoint at all, so a **new corpus** is required |
 
 ⚠️ **Both are measurements, not design choices, and neither is expensive to take.** If either comes back *no*,
 this document is still correct and still blocked: the next issue is an **extraction** issue, not this one. Writing
@@ -926,12 +926,14 @@ Notes that are load-bearing rather than decorative:
 
 ---
 
-## §7 — Q5: how is the general case demonstrated end to end? (the plan, not the run)
+## §7 — Q5: how is it demonstrated end to end? (the plan, not the run)
 
-**Corpus:** `docs/evidence/14592-operating-model-validation/corpus/corpus.json` — five documents containing
-exactly the shape required: doc-01 (`2026-02-03`) decides **ColdPath** over NordicFreight and own-van; doc-02
-supplies the licence constraint; doc-05 (`2026-03-05`) is the audit failure and the revert. Re-measuring it
-costs no new corpus.
+**Corpus:** `docs/evidence/14592-operating-model-validation/corpus/corpus.json` — five documents carrying
+the **option-ranking** shape: doc-01 (`2026-02-03`) decides **ColdPath** over NordicFreight and own-van; doc-02
+supplies the licence constraint; doc-05 (`2026-03-05`) is the audit failure and the revert. Re-measuring **that
+case** costs no new corpus. ⚠️ **It carries no segment / painpoint / feature chain (§5), so the chain case (§2.5)
+is not demonstrated here** — the corpus §2.6 records as required is what would demonstrate it, and cutting it is
+the owner's D4 on `#14404`, not a step of this plan.
 
 | # | step | door | the artifact it must leave |
 |---|---|---|---|
