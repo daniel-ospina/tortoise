@@ -29,16 +29,27 @@ A scenario with no stated derivation is **not counted**, and the eval fails if o
 | `analytic-exact-sum` | closed-form finite sum for integer parameters, evaluated in `fractions.Fraction` — exact rationals, no floating point, no quadrature |
 | `analytic-symmetry` | exactly `1/2` by symmetry (identical beliefs; a symmetric coupled joint) |
 | `analytic-closed-form` | a pair whose integral collapses, e.g. a uniform baseline gives `P = E[candidate]` |
+| `analytic-beta-moment` | a `Beta(A,1)` baseline has `F(x) = x**A`, so `P = B(a_c+A, b_c)/B(a_c, b_c)` — exact for ANY candidate, including the endpoint-singular ones that cap a Gauss rule |
 | `normal-approximation` | large `alpha+beta`, so `P ≈ Phi(z)` with the belief's own mean and variance |
 | `independent-quadrature` | scipy's adaptive `quad` with the candidate kernel as an explicit weight |
+| `double-exponential` | tanh-sinh quadrature — a different rule family, stable at `1e-13` under `h`-halving, shares no nodes or subdivision logic with the system under test |
 | `brute-force-2d` | independent `dblquad` of the coupled joint |
 | `metamorphic-identity` | a relation that must hold whatever the value is |
+| `documented-contract` | a non-numeric claim, labelled as one: a non-Beta pair must raise rather than be scored |
 
 Agreement with another implementation is **supporting evidence only** — two implementations
-can share a bug. That is why `reference-calibration` exists: the adaptive-quadrature reference
-must reproduce an **exact rational** value to `1e-15` before it is licensed to stand in for the
-non-integer scenarios. (It earned its place on the first run: the reference was integrating
-the complement and the calibration scenario caught it.)
+can share a bug. That is why three `reference-calibration*` scenarios exist: each reference
+rule must reproduce an **exact rational** value before it is licensed to stand in for the
+non-integer scenarios. (The adaptive-quadrature one earned its place on the first run: the
+reference was integrating the complement and the calibration scenario caught it.)
+
+## Refusal is an outcome, and it is asserted
+
+The system under test returns `None` — no value — when it cannot establish a probability, and
+`leader_credible` returns `None` with it. A scenario marked `may_refuse` passes either by
+agreeing with its reference OR by refusing; what it can never do is return a *wrong number*.
+That is the whole point of the class: the defect this eval exists for was a value that looked
+like a probability and was not, and a refusal is visible where an attenuation is not.
 
 ## Bugs this class of implementation has actually had
 
@@ -49,8 +60,15 @@ expectations to show the failure rather than asserting it:
 |---|---|---|
 | un-normalised weights (as first merged) | `silent-miss-old-recipe` | `0.335` where the truth is `0.908` — the deflated number still looks like a probability |
 | un-normalised weights | `false-claim-old-recipe` | `1.321` where the truth is `0.867` — reads credible, is not |
+| un-normalised weights | `overflow-regime-skewed-candidate` | `inf` where the truth is `≈1`, and `0.0` after a naive clamp |
 | normalised but **fixed n=8** (as on `main`) | `identical-options-extreme-skew` | `0.500033` where symmetry requires exactly `0.5` |
+| normalised but **fixed n=8** | `endpoint-singular-candidate` | `0.102548` vs the exact `0.102578` — plateaued, and refinement cannot see it |
 | coupled upper-triangle sum (§7 step 6) | `coupled-identical-marginals`, `coupled-contradictory-pair` | `0.483` vs `0.5`; `0.356425` vs `0.363832` |
+
+The two `NaN`-regime rows are worth reading, because they are what convinced this lane to
+refuse rather than refine: the un-normalised recipe returns `1.3e+284` on one of them, and the
+fixed-`n=8` recipe returns a perfectly ordinary-looking `0.954512` where the tanh-sinh reference
+is `0.954439`.
 
 ## Reading the output
 

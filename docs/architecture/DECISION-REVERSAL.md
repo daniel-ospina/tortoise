@@ -478,6 +478,35 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   `0.900000` (credible). ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-10`, capped at 512**, which costs a few
   hundred `betainc` calls and makes the two identities hold. The steep `Beta(0.5,0.5)` pair converges
   algebraically and lands at `1.3e-8` at the cap — stated, not hidden, because it is the worst case.
+  **(iv) the weight sum can OVERFLOW a double, and the overflow is silent.** `Σw = 2^(α+β−2)·B(α,β)`
+  leaves the double range once `α+β` passes ~1035 on a skewed belief: a `Beta(1500, 1)` posterior — an
+  ordinary, well-evidenced certainty — gives `Σw = inf`, so `inf/inf` is `nan`, and a
+  `min(1.0, max(0.0, x))` clamp turns that into **`0.0`**: a certainly-superior option reported as
+  certainly *not* credible. ⇒ **normalise by scaling on the maximum of `w` before summing**, never by
+  dividing the raw sum; a common factor cancels in the ratio. `Beta(1500,1)` vs `Beta(2,3)` then reads
+  `≈1` where the naive form read `0.0`.
+  **(v) the high-order grids go NON-FINITE, silently.** `roots_jacobi` stops returning finite nodes
+  before the cap for a large `β` (measured: first failing `n` is 320 for `(9, 991)` and 256 for
+  `(2600, 2400)`), and averaging NaNs needs no error to produce a number. ⇒ **check that every grid is
+  finite and treat a bad grid as "this orientation is unusable", never as a value.**
+  ⛔ **And the honest corollary — the arithmetic REFUSES rather than guessing.** A fixed-order rule
+  cannot resolve an integrand with an endpoint singularity (`α < 1` or `β < 1`), and refinement does not
+  hide it: the sequence stops moving somewhere wrong. So the module evaluates the probability in **both
+  orientations** — `∫ f_B·F_A` and `∫ f_A·F_B` — refines each, and requires them to be complementary
+  within `1e-7`. If neither converges, or they disagree, it returns **`None`**, and `leader_credible`
+  returns **`None`** with it. **A `None` label is not `false`:** `false` asserts *"the leader changed but
+  the evidence is too thin"*, a different claim from *"the arithmetic cannot tell"*, and only the former
+  belongs on a line. (For the `leader_flipped ∧ ¬leader_credible` case in §4.2's four cases, only a
+  returned `false` may be printed.) Measured reachable pairs it refuses: `Beta(0.2,0.3)` against
+  `Beta(0.1003, 30.116)` (true value `0.8969`; the earlier cap-exit returned a confident `0.9007`), and
+  `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). That refusal is the **point**: the defect
+  this section was opened for is a number that looked like a probability and was not, and a refusal is
+  visible where an attenuation is not.
+  ⛔ **A value sitting exactly ON the bar has no stable label.** `Beta(9,1)` against a uniform baseline is
+  exactly `0.9`, and the estimator returns `0.8999999999999999`, so `≥ 0.90` reads `false`. That is
+  representation error, not a defect in the integral: a decision that needs a definite answer at
+  equality needs a **policy for equality** (`>` vs `≥`, or a declared deadband), not a different
+  arithmetic. The eval asserts the value at that pair and deliberately does **not** assert the label.
   ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
   φ-**coupled** moments of both nodes, which is §7 step 6's *other* form; the independence integral is
   **new code** (a few lines: grid nodes, `betainc`, a weighted sum). `scipy.special.betainc` is reachable
@@ -486,7 +515,10 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   code.** ⚠️ **A guard on the inputs comes with it:** `roots_jacobi` raises for `α ≤ 0` or `β ≤ 0`, and
   `_beta_mean` answers a neutral `0.5` for a degenerate pair — so a comparison called on a non-Beta pair
   either crashes or silently reports a tie. The module rejects it with a `ValueError` rather than letting
-  an unrankable option read as a coin flip.
+  an unrankable option read as a coin flip. (`tortoise/confidence_comparison.py`;
+  `eval/confidence-comparison/run.py` derives each expected value independently of it — analytic exact
+  sum, closed-form Beta moment, symmetry, tanh-sinh, 2-D brute force, metamorphic identity — and runs as
+  an **on-demand eval only**, never on the merge gate.)
 * **`delta_material: true|false`** — `|Δmean| ≥ 0.05` for the leading pair. **0.05 is provisional**, and
   provisional in a specific way: it must exceed the sweep-to-sweep noise floor. ⚠️ **`#14404` P2 does not
   produce that number** — P2 is cadence and cost (dirty-set size, per-point recompute time, per-sweep wall
