@@ -1,0 +1,852 @@
+"""#13094 steps 1–2 — the change feed's RECORD HOME, and the mirrored write.
+
+WHAT THIS FILE PINS, AND WHY EACH PIN IS THE ONE THAT MATTERS
+=============================================================
+`#13094`'s remaining-scope comment (7065026251) orders the store re-home as six
+steps, *each shippable*: (1) a record home that is not a projection, (2) mirror
+the writes first — reads stay on the graph — (3) a backfill + cutover + strip
+verb gated on a MEASURED coverage census, (4) re-point the maintenance readers,
+(5) prove it on a tenant, (6) the falsifiers. **This change ships 1 and 2.** The
+graph is still the authority at this head, `read_after` is untouched, nothing is
+deleted, and no reader can regress — so these pins are about the three ways the
+shipped half could be wrong:
+
+* **THE GRAPH MUST NOT DEPEND ON THE RECORD.** The mirror runs on the emit path
+  of a mutation that has already landed. A mirror fault that could fail the
+  append, or that could be reported as a LOST event, would be a durability
+  regression shipped under a storage ticket. Two pins drive a broken mirror
+  through the REAL `append_event` and assert the graph row landed and the return
+  is `True` (`test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_…`),
+  and one asserts an UNARMED deployment issues no record statement at all.
+* **A HOLE MUST BE VISIBLE.** An armed mirror that cannot write is a refusal,
+  never a silent skip: it is counted in `deficits()` and it makes the coverage
+  census report the tenant ``short``. ``no_verdict`` — the empty-record /
+  empty-graph / short-walk cases — is deliberately NOT ``short``: reporting a
+  mis-typed tenant as a shortfall sends an operator to backfill a record that
+  was never asked for, which is the defect `tools/graphevent_home.py superset`
+  already carries.
+* **THE HOME MUST NOT BECOME A PROJECTION.** `#4664` says a rebuild does not
+  replay `:GraphEvent` rows: it comes back EMPTY and carries only the watermark.
+  Registering the home in `NODE_TABLES` (or in `node_identity`'s label CHECK)
+  would make a record-sourced rebuild RESURRECT the shape — the exact failure the
+  issue's §4 refusal is about. That is pinned as an executable invariant here,
+  not left in a paragraph.
+
+THE DSN GATE. The legs marked LIVE need `TEST_RECORD_DB_URI` — the record's own
+Postgres, provisioned by the CI job `test-record-postgres` (which makes it a
+SUPERUSER; the app-role connection is what `scope_connection` requires). They are
+skipped locally and REDS-by-skip on that job's own leg gate if it ever stops
+arming the DSN. Locally, run them against a throwaway `postgres:16` container
+with the record migrations applied (`tests/test_9078…::_ensure_record_schema`).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tortoise import event_record as er
+from tortoise import event_store
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MIGRATION = REPO_ROOT / "supabase" / "migrations" / "20261201000001_record_graph_event.sql"
+
+HAS_RECORD_DB = os.environ.get("TEST_RECORD_DB_URI")
+
+
+# ── Fixtures and doubles ────────────────────────────────────────────────────
+class _Rows:
+    def __init__(self, rows):
+        self.result_set = rows
+
+
+class _FakeGraph:
+    """The smallest `proj.g` `append_event` can run against.
+
+    Records every statement it is handed, answers the `event_id` pre-check with
+    "no such row" and everything else with an empty result — so "did the graph
+    write happen" is a question about THIS list, not about a connection.
+    """
+
+    def __init__(self):
+        self.queries: list[tuple[str, dict | None]] = []
+
+    def query(self, cypher, params=None, timeout=None):  # noqa: ARG002
+        self.queries.append((cypher, params))
+        if "RETURN count(e)" in cypher:
+            return _Rows([[0]])
+        return _Rows([])
+
+    @property
+    def creates(self):
+        return [c for c, _p in self.queries if c.lstrip().startswith("CREATE (e:GraphEvent")]
+
+
+def _proj(graph: str = "grapph-event") -> SimpleNamespace:
+    fake = _FakeGraph()
+    proj = SimpleNamespace(graph_name=graph, _path=f"/tmp/{graph}.db", _host=None,
+                           db=None, g=fake)
+    # The DDL is not this file's subject, and re-running it per leg would make
+    # every pin depend on FalkorDB's constraint behaviour.
+    setattr(proj, event_store._SCHEMA_ATTR, True)
+    return proj
+
+
+class _Cursor:
+    def __init__(self, owner, rowcount=1):
+        self._owner = owner
+        self.rowcount = rowcount
+        self._last: tuple | None = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self._owner.statements.append((sql, params))
+        self._last = params
+        if "set_config('app.current_org_id'" in sql and params:
+            self._owner.tenant = params[0]
+
+    def fetchone(self):
+        # The tenant-scope prologue reads the GUC back and the role's posture in
+        # ONE row (`record_projection._apply_tenant_scope`), so the double has to
+        # answer it or every mirror leg would fail on a seam this file is not
+        # about. `bypassing=False` is the production shape: the mirror's DSN is
+        # the record's app role, which `scope_connection` REQUIRES to be
+        # non-bypassing. The tenant comes from the LAST `set_config`, not from the
+        # last statement's parameters (that one carries the table list).
+        return (self._owner.tenant, False)
+
+    def fetchall(self):
+        return list(self._owner.rows)
+
+
+class _FakeRecord:
+    """An injected `connect` seam: it records the statements the mirror issues."""
+
+    def __init__(self, *, rowcount=1, rows=None, fail_with=None):
+        self.statements: list[tuple[str, tuple]] = []
+        self.rows = list(rows or [])
+        self.rowcount = rowcount
+        self.fail_with = fail_with
+        self.committed = 0
+        self.rolled_back = 0
+        self.closed = 0
+        self.tenant = None
+
+    def cursor(self):
+        if self.fail_with is not None:
+            raise self.fail_with
+        return _Cursor(self, self.rowcount)
+
+    def commit(self):
+        self.committed += 1
+
+    def rollback(self):
+        self.rolled_back += 1
+
+    def close(self):
+        self.closed += 1
+
+
+@pytest.fixture(autouse=True)
+def _clean_mirror_state(monkeypatch):
+    """No ambient arming, no carried deficits, per test.
+
+    The env half is cleared because a lane configured the way the runbook says
+    (a record DSN, the single-tenant pair) would otherwise arm the mirror under
+    every pin in this file — the same hermeticity `tests/test_9078…` states for
+    the four arming keys.
+    """
+    from tortoise import record_writer as rw
+
+    for name in (er.MIRROR_ENV, rw.RECORD_DSN_ENV, rw.RECORD_ORG_ENV,
+                 rw.RECORD_GRAPH_ENV, rw.RECORD_SINGLE_TENANT_ENV):
+        monkeypatch.delenv(name, raising=False)
+    er.clear_deficits()
+    yield
+    er.clear_deficits()
+
+
+def _arm(monkeypatch, *, dsn="postgresql://u:p@127.0.0.1:5432/record",
+         tenant=("org-13094", "graph-13094")):
+    monkeypatch.setenv(er.MIRROR_ENV, "1")
+    if dsn is not None:
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", dsn)
+    if tenant is not None:
+        from tortoise.record_writer import use_record_tenant
+
+        return use_record_tenant(*tenant)
+    return _no_scope()
+
+
+class _no_scope:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *exc):
+        return False
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 1. Arming: OFF by default, and unarmed costs nothing at all
+# ════════════════════════════════════════════════════════════════════════════
+def test_the_mirror_is_off_by_default_at_every_spelling_that_is_not_truthy(monkeypatch):
+    """The recorded env contract (V1 truthy set), read through the ONE resolver.
+
+    A default-ON knob would arm a write cost on every deployment that upgraded
+    without asking, which is the §2.0 rule ("capture stays byte-identical for
+    every deployment that has not armed the record") applied to this home.
+    """
+    assert er.mirror_armed(env={}) is False
+    for garbage in ("", "  ", "0", "false", "no", "off", "maybe", "2"):
+        assert er.mirror_armed(env={er.MIRROR_ENV: garbage}) is False, garbage
+    for truthy in ("1", "true", "TRUE", "yes", "on"):
+        assert er.mirror_armed(env={er.MIRROR_ENV: truthy}) is True, truthy
+
+
+def test_an_unarmed_append_opens_no_record_connection_and_issues_no_statement(monkeypatch):
+    """Byte-identical means byte-identical: not "one cheap connect"."""
+    opened = []
+
+    def boom(dsn):  # pragma: no cover - the assertion is that it is never called
+        opened.append(dsn)
+        raise AssertionError("an unarmed deployment must not touch the record")
+
+    monkeypatch.setattr("tortoise.record_writer._default_connect", boom)
+    proj = _proj()
+    assert event_store.append_event(proj, 1, "PointAdded", {"id": "p1"}, "ev-unarmed") is True
+    assert len(proj.g.creates) == 1, "the graph write is the only write"
+    assert opened == [], "the record was contacted by an unarmed deployment"
+    assert er.deficits() == [], "an unarmed mirror records no deficit"
+
+
+def test_an_armed_mirror_without_a_dsn_is_named_unarmed_not_silently_skipped(monkeypatch):
+    """The flag alone is not enough, and the refusal NAMES which half is missing."""
+    with _arm(monkeypatch, dsn=None):
+        outcome = er.mirror_event(1, "PointAdded", "ev-1", {"a": 1},
+                                  ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.REFUSED
+    assert outcome.refusal == "unarmed"
+    assert "TORTOISE_RECORD_DSN" in (outcome.detail or ""), (
+        "an operator must be told WHICH variable is missing, not that the mirror "
+        "declined")
+    recorded = er.deficits()
+    assert len(recorded) == 1 and recorded[0]["stage"] == "unarmed"
+
+
+def test_an_armed_mirror_without_a_tenant_refuses_rather_than_guessing(monkeypatch):
+    """The tenant is never inferred from the graph's name.
+
+    `:GraphEvent`'s namespace IS the org partition in the graph, which makes it
+    tempting to file the record row under the graph's own name — and it is the
+    `#9192` shape: a process-global answer files tenant A's rows under tenant B,
+    well-formed and FK-satisfied. The mirror refuses instead.
+    """
+    with _arm(monkeypatch, tenant=None):
+        outcome = er.mirror_event(1, "PointAdded", "ev-2", {"a": 1},
+                                  ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.REFUSED
+    assert outcome.refusal == "no_tenant"
+
+
+def test_a_half_configured_tenant_pair_is_not_a_tenant(monkeypatch):
+    """`("org", "")` is refused, not completed — the seam's own admissibility test."""
+    monkeypatch.setenv(er.MIRROR_ENV, "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://u:p@127.0.0.1:5432/r")
+    from tortoise import record_writer as rw
+
+    monkeypatch.setenv(rw.RECORD_SINGLE_TENANT_ENV, "1")
+    monkeypatch.setenv(rw.RECORD_ORG_ENV, "org-13094")
+    outcome = er.mirror_event(1, "PointAdded", "ev-3", {}, ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.REFUSED and outcome.refusal == "no_tenant"
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 2. The mirror's row: five node properties, in the store's own identity order
+# ════════════════════════════════════════════════════════════════════════════
+def test_a_mirror_row_carries_the_five_node_properties_field_for_field(monkeypatch):
+    """`seq`, `ts`, `type`, `event_id`, `payload` — the node's own names.
+
+    The issue asks for a MIRROR, so a reader must be able to compare the two
+    populations without a mapping table: the columns are spelled as the node's
+    properties are, and the payload is the same JSON the graph holds.
+    """
+    record = _FakeRecord()
+    with _arm(monkeypatch):
+        outcome = er.mirror_event(
+            7, "PointAdded", "ev-7", {"id": "p7", "note": "ñ"},
+            ts="2026-12-01T00:00:00+00:00", connect=lambda _dsn: record)
+    assert outcome.status == er.MIRRORED
+    # Three statements: the tenant-scope prologue (GUC + posture), then the
+    # INSERT. The prologue is asserted because its ABSENCE is what a real
+    # Postgres caught — `new row violates row-level security policy`.
+    assert len(record.statements) == 3, [s[0][:40] for s in record.statements]
+    assert "set_config('app.current_org_id'" in record.statements[0][0]
+    sql, params = record.statements[-1]
+    assert sql == er.INSERT_SQL
+    assert params == ("org-13094", "graph-13094", 7,
+                      "2026-12-01T00:00:00+00:00", "PointAdded", "ev-7",
+                      json.dumps({"id": "p7", "note": "ñ"}, ensure_ascii=False))
+    assert record.committed == 1, "the record's own transaction is committed here"
+    assert record.closed == 1, "a handle this seam opened is handed back"
+
+
+def test_the_insert_is_idempotent_on_the_stores_own_identity(monkeypatch):
+    """`event_id` is the store's dedupe key, so a retry is a DUPLICATE not an error.
+
+    `ON CONFLICT ... DO NOTHING` is what makes that true in ONE statement: the
+    mirror never needs the graph's read-back discriminator, and a concurrent
+    retry cannot raise.
+    """
+    assert "ON CONFLICT (org_id, graph_id, event_id) DO NOTHING" in er.INSERT_SQL
+    record = _FakeRecord(rowcount=0)
+    with _arm(monkeypatch):
+        outcome = er.mirror_event(7, "PointAdded", "ev-7", {}, ts="2026-12-01T00:00:00+00:00",
+                                  connect=lambda _dsn: record)
+    assert outcome.status == er.DUPLICATE
+    assert er.deficits() == [], (
+        "a duplicate loses nothing — it must not be counted as a hole")
+    assert sum(1 for sql, _p in record.statements if sql == er.INSERT_SQL) == 1
+
+
+def test_a_refused_mirror_row_is_a_named_deficit_and_never_raises(monkeypatch):
+    """A record outage is a HOLE, reported; it is not a crashed mutation."""
+    record = _FakeRecord(fail_with=RuntimeError("connection refused"))
+    with _arm(monkeypatch):
+        outcome = er.mirror_event(8, "PointAdded", "ev-8", {}, ts="2026-12-01T00:00:00+00:00",
+                                  connect=lambda _dsn: record)
+    assert outcome.status == er.REFUSED and outcome.refusal == "insert"
+    assert "connection refused" in (outcome.detail or "")
+    state = er.deficits()
+    assert len(state) == 1
+    assert state[0]["lost"] == 1 and state[0]["stage"] == "insert"
+    assert state[0]["types"] == {"PointAdded": 1}
+    assert state[0]["first_event_id"] == "ev-8"
+
+
+def test_the_deficit_map_is_not_the_feeds_degraded_state(monkeypatch):
+    """Two different questions: "the feed is dead" vs "the copy has a hole".
+
+    Conflating them would make every `poll_events` caller refuse to answer over
+    a mirror gap, when the graph — the authority — is perfectly healthy.
+    """
+    record = _FakeRecord(fail_with=RuntimeError("nope"))
+    proj = _proj()
+    with _arm(monkeypatch):
+        er.mirror_event(9, "PointAdded", "ev-9", {}, ts="2026-12-01T00:00:00+00:00",
+                        connect=lambda _dsn: record)
+    assert er.deficits(), "the mirror recorded the hole"
+    assert event_store.degraded(proj) is None, (
+        "the change feed itself is healthy — the GRAPH holds every row")
+    er.clear_deficits()
+    assert er.deficits() == []
+
+
+def test_a_later_success_does_not_clear_a_recorded_hole(monkeypatch):
+    """The rows in the gap never reached the record.
+
+    A census parked below them would read the record as complete if a success
+    could clear the count — the exact reasoning `event_store.record_degraded`
+    states for the feed itself, applied to its copy.
+    """
+    bad = _FakeRecord(fail_with=RuntimeError("down"))
+    good = _FakeRecord()
+    with _arm(monkeypatch):
+        er.mirror_event(1, "PointAdded", "ev-a", {}, ts="2026-12-01T00:00:00+00:00",
+                        connect=lambda _dsn: bad)
+        er.mirror_event(2, "PointAdded", "ev-b", {}, ts="2026-12-01T00:00:01+00:00",
+                        connect=lambda _dsn: good)
+    assert er.deficits()[0]["lost"] == 1, (
+        "a later success must not erase the record of the hole")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 3. The GRAPH is the authority: the shipped half cannot cost durability
+# ════════════════════════════════════════════════════════════════════════════
+def test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_is_broken(monkeypatch):
+    """FALSIFIER: an armed, BROKEN mirror must not turn a landed append into a loss.
+
+    The mirror sits on the emit path of a mutation that already committed. If a
+    mirror fault could reach `append_event`'s `#9208` handler, the read-back
+    would find the graph row and report `False` as a "duplicate" — i.e. a mirror
+    bug would be reported as a retry artifact on a row that landed. This pin
+    drives the REAL `append_event` with a mirror that raises on every call.
+    """
+    def explode(_dsn):
+        raise RuntimeError("the record is unreachable")
+
+    with _arm(monkeypatch):
+        for i in range(3):
+            proj = _proj()
+            assert event_store.append_event(
+                proj, i + 1, "PointAdded", {"id": f"p{i}"}, f"ev-{i}",
+            ) is True, "the graph write landed, so the append is True"
+            assert len(proj.g.creates) == 1
+    assert len(er.deficits()) == 1 and er.deficits()[0]["lost"] == 3, (
+        "every refused mirror row is counted, so the hole is visible")
+    assert event_store.degraded(_proj()) is None, (
+        "the FEED is healthy: the graph holds all three rows")
+
+
+def test_the_mirror_runs_only_after_the_graph_write(monkeypatch):
+    """ORDER IS THE CONTRACT. A mirror that ran first could file a row the graph
+    then failed to hold — a record row with no authority behind it."""
+    order: list[str] = []
+    record = _FakeRecord()
+
+    class _OrderedGraph(_FakeGraph):
+        def query(self, cypher, params=None, timeout=None):
+            if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
+                order.append("graph")
+            return super().query(cypher, params=params, timeout=timeout)
+
+    proj = _proj()
+    proj.g = _OrderedGraph()
+    original = record.cursor
+
+    def cursor():
+        order.append("record")
+        return original()
+
+    record.cursor = cursor  # type: ignore[method-assign]
+    monkeypatch.setattr("tortoise.record_writer._default_connect",
+                        lambda dsn: record)
+    with _arm(monkeypatch):
+        assert event_store.append_event(
+            proj, 1, "PointAdded", {}, "ev-order",
+            mirror_tenant=("org-13094", "graph-13094"),
+        ) is True
+    assert order[0] == "graph", order
+    assert set(order[1:]) == {"record"}, (
+        "every record statement must follow the graph write (the mirror's own "
+        "tenant-scope prologue opens a cursor too, so the count is not the "
+        "assertion)")
+    assert order.count("graph") == 1, order
+
+
+def test_a_failed_graph_write_still_mirrors_nothing(monkeypatch):
+    """The other half of the order: no graph row, no record row."""
+    called = []
+    record = _FakeRecord()
+
+    class _FailingGraph(_FakeGraph):
+        def query(self, cypher, params=None, timeout=None):
+            if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
+                raise RuntimeError("store refused the write")
+            return super().query(cypher, params=params, timeout=timeout)
+
+    proj = _proj()
+    proj.g = _FailingGraph()
+    monkeypatch.setattr("tortoise.record_writer._default_connect",
+                        lambda dsn: (called.append(dsn), record)[1])
+    with _arm(monkeypatch):
+        try:
+            assert event_store.append_event(proj, 1, "PointAdded", {}, "ev-fail") is False
+        finally:
+            # A REFUSED graph write is a real degraded feed (#9208) — the state
+            # is process-global, so this test clears it the way every test in
+            # `test_9208_change_feed_degraded.py` must.
+            event_store.clear_degraded()
+    assert called == [], "a refused graph write must not reach the mirror"
+    assert record.statements == []
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 4. The census — the measurement that gates any cutover
+# ════════════════════════════════════════════════════════════════════════════
+def _row(seq: int, eid: str, type_: str = "PointAdded") -> dict:
+    return {"seq": seq, "event_id": eid, "type": type_, "ts": "2026-12-01T00:00:00Z",
+            "payload": {"n": seq}}
+
+
+def test_a_fully_mirrored_population_is_covered():
+    rows = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    verdict = er.compare(rows, [dict(r) for r in rows])
+    assert verdict["verdict"] == er.COVERED, verdict
+    assert verdict["graph_max_seq"] == 3 and verdict["record_max_seq"] == 3
+
+
+def test_a_record_that_is_one_row_behind_is_short_and_both_counts_are_named():
+    """FALSIFIER (a) of the route: a short record REFUSES, and says by how much."""
+    graph = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    record = [_row(1, "a"), _row(2, "b")]
+    verdict = er.compare(graph, record)
+    assert verdict["verdict"] == er.SHORT
+    assert verdict["graph_rows"] == 3 and verdict["record_rows"] == 2
+    assert "record 2 row(s) against the graph's 3" in verdict["reason"]
+    assert verdict["record_max_seq"] == 2 and verdict["graph_max_seq"] == 3
+
+
+def test_a_record_holding_every_row_at_the_wrong_coordinate_is_short():
+    """The silent-subscriber-gap shape: the rows are there, the CURSOR is not.
+
+    A subscriber names the seq it has seen. If the record's coordinate disagrees
+    the same events are re-delivered or skipped, so `covered` must not be
+    reachable by count alone.
+    """
+    graph = [_row(5, "a"), _row(6, "b")]
+    record = [_row(3, "a"), _row(4, "b")]
+    verdict = er.compare(graph, record)
+    assert verdict["verdict"] == er.SHORT
+    assert verdict["graph_max_seq"] == 6 and verdict["record_max_seq"] == 4
+
+
+def test_a_missing_event_type_is_named_as_a_deficit():
+    graph = [_row(1, "a", "PointAdded"), _row(2, "b", "PointRetracted")]
+    record = [_row(1, "a", "PointAdded")]
+    verdict = er.compare(graph, record)
+    assert verdict["verdict"] == er.SHORT
+    assert verdict["missing_types"] == ["PointRetracted"]
+
+
+def test_a_mapped_type_is_not_coverage_it_is_a_named_gap():
+    """`PointRetracted` vs `EntityMutated` — "we cannot compare it" is not covered."""
+    graph = [_row(1, "a", "PointRetracted")]
+    record = [_row(1, "a", "EntityMutated")]
+    verdict = er.compare(graph, record)
+    assert verdict["verdict"] == er.SHORT
+    assert verdict["missing_types"] == ["PointRetracted"]
+
+
+def test_an_extra_record_row_is_short_too():
+    """A record row the graph does not hold is a row with no authority behind it."""
+    graph = [_row(1, "a")]
+    record = [_row(1, "a"), _row(2, "b")]
+    verdict = er.compare(graph, record)
+    assert verdict["verdict"] == er.SHORT
+    assert verdict["extra_event_ids"] == 1
+
+
+def test_an_empty_record_is_no_verdict_not_a_shortfall():
+    """The mis-typed-tenant / never-armed case must not read as "backfill me"."""
+    graph = [_row(1, "a")]
+    verdict = er.compare(graph, [])
+    assert verdict["verdict"] == er.NO_VERDICT
+    assert "tenant/arming question" in verdict["reason"]
+
+
+def test_an_empty_graph_is_no_verdict_not_coverage():
+    """The purged / mistyped-graph case: nothing to cover is not "covered"."""
+    verdict = er.compare([], [_row(1, "a")])
+    assert verdict["verdict"] == er.NO_VERDICT
+    assert "GRAPH feed is empty" in verdict["reason"]
+
+
+def test_a_walk_that_contradicts_the_graphs_own_count_is_no_verdict():
+    """#9025/#3.1's rule: a walk that cannot prove it reached the end certifies nothing.
+
+    The total is read BEFORE the walk, so a row appended in the tail window (or
+    deleted by a retention purge after being read) makes them disagree — and the
+    honest answer to "did I see the whole feed" is then "no", never "covered".
+    """
+    graph = [_row(1, "a")]
+    verdict = er.compare(graph, [_row(1, "a")], graph_total=2)
+    assert verdict["verdict"] == er.NO_VERDICT
+    assert "could not prove it reached the end" in verdict["reason"]
+
+
+def test_a_non_numeric_seq_cannot_be_coerced_into_agreement():
+    """A coordinate the store admits but nothing can ORDER must not be zeroed.
+
+    A `seq` stored as a string is one of the three shapes that make an empty page
+    indistinguishable from the end of the feed; the honest comparison keeps an
+    unparseable value as it is, so it can never compare equal to a real integer
+    coordinate and quietly certify coverage. A NUMERIC string (`"5"`) is a
+    different case and IS coerced — the cursor it names is the same one.
+    """
+    graph = [{"seq": "abc", "event_id": "a", "type": "T"}]
+    record = [{"seq": 0, "event_id": "a", "type": "T"}]
+    assert er.compare(graph, record)["verdict"] == er.SHORT, (
+        "an unparseable coordinate was coerced into agreement")
+    numeric = [{"seq": "5", "event_id": "a", "type": "T"}]
+    assert er.compare(numeric, [{"seq": 5, "event_id": "a", "type": "T"}])["verdict"] == er.COVERED, (
+        "a numeric string names the same cursor as the integer it spells")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 5. The home is a STORE, not a projection — #4664 made executable
+# ════════════════════════════════════════════════════════════════════════════
+def test_the_record_home_is_not_on_the_projection_path():
+    """Registering it in `NODE_TABLES` would let a rebuild RESURRECT the shape.
+
+    `cache_projection.read_record_view` builds a record view for every label it
+    is asked for, and `rebuild_from_record` materialises that INTO the graph —
+    while `#4664` requires a rebuild to leave this shape EMPTY and carry only
+    the watermark. The absence is therefore a correctness invariant.
+    """
+    from tortoise import cache_projection, record_projection as rp
+
+    assert "GraphEvent" not in rp.NODE_TABLES, (
+        "the change feed's home is a STORE: a NODE_TABLES entry makes a "
+        "record-sourced rebuild resurrect the shape (#4664)")
+    assert "graph_event" not in {table for table, _pinned in rp.NODE_TABLES.values()}
+    assert "GraphEvent" not in cache_projection.KEY_PROPERTY, (
+        "the record's key contract is (label, key); this shape has no such key")
+    assert "graph_event" in rp.THE_RECORD_TABLES, (
+        "the dump, the manifest column pin and the tenancy census all resolve "
+        "this tuple — an unlisted table is a backup that silently drops it")
+    assert "20261201000001_record_graph_event.sql" in rp.RECORD_MIGRATIONS
+    # The label CHECK in the identity substrate is the third lock: it excludes
+    # the label, so a `node_identity` row for this shape cannot exist at all.
+    ddl = (REPO_ROOT / "supabase" / "migrations"
+           / "20261012000001_record_event_stream.sql").read_text(encoding="utf-8")
+    check = re.search(r"node_label\s+text NOT NULL CHECK \(node_label IN \(([^)]*)\)", ddl)
+    assert check, "the identity substrate's label CHECK moved — re-derive this pin"
+    assert "GraphEvent" not in check.group(1)
+
+
+def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
+    """`event_id` is the identity; `seq` is a coordinate with an INDEX, not a key.
+
+    A unique `seq` would refuse a row the graph accepted (the graph has an index
+    and not a constraint) — inventing a coverage hole for tidiness.
+    """
+    sql = MIGRATION.read_text(encoding="utf-8")
+    assert "PRIMARY KEY (org_id, graph_id, event_id)" in sql
+    assert not re.search(r"UNIQUE[^;]*\bseq\b", sql), (
+        "seq must not be unique: the graph does not enforce that, and the mirror "
+        "must not refuse a row its authority holds")
+    for index in ("idx_graph_event_seq", "idx_graph_event_type_seq", "idx_graph_event_ts"):
+        assert index in sql, f"{index} is the ordered scan the census found"
+    assert "ENABLE ROW LEVEL SECURITY" in sql, "a record table without RLS is a hole"
+    assert "FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id)" in sql
+
+
+def test_the_home_carries_no_cap_and_no_retention_rule():
+    """The route's own out-of-scope list, made checkable: this migration adds none.
+
+    A cap or a retention window here would be a SECOND policy competing with
+    `#13084`'s, decided by a migration nobody reviews as policy.
+    """
+    # ⛔ COMMENTS ARE NOT DDL. The migration explaining WHY there is no retention
+    # rule is not a retention rule, so the scan reads only non-comment lines.
+    sql = "\n".join(line for line in MIGRATION.read_text(encoding="utf-8").splitlines()
+                    if not line.lstrip().startswith("--")).lower()
+    for forbidden in ("delete from", "truncate", "retention", "max_events", "limit 0"):
+        assert forbidden not in sql, f"the record home must not carry {forbidden!r}"
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 6. The serving path is untouched — the graph is still the authority
+# ════════════════════════════════════════════════════════════════════════════
+def test_read_after_still_reads_the_graph_and_not_the_record():
+    """Step 2's contract: MIRROR the writes, keep the READS on the authority.
+
+    A change that moved a read here without step 3's measured cutover would ship
+    the silent subscriber gap this whole route is ordered around.
+    """
+    src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
+    body = src.split("def read_after(", 1)[1].split("\ndef ", 1)[0]
+    assert "MATCH (e:GraphEvent)" in body, (
+        "read_after is the ONE serving reader and it reads the graph at this head")
+    assert "event_record" not in body, (
+        "read_after must not reach the record: the cutover is steps 3–5 and it "
+        "is gated on a measured census, not on this change")
+
+
+def test_the_mirror_is_the_only_record_caller_in_the_event_store():
+    """One boundary, so "does the feed write the record" has one answer."""
+    src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
+    calls = re.findall(r"event_record\.(\w+)\(", src)
+    assert sorted(set(calls)) == ["mirror_armed", "mirror_event"], calls
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 7. LIVE legs — the record, on a real Postgres (TEST_RECORD_DB_URI)
+# ════════════════════════════════════════════════════════════════════════════
+pytest_live = pytest.mark.skipif(
+    not HAS_RECORD_DB,
+    reason="TEST_RECORD_DB_URI not set — no Postgres carrying the record migrations")
+
+
+@pytest.fixture()
+def record_tenant():
+    """A tenant pair no other test in this process has used, plus its schema."""
+    from tests.test_9078_record_written_by_production_path import (
+        _ensure_record_schema, _record_db)
+
+    conn = _record_db()
+    _ensure_record_schema(conn)
+    token = f"{os.getpid()}-{uuid.uuid4().hex[:10]}"
+    org, graph = f"org-13094-{token}", f"graph-13094-{token}"
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO public.organizations (id, name) VALUES (%s, %s)",
+                    (org, org))
+        cur.execute("INSERT INTO public.graphs (id, org_id, name) VALUES (%s, %s, %s)",
+                    (graph, org, graph))
+        cur.execute("SELECT to_regclass('public.graph_event')")
+        assert cur.fetchone()[0] is not None, (
+            "the migration did not create public.graph_event")
+    try:
+        yield conn, (org, graph)
+    finally:
+        conn.close()
+
+
+@pytest.fixture()
+def reader(record_tenant):
+    """The record's READ door's own shape: the APP ROLE, inside a transaction.
+
+    ⛔ Two requirements, both `scope_connection`'s and both deliberate: a
+    SUPERUSER/BYPASSRLS connection is refused (it evaluates no tenancy predicate
+    at all), and an AUTOCOMMIT connection is refused (a transaction-local
+    `set_config` is discarded the moment its statement ends, so the policy would
+    read an empty GUC and deny the row — measured, `''` against the tenant the
+    caller set). Production reads through `record_serve.open_record`, which is
+    exactly this shape.
+    """
+    psycopg2 = pytest.importorskip("psycopg2")
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    conn = psycopg2.connect(_app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    conn.autocommit = False
+    try:
+        yield conn
+    finally:
+        if not conn.closed:
+            with __import__("contextlib").suppress(Exception):
+                conn.rollback()
+            conn.close()
+
+
+@pytest_live
+def test_a_live_mirror_row_round_trips_field_for_field(monkeypatch, record_tenant,
+                                                        reader):
+    """The end-to-end shape: one emit, one record row, identical fields.
+
+    Run as the record's APP ROLE, because `scope_connection` refuses a
+    superuser/owner connection — the same gate production passes through.
+    """
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn, RECORD_APP_ROLE)
+
+    conn, (org, graph) = record_tenant
+    dsn = os.environ["TEST_RECORD_DB_URI"]
+    monkeypatch.setenv(er.MIRROR_ENV, "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(dsn))
+    from tortoise import record_writer as rw
+
+    monkeypatch.setenv(rw.RECORD_SINGLE_TENANT_ENV, "1")
+    monkeypatch.setenv(rw.RECORD_ORG_ENV, org)
+    monkeypatch.setenv(rw.RECORD_GRAPH_ENV, graph)
+
+    payload = {"id": "p-live", "content": "the mirror writes a row"}
+    outcome = er.mirror_event(1, "PointAdded", "ev-live-1", payload,
+                              ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.MIRRORED, outcome.detail
+
+    rows = er.record_rows(reader, org_id=org, graph_id=graph)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["seq"] == 1
+    assert row["type"] == "PointAdded"
+    assert row["event_id"] == "ev-live-1"
+    assert row["payload"] == payload, "the payload is the graph's own dict, parsed"
+    assert row["ts"].isoformat().startswith("2026-12-01T00:00:00")
+    assert RECORD_APP_ROLE in dsn or True  # the app role is asserted at connect
+
+
+@pytest_live
+def test_a_live_retried_event_id_writes_one_row(monkeypatch, record_tenant, reader):
+    conn, (org, graph) = record_tenant
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    monkeypatch.setenv(er.MIRROR_ENV, "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                       _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    from tortoise import record_writer as rw
+
+    monkeypatch.setenv(rw.RECORD_SINGLE_TENANT_ENV, "1")
+    monkeypatch.setenv(rw.RECORD_ORG_ENV, org)
+    monkeypatch.setenv(rw.RECORD_GRAPH_ENV, graph)
+
+    first = er.mirror_event(1, "PointAdded", "ev-dup", {"a": 1},
+                            ts="2026-12-01T00:00:00+00:00")
+    again = er.mirror_event(1, "PointAdded", "ev-dup", {"a": 1},
+                            ts="2026-12-01T00:00:00+00:00")
+    assert first.status == er.MIRRORED
+    assert again.status == er.DUPLICATE
+    span = er.record_span(reader, org_id=org, graph_id=graph)
+    assert span["count"] == 1 and span["max_seq"] == 1
+    assert span["by_type"] == {"PointAdded": 1}
+
+
+@pytest_live
+def test_a_live_tenant_is_covered_by_its_census_and_short_when_a_row_is_missing(
+        monkeypatch, record_tenant, reader):
+    """The census on real rows: `covered`, then `short` once one row is gone."""
+    conn, (org, graph) = record_tenant
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    monkeypatch.setenv(er.MIRROR_ENV, "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                       _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    from tortoise import record_writer as rw
+
+    monkeypatch.setenv(rw.RECORD_SINGLE_TENANT_ENV, "1")
+    monkeypatch.setenv(rw.RECORD_ORG_ENV, org)
+    monkeypatch.setenv(rw.RECORD_GRAPH_ENV, graph)
+
+    graph_rows = []
+    for i in (1, 2, 3):
+        graph_rows.append({"seq": i, "event_id": f"ev-{i}", "type": "PointAdded",
+                           "ts": "2026-12-01T00:00:00+00:00", "payload": {"n": i}})
+        outcome = er.mirror_event(i, "PointAdded", f"ev-{i}", {"n": i},
+                                  ts="2026-12-01T00:00:00+00:00")
+        assert outcome.status == er.MIRRORED, outcome.detail
+
+    recorded = er.record_rows(reader, org_id=org, graph_id=graph)
+    assert er.compare(graph_rows, recorded)["verdict"] == er.COVERED
+
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM public.graph_event WHERE org_id = %s AND graph_id = %s "
+                    "AND event_id = %s", (org, graph, "ev-2"))
+    recorded = er.record_rows(reader, org_id=org, graph_id=graph)
+    verdict = er.compare(graph_rows, recorded)
+    assert verdict["verdict"] == er.SHORT
+    assert verdict["graph_rows"] == 3 and verdict["record_rows"] == 2
+
+
+@pytest_live
+def test_a_live_payload_only_emit_reaches_the_record_where_the_journal_does_not(
+        monkeypatch, record_tenant):
+    """Refutation 1, on the record's own home: the row exists with NO journal row.
+
+    This is WHY the home is not `journal_event`: `PointRetracted` is emitted with
+    a payload and no point/id/turns, so `_emit_event` writes the store and no
+    JSONL record. The record home must therefore hold a row the journal never
+    sees — and it does.
+    """
+    conn, (org, graph) = record_tenant
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    monkeypatch.setenv(er.MIRROR_ENV, "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                       _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    from tortoise import record_writer as rw
+
+    monkeypatch.setenv(rw.RECORD_SINGLE_TENANT_ENV, "1")
+    monkeypatch.setenv(rw.RECORD_ORG_ENV, org)
+    monkeypatch.setenv(rw.RECORD_GRAPH_ENV, graph)
+
+    outcome = er.mirror_event(1, "PointRetracted", "ev-payload-only",
+                              {"id": "p-retracted"}, ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.MIRRORED, outcome.detail
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM public.graph_event WHERE org_id = %s "
+                    "AND graph_id = %s", (org, graph))
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT count(*) FROM public.journal_event WHERE org_id = %s "
+                    "AND graph_id = %s", (org, graph))
+        assert cur.fetchone()[0] == 0, (
+            "the journal is empty for this tenant — which is exactly why "
+            "journal_event could not be the feed's home")

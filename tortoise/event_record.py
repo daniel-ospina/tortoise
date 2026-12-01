@@ -1,0 +1,531 @@
+"""The change feed's RECORD HOME — `:GraphEvent` → `public.graph_event` (#13094).
+
+WHAT THIS MODULE IS. Steps 1 and 2 of the store re-home that `#13094`'s own
+remaining-scope comment (7065026251) records, in the order the constraints
+force: **a dedicated record table mirroring the node's five properties**
+(`supabase/migrations/20261201000001_record_graph_event.sql`), and **the writes
+mirrored first** — `event_store.append_event` writes the record row when the
+mirror is armed, while `read_after` keeps reading the GRAPH.
+
+WHY THE GRAPH STAYS THE AUTHORITY AT THIS HEAD. A half-done flip's failure mode
+is a SILENT SUBSCRIBER GAP — a cursor that moves by one past an event the new
+home never received — which is strictly worse than the RAM the move buys. So
+the order is not tidiness: the graph is the authority for as long as there is
+any doubt, and it stops being the authority only in a later change whose
+precondition is step 3's measurement (`compare()` below), taken on the real
+tenant in the same process that would flip it. This module ships the home and
+the mirror; it does NOT flip a reader, and `read_after` is untouched.
+
+WHY NOT `public.journal_event` (the issue body's cheap hope). Three refutations,
+two of them executed in `tests/test_13094_graphevent_home.py`:
+
+1. a payload-only emit writes a `:GraphEvent` row and NO journal row at all
+   (`sdk._emit_event` returns before the JSONL half when it carries no
+   point/id/turns, and the turn hard-delete lane calls exactly that shape);
+2. the two `seq`s are different COORDINATES, deliberately — `:GraphEvent.seq`
+   is the change feed's own allocator, `journal_event.seq` is the replay
+   journal's ordinal — and `20261116000001_record_cursor_allocator.sql`'s
+   header forbids the conflation;
+3. `journal_event` has no `event_id`, the store's identity and dedupe key.
+
+WHY NOT A `NODE_TABLES` ENTRY / `cache_tier` (the prescribed mechanism).
+`cache_projection.read_record_view` builds `SELECT * FROM public.<table>` for
+every label it is asked for, and a record view is what `rebuild_from_record`
+materialises INTO THE GRAPH — so registering `:GraphEvent` there would make a
+rebuild RESURRECT the shape, while `#4664` establishes that a rebuild does not
+replay these rows: it comes back EMPTY and carries only the watermark. The
+record home is therefore a STORE, not a projection, and it is absent from
+`NODE_TABLES` and from `node_identity`'s label CHECK by design.
+
+──────────────────────────────────────────────────────────────────────────────
+THE ARMING SURFACE, AND WHAT EACH ARM MEANS
+──────────────────────────────────────────────────────────────────────────────
+Two facts, both required, in the direction `record_writer.record_owns_position`
+establishes for the ordinal cutover:
+
+* :data:`MIRROR_ENV` — ``TORTOISE_RECORD_GRAPH_EVENT_MIRROR``, read through
+  ``env_truthy.env_flag(..., False)`` at CALL time (never cached), so an
+  operator rolls it without a redeploy and a typo reads OFF;
+* a usable record DSN + tenant (``record_writer.record_dsn`` /
+  ``record_tenant_effective``). An armed flag with no DSN is
+  ``REFUSED(unarmed)`` — a NAMED refusal, never a silent skip — because "I was
+  asked to mirror and could not" is a different fact from "nobody asked".
+
+⛔ DEFAULT OFF IS NOT A PREFERENCE. Unarmed is byte-identical for every
+deployment: zero statements, no socket, no fold (§2.0's "the cache stays fully
+populated while the sequence lands"). An armed mirror costs ONE INSERT per
+append — a real cost, paid only by a deployment that asked for it, which is why
+the flag is per-box and explicit rather than implied by the DSN alone.
+
+──────────────────────────────────────────────────────────────────────────────
+A MIRROR FAILURE LOSES NOTHING *YET*, AND IS STILL NEVER SILENT
+──────────────────────────────────────────────────────────────────────────────
+The graph write happens FIRST and is the authority, so a refused mirror row
+has NOT lost an event — today. What it has done is open a hole that a future
+cutover must not cross, and a hole nobody can see is the same defect wearing a
+different hat. So a refusal is (a) logged as a WARNING naming the stage and the
+event type, never the payload, and (b) recorded in a process-level NAMED
+deficit map (:func:`deficits`) — the shape ``event_store``'s `#9208` degraded
+state uses — and (c) `compare()` reports it as ``short`` rather than ``covered``
+the moment it is visible in the population. It is deliberately NOT the same map
+as `event_store`'s: that one means "the FEED is dead and `poll_events` must
+refuse", and a mirror hole is not that.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any, Iterable, Mapping, Sequence
+
+from .env_truthy import env_flag, env_flag_from_value
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "COVERED",
+    "GRAPH_EVENT_TABLE",
+    "MIRRORED_COLUMNS",
+    "MIRROR_ENV",
+    "NOT_ARMED",
+    "NO_VERDICT",
+    "REFUSED",
+    "SHORT",
+    "MirrorOutcome",
+    "compare",
+    "deficits",
+    "clear_deficits",
+    "mirror_armed",
+    "mirror_event",
+    "record_rows",
+    "record_span",
+]
+
+#: The record table this module owns. Named once: the migration, the
+#: `RECORD_MIGRATIONS`/`THE_RECORD_TABLES` registries and every reader here
+#: resolve the same string, so a rename cannot half-land (the `record_allocator`
+#: precedent, #12894).
+GRAPH_EVENT_TABLE = "graph_event"
+
+#: The five node properties this home mirrors, in the order the INSERT binds
+#: them. `ts`/`type`/`event_id`/`payload` are the node's own property names
+#: (`event_store.append_event`), so a reader can compare field-for-field without
+#: a mapping table — the reason the issue asks for a MIRROR and not a redesign.
+MIRRORED_COLUMNS: tuple[str, ...] = ("seq", "ts", "type", "event_id", "payload")
+
+#: The per-box arming switch. Default OFF; read per call, never cached.
+MIRROR_ENV = "TORTOISE_RECORD_GRAPH_EVENT_MIRROR"
+
+#: The INSERT. `ON CONFLICT ... DO NOTHING` on the PRIMARY KEY
+#: `(org_id, graph_id, event_id)` is the store's OWN idempotence contract
+#: (`event_id` is a server-side ULID, so a repeat is a retry artifact, never
+#: legitimate data — `event_store.append_event`'s dedupe comment), which is why
+#: a duplicate is a NAMED outcome and not an error here.
+INSERT_SQL = (
+    f"INSERT INTO public.{GRAPH_EVENT_TABLE} "
+    "(org_id, graph_id, seq, ts, type, event_id, payload) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (org_id, graph_id, event_id) DO NOTHING"
+)
+
+# Page bound, matching `event_store.MAX_PAGE` — the ONE bound the change feed
+# declares (`GET /v1/events` refuses outside it). A second, different number here
+# would make the record's reader and the graph's disagree about what a full page
+# is, which is how a short page gets read as "drained" (#8447).
+MAX_PAGE = 1000
+
+
+class MirrorOutcome:
+    """The result of one mirror attempt. A NAMED value, never a bare bool.
+
+    ``status`` is one of :data:`NOT_ARMED` / :data:`MIRRORED` / ``DUPLICATE`` /
+    :data:`REFUSED`. The distinction between the first and the last is the one a
+    caller can act on: ``NOT_ARMED`` is a deployment that never asked to mirror
+    (zero cost, zero statements), while ``REFUSED`` is an armed mirror that did
+    not write — the state a coverage census will show as a hole.
+    """
+
+    __slots__ = ("status", "refusal", "detail")
+
+    def __init__(self, status: str, refusal: str | None = None,
+                 detail: str | None = None) -> None:
+        self.status = status
+        self.refusal = refusal
+        self.detail = detail
+
+    @property
+    def mirrored(self) -> bool:
+        return self.status == MIRRORED
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        extra = f", refusal={self.refusal!r}" if self.refusal else ""
+        return f"MirrorOutcome({self.status}{extra})"
+
+
+NOT_ARMED = "not_armed"
+MIRRORED = "mirrored"
+DUPLICATE = "duplicate"
+REFUSED = "refused"
+
+
+# ── The named deficit map ───────────────────────────────────────────────────
+# Process memory, keyed by (graph, stage): the same shape `event_store`'s
+# `#9208` state uses and the same stated limit — a PEER PROCESS cannot see it,
+# so it is a diagnosis for the process that emitted, and `compare()` (which reads
+# the two populations, not this map) is the authority on whether a tenant's
+# record is complete.
+_DEFICIT_LOCK = threading.Lock()
+_DEFICITS: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _record_deficit(graph: str, stage: str, event_type: str,
+                    event_id: str | None, reason: str) -> dict[str, Any]:
+    key = (graph, stage)
+    with _DEFICIT_LOCK:
+        state = _DEFICITS.get(key)
+        if state is None:
+            state = {"graph": graph, "stage": stage, "reason": reason,
+                     "lost": 0, "types": {}, "first_event_id": event_id,
+                     "last_event_id": event_id}
+            _DEFICITS[key] = state
+        state["lost"] += 1
+        state["types"][event_type] = state["types"].get(event_type, 0) + 1
+        state["last_event_id"] = event_id
+        return dict(state)
+
+
+def deficits() -> list[dict[str, Any]]:
+    """Every mirror refusal this PROCESS has recorded, one dict per (graph, stage).
+
+    ⚠️ Process-scoped by construction: a peer process cannot see these, and
+    nothing clears them but :func:`clear_deficits` (a later SUCCESS must not
+    clear a hole — the rows in the gap never reached the record, so a census
+    parked below them would read the record as complete when it is not; the same
+    reasoning `event_store.record_degraded` states for the feed itself).
+    """
+    with _DEFICIT_LOCK:
+        return [dict(state, types=dict(state["types"]))
+                for state in _DEFICITS.values()]
+
+
+def clear_deficits(graph: str | None = None) -> None:
+    """Acknowledge the recorded mirror deficits — an explicit act, never a side
+    effect of a later success. ``graph=None`` clears every graph's."""
+    with _DEFICIT_LOCK:
+        if graph is None:
+            _DEFICITS.clear()
+            return
+        for key in [k for k in _DEFICITS if k[0] == graph]:
+            del _DEFICITS[key]
+
+
+# ── Arming ──────────────────────────────────────────────────────────────────
+def mirror_armed(*, env: Mapping[str, str] | None = None) -> bool:
+    """Is this box asked to mirror the change feed into the record?
+
+    ONLY the flag. The DSN and the tenant are resolved at the call site because
+    each has its own refusal (``unarmed`` / ``no_tenant``) that an operator must
+    be able to tell apart — collapsing "nobody asked" into "asked and could not"
+    is how a misconfiguration reads as a policy.
+
+    ``env`` is the injection seam for tests and it goes through
+    ``env_flag_from_value`` — the ONE resolution order — so an injected value
+    cannot resolve differently from a real one (#8487).
+    """
+    if env is None:
+        return env_flag(MIRROR_ENV, False)
+    return env_flag_from_value(env.get(MIRROR_ENV), False)
+
+
+def _tenant(tenant: tuple[str, str] | None) -> tuple[str, str] | None:
+    from .record_writer import is_usable_tenant, record_tenant_effective
+
+    resolved = record_tenant_effective(tenant)
+    return resolved if is_usable_tenant(resolved) else None
+
+
+def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
+                 *, ts: str, tenant: tuple[str, str] | None = None,
+                 graph: str = "", env: Mapping[str, str] | None = None,
+                 connect: Any = None) -> MirrorOutcome:
+    """Mirror ONE `:GraphEvent` append into `public.graph_event`.
+
+    Never raises: ``_emit_event`` is best-effort by contract and the GRAPH holds
+    the row already, so a refusal here loses nothing today. It is recorded as a
+    NAMED deficit (see the module docstring) rather than swallowed.
+
+    ``graph`` is the graph's NAME, used only to key the deficit map and the log
+    line — the tenancy columns come from ``tenant`` (or the ambient scope / the
+    single-tenant env pair), never from this string.
+
+    ``connect`` is the seam for tests: a callable ``(dsn) -> connection``.
+    """
+    if not mirror_armed(env=env):
+        return MirrorOutcome(NOT_ARMED)
+    resolved = _tenant(tenant)
+    if resolved is None:
+        return _refused(graph, "no_tenant", type_, event_id,
+                        "the mirror is armed but no (org_id, graph_id) tenant is "
+                        "resolvable — the ambient scope is empty and the "
+                        "single-tenant pair is not declared")
+    org_id, graph_id = resolved
+    from .record_writer import _default_connect, record_dsn
+
+    try:
+        dsn = record_dsn()
+    except Exception as exc:  # noqa: BLE001 - a malformed DSN is a refusal here
+        return _refused(graph, "malformed_dsn", type_, event_id, str(exc))
+    if not dsn:
+        return _refused(graph, "unarmed", type_, event_id,
+                        f"{MIRROR_ENV} is set but TORTOISE_RECORD_DSN is not — "
+                        "the mirror needs the record's own DSN")
+    opener = connect or _default_connect
+    conn = None
+    try:
+        conn = opener(dsn)
+        # ⛔ THE TENANT GUC IS NOT DECORATION — the RLS policy on this table reads
+        # it, and a missing GUC is a WRITE REFUSAL (`WITH CHECK` treats NULL as a
+        # violation), not a silently-empty read. Measured on a real Postgres: the
+        # insert without this prologue raised `InsufficientPrivilege: new row
+        # violates row-level security policy for table "graph_event"`. The same
+        # `scope_connection` the WRITE door and the READ door use, so the tenant
+        # the row is filed under and the tenant the policy checks are ONE value.
+        from .record_projection import scope_connection
+
+        scope_connection(conn, org_id)
+        with conn.cursor() as cur:
+            cur.execute(INSERT_SQL, (
+                org_id, graph_id, int(seq), ts, type_, event_id,
+                json.dumps(payload, ensure_ascii=False),
+            ))
+            inserted = cur.rowcount
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001 - a mirror hole is a deficit, not a crash
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        return _refused(graph, "insert", type_, event_id,
+                        f"{type(exc).__name__}: {exc}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    if inserted:
+        return MirrorOutcome(MIRRORED)
+    # The row is already there with this event_id: the store's own duplicate
+    # contract (`event_id` is a server-side ULID, so this is a retry artifact).
+    return MirrorOutcome(DUPLICATE)
+
+
+def _refused(graph: str, stage: str, type_: str, event_id: str,
+             detail: str) -> MirrorOutcome:
+    state = _record_deficit(graph, stage, type_, event_id, detail)
+    logger.warning(
+        "event_record: the change feed's record mirror REFUSED one row "
+        "(stage=%s, type=%s, event_id=%r) — %s; the graph holds it (it is the "
+        "authority), so nothing is lost yet, and the coverage census will report "
+        "this tenant as short until it is backfilled (%s refused in this graph "
+        "so far, #13094)",
+        stage, type_, event_id, detail, state["lost"])
+    return MirrorOutcome(REFUSED, refusal=stage, detail=detail)
+
+
+# ── The record READ door ────────────────────────────────────────────────────
+def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
+                types: Sequence[str] | None = None, limit: int = MAX_PAGE,
+                columns: Iterable[str] = MIRRORED_COLUMNS) -> list[dict[str, Any]]:
+    """Read one page of the record's feed, ordered by `seq`, mirroring
+    `event_store.read_after`'s shape field for field.
+
+    ⛔ NOT ON THE SERVING PATH YET. `read_after` reads the graph; this reader
+    exists so the cutover (steps 3–5) has a door that is already pinned against
+    the same contract, and so `compare()` can measure the two populations.
+
+    An out-of-domain `limit` is REFUSED for the same reason `read_after` refuses
+    one: a silently clamped page is indistinguishable from a complete one (#8447).
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_PAGE:
+        raise ValueError(
+            f"limit must be an integer between 1 and {MAX_PAGE}, got {limit!r}")
+    from .record_projection import scope_connection
+
+    cols = list(columns)
+    select = ", ".join(cols)
+    params: list[Any] = [org_id, graph_id, int(after_seq)]
+    where = "org_id = %s AND graph_id = %s AND seq > %s"
+    if types:
+        where += " AND type = ANY(%s)"
+        params.append(list(types))
+    params.append(limit)
+    scope_connection(conn, org_id)   # the R6 tenant GUC, transaction-local
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {select} FROM public.{GRAPH_EVENT_TABLE} "
+            f"WHERE {where} ORDER BY seq ASC, event_id ASC LIMIT %s",
+            tuple(params),
+        )
+        out = [dict(zip(cols, row)) for row in cur.fetchall()]
+    conn.rollback()                  # release the transaction the GUC lives in
+    return out
+
+
+def record_span(conn: Any, *, org_id: str, graph_id: str,
+                types: Sequence[str] | None = None) -> dict[str, Any]:
+    """`{"count": n, "max_seq": s, "min_seq": s, "by_type": {...}}` for a tenant.
+
+    The AGGREGATE half of the census — the shape the graph readers need too
+    (`capture_watermark`'s `max/min`, `webhook_delivery._head_seq`'s `max`,
+    `purge_overflow`'s count), which is why it is one statement and not three.
+    """
+    from .record_projection import scope_connection
+
+    params: list[Any] = [org_id, graph_id]
+    where = "org_id = %s AND graph_id = %s"
+    if types:
+        where += " AND type = ANY(%s)"
+        params.append(list(types))
+    scope_connection(conn, org_id)
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT count(*), max(seq), min(seq) FROM public.{GRAPH_EVENT_TABLE} "
+            f"WHERE {where}",
+            tuple(params),
+        )
+        count, max_seq, min_seq = cur.fetchone()
+        cur.execute(
+            f"SELECT type, count(*) FROM public.{GRAPH_EVENT_TABLE} "
+            f"WHERE {where} GROUP BY type",
+            tuple(params),
+        )
+        by_type = {row[0]: row[1] for row in cur.fetchall()}
+    conn.rollback()
+    return {"count": int(count), "max_seq": max_seq, "min_seq": min_seq,
+            "by_type": by_type}
+
+
+# ── The census that gates a cutover ─────────────────────────────────────────
+COVERED = "covered"
+SHORT = "short"
+NO_VERDICT = "no_verdict"
+
+
+def compare(graph_rows: Sequence[Mapping[str, Any]],
+            record_rows_: Sequence[Mapping[str, Any]],
+            *, graph_total: int | None = None) -> dict[str, Any]:
+    """Does the RECORD cover the GRAPH's feed? The cutover's precondition.
+
+    Pure, so it is testable without either store and cannot be fooled by a
+    connection it opened itself. Both populations are the SAME shape —
+    `event_store.read_after`'s dicts and :func:`record_rows`' dicts — so a
+    mismatch is a field mismatch, not a mapping error.
+
+    THE THREE VERDICTS, and why each one is drawn where it is:
+
+    * ``no_verdict`` — EITHER population is empty, or the caller's own total
+      disagrees with the page it handed over. An empty RECORD beside a non-empty
+      graph is NOT "the record is short": it is the mis-typed tenant, the
+      never-armed scope, or a walk that could not prove it reached the end, and
+      reporting it as a shortfall sends an operator to backfill a record that was
+      never asked for. An empty GRAPH is the purged/mistyped-graph case.
+      ``graph_total`` is the caller's independently-measured count (the graph's
+      own aggregate, read BEFORE the walk): when it disagrees with
+      ``len(graph_rows)`` the walk did not see the whole feed and no verdict
+      about coverage is available.
+    * ``short`` — the record is measurably behind: a lower `max_seq`, a smaller
+      count, a missing type, or an `event_id` the graph holds and the record does
+      not. BOTH counts are always named, so the report is actionable without a
+      second query.
+    * ``covered`` — counts agree, per-type counts agree, the `event_id` sets are
+      equal, and `max_seq` agrees. ⚠️ `covered` is about the POPULATION the
+      caller handed over; it is not a statement that future writers will not
+      diverge. The mirror's own arming and the deficit map are what speak to
+      that, and this function cannot see either.
+    """
+    verdict: dict[str, Any] = {
+        "verdict": NO_VERDICT,
+        "graph_rows": len(graph_rows),
+        "record_rows": len(record_rows_),
+        "graph_total": graph_total,
+        "graph_max_seq": None,
+        "record_max_seq": None,
+        "missing_types": [],
+        "missing_event_ids": 0,
+        "extra_event_ids": 0,
+        "reason": None,
+    }
+    if not graph_rows:
+        verdict["reason"] = "the GRAPH feed is empty — nothing to cover"
+        return verdict
+    if not record_rows_:
+        verdict["reason"] = (
+            "the RECORD is empty while the graph holds "
+            f"{len(graph_rows)} row(s) — that is a tenant/arming question, not a "
+            "shortfall; check the org_id/graph_id and whether the mirror is armed")
+        return verdict
+    if graph_total is not None and int(graph_total) != len(graph_rows):
+        verdict["reason"] = (
+            f"the graph walk returned {len(graph_rows)} row(s) but the graph's "
+            f"own count says {int(graph_total)} — the walk could not prove it "
+            "reached the end of the feed, so no verdict about coverage is "
+            "available")
+        return verdict
+
+    graph_by_id = {row.get("event_id"): row for row in graph_rows}
+    record_by_id = {row.get("event_id"): row for row in record_rows_}
+    missing = [eid for eid in graph_by_id if eid not in record_by_id]
+    extra = [eid for eid in record_by_id if eid not in graph_by_id]
+    graph_types: dict[str, int] = {}
+    for row in graph_rows:
+        key = row.get("type") or ""
+        graph_types[key] = graph_types.get(key, 0) + 1
+    record_types: dict[str, int] = {}
+    for row in record_rows_:
+        key = row.get("type") or ""
+        record_types[key] = record_types.get(key, 0) + 1
+    graph_max = max((_seq(row) for row in graph_rows), default=None)
+    record_max = max((_seq(row) for row in record_rows_), default=None)
+
+    verdict.update({
+        "graph_max_seq": graph_max,
+        "record_max_seq": record_max,
+        "missing_types": sorted(t for t in graph_types if t not in record_types),
+        "missing_event_ids": len(missing),
+        "extra_event_ids": len(extra),
+        "graph_by_type": graph_types,
+        "record_by_type": record_types,
+    })
+    short = (
+        len(record_rows_) != len(graph_rows)
+        or bool(missing) or bool(extra)
+        or graph_max != record_max
+        or graph_types != record_types
+    )
+    if short:
+        verdict["verdict"] = SHORT
+        verdict["reason"] = (
+            f"record {len(record_rows_)} row(s) against the graph's "
+            f"{len(graph_rows)}; max seq {record_max} vs {graph_max}; "
+            f"{len(missing)} event_id(s) the graph holds are absent from the "
+            f"record and {len(extra)} the record holds are absent from the graph")
+        return verdict
+    verdict["verdict"] = COVERED
+    return verdict
+
+
+def _seq(row: Mapping[str, Any]) -> Any:
+    value = row.get("seq")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        # A non-numeric `seq` is the shape that makes an empty page
+        # indistinguishable from the end of the feed (`tools/graphevent_home.py`
+        # names it for the journal walk). Coercing it to `0` would merge it into
+        # the FRONT of the order and could make a short record read as covered;
+        # returning the raw value keeps the comparison honest (an all-string
+        # population compares unequal to an all-int one, which is the verdict we
+        # want: no verdict, not a false cover).
+        return value

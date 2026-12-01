@@ -775,7 +775,8 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
 
 
 def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
-                 ts: str | None = None) -> bool:
+                 ts: str | None = None, *,
+                 mirror_tenant: tuple[str, str] | None = None) -> bool:
     """Append a :GraphEvent node. True on append; False on a dup-skip OR a
     refused/failed write (the two are told apart below — do not read `False` as
     "nothing happened").
@@ -789,6 +790,17 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     event is LOST). The second is recorded as the named degraded state (#9208)
     that ``degraded()`` reports and ``poll_events`` refuses to answer over; it is
     not raised, because `_emit_event` is best-effort by contract.
+
+    #13094 (steps 1–2 of the store re-home): after the GRAPH row lands, the row
+    is MIRRORED into its record home (`event_record.mirror_event`) when this box
+    is armed for it. The graph write happens FIRST and stays the authority, so a
+    refused mirror loses nothing today — it is recorded as a named mirror deficit
+    and seen by the coverage census, never swallowed. Default OFF, so an
+    unmirrored deployment is byte-identical: no socket, no statement.
+
+    ``mirror_tenant`` is the caller-carried ``(org_id, graph_id)`` — the same
+    resolution `record_writer.record_tenant_effective` documents. ``None`` (the
+    default) leaves the scope/env pair to answer, exactly as the live door does.
     """
     ensure_event_schema(proj)
     ts = ts or _iso_now()
@@ -820,7 +832,6 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                     "event_id": event_id, "payload": json.dumps(payload, ensure_ascii=False),
                 },
             )
-        return True
     except Exception as exc:  # noqa: BLE001, RUF100
         # Belt-and-suspenders: never crash the mutation on a store write error
         # — the read path dedups, and `_emit_event` is best-effort by contract.
@@ -859,6 +870,54 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
             "until this is acknowledged (#9208)",
             event_id, state["lost"], type(exc).__name__, exc)
         return False
+    # #13094 — the mirror runs AFTER the try/except, on the one path where the
+    # GRAPH row provably landed. Inside the `try` it would be indistinguishable
+    # from a failed graph write: an exception from it would fall into the #9208
+    # handler, whose `_event_row_exists` read-back would then report the event as
+    # a DUPLICATE (`False`) — i.e. a mirror fault would be reported as a retry
+    # artifact on a row that did land. `_mirror_append` swallows its own failures
+    # for the second half of the same reason.
+    _mirror_append(proj, seq=seq, ts=ts, type_=type_, payload=payload,
+                   event_id=event_id, tenant=mirror_tenant)
+    return True
+
+
+def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
+                   event_id: str,
+                   tenant: tuple[str, str] | None) -> None:
+    """Mirror one landed append into the change feed's record home (#13094).
+
+    NEVER raises, and that is not politeness: this runs on the emit path of a
+    mutation that has already committed to its graph. `event_record` records its
+    own refusals as NAMED deficits, so there is nothing left for an exception to
+    add — and a raise here would be caught by `append_event`'s outer handler and
+    misreported as a LOST event on the one path where the row provably exists.
+
+    Imported lazily: `event_record` imports `record_writer`, which imports the
+    projection stack, so a module-level import would make `event_store` pull the
+    whole record write path in at package import time — the opposite of §2.0's
+    "an unarmed deployment pays nothing".
+
+    ⛔ The ORDER is the contract, not a detail: the graph row is written and is
+    the AUTHORITY, and the record is the copy. A refused copy loses nothing
+    today; a refused write to the authority would be `append_event`'s degraded
+    state, which is a different signal.
+    """
+    try:
+        from . import event_record
+
+        if not event_record.mirror_armed():
+            return
+        event_record.mirror_event(
+            seq, type_, event_id, payload, ts=ts, tenant=tenant,
+            graph=str(getattr(proj, "graph_name", None) or ""))
+    except Exception as exc:  # noqa: BLE001 - the graph holds the row
+        logger.warning(
+            "event_store: the change feed's record mirror could not run for "
+            "event_id %r (%s: %s); the graph holds the row, so nothing is lost "
+            "— but the record for this graph is now INCOMPLETE and a coverage "
+            "census will report it short (#13094)",
+            event_id, type(exc).__name__, exc)
 
 
 def _event_row_exists(proj, event_id: str) -> bool | None:
