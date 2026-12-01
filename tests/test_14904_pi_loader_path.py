@@ -244,18 +244,39 @@ def test_no_loader_is_its_own_class(tmp_path, monkeypatch):
 # ── 4 · every harness states which loader owns its declared path ─────────
 
 def test_every_harness_has_a_loader_model():
-    """No harness is left with paths and no loader — that IS the defect class."""
-    for harness in mcp_selfcheck.HARNESS_CONFIG_PATHS:
-        assert mcp_selfcheck.HARNESS_LOADERS.get(harness), harness
-        declared = set(mcp_selfcheck.HARNESS_CONFIG_PATHS[harness])
-        owned = {
-            path
-            for loader in mcp_selfcheck.HARNESS_LOADERS[harness]
-            for path in (*loader.project, *loader.user)
-        }
-        assert declared == owned, (
-            f"{harness}: declared paths and loader layers disagree — "
-            f"{declared ^ owned}")
+    """No harness is left with paths and no loader — graded against an INDEPENDENT table.
+
+    ⛔ THE FIRST CUT OF THIS TEST COULD NOT FAIL. It compared
+    `HARNESS_CONFIG_PATHS` with `HARNESS_LOADERS`, and the former is DERIVED from
+    the latter (`_union_layers`, a few lines above its declaration), so it compared a
+    derivation with itself — the exact "a harness left with paths and no loader"
+    class its docstring named was structurally unreachable, and the `durations:` row
+    in `config/ci-surfaces.yml` cited it as coverage. `harness_onboard.INSTRUCTION_FILES`
+    is maintained SEPARATELY (it is the list of harnesses the CLI actually installs
+    for), so crossing THAT table with `HARNESS_LOADERS` can fail, and does the moment a
+    harness is added to the installer without a loader model.
+    """
+    from tortoise.harness_onboard import INSTRUCTION_FILES
+
+    missing = sorted(set(INSTRUCTION_FILES) - set(mcp_selfcheck.HARNESS_LOADERS))
+    assert not missing, (
+        f"the installer knows these harnesses and the loader model does not: {missing}"
+        " — that is a harness whose config path would be written with no knowledge of"
+        " which loader reads it")
+    for harness, loaders in mcp_selfcheck.HARNESS_LOADERS.items():
+        assert loaders, f"{harness}: declared with NO loader at all"
+        for loader in loaders:
+            assert loader.project or loader.user, (
+                f"{harness}/{loader.name}: a loader that reads NO layer is a loader "
+                "the installer can never target")
+            for rel in loader.user:
+                assert rel.startswith("~"), (
+                    f"{harness}/{loader.name}: a USER layer must be home-relative "
+                    f"(`~`), got {rel!r}")
+            for rel in loader.project:
+                assert not rel.startswith(("/", "~")), (
+                    f"{harness}/{loader.name}: a PROJECT layer must be relative to "
+                    f"the project, got {rel!r}")
 
 
 def test_an_UNKNOWN_project_trust_gate_is_declared_unknown():
