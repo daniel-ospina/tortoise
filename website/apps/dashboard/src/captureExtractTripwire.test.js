@@ -352,7 +352,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // purpose — it is a hide-or-move edit and must be re-derived.
   assert.doesNotMatch(
     regionTag,
-    /(?<![\w-])key\s*=\s*\{|(?<![\w-])style\s*=|(?<![\w.-])(?:hidden|inert)\b|(?<![\w-])aria-hidden\b(?!\s*=\s*(?:["']?false["']?|\{\s*(?:["']?false["']?|null|undefined)\s*\}))|aria-live\s*=\s*(?!(?:"(?:polite|assertive)"|'(?:polite|assertive)'|\{\s*["'](?:polite|assertive)["']\s*\}))|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
+    /(?<![\w-])key\s*=\s*\{|(?<![\w-])style\s*=|(?<![\w.-])(?:hidden|inert)\b|(?<![\w-])aria-hidden\b(?!\s*=\s*(?:["']?false["']?|\{\s*(?:["']?false["']?|null|undefined)\s*\}))|aria-live\b(?!\s*=\s*(?:"(?:polite|assertive)"|'(?:polite|assertive)'|\{\s*["'](?:polite|assertive)["']\s*\}))|wizardHarness|wizardConnectHarness|serverHarnessConnected/i,
     'the live connection region TAG must not depend on the pick OR the connection, must not be '
     + 'remounted by a changing `key`, must not be `hidden` / `inert` / `aria-hidden`, must not '
     + 'carry a `style=` attribute, and must not silence itself by setting `aria-live` to anything '
@@ -429,7 +429,41 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // contains the fragment; reading it as a declaration on the region reds correct code (measured
   // 11/1 where the parent was 12/0, and `index.css` already ships `.wizard-caption { margin: 0 }`).
   // An ANCESTOR anchor still ends with the fragment, so it is still read.
-  const declaresOnRegion = (sel) => REGION_NAMING_SELECTOR.test(sel.split(/[\s>+~]+/).filter(Boolean).pop() || '')
+  // BRACKET- AND PAREN-AWARE, not a split: `div[role = "status"]` and `div[role="status" i]` split
+  // INSIDE the brackets, so the last token became `"status"]` / `i]` and the whole spacing arm went
+  // blind to those spellings — a regression against the parent revision, measured (parent 11/1 RED,
+  // before this fix 12/0 GREEN on `[role="status" i] { min-height: 1.6rem }`).
+  const lastCompound = (sel) => {
+    let depth = 0
+    let cut = 0
+    for (let i = 0; i < sel.length; i += 1) {
+      const ch = sel[i]
+      if (ch === '[' || ch === '(') depth += 1
+      else if (ch === ']' || ch === ')') depth -= 1
+      else if (depth === 0 && /[\s>+~]/.test(ch)) cut = i + 1
+    }
+    return sel.slice(cut).trim()
+  }
+  // ⛔ And the LIST split must be depth-aware too: `:is(.wizard-nav, .wizard-nav-actions)` is ONE
+  // selector, but a plain `split(',')` cut it in two — the second half lost its `.harness-connect`
+  // prefix, so the nav premise never saw the rule (measured 12/0).
+  const splitSelectorList = (sel) => {
+    const out = []
+    let depth = 0
+    let start = 0
+    for (let i = 0; i < sel.length; i += 1) {
+      const ch = sel[i]
+      if (ch === '[' || ch === '(') depth += 1
+      else if (ch === ']' || ch === ')') depth -= 1
+      else if (ch === ',' && depth === 0) {
+        out.push(sel.slice(start, i))
+        start = i + 1
+      }
+    }
+    out.push(sel.slice(start))
+    return out
+  }
+  const declaresOnRegion = (sel) => REGION_NAMING_SELECTOR.test(lastCompound(sel))
   // A `:not(...:empty)` that comes AFTER the fragment says "not while empty" and cannot reach the
   // gap; one on an ANCESTOR (`.harness-connect:not(:empty) > …`) is not a negation of this element,
   // which is why the test is anchored at the fragment rather than scanned over the whole part.
@@ -439,7 +473,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   }
   const regionRules = [] // { body, empty } — every rule that NAMES the element, any state
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
-    const parts = selectors.split(',').map((one) => one.trim())
+    const parts = splitSelectorList(selectors).map((one) => one.trim())
     if (!parts.some((one) => REGION_NAMING_SELECTOR.test(one))) continue
     // Two flags, deliberately different:
     //   `empty`        — the STRICT literal shape, used by the "cancels the gap" summary assert;
@@ -462,7 +496,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   const emptyRegionMargins = [] // { prop, value, top, bottom } — one per declaration, all rules
   const resettingRegionDecls = [] // `all:` — resets the block axis without naming it
   const emptyRegionFinal = [] // { top, bottom } per `:empty` rule, last declaration in the block wins
-  for (const { body, empty } of regionRules) {
+  for (const { body, empty, reachesEmpty } of regionRules) {
+    // The margin arm follows the SAME rule as the spacing arm: a DESCENDANT rule
+    // (`.harness-connect > div[role="status"] .wizard-caption { margin: 0 }`) merely contains the
+    // fragment and is not a declaration ON the region — it redded correct code (measured 11/1).
+    if (!reachesEmpty) continue
     const rule = { top: undefined, bottom: undefined }
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
@@ -549,7 +587,8 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'position, order and `!important` need no cascade model. ⛔ KNOWN OVER-BLOCKS: a tangled but '
     + 'CORRECT spelling such as `margin: 0; margin-top: -0.8rem; margin-bottom: -0.8rem` reds — '
     + 'spell the value once; `:not(:empty) { margin: 0 }` cannot reach the empty state yet reds; '
-    + '`calc()`/`%`/`em` values and a bare `margin: auto` red. Only `rem` literals and unitless zero '
+    + '`:has(...)`-scoped rules red (they cannot apply while the region is empty); `calc()`/`%`/`em` '
+    + 'values and a bare `margin: auto` red. Only `rem` literals and unitless zero '
     + 'are read: a misspelled unit (`-0.8re`) counts as a disagreement, which is the safe direction '
     + 'because a browser DROPS such a declaration. observed disagreements: '
     + JSON.stringify(disagreeing))
@@ -575,14 +614,24 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   let gapDeclarations = 0
   let navTopDeclarations = 0
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
-    const parts = selectors.split(',').map((one) => unwrapShape(one.trim()))
+    const parts = splitSelectorList(selectors).map((one) => unwrapShape(one.trim()))
     const namesContainer = parts.some((one) => /\.harness-connect\b/.test(one))
     // A type- or class-qualified spelling (`.harness-connect > div.wizard-nav`) is a REAL
     // higher-specificity override and measured 12/0 against the plain fragment; the DESCENDANT
     // spelling (`.harness-connect .wizard-nav`) is commoner still and measured 12/0 as well. The nav
     // must be the LAST compound, so a nav CHILD (`.harness-connect > .wizard-nav button`) with its
     // own margin is not mistaken for the nav itself (that was a false RED, measured 11/1).
-    const namesNav = parts.some((one) => /\.harness-connect\b[^,]*?(?:\s*[>]\s*|\s+)(?:[\w-]+\s*)?\.wizard-nav\s*(?::[\w-]+(?:\([^)]*\))?)*$/i.test(one))
+    // Unwrap nested `:is()`/`:where()` first: `:is(.wizard-nav, .wizard-nav-actions)` was measured
+    // 12/0 before this, because the literal `.wizard-nav` no longer ends the part.
+    const flat = (one) => one.replace(/:(?:is|where)\(/gi, '(')
+    const namesNav = parts.some((one) => {
+      const p = flat(one)
+      if (!/\.harness-connect\b[\s\S]*?\.wizard-nav\b/i.test(p)) return false
+      // the nav is the declaring compound (`… > .wizard-nav`, `… .wizard-nav`) …
+      if (/\.wizard-nav\s*(?::[\w-]+(?:\([^)]*\))?)*\s*$/i.test(p)) return true
+      // … or it sits in a trailing wrapper group (`> :is(.wizard-nav, .wizard-nav-actions)`)
+      return /\)\s*$/.test(p)
+    })
     if (!namesContainer && !namesNav) continue
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
@@ -640,6 +689,8 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //   · absolute offsets (`position` + `inset-*`), `transform`/`translate` and `order` can move the
   //     region without adding block-axis space, so they are out of scope for this arm entirely
   //     (`order` is self-announcing — the caption renders past the nav);
+  //   · an attribute VALUE containing `>` (`aria-label="a > b"`) truncates the tag/region slices, so
+  //     the caption pin can misdiagnose a benign label as a changed condition (measured 11/1);
   //   · an `aria-live`/`hidden` set through a JSX SPREAD (`{...{'aria-live': 'off'}}`) is not read —
   //     the tag pin sees text, and a spread is an expression it does not evaluate;
   //   · the `flex`/`flex-basis` shorthands can add block space and are not parsed
