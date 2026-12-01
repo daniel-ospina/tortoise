@@ -184,8 +184,20 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // OPPOSITE — the instructions are never gated — so the pin now asserts that no
   // `harnessKey` gate stands between the reader and the prompt, and that the
   // prompt is rendered with the KEYLESS variant until a key is in hand.
-  assert.doesNotMatch(owner, /\{harnessKey && \(\s*<>\s*<WizardBlock/,
-    'the procedure block must NOT be gated on a key (#14907: instructions are never key-gated)')
+  //
+  // #14918 review (measured, not argued): the first spelling of this pin was
+  // `doesNotMatch(/\{harnessKey && \(\s*<>\s*<WizardBlock/)` — keyed on ONE
+  // syntactic shape. Re-gating as `{harnessKey && <WizardBlock step={…}>` passed
+  // it AND still satisfied the positive body pin below (whose regex matches
+  // INSIDE a gate), so the exact defect this PR removes could have returned
+  // green. COUNTED instead, which is shape-blind and this file's own idiom: the
+  // owner connect branch carries NO `harnessKey` gate at all, so any spelling of
+  // a re-gate changes the count. (The legitimate key-gated SDK block sits OUTSIDE
+  // this slice, which is why zero is the correct constant rather than one.)
+  assert.equal((owner.match(/\{harnessKey &&/g) || []).length, 0,
+    'no `harnessKey` gate may stand in the owner connect branch (#14907: the ' +
+    'instructions are never key-gated) in ANY spelling — a shape-keyed ' +
+    'doesNotMatch was defeated by `{harnessKey && <WizardBlock …>`')
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
     'the procedure body renders unconditionally inside its block')
   assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,

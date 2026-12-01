@@ -42,6 +42,10 @@
       "\"Claude Code\"",
       "\"your agent\""
     ],
+    "doneHarnessSentenceName": [
+      "\"Claude Code\"",
+      "\"Your agent\""
+    ],
     "harnessKey": [
       "\"tk_snapshot\""
     ],
@@ -361,13 +365,13 @@
       "kind": "inline",
       "renders": [
         {
-          "label": "doneHarnessName=\"Claude Code\"",
+          "label": "doneHarnessSentenceName=\"Claude Code\"",
           "text": "Success. Claude Code just called Tortoise.",
           "tags": []
         },
         {
-          "label": "doneHarnessName=\"your agent\"",
-          "text": "Success. your agent just called Tortoise.",
+          "label": "doneHarnessSentenceName=\"Your agent\"",
+          "text": "Success. Your agent just called Tortoise.",
           "tags": []
         }
       ]

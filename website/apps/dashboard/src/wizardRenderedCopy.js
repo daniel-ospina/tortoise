@@ -87,6 +87,12 @@ export const WORLD = Object.freeze({
   // (`Success. <harness> just called Tortoise.`). Both a named harness and the
   // neutral fallback are live values of the derivation.
   doneHarnessName: [jsSource('Claude Code'), jsSource('your agent')],
+  // #14918 review: the live line OPENS a sentence, so it reads
+  // `doneHarnessSentenceName` (the sentence-initial form of the same value,
+  // derived in main.jsx). Both arms are enumerated here so the snapshot keeps
+  // pinning the neutral fallback — the arm that rendered a lowercase sentence
+  // start before this derivation existed.
+  doneHarnessSentenceName: [jsSource('Claude Code'), jsSource('Your agent')],
   harnessKey: [jsSource('tk_snapshot')],
   welcomeKey: [jsSource('tk_snapshot')],
   snippetKey: [jsSource('tk_snapshot')],

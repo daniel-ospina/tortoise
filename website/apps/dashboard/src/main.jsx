@@ -2164,7 +2164,9 @@ function claimIntentInFlight() {
   // still reads as connected (connect → Back → Skip must not read as paused)
   // and no session-local assertion can suppress it any more. (review cycle 1
   // P2-7: the count was stated as two, which made the invariant unauditable;
-  // #3513 added the fourth call site and this line had been left stating three.)
+  // #3513 added the MAIN PER-HARNESS nav as the fourth call site, and #14907
+  // deleted that nav — so the count is back to three and the enumeration above
+  // is re-derived from the call sites, not restated from this history.)
   const effectivelyPaused = wizardPaused && !serverHarnessConnected
   // #3428 (lane B3, option (a)): the success screen's capture sentence is
   // DERIVED, never asserted — 'present' | 'future' | 'install-pending' | 'none'
@@ -2399,6 +2401,15 @@ function claimIntentInFlight() {
   const doneHarnessName = harnessPickEstablished
     ? (knownHarnessName(wizardHarness) || 'your agent')
     : 'your agent'
+  // #14918 review: the live line OPENS a sentence ("Success. <name> just called
+  // Tortoise."), so it needs the sentence-initial form. The neutral fallback is
+  // lowercase on purpose — the "Head back to {doneHarnessName}" and "We haven't
+  // seen {doneHarnessName}" lines use it mid-sentence — so capitalising
+  // `doneHarnessName` itself would break those two. A separate derivation keeps
+  // each call site's form honest, and stops the rendered-copy snapshot pinning
+  // "Success. your agent just called Tortoise." as shipped copy.
+  const doneHarnessSentenceName =
+    doneHarnessName.charAt(0).toUpperCase() + doneHarnessName.slice(1)
   // The heading arm names a harness ONLY when one was really chosen — a
   // 'Finish connecting in your agent' title would be worse than no name at all,
   // so the null arm drops the suffix (`wizardStageLabel`).
@@ -10489,7 +10500,7 @@ function claimIntentInFlight() {
                               unchanged. */}
                           {serverHarnessConnected && (
                             <p className="wizard-caption" role="status">
-                              Success. {doneHarnessName} just called Tortoise.
+                              Success. {doneHarnessSentenceName} just called Tortoise.
                             </p>
                           )}
 
@@ -10763,13 +10774,22 @@ function claimIntentInFlight() {
                           <button type="button" className="small" onClick={() => setWizardStep(3)}>Back to sources</button>
                         </p>
                       )}
-                      <div className="wizard-nav">
-                        {/* #3513: Back from `done` lands on the Data-sources step
-                            (index 3) — the step before it — never on connect.
-                            The renumbered guard is regression-tested: it must not
-                            re-fire the advance. */}
-                        <button type="button" className="ghost" onClick={() => setWizardStep(3)}>← Back</button>
-                      </div>
+                      {serverHarnessConnected && (
+                        <div className="wizard-nav">
+                          {/* #3513: Back from `done` lands on the Data-sources step
+                              (index 3) — the step before it — never on connect.
+                              The renumbered guard is regression-tested: it must not
+                              re-fire the advance.
+                              #14918 review: gated to the CONNECTED arm. The
+                              not-connected arm renders its own way back (to the
+                              harness step) immediately below, so leaving this one
+                              too put two identically-styled `←` ghost controls on
+                              one screen pointing at DIFFERENT steps — a mis-click
+                              trap, and the spec's not-connected control set
+                              (the way back + the two exits) does not include it. */}
+                          <button type="button" className="ghost" onClick={() => setWizardStep(3)}>← Back</button>
+                        </div>
+                      )}
                       {/* #14907: the way BACK. The last page is the handoff, so
                           its primary recovery path is the step that prints the
                           prompt — and the harness pick is still selected on
