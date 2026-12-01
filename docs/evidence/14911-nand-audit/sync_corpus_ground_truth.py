@@ -48,7 +48,7 @@ import classify_nand as cn  # noqa: E402  (the authored roles + matrix)
 
 UNMATCHED_POLICY = (
     "A pair whose two statements do not both match a declared role is UNSCORED: "
-    "reported in nand_unscored and counted in neither the numerator nor the "
+    "reported in nand_operators_unscored and counted in neither the numerator nor the "
     "denominator of nand_precision. Assuming it correct would hide the defect; "
     "assuming it spurious would manufacture one.")
 

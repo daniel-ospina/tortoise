@@ -108,7 +108,7 @@
        "why": "both say the graph (not search) is where a conversation starts"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -251,7 +251,7 @@
        "why": "the same definition in two spellings"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -525,7 +525,7 @@
        "why": "a dropped embedding and the shape of the load are independent"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -879,7 +879,7 @@
        "why": "one claim, one side elaborated"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -1065,7 +1065,7 @@
        "why": "chosen constraints and recorded-but-unvalidated asks are compatible"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -1239,7 +1239,7 @@
        "why": "both say the regulated-buyer fact justifies the divergence"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -1417,7 +1417,7 @@
        "why": "'the fix ships to both' and 'the fix is not scoped to one product' are one claim"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -1732,7 +1732,7 @@
        "why": "the rationale is said to undermine red; the belief-report is untouched"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -1951,7 +1951,7 @@
        "why": "downgrading a claim's certainty is not denying it — the MITIGATES shape, not a refutation"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -2047,7 +2047,7 @@
        "why": "same: a pre-session belief about the question's openness"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -2206,7 +2206,7 @@
        "why": "the same status shift, restated"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
@@ -2347,7 +2347,7 @@
        "why": "both say the red claim lacked confirmation"
       }
      },
-     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
      "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }

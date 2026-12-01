@@ -233,7 +233,8 @@ def content_tokens(text) -> list[str]:
 
 
 # `says_tokens` compares a DECLARED token set against these words. Hyphens split, so a
-# declared `["50", "ms"]` matches `50-millisecond`; nothing is dropped.
+# declared `["50", "ms"]` matches `50-ms` and `["50", "millisecond"]` matches
+# `50-millisecond` — the declared form must name what the split produces. Nothing is dropped.
 _WORDS = re.compile(r"[a-z0-9']+")
 
 
