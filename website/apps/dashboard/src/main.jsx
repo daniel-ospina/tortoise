@@ -2221,11 +2221,12 @@ function claimIntentInFlight() {
   // is; `|| wizardHarness` keeps every leaf that IS its own seam unchanged.
   const captureHarness = HARNESS_RECORDER[wizardHarness] || wizardHarness
   const harnessCaptureClaim = captureClaimForHarness(onboarding, captureHarness)
-  // #3700: the PLAIN per-harness status word (the attribution is rendered
-  // separately by `harnessAttribution` below) — the done screen's
-  // `install-pending` sentence reads it through the shared label helper. (The
-  // Settings pill calls the helper directly; the `present` / `future`
-  // sentences are literal prose that names no harness.)
+  // #3700 (and #14907 stage 4): the PLAIN per-harness state word — the done
+  // screen's `install-pending` sentence reads it through the shared label
+  // helper. (The Settings row renders the same helper; the `present` / `future`
+  // sentences are literal prose that names no harness.) The label table no
+  // longer carries any attribution fragment — #14907 deleted it with its
+  // derivation; a row's ACTION is what makes the row honest about scope now.
   const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, captureHarness)
   const wizardFocusInit = React.useRef(false)
   const lastWizardStepRef = React.useRef(-1)  // #2361 r4: focus only on step change
@@ -10866,9 +10867,10 @@ function claimIntentInFlight() {
                                     likewise caller-declared, so this sentence
                                     claims the install signal, not the harness;
                                     'install-pending' — recording on, nothing
-                                    observed for this harness — prints the SAME
-                                    "not yet observed" string Settings renders
-                                    for the identical state, instead of promising
+                                    observed for this harness — renders the SAME
+                                    `No sessions yet` state word Settings shows
+                                    for the identical state (#14907's plain
+                                    words replaced the old jargon), instead of promising
                                     a capture the server never saw (#3782: live,
                                     probe AND receipt were null while Settings
                                     said the same — #5450: the wording states
@@ -10903,7 +10905,7 @@ function claimIntentInFlight() {
                                 {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardHarness]]
                                   ? `Tortoise will capture your agent's sessions once this machine opts in (export ${CAPTURE_OPT_IN_LINE}). `
                                   : "Tortoise will capture your agent's sessions. ")}
-                                {doneCaptureClaim === 'install-pending' && `Session capture is ${doneCaptureStatusLabel}. `}
+                                {doneCaptureClaim === 'install-pending' && `Session capture: ${doneCaptureStatusLabel}. `}
                                 You can ask your agent to query it, use it to make decisions, and embed it in your workflows.
                               </p>
                               {/* The redirect is PROSE, not a control: we cannot open
@@ -14231,14 +14233,15 @@ function MemorySources(props) {
           </p>
           {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
           {/* #4915: the rows live in their own module so the DOM lane can
-              render them. The #4915 EXTRACTION was byte-identical to the block
-              that used to sit inline here — one import, nothing a user could
-              see. That is no longer true of the output: #3513 §2 made the card
-              render from `surface` (status + the pointer on every mount, plus
-              the collapsed manual-install disclosure on Settings), which is why
-              the prop is forwarded below. See `harnessStatusCard.jsx` for why
-              the extraction exists and what the two surfaces render. */}
-          <HarnessStatusCard state={state} sessionsOn={sessionsOn} wizardHarness={wizardHarness} surface={surface} />
+              render them. #14907 stage 4 rewrote WHAT they render: each row is
+              a plain state word (`Recording` / `No sessions yet` / `Off`) plus
+              the one real action — a sentence the user hands to the agent,
+              carrying `tortoise record on|off --harness <h>` — instead of a
+              status pill with an attribution fragment. The user never types a
+              command; Copy carries it. `surface` still gates the collapsed
+              manual-install disclosure (epic #1714 decision #2), which is why
+              the prop is forwarded. See `harnessStatusCard.jsx`. */}
+          <HarnessStatusCard state={state} surface={surface} />
         </div>
       </div>
 

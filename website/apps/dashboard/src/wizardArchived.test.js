@@ -1689,9 +1689,19 @@ const COPY_READ_CENSUS = Object.freeze({
   HARNESS_FAMILIES: [2, 0],
   HARNESS_INSTALL: [0, 2],
   HARNESS_INTRO: [1, 2],
-  HARNESS_NAMES: [2, 1],
+  // #14907 stage 4: 2 → 3 live reads. The Settings row's Copy control carries an
+  // `aria-label` that NAMES its own harness (`Copy — … (Claude Code)`), because
+  // four rows must not announce four identical controls; that is a new live read
+  // in `harnessStatusCard.jsx`, which this census sums with main.jsx's reads. No
+  // read became reference-only, which is what this pin exists to detect.
+  HARNESS_NAMES: [3, 1],
   HARNESS_OAUTH: [3, 1],
-  HARNESS_ORDER: [1, 1],
+  // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
+  // to render them, and the legend under the list now asks
+  // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
+  // (a legend over a list with nothing to copy promises a control that is not
+  // there). Both are live; nothing became reference-only.
+  HARNESS_ORDER: [2, 1],
   HARNESS_PERSIST: [0, 2],
   // #14907: the harness page renders block 4 ("Extract agent sessions into
   // memory") only where a REAL recorder exists — `HARNESS_RECORDER` is that
