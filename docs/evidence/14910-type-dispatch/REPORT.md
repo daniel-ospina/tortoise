@@ -143,7 +143,7 @@ Every emitted relation predicate is a key of `relation_guards.declared_relation_
 (the packs' own vocabulary); every emitted operator is `IMPL` / `NAND` /
 `MITIGATES`, which are ONTOLOGY §2's mechanism words and not predicates at all.
 
-```
+```text
 $ grep -n '"related"' tortoise/connection_dispatch.py tortoise/admission.py
 (no rows)                       # ⛔ the collapse word is not spellable here at all
 
@@ -167,7 +167,7 @@ packs' own rows. There is no branch that spells one.
 
 and, as an assertion rather than a grep, over every tier's batch:
 
-```
+```text
 tests/test_14910_connection_dispatch.py::TestTheInvariants::
   test_no_emitted_predicate_is_outside_the_declared_set
 ```
