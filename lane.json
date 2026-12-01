@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796135022,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-14923-1796135022-p1162683-6929d3a9",
+  "lease_until": 1796171622,
+  "pid": 1162683,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796135022,
+  "state": "RUNNING",
+  "tag": "fix-14923",
+  "worktree": "/home/cmux/wt-14923"
+}
