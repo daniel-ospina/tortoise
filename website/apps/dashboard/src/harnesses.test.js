@@ -845,3 +845,31 @@ test('#9660: WORKFLOWS_PROMPT is a pointer to the served skills, never a second 
   assert.ok(wizardWorkflowsText('', 'included').includes(WORKFLOWS_PROMPT),
     'the live workflows prompt must still start from WORKFLOWS_PROMPT')
 })
+
+test('#14918 c19: every RECORDABLE leaf is capture-SUPPORTED, or declared silent with its reason', () => {
+  // ⛔ The hole the two existing pins leave. `HARNESS_RECORDER` (this PR) decides
+  // whether the recording control RENDERS; `HARNESS_CAPTURE_SUPPORT` (pre-existing)
+  // decides whether the done screen may print a capture sentence at all, and
+  // `captureClaimForHarness` consults it on its FIRST line. They disagreed about
+  // `codexDesktop`: the control rendered, and the done screen was silent for that
+  // leaf in every state — not even the honest `install-pending` line.
+  //
+  // `#3575`'s derivation loop iterates `HARNESS_ORDER`, which has no `codexDesktop`
+  // row, so the new leaf was outside that invariant entirely. This pin is the
+  // reverse direction: it iterates the RECORDER (the map this PR added) instead.
+  //
+  // Falsifiable: delete `codexDesktop` from `HARNESS_CAPTURE_SUPPORT` and this reds
+  // with the leaf named. Add a new recorder leaf without a support entry and it
+  // reds for that leaf.
+  for (const leaf of Object.keys(HARNESS_RECORDER)) {
+    assert.equal(
+      HARNESS_CAPTURE_SUPPORT[leaf],
+      true,
+      `${leaf}: HARNESS_RECORDER declares this leaf recordable, so `
+      + 'HARNESS_CAPTURE_SUPPORT must not return undefined — undefined means '
+      + "captureClaimForHarness yields 'none' in EVERY state, so the done screen is "
+      + 'silently sentence-less for a leaf whose recorder this product installs '
+      + '(#14918 c19)',
+    )
+  }
+})

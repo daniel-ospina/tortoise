@@ -204,12 +204,20 @@ test('#3661: the done screen promises capture only where no opt-in gates it', ()
   // fails here rather than silently shipping a capture promise that cannot hold.
   assert.match(
     done,
-    // ⛔ #14918 review cycle 18: index the map by SEAM, through HARNESS_RECORDER.
+    // ⛔ #14918 review cycles 18-19: index the map by SEAM, through HARNESS_RECORDER.
     // `HARNESS_CAPTURE_REQUIRES_OPT_IN` is keyed by capture seam (its key set is
-    // pinned to `HARNESS_CAPTURE_INSTALL`'s four in `harnesses.test.js`) while
-    // `wizardHarness` is a chooser LEAF. The old bare-leaf form was `undefined` on
-    // `codexDesktop` — the one leaf whose recorder IS the `codex` seam that this
-    // opt-in gates — so the done screen promised an un-gated capture there.
+    // pinned to `HARNESS_CAPTURE_INSTALL`'s four) while `wizardHarness` is a
+    // chooser LEAF; they differ on exactly one value, `codexDesktop → codex`.
+    //
+    // ⛔ CYCLE 19 CORRECTION TO THE NOTE ABOVE: cycle 18 claimed this site
+    // "promised an un-gated capture" for codexDesktop. It did not — the site was
+    // INERT there, because `captureClaimForHarness`'s first line consults
+    // `HARNESS_CAPTURE_SUPPORT`, which had no `codexDesktop` key, so
+    // `doneCaptureClaim` was 'none' in every state and the whole block was skipped.
+    // The indirection is correct and NECESSARY, but until cycle 19 added the
+    // missing `HARNESS_CAPTURE_SUPPORT` entry it could never fire. Do not restate
+    // cycle 18's rationale: the defect was a MISSING MAP ENTRY, not a wrong
+    // branch.
     /HARNESS_CAPTURE_REQUIRES_OPT_IN\[\s*HARNESS_RECORDER\[\s*wizardHarness\s*\]\s*\]\s*\?\s*`[\s\S]*?\$\{\s*CAPTURE_OPT_IN_LINE\s*\}[\s\S]*?`\s*:\s*"Tortoise will capture your agent's sessions\. "/,
     'the future-capture sentence must be the per-seam map choosing between the opt-in ' +
     'sentence (naming CAPTURE_OPT_IN_LINE) and the plain promise — never a blanket clause')

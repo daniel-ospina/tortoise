@@ -178,6 +178,17 @@ export const HARNESS_CAPTURE_SUPPORT = {
   // surface, not encoded as a false here.
   cursor: CAPTURE_SEAM_HARNESSES.has('cursor'),
   pi: CAPTURE_SEAM_HARNESSES.has('pi'),
+  // #14918 review cycle 19: `codexDesktop` was MISSING here while this PR's new
+  // `HARNESS_RECORDER` declares it recordable (`codexDesktop: 'codex'`). The two
+  // maps then disagreed: block 4 rendered the recording control for that leaf,
+  // and `captureClaimForHarness` — whose FIRST line is this map — returned 'none'
+  // for it in every state, so the done screen printed no capture sentence at all
+  // (not even the honest `install-pending` line every other recorder leaf gets).
+  // DERIVED from the seam, never asserted, exactly as `cursor` above and per the
+  // #3575 rule: the recorder this leaf installs IS the codex seam, so whether
+  // that seam can capture is the answer, and it cannot drift from the seam's own
+  // registration.
+  codexDesktop: CAPTURE_SEAM_HARNESSES.has('codex'),
   // #2120: installing the OpenClaw plugin IS the opt-in (same class as Pi's
   // extension — the installer writes it and nothing auto-registers), so the
   // seam is registered in the map and the per-machine gate does not apply.
