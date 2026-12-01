@@ -556,8 +556,9 @@ def test_cli_off_then_on_round_trip(cli):
     assert "no longer records Tortoise sessions in " in off.stdout
     assert "other checkouts keep their own recorder" in off.stdout
     assert "The MCP connection was not touched." in off.stdout
-    assert "still reaches Tortoise memory" in off.stdout, (
-        "a run that removed a seam may say the connection survives")
+    # …and NOTHING about reachability: this verb never reads an MCP config, so
+    # it cannot know whether the harness reaches Tortoise (final review, P2).
+    assert "still reaches Tortoise memory" not in off.stdout
     # The Organization switch is a DIFFERENT action and must be named as such.
     assert "Settings → Memory sources" in off.stdout
 

@@ -1045,17 +1045,27 @@ def write_fork_unsure_at(graph: Any, org_id: str, at: str, *,
                          status_from_mirror: bool | None = None) -> str:
     """#2407 "not sure yet — decide later" record (Data Model 1 encoding).
 
-    Records the moment the fork question was deferred WITHOUT consuming the
-    fork value: ``fork`` stays NULL, so the fork card keeps
-    rendering as answerable ('ask'). The timestamp is server-stamped ISO
-    (the endpoint computes it); a repeat answer LWW re-stamps (never a 409).
+    Records the moment the fork question was deferred: ``fork`` is NULL and
+    ``fork_unsure_at`` is stamped, so the fork card keeps rendering as
+    answerable ('ask'). The timestamp is server-stamped ISO (the endpoint
+    computes it); a repeat answer LWW re-stamps (never a 409).
+
+    ⛔ #14907 stage 6 (spec page 2, owner's words): "'Not sure yet — decide
+    later' stays clickable (it is designed to be re-answerable; today it
+    locks)". So a deferral is accepted while the Organization's setup is OPEN
+    **even when a real answer already exists**, and it CLEARS that answer in the
+    same statement — the deferral and a fork value are mutually exclusive by
+    #2407's own invariant ("the marker is meaningful only while fork IS NULL"),
+    and "I'm not sure after all" is a legitimate change of a CHANGEABLE answer
+    (`CHANGEABLE_WHILE_OPEN`, which **OVERRIDES** the set-once fork rule). A
+    complete or compact Organization still cannot defer: its answer is final.
+
     Returns:
-      'recorded' — fork still unset and the org is not compact →
-        node.fork_unsure_at = $at. (A compact org is never asked the fork
-        card; its fork card does not render — recording unsure is a
-        contradictory client signal.)
-      'conflict' — fork already set (the org already answered) or the org
-        is compact → nothing recorded.
+      'recorded' — the org is not complete and not compact → ``fork`` is
+        cleared and node.fork_unsure_at = $at. (A compact org inherited its fork
+        at creation and is never asked the card, so recording a deferral there
+        is a contradictory client signal.)
+      'conflict' — the org is complete or compact → nothing recorded.
     """
     if not isinstance(at, str) or not at:
         raise ValueError("fork_unsure_at must be a non-empty timestamp")
@@ -1067,12 +1077,24 @@ def write_fork_unsure_at(graph: Any, org_id: str, at: str, *,
                    f"MERGE (n:{ONBOARDING_NODE_LABEL} {{org_id: $org_id}}) "
                    "ON CREATE SET n.status = $os_status, n.version = 1, "
                    "n.member_progress = $os_member_progress "
-                   "WITH n, CASE WHEN n.fork IS NULL "
+                   # Deferrable iff setup is open and the fork was not
+                   # INHERITED (compact) — the SAME two conditions `write_fork`
+                   # uses for a change, so the two verbs cannot disagree about
+                   # when the question is still open.
+                   "WITH n, CASE WHEN coalesce(n.status, 'active') <> 'complete' "
                    "AND NOT coalesce(n.compact, false) THEN 'recorded' "
                    "ELSE 'conflict' END AS outcome "
-                   "SET n.fork_unsure_at = CASE WHEN n.fork IS NULL "
+                   "SET n.fork_unsure_at = CASE "
+                   "WHEN coalesce(n.status, 'active') <> 'complete' "
                    "AND NOT coalesce(n.compact, false) THEN $at "
                    "ELSE n.fork_unsure_at END "
+                   # …and the ANSWER is cleared, because the marker is only
+                   # meaningful while `fork` IS NULL (#2407). Setting the
+                   # property to NULL removes it in Cypher.
+                   "SET n.fork = CASE "
+                   "WHEN coalesce(n.status, 'active') <> 'complete' "
+                   "AND NOT coalesce(n.compact, false) THEN NULL "
+                   "ELSE n.fork END "
                    f"MERGE (s_tn:{ONBOARDING_STEP_LABEL} "
                    "{org_id: $org_id, step_id: 'team-named'}) "
                    f"MERGE (n)-[:{COMPLETED_STEP_EDGE}]->(s_tn) "

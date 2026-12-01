@@ -588,15 +588,25 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_unsure_after_fork_set_is_conflict_409(self):
-        """An unsure record after the org already answered is contradictory
-        (the fork card no longer renders) → 409 fork_already_set."""
+    def test_unsure_after_fork_set_is_accepted_and_clears_the_answer(self):
+        """#14907 stage 6 — **OVERRIDES** the old contradiction: the spec says
+        "'Not sure yet — decide later' stays clickable (it is designed to be
+        re-answerable; today it locks)", so on an OPEN org a deferral after a
+        real answer is a legitimate change back to "not decided" (200), and it
+        clears the answer (#2407's invariant: the marker is meaningful only
+        while `fork` IS NULL).
+
+        Mutation: restore the `WHEN n.fork IS NULL` guard → this 409s and the
+        spec's sentence becomes false."""
         tc, _org_id = _registered_client()
         try:
             tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
             r = tc.post("/v1/onboarding/state/checkpoint",
                         json={"fork_unsure_at": True})
-            assert r.status_code == 409
+            assert r.status_code == 200, r.text
+            body = r.json()["onboarding"]
+            assert body.get("fork") is None, "the deferral supersedes the answer"
+            assert body.get("fork_unsure_at"), "the deferral is stamped"
         finally:
             tc.__exit__(None, None, None)
 
@@ -670,10 +680,19 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_writer_conflict_on_compact_and_fork_set(self):
-        """Graph-level writer contract: 'conflict' when the org is compact
-        (never asked the fork card) or already forked; 'recorded' otherwise;
-        the marker never lands on a forked/compact node."""
+    def test_writer_conflict_on_compact_and_complete_but_not_on_a_forked_open_org(self):
+        """Graph-level writer contract after #14907 stage 6: 'conflict' when the
+        org is compact (never asked the fork card) or COMPLETE (its answer is
+        final); 'recorded' otherwise — including on an open org that already
+        answered, because the spec makes "Not sure yet — decide later"
+        re-answerable ("it is designed to be re-answerable; today it locks"),
+        and the deferral then CLEARS the answer (#2407's invariant: the marker
+        is meaningful only while `fork` IS NULL).
+
+        Mutations: restore the old `WHEN n.fork IS NULL` guard → the forked-open
+        case 409s again (the spec's own sentence becomes false); drop the
+        `status <> 'complete'` guard → a complete org's answer is wiped by a
+        deferral."""
         import uuid
 
         from tortoise.hosted_api import _make_sdk as _ms
@@ -685,12 +704,25 @@ class TestForkUnsureAt:
             gc, tc, "2026-01-01T00:00:00+00:00") == "conflict"
         assert onboarding_state.read_onboarding_node(gc, tc).get(
             "fork_unsure_at") is None
-        # forked org → conflict
+        # COMPLETE org → conflict, and its answer survives
+        td = f"fu-done-{uuid.uuid4().hex[:8]}"
+        gd = _ms(namespace=td)._get_proj()
+        onboarding_state.write_fork(gd, td, "self")
+        onboarding_state.write_status(gd, td, onboarding_state.STATUS_COMPLETE)
+        assert onboarding_state.write_fork_unsure_at(
+            gd, td, "2026-01-01T00:00:00+00:00") == "conflict"
+        node = onboarding_state.read_onboarding_node(gd, td)
+        assert node.get("fork") == "self", "a final answer is not cleared"
+        assert node.get("fork_unsure_at") is None
+        # forked OPEN org → recorded, and the answer is CLEARED
         tf = f"fu-forked-{uuid.uuid4().hex[:8]}"
         gf = _ms(namespace=tf)._get_proj()
         onboarding_state.write_fork(gf, tf, "self")
         assert onboarding_state.write_fork_unsure_at(
-            gf, tf, "2026-01-01T00:00:00+00:00") == "conflict"
+            gf, tf, "2026-01-01T00:00:00+00:00") == "recorded"
+        node = onboarding_state.read_onboarding_node(gf, tf)
+        assert node.get("fork") is None, "the deferral supersedes the answer"
+        assert node.get("fork_unsure_at") == "2026-01-01T00:00:00+00:00"
         # fresh org → recorded
         tr = f"fu-fresh-{uuid.uuid4().hex[:8]}"
         gr = _ms(namespace=tr)._get_proj()
