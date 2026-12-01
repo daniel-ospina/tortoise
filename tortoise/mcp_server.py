@@ -41,11 +41,21 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
-# ⛔ `is_terminal_status` is NOT imported here: its one live consumer was
-# `tortoise_query`'s `tag=` arm, which #11609 lane P12 ARCHIVED. The predicate moved
-# WITH the capability (`TortoiseSDK.search_knowledge`'s tag arm carries #13034's
-# `is_closed`/`stage_slot` axes) rather than dying with the spelling — so this module
-# has no reader left, and ruff's F401 is the gate that says so.
+# ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
+# its one live consumer was `tortoise_query`'s `tag=` arm, and that door was ARCHIVED. The
+# CAPABILITY moved WITH it — `TortoiseSDK.search_knowledge`'s `tag=` arm now asks the
+# predicate with #13034's `is_closed`/`stage_slot` axes, so nothing is lost on the served
+# surface. What is still owed is the ARCHIVE: the frozen handler in
+# `archive/mcp-tools/b12-last-three/tortoise_query.py` reads `_is_terminal_status`, and
+# that record's restore recipe is "copy each block back into the file named in ITS OWN
+# banner" — dropping this name makes a restore `NameError` on its first tombstone
+# question while `archive_surface.py verify-anchors` stays green (it proves byte-identity
+# only). `tests/test_archive.py::TestRestoreDependenciesResolve::\
+# test_every_free_name_in_a_frozen_handler_resolves_in_its_module` is the DERIVED gate
+# that caught exactly this, and the `noqa` below is the same shape as the
+# `ERR_UNAUTHORIZED` one 12 lines down — a name the archived tool needs at RUNTIME, not
+# the tool itself. Delete both this import and the archive record together, or neither.
+from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F401  (archived-handler dependency)  # #12502/#13034
 from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
                                _current_scopes, _current_legacy_full_access,
                                _current_graph_id, _transport_mode, _tool_group,
