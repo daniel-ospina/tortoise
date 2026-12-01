@@ -45,11 +45,13 @@ pre-registered win, and it lifts `hasPart` precision **0.8 / 0.6 → 1.0** and r
 0.3125** (recorded / fresh BEFORE, against 1.0 and 0.3125 in both after runs).
 **Beyond that arrow, nothing moves.** Alias merge is still 0.000 (one entity, but `Acme Corp`
 unaddressable — surface-form coverage 0.5, unchanged), NOOP and ENRICH are still 0.000 on both
-profiles (a restatement still multiplies the claim layer in **every** sample — the `Point` series
-reads 4→8, 4→9, 4→7, 5→9, 5→12, 7→11 — and lands as a *supersession* in 3 of the 6 tier-profile
-runs, the NOOP arm firing in exactly one; a second source still attaches nothing — `sources_attached:
-0`), `T-portfolio-reuse` is still 0/1 with
-**`band_reuse: 0`** — the reuse arm never fired on the sentence it was written for — `T-cross-document`
+profiles (a restatement still multiplies the claim layer in **all eight** tier-profile runs — `Point`
+reads 4→6, 4→8 recorded; 7→11, 4→9 fresh BEFORE; 5→12, 4→8, 4→7, 5→9 after — and lands as a
+*supersession* in 3 of the 6 runs that record the counter, the NOOP arm firing in exactly one; a
+second source attaches nothing in the after arm, its 0 measured in all 34 after receipts and the
+`sources_attached` key **absent from every BEFORE receipt**, so before is UNMEASURED for it),
+`T-portfolio-reuse` is still 0/1 with **`band_reuse: 0` in both after runs** (`connection_dispatch`
+is absent at the BEFORE head) — the reuse arm never fired on the sentence it was written for — `T-cross-document`
 still never links the feature to the product, `T-minutiae` is still vacuous (the tier creates **zero**
 entity nodes, so the admission test has nothing to admit), and the core profile still mints almost no
 entities, which fails six rows for a reason stages 1–4 do not address. Raw tally **14 → 16–17 PASS**,
@@ -139,9 +141,9 @@ fixed *the same* defect (orientation), and both now beat their bars (0.6 and 0.4
 | tier | number | mechanism, named from the run |
 |---|---|---|
 | `T-alias` | 0.000, coverage 0.500, both profiles, all four samples | The nodes **do** fold (one entity), but only one of the two surface forms resolves — `alias_surface_form_coverage` 0.5 means `Acme Corp` is **unaddressable** after the fold. A merge a later document cannot address is not a merge the design can use. Stage 1's binding rungs reach it only through D3's choice band (a legal-form match is `evidence 0.90`, deliberately *not* bound), and the capture path's escalation rung has no caller. |
-| `T-noop` | 0.000, both profiles, all samples | Second ingestion of the same document lands as a *supersession* in 3 of the 6 tier-profile runs (`supersessions: 1–2`, `noops: 0`) and multiplies the claim layer in **all six**; the widest case is `after-run1` / product-strategy, `supersessions: 2`, Points **4 → 8**. ⚠️ **One sample contradicts "the NOOP arm never fired"**: `after-run2` / core returns `noops: 1`, `supersessions: 0`, `admission_demoted: 1` — `identity_outcome` **did** recognise the restatement there — and the claim layer still grows 4 → 7. `identity_outcome` refines D1's verdict, and D1 said **UPDATE** for each claim in the other five. The node multiplication `#14691` measured survives in every sample. |
-| `T-enrich` | 0.000, both profiles, all samples | Second source on an existing fact: `sources_attached: 0`, Points **4 → 10**. The attach-source arm attaches nothing on the tier built to test it. |
-| `T-portfolio-reuse` | 0/1 on both profiles, all samples | `connection_dispatch.stats.bands.impl.band_reuse = 0` — the reuse arm **never fired**, on the sentence it was written for (*"Both Alpha and Beta use the same audit-log module … consumed by both"*). The module is typed `module`, which `product-strategy` **does not declare**, so admission demotes it and then restores it only because an item references it (`"RESTORED as nodes … the audit-log module"`), and the tier's declared-kind scan never sees it — `audit-log` resolves **false**. One module, two edges is still unexpressible. |
+| `T-noop` | 0.000, both profiles, all samples | Second ingestion of the same document multiplies the claim layer in **all eight** runs — `Point` 4→6, 4→8 recorded; 7→11, 4→9 fresh BEFORE; 5→12, 4→8 (`after-run1` core / product-strategy), 4→7, 5→9 after — and lands as a *supersession* in 3 of the 6 runs that record the counter (the recorded bundle does not carry it). The **widest** is `after-run1` / core, `supersessions: 2`, Points **5 → 12**. ⚠️ **One run contradicts "the NOOP arm never fired"**: `after-run2` / core returns `noops: 1`, `supersessions: 0`, `admission_demoted: 1` — the identity outcome **did** recognise the restatement there — and the claim layer still grows 4 → 7. ⚠️ Whether D1 voted **UPDATE** on the others is **not carried by any artifact**: `identity_outcome` is absent from all 102 receipts (§5.3 says the SDK envelope drops it), so the reading rests on `supersessions ≥ 1` in three runs; the other two (`before` / product-strategy, `after-run2` / product-strategy) grow with *neither* a supersession nor a NOOP, and their decision path is unrecorded. The node multiplication `#14691` measured survives in every run. |
+| `T-enrich` | 0.000, both profiles, all samples | Second source on an existing fact: `sources_attached: 0` in **both after runs** — the key is absent from **every** BEFORE receipt (0 of 34), so the before arm is UNMEASURED for it, never zero — while the claim layer grows in all eight runs, `Point` 5→12, 5→12 recorded; 4→12, 4→12 fresh BEFORE; 5→16, 4→10, 3→9, 4→15 after. The attach-source arm attaches nothing on the tier built to test it. |
+| `T-portfolio-reuse` | 0/1 on both profiles, all samples | `connection_dispatch.stats.bands.impl.band_reuse = 0` in **both after runs** (the whole `connection_dispatch` object is absent from the BEFORE receipts, so before is UNMEASURED for it) — the reuse arm **never fired**, on the sentence it was written for (*"Both Alpha and Beta use the same audit-log module … consumed by both"*). The module is typed `module`, which `product-strategy` **does not declare**, so admission demotes it and then restores it only because an item references it (`"RESTORED as nodes … the audit-log module"`), and the tier's declared-kind scan never sees it — `audit-log` resolves **false**. One module, two edges is still unexpressible. |
 | `T-cross-document` | `relation_recall` 0.000, all samples | The product id **is** reused (`reuse_ok` 1.000) and the feature is still re-created with no edge to it. This is `#14912`'s own stated residual ("stays stage 1's store binding, not stage 3's candidate generation") — measured here as unchanged. |
 | `T-minutiae` | UNMEASURED (0 entities), all samples | The tier creates **zero** entity nodes on **both** profiles, so `minutiae_as_node_rate` is 0/0. Stage 4's admission test cannot be credited or blamed: a rate over an empty population is not a pass, and the pre-registered verdict is right to say so. |
 | `T-easy` (core), `T-cross-*` (core), `T-portfolio-reuse` (core) | 0.000 | The core profile still mints almost no entities — `entity_recall` 0.000 on `T-easy`/`T-cross-sentence`/`T-cross-paragraph`, 0.500 on `T-cross-document`. Nothing in stages 1–4 gives a pack-less install anywhere to put a `product`/`feature`. Six failing rows have this one cause. |
@@ -286,8 +288,8 @@ artifacts as a finding, outside the 42 rows, precisely because the 42 rows do no
 | 8 | `T-same-name-different-parent` core | UNMEASURED | Zero `login` entities to tell apart. |
 | 9 | `T-portfolio-reuse` | 0.000 | The module's kind is undeclared → demoted/restored, never scanned; `band_reuse` 0 (§4). |
 | 13 | `nand_false_positives` | UNMEASURED | No resolved, undisputed negative in the corpus — **and §6 is what that hides.** |
-| 15 | `T-noop` | 0.000 | D1 votes UPDATE on a restatement; the identity ladder refines a verdict, so it cannot overrule one. |
-| 16 | `T-enrich` | 0.000 | `sources_attached: 0`; the source axis reads UNKNOWN and UNKNOWN never licenses an attach. |
+| 15 | `T-noop` | 0.000 | A restatement multiplies the claim layer in all eight runs, and `supersessions ≥ 1` in 3 of the 6 that record it; the identity ladder refines a verdict, so it cannot overrule one. |
+| 16 | `T-enrich` | 0.000 | `sources_attached: 0` in both after runs (the key is absent before); the source axis reads UNKNOWN and UNKNOWN never licenses an attach. |
 | 18 | `T-minutiae` | UNMEASURED | Zero entity nodes → 0/0. Stage 4 is neither credited nor blamed. |
 | 19 | relation precision | 0.269 / 0.273 (bar 0.60) | Improved, still failing. The unplanted population is now **16–19 of 22–26 edges**; `related` (the `#14691` T6 collapse) is still written 5–6 times per run and `IMPL` 7–10 times. |
 | 20–22 | JEV reliability | UNMEASURED | No credential **and** no reachable rung (§5.3). |
@@ -305,8 +307,8 @@ move the alias tier, stage 2's identity outcome does not move NOOP or ENRICH, an
 test cannot be evaluated on its own tier because that tier creates no nodes at all. The two rows the
 design most needs to be true for the product model — *a shared module binds twice* and *a restatement
 does not multiply the claim layer* — are still 0.000, with the mechanisms named above, and neither is
-a threshold problem: they are missing wiring (`band_reuse` never fires; the escalate rung has no
-caller; the source axis reads UNKNOWN).
+a threshold problem: they are missing wiring (`band_reuse` never fires in either after run — before is
+unmeasured for it; the escalate rung has no caller; the source axis reads UNKNOWN).
 
 **And the one regression is where the design is most confident.** The contradiction path — the thing
 `#14913` called the mechanism's strongest result — now writes 44–50 NAND operators across a corpus
