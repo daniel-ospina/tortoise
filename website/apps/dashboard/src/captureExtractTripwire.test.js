@@ -431,8 +431,8 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // An ANCESTOR anchor still ends with the fragment, so it is still read.
   // BRACKET- AND PAREN-AWARE, not a split: `div[role = "status"]` and `div[role="status" i]` split
   // INSIDE the brackets, so the last token became `"status"]` / `i]` and the whole spacing arm went
-  // blind to those spellings — a regression against the parent revision, measured (parent 11/1 RED,
-  // before this fix 12/0 GREEN on `[role="status" i] { min-height: 1.6rem }`).
+  // blind to those spellings — a defect the previous revision introduced, measured (cfd8c28 11/1
+  // RED, its parent df52762 12/0 GREEN on `[role="status" i] { min-height: 1.6rem }`).
   const lastCompound = (sel) => {
     let depth = 0
     let cut = 0
@@ -586,7 +586,8 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'while a `:empty`-only scan stayed green (12/0). Because NO declaration may disagree, '
     + 'position, order and `!important` need no cascade model. ⛔ KNOWN OVER-BLOCKS: a tangled but '
     + 'CORRECT spelling such as `margin: 0; margin-top: -0.8rem; margin-bottom: -0.8rem` reds — '
-    + 'spell the value once; `:not(:empty) { margin: 0 }` cannot reach the empty state yet reds; '
+    + 'spell the value once; `margin: 0` on a rule that does NOT negate the empty state reds (a '
+    + '`:not(:empty) { margin: 0 }` rule is green — it cannot reach the empty region); '
     + '`:has(...)`-scoped rules red (they cannot apply while the region is empty); `calc()`/`%`/`em` '
     + 'values and a bare `margin: auto` red. Only `rem` literals and unitless zero '
     + 'are read: a misspelled unit (`-0.8re`) counts as a disagreement, which is the safe direction '
@@ -630,7 +631,12 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
       // the nav is the declaring compound (`… > .wizard-nav`, `… .wizard-nav`) …
       if (/\.wizard-nav\s*(?::[\w-]+(?:\([^)]*\))?)*\s*$/i.test(p)) return true
       // … or it sits in a trailing wrapper group (`> :is(.wizard-nav, .wizard-nav-actions)`)
-      return /\)\s*$/.test(p)
+      // … only a trailing group whose LAST inner compound is the nav:
+      // `> :is(.wizard-nav, .wizard-nav-actions)`. A bare `/)\)\s*$/` also matched any part ending
+      // in a functional pseudo-class, so an ordinary margin on a nav CHILD
+      // (`.harness-connect > .wizard-nav button:not(:first-child) { margin-top: 0.4rem }`) was read
+      // as a nav-premise violation — a false RED this delta introduced (parent 12/0, measured 11/1).
+      return /\.wizard-nav\b(?![\w-])(?:\s*,[^()]*)?\s*\)\s*$/i.test(p)
     })
     if (!namesContainer && !namesNav) continue
     for (const decl of body.split(';')) {
