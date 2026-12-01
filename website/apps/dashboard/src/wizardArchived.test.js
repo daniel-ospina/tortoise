@@ -58,9 +58,70 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
   // that the two halves of the payload a user copies disagree. review cycle 6
   // measured exactly that mutant surviving (display half on the shared leaf, the
   // `wizardCopy(...)` half hardcoded).
-  assert.match(src,
-    /wizardCopy\(HARNESS_INSTALL\[wizardHarness \|\| 'claude'\]\(harnessKey\) \+ HARNESS_SKILLS\(wizardHarness \|\| 'claude'\)/,
-    'the payload a user COPIES must be built from one leaf, like the one displayed')
+  // ⛔ review cycle 7: anchoring only the PREFIX left the payload's ONE
+  // conditional part — the persist clause — unpinned, so the copied text could
+  // gain a line the displayed text lacks (measured: a copy-only `welcomeKey`
+  // guard change appended `export TORTOISE_API_KEY=null` to the copied block
+  // with the whole suite green). Rather than extend a regex over a 4-clause
+  // ternary, assert EQUALITY: the copied expression must BE the displayed one,
+  // clause for clause. Two expressions that must agree are pinned as agreeing.
+  const preStart = src.indexOf('<pre className="snippet"', src.indexOf('LEGACY_WIZARD_ARCHIVED && welcomeOriented'))
+  const preEnd = src.indexOf('</pre>', preStart)
+  assert.ok(preStart > -1 && preEnd > preStart, 'the archived snippet block must resolve')
+  // The <pre> renders its children CONCATENATED, so the display side is those
+  // child expressions joined by '+' — collect them with a brace scanner (no
+  // regex can do this: the persist clause nests braces and parens).
+  const preBody = src.slice(preStart, preEnd).replace(/<pre[^>]*>/, '')
+  const children = []
+  let depth = 0
+  let from = -1
+  for (let i = 0; i < preBody.length; i += 1) {
+    const ch = preBody[i]
+    if (ch === '{') { if (depth === 0) from = i + 1; depth += 1 }
+    else if (ch === '}') { depth -= 1; if (depth === 0 && from > -1) { children.push(preBody.slice(from, i)) } }
+  }
+  assert.ok(children.length >= 3, 'the archived snippet must have its three expressions')
+  const displayed = children.map((c) => c.trim()).join('+')
+  const copyStart = src.indexOf('wizardCopy(', preEnd)
+  assert.ok(copyStart > -1, 'the archived copy control must resolve')
+  const copyEnd = src.indexOf(", 'harness')", copyStart)
+  assert.ok(copyEnd > copyStart, 'the copy control must pass its payload and label')
+  const copied = src.slice(copyStart + 'wizardCopy('.length, copyEnd)
+    .split('\n').map((l) => l.trim()).filter(Boolean).join('')
+    .replace(/\s+/g, '')
+  // Compare CLAUSE-WISE, with redundant wrapping parens removed: the copy site
+  // parenthesises the ternary for string concatenation and the JSX child does
+  // not, and that difference is spelling, not behaviour. Everything else — the
+  // leaf used by each half, and the persist clause's four conditions — must be
+  // textually identical, which is what actually caught the divergence.
+  const unwrap = (expr) => {
+    let e = expr.trim()
+    while (e.startsWith('(') && e.endsWith(')')) {
+      let depth = 0
+      let closes = false
+      for (let i = 0; i < e.length; i += 1) {
+        if (e[i] === '(') depth += 1
+        else if (e[i] === ')') { depth -= 1; if (depth === 0) { closes = i === e.length - 1; break } }
+      }
+      if (!closes) break
+      e = e.slice(1, -1).trim()
+    }
+    return e
+  }
+  const clauses = (expr) => {
+    const out = []
+    let depth = 0
+    let cur = ''
+    for (const ch of expr) {
+      if (ch === '(' || ch === '[' || ch === '{') depth += 1
+      if (ch === ')' || ch === ']' || ch === '}') depth -= 1
+      if (ch === '+' && depth === 0) { out.push(unwrap(cur)); cur = '' } else cur += ch
+    }
+    out.push(unwrap(cur))
+    return out.map((c) => c.replace(/\s+/g, '')).filter(Boolean)
+  }
+  assert.deepEqual(clauses(copied), clauses(displayed),
+    'the payload a user COPIES must be the payload displayed — clause for clause, persist conditions included')
   assert.doesNotMatch(src, /HARNESS_INSTALL\[wizardHarness\]\(/,
     'a bare table lookup on the raw state throws (a white screen on rollback)')
 
