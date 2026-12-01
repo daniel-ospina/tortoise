@@ -1439,7 +1439,17 @@ jobs:
                   fi
                 fi
               fi
-              if [ "$patch_newcommit" -eq 1 ] && [ "$patch_ancestry_unreadable" -eq 0 ]; then
+              # ⛔ NO `patch_ancestry_unreadable` TERM ON THIS ONE, DELIBERATELY — and it is not an
+              # oversight. `patch_newcommit` is set only inside the `for p_tok` loop, which runs
+              # AFTER every branch-side guard, and each of those guards `return 1`s on a read
+              # failure (:1208, :1218, :1219, :1225, :1234). So `patch_newcommit=1` together with
+              # `patch_ancestry_unreadable=1` is UNREACHABLE — measured: adding the term here and
+              # then deleting it again reddens 0 rows either way, because no fixture can
+              # construct the pair. An unreachable condition is a guard that cannot fire, which is
+              # worse than no guard: it reads as protection of a case that does not exist. The
+              # REWRITTEN note above DOES need its term — `patch_rewritten` is set at :1170,
+              # before those guards — and `(t32c2)` pins that one.
+              if [ "$patch_newcommit" -eq 1 ]; then
                 # ⛔ WHICH SHAPES CARRY, stated correctly (review of #14930, P1). Only a
                 # ZERO-NET-DIFF change carries: a rebase, a force-push, a merge-forward,
                 # an empty commit, a commit-message edit. The text here used to name "a
