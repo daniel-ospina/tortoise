@@ -98,7 +98,11 @@ def main(argv: list[str]) -> int:
         return 0
     raw = CORPUS.read_text()
     indent = 1 if raw.startswith("{\n \"") else 2
-    CORPUS.write_text(json.dumps(built["corpus"], indent=indent) + ("\n" if raw.endswith("\n") else ""))
+    # ⛔ `ensure_ascii=False`: the corpus is hand-written prose carrying em dashes and §
+    # marks, and the default escaping rewrote every one of them as a \u escape — a 1,700-line
+    # diff whose real change was ~60 lines. The writer must not reformat text it did not author.
+    CORPUS.write_text(json.dumps(built["corpus"], indent=indent, ensure_ascii=False)
+                      + ("\n" if raw.endswith("\n") else ""))
     with_gt = sum(1 for t in built["corpus"]["tiers"]
                   if (t.get("expect") or {}).get("nand_ground_truth"))
     print(f"wrote expect.nand_ground_truth for {with_gt} tier(s) "

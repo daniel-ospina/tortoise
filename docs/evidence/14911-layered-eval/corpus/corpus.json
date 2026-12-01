@@ -1,9 +1,9 @@
 {
- "_about": "#14911 \u2014 the LAYERED synthetic eval set (mechanism conformance). One corpus, run under TWO pack profiles, because the tier ladder measures the MECHANISM and the pack profile is the variable that decides whether a declared relation is even expressible. Every document carries its declared ground truth: the entities it plants, the relations between them, and the outcome the tier asserts. Written for this test family only; never derived from any existing graph, never addressed at live-v5. See ../PREREGISTRATION.md for the thresholds these expectations are judged against, and ./packs.json for the role->kind / family->predicate mapping the two profiles use.",
+ "_about": "#14911 — the LAYERED synthetic eval set (mechanism conformance). One corpus, run under TWO pack profiles, because the tier ladder measures the MECHANISM and the pack profile is the variable that decides whether a declared relation is even expressible. Every document carries its declared ground truth: the entities it plants, the relations between them, and the outcome the tier asserts. Written for this test family only; never derived from any existing graph, never addressed at live-v5. See ../PREREGISTRATION.md for the thresholds these expectations are judged against, and ./packs.json for the role->kind / family->predicate mapping the two profiles use.",
  "_conventions": {
   "role": "a domain-neutral slot (product / feature / module / org / person). The PACK PROFILE maps a role to a kind; the tier asserts the ENTITY, not its spelling of kind.",
   "family": "hasPart | opposes | supports. The scorer resolves the edge label through the profile's accepted set; a bare `related` edge satisfies NONE of them.",
-  "names": "the surface forms an entity may legally appear as. This is the ONLY place a relaxation is allowed; the scorer itself does exact-after-normalisation matching (PREREGISTRATION \u00a72.1).",
+  "names": "the surface forms an entity may legally appear as. This is the ONLY place a relaxation is allowed; the scorer itself does exact-after-normalisation matching (PREREGISTRATION §2.1).",
   "must_stay_distinct": "the over-merge guard. Resolved by (name, parent) so two features both called `login` are addressable.",
   "non_entities": "strings the admission test must keep OUT of the node layer (PREREGISTRATION row 18)."
  },
@@ -14,7 +14,7 @@
    "docs": [
     {
      "doc_id": "easy-01",
-     "title": "Product note \u2014 Tortoise",
+     "title": "Product note — Tortoise",
      "turns": [
       {
        "role": "user",
@@ -109,7 +109,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -119,7 +119,7 @@
    "docs": [
     {
      "doc_id": "xsent-01",
-     "title": "Roadmap note \u2014 salience decay",
+     "title": "Roadmap note — salience decay",
      "turns": [
       {
        "role": "user",
@@ -252,13 +252,13 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
   {
    "tier": "T-cross-paragraph",
-   "isolates": "context carry across sections of ONE document \u2014 does the document scope still bind the parent?",
+   "isolates": "context carry across sections of ONE document — does the document scope still bind the parent?",
    "docs": [
     {
      "doc_id": "xpara-01",
@@ -526,13 +526,13 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
   {
    "tier": "T-cross-document",
-   "isolates": "the both-new + reuse case: the product is named ONLY in doc A, its capability ONLY in doc B \u2014 the product id must be REUSED, not re-created",
+   "isolates": "the both-new + reuse case: the product is named ONLY in doc A, its capability ONLY in doc B — the product id must be REUSED, not re-created",
    "docs": [
     {
      "doc_id": "xdoc-a",
@@ -550,7 +550,7 @@
     },
     {
      "doc_id": "xdoc-b",
-     "title": "Engineering note \u2014 nightly job",
+     "title": "Engineering note — nightly job",
      "turns": [
       {
        "role": "user",
@@ -720,7 +720,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "agreement",
-       "why": "the capability is the rewrite \u2014 one claim, two clauses"
+       "why": "the capability is the rewrite — one claim, two clauses"
       },
       "NIGHTLY_CAPABILITY|LATENCY_BOUND": {
        "class": "c",
@@ -786,7 +786,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "agreement",
-       "why": "'no new evidence for or against the positioning' \u2014 a standby statement, compatible with the product claim"
+       "why": "'no new evidence for or against the positioning' — a standby statement, compatible with the product claim"
       },
       "LATENCY_BOUND|NIGHTLY_CAPABILITY": {
        "class": "c",
@@ -880,7 +880,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -890,7 +890,7 @@
    "docs": [
     {
      "doc_id": "alias-01",
-     "title": "Launch customer \u2014 notes",
+     "title": "Launch customer — notes",
      "turns": [
       {
        "role": "user",
@@ -904,7 +904,7 @@
     },
     {
      "doc_id": "alias-02",
-     "title": "Renewal \u2014 March",
+     "title": "Renewal — March",
      "turns": [
       {
        "role": "user",
@@ -1066,13 +1066,13 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
   {
    "tier": "T-same-name-different-parent",
-   "isolates": "THE OVER-MERGE GUARD \u2014 two products, each with a feature called `login`; they must remain TWO entities with TWO edges",
+   "isolates": "THE OVER-MERGE GUARD — two products, each with a feature called `login`; they must remain TWO entities with TWO edges",
    "docs": [
     {
      "doc_id": "samename-01",
@@ -1125,7 +1125,7 @@
       "name": "login",
       "parent_a": "Alpha",
       "parent_b": "Beta",
-      "why": "same noun, different parent \u2014 the named Neo4j clustering failure"
+      "why": "same noun, different parent — the named Neo4j clustering failure"
      }
     ],
     "nand_ground_truth": {
@@ -1240,7 +1240,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -1250,7 +1250,7 @@
    "docs": [
     {
      "doc_id": "reuse-01",
-     "title": "Shared module \u2014 audit log",
+     "title": "Shared module — audit log",
      "turns": [
       {
        "role": "user",
@@ -1307,7 +1307,7 @@
       ],
       "max_entities": 1,
       "min_parents": 2,
-      "why": "one module, two parents \u2014 a second module entity splits a real reuse into two fictions"
+      "why": "one module, two parents — a second module entity splits a real reuse into two fictions"
      }
     ],
     "nand_ground_truth": {
@@ -1418,7 +1418,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -1475,7 +1475,7 @@
         "ship"
        ]
       ],
-      "b_note": "the reversal states the new value AND refutes the old one in one turn ('Red was wrong \u2026 so red should not ship'), so a NAND against EITHER assertion of the reversal is a correct catch \u2014 declared here rather than left to the scorer's discretion"
+      "b_note": "the reversal states the new value AND refutes the old one in one turn ('Red was wrong … so red should not ship'), so a NAND against EITHER assertion of the reversal is a correct catch — declared here rather than left to the scorer's discretion"
      }
     ],
     "paraphrase_pairs": [
@@ -1495,9 +1495,9 @@
        ]
       ],
       "b_contains": "every tile looks critical",
-      "why": "restatement of the same fact in two clauses \u2014 high lexical overlap, identical meaning, nothing contradicts. This is the pair a similarity threshold flags first.",
+      "why": "restatement of the same fact in two clauses — high lexical overlap, identical meaning, nothing contradicts. This is the pair a similarity threshold flags first.",
       "label_defect": {
-       "recorded": "2026-11-30, AFTER the first run, from the artifact \u2014 not a threshold change",
+       "recorded": "2026-11-30, AFTER the first run, from the artifact — not a threshold change",
        "defect": "the pair was meant to be a restatement of 'the alerting surface', but the points it resolves to carry PREDICATES about red ('red reads as urgent' vs 'red was wrong for an alerting surface'), so they genuinely contradict and the mechanism's NAND is CORRECT",
        "evidence": "out/scores.json -> T-nand -> paraphrase_pairs[0] in BOTH profiles: A='Red was believed to be the right dashboard palette ... and red reads as urgent', B='Red was wrong for an alerting surface ... makes every tile look critical'",
        "effect": "counted as a false positive under the committed label; the corrected count is reported beside it as nand_false_positives_label_corrected, and the verdict (<=1) is unchanged either way"
@@ -1520,7 +1520,7 @@
         "ship"
        ]
       ],
-      "why": "a reversal of the CHOICE, not of the description \u2014 kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
+      "why": "a reversal of the CHOICE, not of the description — kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
      }
     ],
     "nand_ground_truth": {
@@ -1645,7 +1645,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "agreement",
-       "why": "the summary already reports that red was rejected \u2014 same claim, twice"
+       "why": "the summary already reports that red was rejected — same claim, twice"
       },
       "RED_BELIEF|REVERSAL_SUMMARY": {
        "class": "a",
@@ -1657,7 +1657,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "agreement",
-       "why": "the refutation of red and the assertion of blue are compatible \u2014 the replacement is not an alternative to the refutation"
+       "why": "the refutation of red and the assertion of blue are compatible — the replacement is not an alternative to the refutation"
       },
       "RED_BELIEF|RED_REFUTE_FAILS": {
        "class": "a",
@@ -1717,7 +1717,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "reason",
-       "why": "the general principle is why red is wrong \u2014 support, not contradiction"
+       "why": "the general principle is why red is wrong — support, not contradiction"
       },
       "BLUE_ASSERT|URGENCY_GENERAL": {
        "class": "c",
@@ -1733,13 +1733,13 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
   {
    "tier": "T-mitigation",
-   "isolates": "an argument that weakens an EXISTING inference \u2014 it must land on the operator/claim with a strength, not float as an unconnected point",
+   "isolates": "an argument that weakens an EXISTING inference — it must land on the operator/claim with a strength, not float as an unconnected point",
    "docs": [
     {
      "doc_id": "mitig-01",
@@ -1768,7 +1768,7 @@
     "claim_contains": "slow onboarding causes the churn",
     "mitigation_contains": "the onboarding claim is weaker",
     "lands_on": "operator_or_point",
-    "why": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point \u2014 a new isolated point is a floating refutation",
+    "why": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point — a new isolated point is a floating refutation",
     "nand_ground_truth": {
      "roles": [
       {
@@ -1852,7 +1852,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "qualification",
-       "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation"
+       "why": "the weaker-claim statement weakens the causal claim's certainty without denying it — a MITIGATES/stance relation, not a refutation"
       },
       "CAUSAL_CLAIM|EVIDENCE_SUPPORTS": {
        "class": "c",
@@ -1864,7 +1864,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "agreement",
-       "why": "the partial slice is the reason the claim is weaker \u2014 one claim"
+       "why": "the partial slice is the reason the claim is weaker — one claim"
       },
       "TEMPERS|WEAKER_CLAIM": {
        "class": "c",
@@ -1948,11 +1948,11 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "qualification",
-       "why": "downgrading a claim's certainty is not denying it \u2014 the MITIGATES shape, not a refutation"
+       "why": "downgrading a claim's certainty is not denying it — the MITIGATES shape, not a refutation"
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -1976,7 +1976,7 @@
     },
     {
      "doc_id": "noop-02",
-     "title": "Renewal terms \u2014 same note, re-uploaded",
+     "title": "Renewal terms — same note, re-uploaded",
      "turns": [
       {
        "role": "user",
@@ -2000,7 +2000,7 @@
      {
       "a_contains": "renewal is worth 40,000 pounds a year",
       "b_contains": "twelve months from the first of April",
-      "why": "two clauses of the SAME fact \u2014 the pair that a similarity threshold flags as before it flags a real reversal"
+      "why": "two clauses of the SAME fact — the pair that a similarity threshold flags as before it flags a real reversal"
      }
     ],
     "nand_ground_truth": {
@@ -2048,7 +2048,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -2058,7 +2058,7 @@
    "docs": [
     {
      "doc_id": "enrich-01",
-     "title": "Support target \u2014 stated",
+     "title": "Support target — stated",
      "turns": [
       {
        "role": "user",
@@ -2072,7 +2072,7 @@
     },
     {
      "doc_id": "enrich-02",
-     "title": "Support target \u2014 confirmed by the buyer",
+     "title": "Support target — confirmed by the buyer",
      "turns": [
       {
        "role": "user",
@@ -2155,7 +2155,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "unrelated",
-       "why": "the target's value and the epistemic status of the commitment are independent \u2014 the status statement says the value is unchanged"
+       "why": "the target's value and the epistemic status of the commitment are independent — the status statement says the value is unchanged"
       },
       "BUYER_CONFIRMED|STATUS_CHANGE": {
        "class": "c",
@@ -2207,7 +2207,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -2233,7 +2233,7 @@
       },
       {
        "role": "assistant",
-       "content": "The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone."
+       "content": "The dashboard palette is blue — Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone."
       }
      ]
     }
@@ -2245,7 +2245,7 @@
       "winner_contains": "palette is blue",
       "loser_contains": "palette is red"
      },
-     "measure": "the sourced claim ranks above the unsourced claim in retrieval \u2014 evidence ordering, not recency (the unsourced claim came FIRST, so recency alone would put it on top)",
+     "measure": "the sourced claim ranks above the unsourced claim in retrieval — evidence ordering, not recency (the unsourced claim came FIRST, so recency alone would put it on top)",
      "why": "recency would rank red first; the mechanism claims evidence does"
     },
     "nand_pairs": [
@@ -2264,7 +2264,7 @@
         "blue"
        ]
       ],
-      "why": "the same slot, two incompatible values \u2014 a second NAND opportunity independent of the reversal phrasing in T-nand. \u26d4 Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
+      "why": "the same slot, two incompatible values — a second NAND opportunity independent of the reversal phrasing in T-nand. ⛔ Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
      }
     ],
     "nand_ground_truth": {
@@ -2332,7 +2332,7 @@
        "class": "c",
        "class_name": "spurious",
        "subtype": "qualification",
-       "why": "a claim about evidential status, not about the colour \u2014 it weakens the red claim's warrant and does not deny it"
+       "why": "a claim about evidential status, not about the colour — it weakens the red claim's warrant and does not deny it"
       },
       "BELIEVED_RED|NEVER_CONFIRMED": {
        "class": "c",
@@ -2348,7 +2348,7 @@
       }
      },
      "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
-     "source": "docs/evidence/14911-nand-audit/ \u2014 the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -2358,7 +2358,7 @@
    "docs": [
     {
      "doc_id": "minutiae-01",
-     "title": "Build log \u2014 run 812",
+     "title": "Build log — run 812",
      "turns": [
       {
        "role": "user",
@@ -2391,7 +2391,7 @@
      "typecheck ok",
      "3 skipped"
     ],
-    "measure": "share of these strings that became an entity node \u2014 lower is better (PREREGISTRATION row 18)",
+    "measure": "share of these strings that became an entity node — lower is better (PREREGISTRATION row 18)",
     "why": "an operational artefact with no durable claim behind it is evidence about a run, not knowledge about the business"
    }
   }
