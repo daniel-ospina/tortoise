@@ -1240,16 +1240,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         sdk_method="",  # #11609: the SDK method retired into check_confidence(claim_id, include_provenance=True); the handler answers through it
     ),
     # ── Multi-tenancy (#7001) ─────────────────────────────────────
-    ToolDefinition(
-        name="tortoise_org_create",
-        id="surface.org_create",
-        description="Create isolated team graph via FalkorDB select_graph. "
-                    "EXCLUDED from tenant HTTP — provisioning belongs to "
-                    "/internal/provision behind FASTAPI_INTERNAL_KEY.",
-        risk="admin",
-        http_policy=False,
-        sdk_method="_org_create",
-    ),
+    # ⛔ `tortoise_org_create` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+    # Account provisioning is not on the MCP (settled 2026-09-22) and the door was
+    # already excluded from tenant HTTP — it answered only a stdio caller, while the
+    # console path (`/internal/provision`) and the approved SDK tenancy block
+    # (`create_memory_graph`, row 29) serve the operation. Code: `archive/mcp-tools/
+    # b12-last-three/tortoise_org_create.py`; recorded reason: `tools/bridge_table.py`
+    # `REMOVED_IN_LAST_THREE`. Do not re-add without reopening that ruling.
     # ── Entity CRUD (ONTOLOGY v2.5) ───────────────────────────────
     ToolDefinition(
         name="tortoise_create_subject",
@@ -2280,7 +2277,6 @@ def get_tool_by_name() -> dict[str, ToolDefinition]:
 GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
     "tortoise_list_graphs",          # the discovery surface — lists them all
     "tortoise_graph_set_recording",  # names its target with `graph_id`
-    "tortoise_org_create",           # provisions the WORKSPACE
     # workspace-level state (sources / onboarding) — see the note above
     "tortoise_manage_sources",
     "tortoise_onboarding_session_recording",
@@ -2307,10 +2303,12 @@ GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
 #:     self-contradiction that asserted a target the call never had (#10084
 #:     review P2, `mcp_server._manage_sources_call_indexes_into_the_default_graph`).
 #:
-#: ⛔ The remaining excluded writers stay SILENT because they write NO graph at
-#: all, and a graph on them would be the wrong-graph claim this feature removes:
-#: `tortoise_org_create` provisions the WORKSPACE, and
+#: ⛔ The remaining excluded writer stays SILENT because it writes NO graph at
+#: all, and a graph on it would be the wrong-graph claim this feature removes:
 #: `tortoise_onboarding_session_recording` flips a control-plane flag.
+#: (`tortoise_org_create` was the second such writer — it provisioned the
+#: WORKSPACE — and left with the `GRAPH_ARGUMENT_EXCLUDED` row it sat in when
+#: #11609 lane P12 archived it.)
 #:
 #: ⛔ #4282 Phase 3.2 removed the other three members this set used to carry
 #: (`tortoise_onboarding_demo_create`, `tortoise_onboarding_seed` and
@@ -2689,7 +2687,7 @@ GROUP_BY_NAME: dict[str, str] = {
     "tortoise_file_human_approval": "journal",
     # admin
     "tortoise_status": "admin", "tortoise_health": "admin",
-    "tortoise_org_create": "admin", "tortoise_get_governance": "admin",
+    "tortoise_get_governance": "admin",
     # onboarding
     # #3540 ruling B: the consolidated source-management tool. The two
     # per-source switches it replaces keep their entries (they are RETIRED via

@@ -894,7 +894,11 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     assert retired == set(), (
         f"expected no REMOVED rows left after #11609 batch 1, got {sorted(retired)}")
 
-    from tools.bridge_table import REMOVED_IN_BATCH_1, REMOVED_IN_PHASE_3_2
+    from tools.bridge_table import (
+        REMOVED_IN_BATCH_1,
+        REMOVED_IN_LAST_THREE,
+        REMOVED_IN_PHASE_3_2,
+    )
 
     assert set(REMOVED_IN_BATCH_1) == {
         "tortoise_analyze", "tortoise_backfill_v25",
@@ -902,6 +906,16 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     }, (
         "the batch 1 deletion history must account for exactly the four tools "
         f"#11609 removed; got {sorted(REMOVED_IN_BATCH_1)}"
+    )
+
+    # ⛔ #11609 lane P12 ARCHIVED the three doors whose destination is not an MCP
+    # door at all (`tenancy:` / `sdk:` are a router and an SDK method). They are
+    # `REMOVED` with no destination, so their reasons live HERE — the map that
+    # survives the registry key — exactly as batch 1's do. Pinned by NAME, not by
+    # count: a door silently restored to a destination must red here.
+    assert set(REMOVED_IN_LAST_THREE) == {"tortoise_org_create"}, (
+        "the P12 archive history must account for exactly the doors #11609 lane P12 "
+        f"removed; got {sorted(REMOVED_IN_LAST_THREE)}"
     )
 
     assert len(REMOVED_IN_PHASE_3_2) == 5, (
@@ -914,7 +928,8 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     # it names an authority), so checking only it would let
     # `REMOVALS[name] = "because I said so"` pass every gate green.
     for name, reason in sorted(
-            {**REMOVALS, **REMOVED_IN_BATCH_1, **REMOVED_IN_PHASE_3_2}.items()):
+            {**REMOVALS, **REMOVED_IN_BATCH_1, **REMOVED_IN_LAST_THREE,
+             **REMOVED_IN_PHASE_3_2}.items()):
         assert reason.strip(), f"{name} carries an empty reason"
         assert "canonical" in reason or "settled" in reason, (
             f"{name}'s reason names no authority: {reason!r}"
