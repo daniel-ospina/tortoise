@@ -764,7 +764,12 @@ def test_drive_swallows_handler_exceptions_and_reports_the_census():
 
 # ── mutation proof ───────────────────────────────────────────────────────────
 
-_MUTATION_TARGET = "tortoise_query"          # declares sdk_method="query"; handler reads .query
+# ⛔ The target was `tortoise_query` until #11609 lane P12 ARCHIVED it — an archived name
+# is in NO registry, so `next(...)` raised `StopIteration` and the two mutation proofs
+# vanished with the door. The target only needs to be a live entry whose handler consumes
+# its declaration through a method OTHER than `_MUTATION_WRONG_LIVE_METHOD`, which is
+# asserted, not assumed, by the precondition below.
+_MUTATION_TARGET = "tortoise_list_knowledge"  # declares sdk_method="list_knowledge"
 # #12901 FINAL batch: `create_point` was PRIVATISED. The mutation must still point at a
 # LIVE, DIFFERENT method — `_create_point` is live and is not the declaration under test.
 _MUTATION_WRONG_LIVE_METHOD = "_create_point"  # a DIFFERENT live method (not inert)

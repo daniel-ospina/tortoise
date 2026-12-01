@@ -2465,12 +2465,11 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         ("tortoise/selfhost_api.py", "search"):
             "user search, self-hosted — the same read, so the same "
             "authorisation to run it",
-        ("tortoise/mcp_server.py", "tortoise_query"): "user search (MCP text route)",
         ("tortoise/mcp_server.py", "tortoise_search"): "user search (MCP)",
         ("tortoise/sdk.py", "search_knowledge"):
             "the one SEARCH door (#11609): it is a WRAPPER, not a re-owner — the "
             "page it returns is the read's own page, and the surfaces above "
-            "(`tortoise_search`/`tortoise_query`, hosted + self-hosted search) "
+            "(`tortoise_search`, hosted + self-hosted search) "
             "reach the same read through it, so the rerank is the read those "
             "surfaces price rather than a re-picked downstream order",
     }
