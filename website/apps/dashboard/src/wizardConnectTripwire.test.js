@@ -206,11 +206,23 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // `codexDesktop` gates and one title ternary; any FOURTH is a new gate, in
   // whatever spelling, and that is what reds this. A NEGATED gate is counted
   // separately because it hides the instructions from the user who HAS a key.
-  assert.equal((owner.match(/\{harnessKey\s*(?![}])/g) || []).length, 3,
+  // ⛔ `\s*` after the brace and the two wrapper bans below are the whole point:
+  // `/\{harnessKey\s*(?![}])/` requires the literal `{harnessKey`, so
+  // `{ harnessKey ? ( … ) : null }` (a space) and `{Boolean(harnessKey) && (…)}`
+  // (a wrapper) both slipped past it — measured on review, cycle 3 of PR #14918,
+  // with the WHOLE JS suite green. The claim on this pin is "any expression
+  // position"; these make that true rather than approximately true.
+  assert.equal((owner.match(/\{\s*harnessKey\s*(?![}])/g) || []).length, 3,
     'exactly three `{harnessKey <expr>` sites may exist in the owner connect branch ' +
     '(two codexDesktop gates + one title ternary) — a fourth is a new gate, and #14907 ' +
     'requires the instructions never be key-gated. Keyed on `&&` only, this pin was ' +
     'defeated by a TERNARY re-gate; keyed on one shape it was defeated by `&&`.')
+  // The wrapper spellings a "count the &&" pin cannot see. Both were measured
+  // green at PR #14918 cycle 3 while the procedure block WAS key-gated.
+  assert.equal((owner.match(/\{\s*Boolean\(\s*harnessKey\s*\)/g) || []).length, 0,
+    'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a shape-keyed count')
+  assert.equal((owner.match(/\{\s*(?:!!|!)\s*!!?\s*harnessKey\s*(?![}])/g) || []).length, 0,
+    'no `!!harnessKey`/`!harnessKey` gate beside the negation pin below')
   assert.equal((owner.match(/\{!harnessKey\s*(?![}])/g) || []).length, 0,
     'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
     'the setup instructions from exactly the user who HAS a key')
@@ -493,6 +505,13 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
   // pin read from it could be defeated by a decoy comment on the same line, or
   // false-reddened by a comment that merely mentions the banned text. The
   // quote-aware `stripComments` closes both, and is applied to the whole slice.
+  //
+  // ACCEPTED SEAM (documented, not fixed): `stripComments` treats `//` after a `:`
+  // as NOT a comment — the bare-URL guard, whose over-permit testSupport.js:55-64
+  // states and defers to #3102. A decoy that ABUTS a colon therefore survives
+  // stripping, e.g. `<p>Setup:// decoy disabled={a || !b}</p>`. That is strictly
+  // weaker than the plain `//` decoy this pin replaced: the text RENDERS, so a
+  // screen or the e2e suite shows it. Measured at PR #14918 cycle 3.
   const owner = stripComments(ownerBranch())
   // Strip comments on BOTH assertions below. The file's own header (:41-42) records
   // this exact defect class: `stripBlockAndWholeLineComments` is not quote-aware and
