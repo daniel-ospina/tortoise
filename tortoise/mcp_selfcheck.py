@@ -1030,10 +1030,8 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
             # entry stays live. Adopting a rejected entry read a working install as
             # `no-credential`/`command-missing`/`entry-invalid` and aimed its fix at
             # the project file.
-            if _entry_validation_error(top_entry) is not None:
-                layers = layers[-1:]
-            else:
-                layers = layers[:1]
+            rejected = _entry_validation_error(top_entry) is not None
+            layers = layers[-1:] if rejected else layers[:1]
         else:
             # OVERRIDE: applied ATOMICALLY. pi refuses the whole override — and keeps
             # the base — when it carries any key outside `OVERRIDE_KEYS`, or when the
