@@ -1171,21 +1171,71 @@ def test_a_refused_assess_source_does_not_leave_the_verdict_set(journal_sdk):
 
 
 def test_every_declaring_door_s_unit_spends_the_verdict():
-    """The UNIT SET is the guard's own enumeration, not a second list.
+    """The UNIT SET is DERIVED from `_DECLARING_SITES`, not a second list.
 
-    A future door opted in with `truth_carried=True` has to add its unit here to
-    be protected; this test makes the omission LOUD instead of leaving the leak
-    to be rediscovered by a review (`_assess_source` was, in #14891 F3).
+    #14891 review F4: the first cut of this test iterated a hand-written triple,
+    while `_DECLARING_SITES` — twenty lines above it in this same file — already
+    carries the authoritative door → callee rows. The two disagreed (the guard
+    omitted `_create_point`, the callee of the `tortoise_create_point` #3883
+    shim, which still declares and still validates before its fold), and this
+    test stayed GREEN about it: a false PASS of exactly the class the table was
+    added to prevent. So the expected set is now READ from that table.
+
+    Mutants this reddens on: drop any declaring unit from
+    `_SPENDS_THE_VERDICT_UNITS_13829` (e.g. `_create_point`, which is how F4
+    shipped), or wrap a `_DECLARED_EXCLUDED` callee, whose doors publish nothing
+    for it to spend.
     """
     from tortoise.sdk import _SPENDS_THE_VERDICT_UNITS_13829, TortoiseSDK
 
-    for unit in _SPENDS_THE_VERDICT_UNITS_13829:
+    declared_units = {callee for _door, callee in _DECLARING_SITES}
+    guarded = set(_SPENDS_THE_VERDICT_UNITS_13829)
+
+    missing = declared_units - guarded
+    assert not missing, (
+        f"declaring door(s) reach {sorted(missing)!r}, which the verdict guard does "
+        f"NOT wrap: a raise above that unit's fold leaves the published verdict "
+        f"set and the next fold in this context skips a cache write nobody capped "
+        f"(#13829 / #14891 review F4)")
+
+    excluded = {callee for _door, callee in _DECLARED_EXCLUDED}
+    assert not (guarded & excluded), (
+        f"the guard wraps {sorted(guarded & excluded)!r}, which `_DECLARED_EXCLUDED` "
+        f"names as a door that deliberately publishes NOTHING (one verdict cannot "
+        f"cover a loop of writes) — wrapping it claims a duty it does not have")
+
+    for unit in sorted(guarded):
         assert getattr(getattr(TortoiseSDK, unit), "__wrapped__", None) is not None, (
             f"`{unit}` is enumerated as a declaring door's unit but carries no "
             f"`_spends_the_verdict` wrapper, so a raise above its fold leaks the "
             f"published verdict (#13829)")
 
-    for door_unit in ("create_entity", "_diary_write", "_assess_source"):
-        assert door_unit in _SPENDS_THE_VERDICT_UNITS_13829, (
-            f"`{door_unit}` is reached by a door that declares truth_carried=True "
-            f"and is missing from the guard's enumeration (#14891 review F3)")
+
+def test_a_refused_point_shim_does_not_leave_the_verdict_set(journal_sdk):
+    """The FOURTH declaring unit, the one the first cut of the guard missed (#14891 F4).
+
+    `tortoise_create_point`'s MCP name is retired forward (#11609) but the #3883
+    shim still answers and still declares `truth_carried=True`
+    (`mcp_server.py:4504` → `sdk._create_point`), and `_create_point` validates
+    BEFORE its fold: `_refuse_invisible_kind`, `_refuse_unapproved_kind`,
+    `_coerce_props`, `_refuse_unpaired_narrative` and the `story_arc` pairing all
+    run above the journal append. A refused point write therefore leaked the
+    published verdict exactly as a refused `_assess_source` did.
+
+    Mutant this reddens on: drop `_create_point` from
+    `_SPENDS_THE_VERDICT_UNITS_13829` — the refusal still raises (pre-existing
+    validation) and only the leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError):
+        # `story_arc` without `story_order` (or the reverse) is an unpaired
+        # narrative — refused by `_refuse_unpaired_narrative` above the fold.
+        sdk._create_point("statement", "a claim", story_arc="prose")
+
+    assert cache_fold_denial() is None, (
+        "a REFUSED `_create_point` (unpaired `story_arc`) returned with the "
+        "published verdict still set: the next fold in this context is denied a "
+        "cache write nobody capped (#13829 / #14891 review F4)")

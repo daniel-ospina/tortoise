@@ -64104,19 +64104,24 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 #: Every SDK unit a `truth_carried=True` DOOR calls — i.e. every unit that can
 #: leave the gate's published verdict unconsumed by RAISING before its fold.
 #:
-#: ⛔ THE SET, NOT ONE NAME (#14891 review F3). The guard was wired for
-#: `create_entity` alone, while the comment above enumerates THREE declaring
-#: doors. `_diary_write` happens to be safe today (it relays straight to
-#: `_create_point`) and is enumerated anyway so that a validate added there is
-#: forced to be considered. `_assess_source` was NOT safe: it validates five
-#: arguments — `score` numeric, `score` in [0, 1], `rationale`, `assessor`, `url`
-#: — BEFORE it reaches `_create_point`, so an over-cap tenant whose call was
-#: merely malformed left the denial SET for the next fold in this context to
-#: spend: a cache write nobody capped, and a decline recorded for a dimension
-#: that call never reached. Measured: `_assess_source("…", "a-1", 2.0, "why")`
-#: raises with the verdict still set.
+#: ⛔ THE SET, NOT ONE NAME (#14891 review F3), AND DERIVED FROM THE DOORS (#14891
+#: review F4). The guard was first wired for `create_entity` alone while the
+#: comment above enumerates THREE declaring doors; the second cut enumerated
+#: three units and still MISSED `_create_point` — the callee of the
+#: `tortoise_create_point` #3883 shim (`mcp_server.py:4504`, still answering,
+#: still declaring). `_create_point` validates before its fold too
+#: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
+#: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the
+#: verdict exactly like `_assess_source` did. The enumeration is therefore checked
+#: against `tests/test_13829_cache_cap_at_fold.py::_DECLARING_SITES` (the same
+#: table that pins every declaring door), not against a second hand-written list.
+#:
+#: ⛔ AND NOT `_checkpoint`/`_ingest`: they are in `_DECLARED_EXCLUDED` because one
+#: published verdict cannot cover a loop of `_create_point` calls, so they publish
+#: nothing and there is nothing to spend. Wrapping them would claim a duty they do
+#: not have.
 _SPENDS_THE_VERDICT_UNITS_13829: tuple[str, ...] = (
-    "create_entity", "_diary_write", "_assess_source")
+    "create_entity", "_create_point", "_diary_write", "_assess_source")
 
 
 def _wire_spends_published_cache_verdict_13829() -> None:
