@@ -1403,9 +1403,15 @@ def test_an_unknown_argument_never_reaches_the_write_path(tmp_path):
     # (write-order defect → FAILED on the shipped census, `1 passed` in a no-drift world). The
     # census is a regenerable measurement (it has already moved 63/52 ↔ 61/51 in this PR), so the
     # literal WILL drift again; the sibling fixture 140 lines up already guards this way.
-    perturbed = operators.read_text().replace('"tier_profiles_with_operators": 20',
-                                              '"tier_profiles_with_operators": 19', 1)
-    assert '"tier_profiles_with_operators": 19' in perturbed, (
+    original = operators.read_text()
+    perturbed = original.replace('"tier_profiles_with_operators": 20',
+                                 '"tier_profiles_with_operators": 19', 1)
+    # ⛔ ASSERT A CHANGE, NOT A PRESENCE (review of abb1de1, P3): the presence form asks
+    # "is `": 19` in perturbed", which the PRISTINE bytes already satisfy when the committed census
+    # happens to be 19 — the replace no-ops and the write-order pin goes green with the defect live
+    # (measured: a consistent census-19 bundle, `--check` exit 0, mutation A -> `1 passed`). A change
+    # check cannot be satisfied by an unchanged file.
+    assert perturbed != original, (
         "the fixture did not perturb the census — pick a field the build writes")
     operators.write_text(perturbed)
     perturbed = operators.read_bytes()
