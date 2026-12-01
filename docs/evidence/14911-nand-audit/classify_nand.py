@@ -58,6 +58,7 @@ ROLES: dict[str, list[tuple[str, list[tuple[str, ...]]]]] = {
         ("BLUE_DECISION", [("decision", "blue")]),
         ("RED_BELIEF", [("believed", "palette")]),
         ("RED_REFUTE", [("wrong", "alerting")]),
+        ("RED_REFUTE_FAILS", [("fails", "alerting")]),
         ("BLUE_ASSERT", [("blue", "palette")]),
         ("URGENCY_GENERAL", [("urgency",)]),
         ("RED_ONGINAL", [("will", "use", "red")]),
@@ -112,6 +113,7 @@ ROLES: dict[str, list[tuple[str, list[tuple[str, ...]]]]] = {
     ],
     "T-alias": [
         ("BELIEVED_STANDARD", [("believed", "standard")]),
+        ("TEMPERS_PLAN", [("temper",), ("deployment",)]),
         ("CHOSEN_CONSTRAINTS", [("chosen", "constraints")]),
         ("RECORDED_REQUIREMENTS", [("recorded", "requirements")]),
         ("SCHEMA_FREEZE", [("schema", "frozen")]),
@@ -141,6 +143,7 @@ ROLES: dict[str, list[tuple[str, list[tuple[str, ...]]]]] = {
         ("PARTIAL_SLICE", [("partial",)]),
         ("EVIDENCE_SUPPORTS", [("supports", "hypothesis")]),
         ("HYPOTHESIS", [("hypothesis",)]),
+        ("HYPOTHESIS", [("unproven",)]),
         ("HYPOTHESIS", [("plausible", "established")]),
         ("CAUSAL_CLAIM", [("causes",)]),
         ("OVERLAP_COVERS", [("covers", "quarter")]),
@@ -162,9 +165,11 @@ ROLES: dict[str, list[tuple[str, list[tuple[str, ...]]]]] = {
 
 # ── the class matrix: (role, role) -> (class, subtype, why) ───────────────────
 # Keyed on the SORTED role pair so operator direction cannot change the verdict.
-A = "stated_alternative"
-B = "options_of_one_decision"
-C = "spurious"
+# The class letters are the vocabulary the corpus and the scorer share. The long name
+# lives in CLASS_NAMES so the JSON carries both.
+A = "a"
+B = "b"
+C = "c"
 
 MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
     "T-nand": {
@@ -185,6 +190,8 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
         ("BLUE_ASSERT", "RED_REFUTE"): (
             C, "agreement", "the refutation of red and the assertion of blue are compatible — "
                             "the replacement is not an alternative to the refutation"),
+        ("RED_BELIEF", "RED_REFUTE_FAILS"): (
+            A, "", "the belief that red was right vs that it fails as an alerting surface"),
         ("RED_REFUTE", "RED_REFUTE"): (
             C, "agreement", "one claim, restated (cosine 0.74)"),
         ("BLUE_DECISION", "RED_BELIEF"): (
@@ -361,6 +368,9 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
             A, "", "a belief that the rollout was standard vs the correction that the schema is frozen"),
         ("BELIEVED_STANDARD", "CHOSEN_CONSTRAINTS"): (
             A, "", "a belief that the rollout was standard vs the correction that constraints were chosen"),
+        ("BELIEVED_STANDARD", "TEMPERS_PLAN"): (
+            C, "agreement", "a plan premised on a shared deployment is exactly what the "
+                            "requirements rule out, as the belief that the rollout was standard"),
         ("CHOSEN_CONSTRAINTS", "RECORDED_REQUIREMENTS"): (
             C, "agreement", "chosen constraints and recorded-but-unvalidated asks are compatible"),
     },
@@ -379,6 +389,9 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
             A, "", "a belief that the two are comparable vs the correction that they are separate"),
         ("DIVERGENCE_POSITIONING", "BELIEVED_COMPARABLE"): (
             A, "", "a belief that the two are comparable vs the correction that the divergence is intent"),
+        ("REGULATED", "PASSWORDLESS"): (
+            C, "unrelated", "Alpha's sign-in mechanism and Beta's regulated market are "
+                            "statements about two different products"),
         ("REGULATED", "REGULATED"): (
             C, "agreement", "both say the regulated-buyer fact justifies the divergence"),
     },
@@ -399,6 +412,9 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
             A, "", "a belief that the products are separate vs the correction that they are not"),
         ("BELIEVED_SEPARATE", "PROPAGATES"): (
             A, "", "a belief that the products are separate vs the correction that a fix propagates"),
+        ("BELIEVED_SEPARATE", "BLAST_RADIUS"): (
+            A, "", "a belief that the products are separate vs the correction that a change "
+                   "carries blast radius across both"),
         ("SHARED_MODULE", "SHARED_MODULE"): (
             C, "agreement", "'the fix ships to both' and 'the fix is not scoped to one product' "
                             "are one claim"),
@@ -477,6 +493,7 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
 
 CLASS_NAMES = {A: "a: stated alternative", B: "b: options of one decision",
                C: "c: spurious"}
+CLASS_LABELS = {A: "stated_alternative", B: "options_of_one_decision", C: "spurious"}
 
 
 def role_of(tier: str, text: str) -> str | None:
@@ -561,6 +578,7 @@ def main(argv: list[str]) -> int:
                   "— nothing sampled. Derived from nand-operators.json; the class comes from a "
                   "declared role matrix (see classify_nand.py), not from prose."),
         "classes": CLASS_NAMES,
+        "class_labels": CLASS_LABELS,
         "overall": tally(lambda r: True),
         "by_run": by_run,
         "by_source": by_source,

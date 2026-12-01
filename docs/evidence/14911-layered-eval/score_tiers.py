@@ -85,6 +85,15 @@ RULE_PRECISION = ("relation precision = planted edge pairs / every persisted ent
                   "planted in that tier is UNPLANTED (the issue's word for an invented "
                   "connection). Orientation is counted separately, so a correct pair with the "
                   "arrow backwards is not scored as an invention.")
+RULE_NAND_PRECISION = (
+    "NAND precision = correct NAND operators / every NAND operator the run wrote, over the "
+    "tier's DECLARED adjudication (`expect.nand_ground_truth`): each operator's two "
+    "statements are given the first role whose declared needle-groups they satisfy, and the "
+    "declared class of that role pair decides correctness — (a) stated alternative and "
+    "(b) options of one decision are CORRECT, (c) spurious is not. An operator whose two "
+    "statements do not both resolve to a declared role is UNSCORED and reported; it is "
+    "counted in neither the numerator nor the denominator, because assuming it correct "
+    "would hide the defect and assuming it spurious would manufacture one.")
 RULE_JEV = ("JEV reliability = agreement between the cheap model's closed-choice answer and the "
             "adjudicated ground truth, per decision type. UNMEASURED when no credential "
             "resolves, never replaced by a deterministic proxy.")
@@ -157,8 +166,21 @@ def is_episodic_turn(pid: str, text: str) -> bool:
 
 
 def says_tokens(text, tokens) -> bool:
+    """Does `text` contain EVERY declared token?
+
+    ⛔ WHY THIS NO LONGER USES `content_tokens` (measured 2026-12-01, #14911). A
+    declared token set is written by a human as the DISCRIMINATING keywords of a
+    statement (`["red", "not", "ship"]`), and `content_tokens` drops function words
+    — `not` among them — so a declared set containing `not` could never match any
+    text. That is not a near miss: `T-nand`'s own hard negative
+    (`red reads as urgent` / `red should not ship`) was declared with `not` in it and
+    therefore NEVER resolved, in every run, which is half of why ref 13's negative
+    population stayed empty (`nand_negatives_undisputed` 0) and the false-positive
+    bar never fired. The bytes the human wrote are the declaration, so the test is
+    membership in the text's WORDS, not in its content tokens.
+    """
     want = {str(t).lower() for t in tokens}
-    return want <= set(content_tokens(text))
+    return want <= set(_WORDS.findall(str(text or "").lower()))
 
 
 def resolve_any(point_rows: dict, specs: list[list[str]]) -> tuple[list[str], list[str]]:
@@ -208,6 +230,11 @@ _STOP = frozenset(["a", "an", "the", "and", "or", "but", "if", "of", "to", "in",
 
 def content_tokens(text) -> list[str]:
     return [t for t in _TOKEN.findall(str(text or "").lower()) if t not in _STOP]
+
+
+# `says_tokens` compares a DECLARED token set against these words. Hyphens split, so a
+# declared `["50", "ms"]` matches `50-millisecond`; nothing is dropped.
+_WORDS = re.compile(r"[a-z0-9']+")
 
 
 def token_cosine(a: str, b: str) -> float:
@@ -348,6 +375,29 @@ def points(artifact: dict) -> dict:
                 if peer and rel.get("related_content"):
                     out.setdefault(peer, rel["related_content"])
     return out
+
+
+def nand_ground_truth_role(gt: dict, text) -> str | None:
+    """The FIRST declared role whose needle-groups the statement satisfies, else None.
+
+    A role's `all_of` is a list of AND-groups; every group must match, and a group
+    matches only when ALL of its needles appear in the statement. Matching is on the
+    raw lowercased text, NOT on content tokens — a declared needle is a discriminating
+    substring a human wrote (`audit-log`, `4-hour`, `re-invers`), and `content_tokens`
+    both drops function words and splits hyphens, so the declared string would never be
+    found. Declaration order is significant — the specific role is declared before the
+    general one — so this is a total function of the tier's declared ground truth, never
+    a judgement made at scoring time. It is deliberately the SAME rule
+    `docs/evidence/14911-nand-audit/classify_nand.py` applied when it adjudicated the
+    population, so the declared ground truth and its derivation cannot diverge.
+    """
+    low = str(text or "").lower()
+    for entry in gt.get("roles") or []:
+        groups = entry.get("all_of") or []
+        if groups and all(all(str(needle).lower() in low for needle in group)
+                         for group in groups):
+            return entry.get("role")
+    return None
 
 
 def point_relations(artifact: dict, point_texts: dict) -> list[dict]:
@@ -725,6 +775,69 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
             "pairs": sims,
             "dense_variant": "UNMEASURED — EmbeddingModel.get() returned None",
         }
+
+    # 6b. NAND PRECISION over the tier's DECLARED adjudication (row 24)
+    #
+    # ⛔ WHY THIS EXISTS (#14911, measured 2026-12-01). Row 13 is a false-positive bar over
+    # the tier's declared `paraphrase_pairs` — TWO pairs in the whole corpus — and it had
+    # never fired, because no negative survived "resolved AND undisputed". So a run could
+    # mint fifty contradicting operators on text that declares two contradictions and the
+    # instrument still reported "NAND holds": one tier's tallies are PASS while the write
+    # path poisons EP across ten others. This row measures the quantity the bar was always
+    # about, over EVERY NAND operator the run wrote in EVERY tier, against the adjudication
+    # each tier now declares (`expect.nand_ground_truth`, written by
+    # docs/evidence/14911-nand-audit/sync_corpus_ground_truth.py).
+    gt = expect.get("nand_ground_truth") or {}
+    nand_ops: list[dict] = []
+    if gt:
+        seen_ops: set = set()
+        for rel in rels:
+            if (rel.get("mechanism") or "").upper() != "NAND":
+                continue
+            # the read-back reports one operator from each endpoint, and again from a
+            # search probe — so an operator is counted ONCE, by id, else by its pair.
+            key = rel.get("operator_id") or tuple(sorted((rel.get("src_id") or "",
+                                                          rel.get("dst_id") or "")))
+            if key in seen_ops:
+                continue
+            seen_ops.add(key)
+            role_a = nand_ground_truth_role(gt, rel.get("src_text"))
+            role_b = nand_ground_truth_role(gt, rel.get("dst_text"))
+            classes = gt.get("classes") or {}
+            cell = None
+            if role_a and role_b:
+                cell = classes.get(f"{role_a}|{role_b}") or classes.get(f"{role_b}|{role_a}")
+            nand_ops.append({
+                "operator_id": rel.get("operator_id"),
+                "src_text": (rel.get("src_text") or "")[:400],
+                "dst_text": (rel.get("dst_text") or "")[:400],
+                "roles": [role_a, role_b],
+                "class": (cell or {}).get("class"),
+                "subtype": (cell or {}).get("subtype") or "",
+                "why": (cell or {}).get("why") or "",
+                "scored": bool(cell),
+                "correct": (cell or {}).get("class") in ("a", "b"),
+            })
+        scored = [r for r in nand_ops if r["scored"]]
+        result["measured"]["nand_operators"] = len(nand_ops)
+        result["measured"]["nand_operators_scored"] = len(scored)
+        result["measured"]["nand_operators_unscored"] = len(nand_ops) - len(scored)
+        result["measured"]["nand_operators_correct"] = sum(
+            1 for r in scored if r["correct"])
+        if scored:
+            result["measured"]["nand_precision"] = round(
+                sum(1 for r in scored if r["correct"]) / len(scored), 4)
+    result["nand_operators"] = nand_ops
+    # The counter the #14922 report reads, reported BESIDE the graph population so the
+    # difference between `decided` and `written` is visible rather than assumed equal.
+    # ⛔ ABSENT IS NOT ZERO. `stats.nand_contradictions` is introduced by #14912, so a run of
+    # an older head cannot carry it — and rendering that absence as `0` is the exact defect
+    # the re-run's §6 polices. If any receipt lacks the key, the total is UNMEASURED.
+    _counts = [((r.get("result") or {}).get("stats") or {}).get("nand_contradictions")
+               for r in artifact.get("receipts") or []]
+    result["measured"]["nand_dispatch_contradictions"] = (
+        sum(int(c or 0) for c in _counts)
+        if _counts and all(c is not None for c in _counts) else None)
 
     # 7. NOOP / ENRICH via the taxonomy series
     noop_spec = expect.get("noop")
@@ -1139,14 +1252,32 @@ def main(argv: list[str]) -> int:
     profiles = {p["id"]: p for p in packs["profiles"]}
     tiers = {t["tier"]: t for t in corpus["tiers"]}
 
+    # ⛔ RE-SCORING AN OLDER RUN IS A FIRST-CLASS MODE, not a copy of `out/` beside the
+    # tree. `--artifacts DIR` scores any committed artifact directory (the #14922 re-run's
+    # `after-run1/`, `after-run2/`, its `before/`), and `--out FILE` writes the bundle
+    # somewhere other than `out/scores.json` — so a bar added AFTER a run can be applied to
+    # the run it was written about without mutating the recorded bundle.
+    artifacts_dir = OUT
+    out_path = OUT / "scores.json"
+    argv = list(argv)
+    if "--artifacts" in argv:
+        index = argv.index("--artifacts")
+        artifacts_dir = Path(argv[index + 1]).resolve()
+        del argv[index:index + 2]
+    if "--out" in argv:
+        index = argv.index("--out")
+        out_path = Path(argv[index + 1]).resolve()
+        del argv[index:index + 2]
+
     artifacts = []
-    for path in sorted(OUT.glob("tier-*.json")):
+    for path in sorted(artifacts_dir.glob("tier-*.json")):
         try:
             artifacts.append(json.loads(path.read_text()))
         except ValueError as exc:
             print(f"unreadable artifact {path.name}: {exc}", file=sys.stderr)
     if not artifacts:
-        print("no tier artifacts in out/ — run run_tiers.py first", file=sys.stderr)
+        print(f"no tier artifacts in {artifacts_dir} — run run_tiers.py first",
+              file=sys.stderr)
         return 2
 
     scores = []
@@ -1175,7 +1306,8 @@ def main(argv: list[str]) -> int:
 
     jev = jev_reliability(_run_index())
     thresholds = apply_thresholds(scores)
-    thresholds += global_thresholds(usage, _aggregate_edges(scores))
+    aggregates_nand = _aggregate_nand(scores)
+    thresholds += global_thresholds(usage, _aggregate_edges(scores), aggregates_nand)
     thresholds += jev_threshold_rows(jev)
     report = {
         "issue": 14911,
@@ -1187,9 +1319,11 @@ def main(argv: list[str]) -> int:
         "deterministic_decisions": deterministic_decisions(scores),
         "usage": usage,
         "aggregate_edges": _aggregate_edges(scores),
+        "nand": aggregates_nand,
         "relation_prf": relation_prf(scores, profiles),
     }
-    (OUT / "scores.json").write_text(json.dumps(report, indent=1))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=1))
     print(_render(report))
     return 0
 
@@ -1323,9 +1457,10 @@ def _bar_row(ref: str, metric: str, op: str, bar: float, value, note: str) -> di
             "note": note}
 
 
-def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
-    """The two pre-registered rows that are not per-tier: precision over ALL written
-    edges (row 19) and the cost ceiling (row 23).
+def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) -> list[dict]:
+    """The pre-registered rows that are not per-tier: precision over ALL written
+    edges (row 19), NAND precision over every operator written (row 24), and the cost
+    ceiling (row 23).
 
     ⛔ THE BAR IS QUOTED VERBATIM; THE METRIC IS NOT, AND THIS SAYS SO. PREREGISTRATION
     §3 defines the quantity as "`precision` = found / written-and-tested, computed over
@@ -1359,11 +1494,65 @@ def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
                   f"{aggregate.get('found')} / {aggregate.get('written')} = {prereg}; the "
                   "same bar, the same verdict, and both numbers are reported rather "
                   "than one standing in for the other")},
+        {"ref": "24", "tier": "(all tiers)", "profile": "(all)",
+         "metric": "nand_precision", "op": ">=", "bar": 0.90,
+         "value": (nand or {}).get("precision"),
+         "verdict": _grade(">=", 0.90, (nand or {}).get("precision")),
+         "value_written": (nand or {}).get("written"),
+         "value_scored": (nand or {}).get("scored"),
+         "value_unscored": (nand or {}).get("unscored"),
+         "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
+         "by_class": (nand or {}).get("by_class"),
+         "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
+         "note": ("correct NAND operators / every scored NAND operator the run wrote, "
+                  "against each tier's declared adjudication (`expect.nand_ground_truth`). "
+                  "ROW ADDED 2026-12-01 (PREREGISTRATION §7) AFTER row 13 was found never "
+                  "to have fired; no existing bar was changed. `value_unscored` counts "
+                  "operators whose statements the declaration cannot resolve — they are "
+                  "reported and excluded, never assumed either way")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
                  "prompt+completion over every write receipt"),
     ]
+
+
+def _aggregate_nand(scores: list[dict]) -> dict:
+    """The corpus-wide NAND population: every operator every tier wrote, scored against
+    each tier's declared adjudication. Row 24's denominator."""
+    written = scored = correct = unscored = 0
+    dispatch_total = 0
+    dispatch_seen = dispatch_absent = 0
+    by_class = {"a": 0, "b": 0, "c": 0}
+    by_subtype: dict = {}
+    for score in scores:
+        measured = score.get("measured") or {}
+        counted = measured.get("nand_dispatch_contradictions")
+        if counted is None:
+            dispatch_absent += 1
+        else:
+            dispatch_seen += 1
+            dispatch_total += int(counted)
+        for row in score.get("nand_operators") or []:
+            written += 1
+            if not row.get("scored"):
+                unscored += 1
+                continue
+            scored += 1
+            klass = row.get("class") or ""
+            by_class[klass] = by_class.get(klass, 0) + 1
+            if row.get("correct"):
+                correct += 1
+            elif row.get("subtype"):
+                by_subtype[row["subtype"]] = by_subtype.get(row["subtype"], 0) + 1
+    # `None` means the counter does not exist at that head for at least one tier —
+    # UNMEASURED, never a measured zero.
+    dispatch = None if dispatch_absent else dispatch_total
+    return {"written": written, "scored": scored, "correct": correct,
+            "unscored": unscored, "dispatch_contradictions": dispatch,
+            "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
+            "by_class": by_class, "spurious_by_subtype": by_subtype,
+            "precision": round(correct / scored, 4) if scored else None}
 
 
 def _aggregate_edges(scores: list[dict]) -> dict:
@@ -1404,6 +1593,12 @@ def _render(report: dict) -> str:
                      f"precision={row.get('precision')} recall={row.get('recall')} "
                      f"f1={row.get('f1')}")
     lines.append(f"unmapped labels: {(prf.get('unmapped') or {}).get('by_predicate')}")
+    nand = report.get("nand") or {}
+    lines.append(f"NAND operators: written={nand.get('written')} "
+                 f"scored={nand.get('scored')} unscored={nand.get('unscored')} "
+                 f"correct={nand.get('correct')} by_class={nand.get('by_class')} "
+                 f"precision={nand.get('precision')} "
+                 f"dispatch_contradictions={nand.get('dispatch_contradictions')}")
     lines += ["", f"edges: written={agg['written']} planted={agg['planted']} "
                   f"unplanted={agg['unplanted']} precision={agg['precision']}",
               f"by predicate: {agg['by_predicate']}",

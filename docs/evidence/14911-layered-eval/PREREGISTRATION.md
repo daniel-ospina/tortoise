@@ -206,3 +206,59 @@ exist to make — is therefore asserted from the model's own knowledge and **not
 search in this run**. That is recorded as a research gap in the report: the tiers are not invented
 from nothing (each maps to a measured failure above), but they are also **not** validated against an
 external benchmark's tier structure, which is what rung 2 was for.
+
+---
+
+## 8. Instrument addendum — written 2026-12-01, AFTER the first run and BEFORE the next scoring run
+
+⛔ **Nothing in §2 or §3 was touched. No threshold moved, and no ground truth was edited.** This
+section exists because the issue's contradiction test forbids choosing a threshold after seeing
+results, and adding a bar is exactly that kind of act — so it is recorded here, dated, with the
+reason, and every number the earlier run produced stays visible above. A reader who disagrees can
+see which rows were added and re-score with or without them.
+
+**8.1 Why a bar was needed at all.** Row 13 is a false-positive bar over the corpus's TWO declared
+`paraphrase_pairs`, and it had never fired: no negative survived "resolved AND undisputed". An
+independent audit of the `#14922` after runs (`docs/evidence/14911-nand-audit/`) found two defects in
+that arm and one hole:
+
+- a declared token set containing a function word (`["red", "not", "ship"]`) could never match,
+  because the matcher compared it against content tokens, which drop those words — so `T-nand`'s
+  second hard negative was permanently unresolved;
+- the graph held NAND operators the counted path never saw (`T-noop` wrote two on a pure
+  restatement while `stats.nand_contradictions` read `0`), so the counter and the graph disagree;
+- with the bar scoped to one tier's two declared pairs, a run that minted fifty contradicting
+  operators across eleven other tiers still reported "NAND holds".
+
+**8.2 The added bar.**
+
+| # | tier | metric | threshold |
+|---|---|---|---|
+| 24 | all tiers | nand precision — correct NAND operators / every **scored** NAND operator the run wrote, each tier judged against its declared `expect.nand_ground_truth` | **≥ 0.90** |
+
+**Definition, fixed here.** An operator's two statements are each given the FIRST role in the tier's
+declared role list whose needle-groups they satisfy. The declared class of that role pair decides
+correctness: **(a) stated alternative** and **(b) options of one decision** (ONTOLOGY §8
+`mutuallyExclusive`) are correct; **(c) spurious** is not, and reports its subtype (agreement /
+reason / qualification / unrelated). An operator whose two statements do not both resolve to a
+declared role is **UNSCORED**: counted in neither the numerator nor the denominator, and reported as
+`nand_operators_unscored`, because assuming it correct would hide the defect and assuming it
+spurious would manufacture one.
+
+**Where the declaration comes from, so it is falsifiable rather than decreed.**
+`docs/evidence/14911-nand-audit/` adjudicates **all 131** NAND operators the two after runs wrote —
+nothing sampled — with each row's two statements verbatim, its roles, its class and the sentence that
+justifies it (`TABLE.md`). `sync_corpus_ground_truth.py` writes that adjudication into each tier's
+`expect.nand_ground_truth`, and its `--check` mode fails if the corpus and the adjudication drift.
+A reviewer who disagrees with one cell of the class matrix can see every operator that cell decided.
+
+**8.3 What this changes in the recorded bundle.** `out/scores.json` was regenerated from the
+committed artifacts by the amended scorer (the artifacts themselves are untouched): the tally moves
+14/20/8 → 15/21/7, ref 13 resolves to PASS on the product-strategy profile, and the deterministic
+NLI-triage denominator moves n=7 → n=8. Every one of those is a measurement change caused by fixing
+a matcher, and each is disclosed in `REPORT.md` §9. The new row reads **0.609 FAIL** on this bundle.
+
+**8.4 It is a bar, and it can fail.** Re-scored on the `#14922` after runs the same metric reads
+**0.295** and **0.235**, against **0.565–0.609** on the head before them. That is the number row 13
+was never able to produce.
+

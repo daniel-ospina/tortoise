@@ -2,9 +2,14 @@
  "issue": 14911,
  "about": "three-way classification of EVERY NAND operator the two after runs wrote \u2014 nothing sampled. Derived from nand-operators.json; the class comes from a declared role matrix (see classify_nand.py), not from prose.",
  "classes": {
-  "stated_alternative": "a: stated alternative",
-  "options_of_one_decision": "b: options of one decision",
-  "spurious": "c: spurious"
+  "a": "a: stated alternative",
+  "b": "b: options of one decision",
+  "c": "c: spurious"
+ },
+ "class_labels": {
+  "a": "stated_alternative",
+  "b": "options_of_one_decision",
+  "c": "spurious"
  },
  "overall": {
   "total": 131,
@@ -529,7 +534,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
    "roles": [
@@ -558,7 +563,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
    "roles": [
@@ -586,7 +591,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that it is private and regional",
    "roles": [
@@ -614,7 +619,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
    "roles": [
@@ -642,7 +647,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that it is private and regional",
    "roles": [
@@ -672,7 +677,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['called', 'capability', 'maintenance', 'not', 'routine'] vs ['holds', 'hot', 'latency', 'read', 'region', 'rewrite', 'rewrites', 'store', 'target']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the capability is the rewrite \u2014 one claim, two clauses",
    "roles": [
@@ -702,7 +707,7 @@
    ],
    "evidence": "competing answers to one question (['called', 'capability', 'maintenance', 'not', 'routine'] vs ['50', 'bound', 'effect', 'exists', 'incidental', 'ms', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both name the same job and the same purpose",
    "roles": [
@@ -732,7 +737,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['holds', 'hot', 'latency', 'read', 'region', 'rewrite', 'rewrites', 'store', 'target'] vs ['50', 'bound', 'effect', 'exists', 'incidental', 'ms', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the rewrite is what holds the bound the other side names",
    "roles": [
@@ -763,7 +768,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['accounts', 'most', \"quarter's\", 'revealed', 'session'] vs ['breadth', 'concentrated', 'failure', 'known', 'mode', 'nightly', 'onboarding', 'one', 'path', 'points', 'rather', 'rewrite-shaped', 'than', 'usage']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same finding, one side elaborated",
    "roles": [
@@ -794,7 +799,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['accounts', 'most', \"quarter's\"] vs ['breadth', 'concentrated', 'failure', 'known', 'mode', 'nightly', 'onboarding', 'one', 'path', 'points', 'rather', 'rewrite-shaped', 'than', 'usage']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same finding, one side elaborated",
    "roles": [
@@ -833,7 +838,7 @@
    ],
    "evidence": "competing answers to one question (['anniversary-renewal', 'canonical', 'commercials', 'fixed', 'list', 'position', 'price', 'recorded', 'rule', 'session', \"tortoise's\"] vs ['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"]) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "one claim, restated verbatim (cosine 0.82)",
    "roles": [
@@ -865,7 +870,7 @@
    ],
    "evidence": "competing answers to one question (['240', 'list', 'per', 'pounds', 'price', 'seat', 'year'] vs ['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"]) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the price IS the canonical position the other side names",
    "roles": [
@@ -894,7 +899,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['anniversary', 'first', 'paid', 'renewals', 'run', 'seat'] vs ['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"]) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the renewal rule IS the canonical position",
    "roles": [
@@ -923,7 +928,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['anniversary-renewal', 'canonical', 'commercials', 'list', 'not', 'position', 'price', 're-derived', 'recorded', 'rule', \"tortoise's\"] vs ['customer-education-driven', 'diffuse', 'load', 'support']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "commercials and support load are independent facts",
    "roles": [
@@ -951,7 +956,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "mutually exclusive answers to 'what is causing the support load'",
    "roles": [
@@ -979,7 +984,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "mutually exclusive answers to 'what is causing the support load'",
    "roles": [
@@ -1006,7 +1011,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question ([\"claim's\", 'full', 'lowers', 'nothing', 'quarter', 'references', 'weight'] vs ['chosen', 'detail', 'incidental', 'not', 'quarter-long', 'threshold', 'unreferenced', 'window']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xsent-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the threshold restates the definition's own trigger",
    "roles": [
@@ -1036,7 +1041,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['clarified', 'generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference', 'story'] vs ['capability', 'newest']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xsent-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say salience decay is what is landing",
    "roles": [
@@ -1074,7 +1079,7 @@
    ],
    "evidence": "competing answers to one question (['clarified', 'generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference', 'story'] vs ['generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xsent-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "one claim, restated (cosine 0.92)",
    "roles": [
@@ -1104,7 +1109,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['capability', 'newest'] vs ['generic', 'landing', 'next', 'not', 'product', 'quarter', 'reference']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xsent-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say salience decay is what is landing",
    "roles": [
@@ -1133,7 +1138,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question ([] vs ['change', 'commitment', 'no', 'remains', 'standing', 'state']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same target with 'no change in state' beside it",
    "roles": [
@@ -1162,7 +1167,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question ([] vs ['buyer-confirmed', 'changes', 'commitment', 'delivery', 'epistemic', 'not', 'obligations', 'one', 'shift', 'stated', 'status', 'unchanged', 'value']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the confirmed target is the same 4-hour number",
    "roles": [
@@ -1191,7 +1196,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question ([] vs ['about', 'agreed', 'ambiguity', 'buyer-confirmed', 'ever', 'future', 'held', 'merely', 'proposed', 'rather', 'tempers', 'than', 'version', 'whether']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the confirmed target is the same 4-hour number",
    "roles": [
@@ -1220,7 +1225,7 @@
    ],
    "evidence": "competing answers to one question (['buyer-confirmed', 'changes', 'commitment', 'delivery', 'epistemic', 'not', 'obligations', 'one', 'shift', 'stated', 'status', 'unchanged', 'value'] vs ['about', 'agreed', 'ambiguity', 'buyer-confirmed', 'ever', 'future', 'held', 'merely', 'proposed', 'rather', 'tempers', 'than', 'version', 'whether']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same status shift, restated",
    "roles": [
@@ -1250,7 +1255,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question ([] vs ['anyone', 'confirmed', 'never']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "ep-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "qualification",
    "why": "a claim about evidential status, not about the colour \u2014 it weakens the red claim's warrant and does not deny it",
    "roles": [
@@ -1278,7 +1283,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the same proposition corrected: red is asserted, then displaced by blue",
    "roles": [
@@ -1310,7 +1315,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'only', 'revealed', 'session'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same coverage gap, stated twice",
    "roles": [
@@ -1343,7 +1348,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'only'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same coverage gap, stated twice",
    "roles": [
@@ -1375,7 +1380,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'first', 'onboarding-causes-churn', 'only', 'sounds', 'than', 'weaker'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the partial slice is the reason the claim is weaker \u2014 one claim",
    "roles": [
@@ -1403,7 +1408,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "qualification",
    "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation",
    "roles": [
@@ -1435,7 +1440,7 @@
    ],
    "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the summary reports the reversal of the belief the other side asserts",
    "roles": [
@@ -1466,7 +1471,7 @@
    ],
    "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the summary already reports that red was rejected \u2014 same claim, twice",
    "roles": [
@@ -1498,7 +1503,7 @@
    ],
    "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['blue', 'right']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both sides say blue was adopted as the right palette",
    "roles": [
@@ -1527,7 +1532,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['adopted', 'blue', 'decision', 'red', 'rejected', 'reversed', 'right', 'session', 'within'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the general principle is the reason the reversal is correct",
    "roles": [
@@ -1560,7 +1565,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
    "roles": [
@@ -1594,7 +1599,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
    "roles": [
@@ -1623,7 +1628,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['blue', 'right']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the refutation of red and the assertion of blue are compatible \u2014 the replacement is not an alternative to the refutation",
    "roles": [
@@ -1656,7 +1661,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the general principle is why red is wrong \u2014 support, not contradiction",
    "roles": [
@@ -1683,7 +1688,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['blue', 'right'] vs ['alerting', 'applied', 'carry', 'color', 'destroys', 'globally', 'meant', 'must', 'not', 'signal', 'surface', 'uniformly', 'urgency-coded', 'urgent']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the general principle is why blue is right",
    "roles": [
@@ -1713,7 +1718,7 @@
    "dispatch_verdicts": [
     "held"
    ],
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the belief point itself says the question was open only BEFORE the session fixed it, so the value contradicts nothing",
    "roles": [
@@ -1743,7 +1748,7 @@
    "dispatch_verdicts": [
     "held"
    ],
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "same: a pre-session belief about the question's openness",
    "roles": [
@@ -1774,7 +1779,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['ships'] vs ['about', 'between', 'change', 'coupling', 'defect', 'jointly', 'must', 'not', 'one', 'product', 'products', 'propagates', 'reasoned', 'release', 'risk', 'scoped', 'two']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "reuse-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'the fix ships to both' and 'the fix is not scoped to one product' are one claim",
    "roles": [
@@ -1802,7 +1807,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the products are separate vs the correction that they share a module",
    "roles": [
@@ -1830,7 +1835,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the products are separate vs the correction that they share a module",
    "roles": [
@@ -1861,7 +1866,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['any', 'approaches', 'being', 'move', 'sign-in', 'sold', 'two', 'undermines', 'unify'] vs ['divergence', 'fact', 'inconsistency', 'intent', 'much', 'rather', 'regulated-buyer', 'should', 'tempers', 'than', 'treated']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "samename-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the regulated-buyer fact justifies the divergence",
    "roles": [
@@ -1891,7 +1896,7 @@
    "dispatch_verdicts": [
     "held"
    ],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the two are comparable vs the correction that they are separate",
    "roles": [
@@ -1919,7 +1924,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the two are comparable vs the correction that one is regulated",
    "roles": [
@@ -1948,7 +1953,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['contract', 'not', 'registered'] vs ['account', 'any', 'billing', 'contracting', 'entity-matching', 'future', 'papered', 'rather', 'relevant', 'than', 'work']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same registration fact, one side elaborated",
    "roles": [
@@ -1976,7 +1981,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that it is private and regional",
    "roles": [
@@ -2004,7 +2009,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
    "roles": [
@@ -2034,7 +2039,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['aimed', 'experimenting', 'operating', 'rather', 'still', 'than'] vs ['buyer', 'evidence', 'introduced', 'new', 'no', 'positioning', 'support', 'team', 'temper', \"tortoise's\", 'undermine']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-a",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'no new evidence for or against the positioning' \u2014 a standby statement, compatible with the product claim",
    "roles": [
@@ -2062,7 +2067,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['50', 'exists', 'keep', 'milliseconds', 'path', 'performs', 'read', 'specifically', 'under'] vs ['background', 'capability', 'casually', 'chore', 'not', 'performance-critical', 'rescheduled', 'skipped', 'stated', 'threshold']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'not background housekeeping' restates 'not routine maintenance'",
    "roles": [
@@ -2090,7 +2095,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the belief that it is routine maintenance vs what it actually does",
    "roles": [
@@ -2117,7 +2122,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['claim', 'defined', 'effect', 'full', 'no', 'quarter', 'reduced', 'reference', 'trigger', 'weight'] vs ['chosen', 'feature', 'quarter-long', 'substance', 'threshold', 'unreferenced', 'window']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xsent-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the threshold restates the definition's own trigger",
    "roles": [
@@ -2147,7 +2152,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['12', '4-hour', 'confirmed', 'email', 'every', 'first', 'her', 'march', 'paid', 'response', 'seat'] vs ['agreed', 'assumption', \"buyer's\", 'carries', 'committed', 'confirmation', 'explicit', 'internal', 'making', 'now', 'own', 'rather', 'substance', 'term', 'than', 'unchanged']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the confirmed target is the same 4-hour number",
    "roles": [
@@ -2175,7 +2180,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['12', '4-hour', 'buyer', 'confirmed', 'email', 'every', 'first', 'her', 'march', 'paid', 'response', 'seat'] vs ['agreed', 'assumption', \"buyer's\", 'carries', 'committed', 'confirmation', 'explicit', 'internal', 'making', 'now', 'own', 'rather', 'substance', 'term', 'than', 'unchanged']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same status shift, restated",
    "roles": [
@@ -2203,7 +2208,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
    "roles": [
@@ -2231,7 +2236,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the red palette was never confirmed",
    "roles": [
@@ -2259,7 +2264,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['account', 'every', 'inside', 'month', 'not', 'reached', 'renewed', 'took', 'value', 'week'] vs ['hypothesis', 'pattern', 'renewal', 'supports', 'week-vs-month']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the pattern is evidence FOR the causal claim",
    "roles": [
@@ -2290,7 +2295,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'figure', 'first', 'found', 'onboarding-causes-churn', 'only', 'quarter', 'review', 'session', 'sounds', 'than', 'weaker'] vs ['account', 'any', 'decision', 'driver', 'established', 'excluded', 'not', 'plausible', 'resting', 'scope', 'should', 'single-quarter', 'speed', 'yet']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both downgrade the same causal claim to an unestablished one",
    "roles": [
@@ -2321,7 +2326,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'figure', 'first', 'onboarding-causes-churn', 'only', 'quarter', 'sentence', 'suggests', 'than', 'weaker'] vs ['account', 'any', 'decision', 'driver', 'established', 'excluded', 'not', 'plausible', 'resting', 'scope', 'should', 'single-quarter', 'speed', 'yet']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both downgrade the same causal claim to an unestablished one",
    "roles": [
@@ -2352,7 +2357,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['acting', 'cause', 'claim', 'confidence', 'far', 'generalized', 'measurement', 'narrow', 'non-representative', 'onboarding-causes-churn', 'settled', 'tempers', 'undermines', 'window'] vs ['account', 'any', 'decision', 'driver', 'established', 'excluded', 'not', 'plausible', 'resting', 'scope', 'should', 'single-quarter', 'speed', 'yet']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the claim cannot carry a decision yet",
    "roles": [
@@ -2380,7 +2385,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "qualification",
    "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation",
    "roles": [
@@ -2409,7 +2414,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question ([\"kimmy's\", 'revealed', 'review'] vs ['not', 'ship', 'should']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "one claim, restated (cosine 0.74)",
    "roles": [
@@ -2437,7 +2442,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
    "roles": [
@@ -2465,7 +2470,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the rationale is said to undermine red; the belief-report is untouched",
    "roles": [
@@ -2494,7 +2499,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['fix', 'ships'] vs ['blast', 'changes', 'independent', 'maintenance', 'not', 'point', 'radius', 'single']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "reuse-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the shared module is the CAUSE of the blast radius",
    "roles": [
@@ -2522,7 +2527,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the products are separate vs the correction that they share a module",
    "roles": [
@@ -2552,7 +2557,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['link', 'magic', 'never', 'password', 'sends', 'stores'] vs ['model', 'own', 'stands', 'track']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "samename-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the passwordless model is what 'on its own track' points at",
    "roles": [
@@ -2587,7 +2592,7 @@
    ],
    "evidence": "competing answers to one question (['authentication', 'clarified', 'deliberately', 'divergent', 'models', 'products', 'roadmaps', 'separate', 'session', 'two'] vs ['not', 'one', 'products', 'roadmaps', 'separate', 'sign-in', 'story', 'two']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "samename-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "one claim, restated",
    "roles": [
@@ -2619,7 +2624,7 @@
    ],
    "evidence": "competing answers to one question (['authentication', 'clarified', 'deliberately', 'divergent', 'models', 'products', 'roadmaps', 'separate', 'session', 'two'] vs ['authentication', 'decision', 'divergence', 'inconsistency', 'not', 'positioning', 'reconcile']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "samename-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the divergence statement elaborates 'two separate products'",
    "roles": [
@@ -2649,7 +2654,7 @@
    ],
    "evidence": "competing answers to one question (['not', 'one', 'products', 'roadmaps', 'separate', 'sign-in', 'story', 'two'] vs ['authentication', 'decision', 'divergence', 'inconsistency', 'not', 'positioning', 'reconcile']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "samename-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the divergence statement elaborates 'two separate products'",
    "roles": [
@@ -2679,7 +2684,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['before', 'count', 'march', 'seat', 'signed'] vs ['contract', 'entity', 'legal', 'name', 'not', 'registered', 'trading', 'under']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
    "roles": [
@@ -2709,7 +2714,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['before', 'count', 'landed', 'march', 'seat', 'signed'] vs ['contract', 'entity', 'legal', 'name', 'not', 'registered', 'trading', 'under']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
    "roles": [
@@ -2737,7 +2742,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that it is private and regional",
    "roles": [
@@ -2765,7 +2770,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
    "roles": [
@@ -2795,7 +2800,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['aimed', 'experimenting', 'operating', 'rather', 'still', 'than'] vs ['buyer', 'evidence', 'introduced', 'new', 'no', 'positioning', 'support', 'team', 'temper', \"tortoise's\", 'undermine']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-a",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'no new evidence for or against the positioning' \u2014 a standby statement, compatible with the product claim",
    "roles": [
@@ -2824,7 +2829,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['called', 'capability', 'job', 'maintenance', 'nightly', 'not', 'routine'] vs ['50', 'exists', 'keep', 'milliseconds', 'path', 'read', 'under']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the compaction and the 50 ms bound are one claim",
    "roles": [
@@ -2856,7 +2861,7 @@
    ],
    "evidence": "competing answers to one question (['called', 'capability', 'job', 'maintenance', 'nightly', 'not', 'routine'] vs ['50-millisecond', 'bound', 'every', 'holds', 'hot', 'job', 'night', 'nightly', 'read-path', 'region', 'rewrite', 'rewrites', 'store']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both name the same job and the same purpose",
    "roles": [
@@ -2889,7 +2894,7 @@
    ],
    "evidence": "competing answers to one question (['called', 'capability', 'job', 'maintenance', 'nightly', 'not', 'routine'] vs ['50-millisecond', 'bound', 'effect', 'exists', 'incidental', 'job', 'nightly', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both name the same job and the same purpose",
    "roles": [
@@ -2920,7 +2925,7 @@
    ],
    "evidence": "competing answers to one question (['50', 'exists', 'keep', 'milliseconds', 'path', 'read', 'under'] vs ['50-millisecond', 'bound', 'effect', 'exists', 'incidental', 'job', 'nightly', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the 50 ms bound stated twice",
    "roles": [
@@ -2955,7 +2960,7 @@
    ],
    "evidence": "competing answers to one question (['50-millisecond', 'bound', 'every', 'holds', 'hot', 'job', 'night', 'nightly', 'read-path', 'region', 'rewrite', 'rewrites', 'store'] vs ['50-millisecond', 'bound', 'effect', 'exists', 'incidental', 'job', 'nightly', 'not', 'protect', 'read-path', 'side', 'thing']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the 50 ms bound stated twice",
    "roles": [
@@ -2986,7 +2991,7 @@
    ],
    "evidence": "competing answers to one question (['capability', 'driving', 'load', 'most', \"quarter's\", 'single', 'support'] vs ['across', 'capabilities', 'evenly', 'load', 'not', 'spread', 'support']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'one capability caused most of the load' entails 'not spread evenly'",
    "roles": [
@@ -3016,7 +3021,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['any', 'hardening', 'liability', 'likely', 'reliability', 'support-reduction', 'target', 'work'] vs ['across', 'capabilities', 'evenly', 'load', 'not', 'spread', 'support']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'one capability caused most of the load' entails 'not spread evenly'",
    "roles": [
@@ -3043,7 +3048,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['lowers', 'nothing'] vs ['after', 'behavior', \"decay's\", 'decays', 'defining', 'no', 'only', 'time-and-reference-based']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xsent-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same definition in two spellings",
    "roles": [
@@ -3071,7 +3076,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
    "roles": [
@@ -3099,7 +3104,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the red palette was never confirmed",
    "roles": [
@@ -3133,7 +3138,7 @@
    ],
    "evidence": "competing answers to one question (['base', 'causal', 'covers', 'entirely', 'evidence', 'excludes', 'first', 'migrated', 'onboarding-causes-churn', 'only', 'partial', 'quarter', 'rests', 'revealed', 'session', 'story'] vs ['account', 'any', 'decision', 'evidence', 'fact', 'gap', 'hypothesis', 'known', 'link', 'migrated', 'missing', 'not', 'now', 'onboarding-churn', 'resting', 'settled', 'should', 'single-quarter', 'window']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the evidence gap is what makes it a hypothesis",
    "roles": [
@@ -3166,7 +3171,7 @@
    ],
    "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'migrated', 'only', 'quarter'] vs ['account', 'any', 'decision', 'evidence', 'fact', 'gap', 'hypothesis', 'known', 'link', 'migrated', 'missing', 'not', 'now', 'onboarding-churn', 'resting', 'settled', 'should', 'single-quarter', 'window']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the coverage gap is the evidence gap named by the other side",
    "roles": [
@@ -3198,7 +3203,7 @@
    ],
    "evidence": "competing answers to one question (['base', 'claim', 'evidence', 'excluded', 'onboarding-causes-churn', 'one', 'partial', 'quarter', 'sentence', 'suggests', 'than', 'weaker'] vs ['account', 'any', 'decision', 'evidence', 'fact', 'gap', 'hypothesis', 'known', 'link', 'migrated', 'missing', 'not', 'now', 'onboarding-churn', 'resting', 'settled', 'should', 'single-quarter', 'window']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "mitig-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both downgrade the same causal claim to an unestablished one",
    "roles": [
@@ -3226,7 +3231,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "qualification",
    "why": "a statement about where the evidence came from does not deny the causal claim",
    "roles": [
@@ -3257,7 +3262,7 @@
    ],
    "evidence": "competing answers to one question (['blue', 'decision', 'red', 'reversed'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the summary already reports that red was rejected \u2014 same claim, twice",
    "roles": [
@@ -3286,7 +3291,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['blue', 'decision', 'red', 'reversed'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the general principle is the reason the reversal is correct",
    "roles": [
@@ -3319,7 +3324,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
    "roles": [
@@ -3351,7 +3356,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
    "roles": [
@@ -3380,7 +3385,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['blue', 'right']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the refutation of red and the assertion of blue are compatible \u2014 the replacement is not an alternative to the refutation",
    "roles": [
@@ -3411,7 +3416,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the general principle is why red is wrong \u2014 support, not contradiction",
    "roles": [
@@ -3438,7 +3443,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['blue', 'right'] vs ['alert', 'already', 'color', 'counterproductive', 'everything', 'flattens', 'instead', 'sharpening', 'signal', 'surface', 'urgency-signaling', 'where']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the general principle is why blue is right",
    "roles": [
@@ -3469,7 +3474,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['against', 'any', 'assessed', 'change', 'consumers', 'contained', 'defect', 'fix', 'must', 'not', 'one', 'product'] vs ['about', 'audit', 'cannot', 'concerned', 'isolation', 'logging', 'reasoned', 'released', 'versioned', 'where']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "reuse-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "one claim: the module is shared, so they are not independent",
    "roles": [
@@ -3497,7 +3502,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the products are separate vs the correction that they share a module",
    "roles": [
@@ -3527,7 +3532,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['chain', 'chosen', 'constraints', 'delivery', 'must', 'not', 'open', 'options', 'region-local', 'steered', 'toward'] vs ['against', 'asks', 'commitments', 'cost', 'feasibility', 'nothing', 'rather', 'recorded', 'requirements', 'session', 'stand', 'than', 'validated', 'weighs']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "chosen constraints and recorded-but-unvalidated asks are compatible",
    "roles": [
@@ -3556,7 +3561,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
    "roles": [
@@ -3585,7 +3590,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['count', 'march', 'seat', 'signed'] vs ['contract', 'name', 'rather', 'registered', 'than', 'trading']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "alias-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
    "roles": [
@@ -3614,7 +3619,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['agent-memory', 'product'] vs ['being', 'competing', 'fact', 'market', 'new', 'no', 'objection', 'option', 'positioning', 'rather', 'recorded', 'revised', 'stands', 'surfaced', 'than']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-a",
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "'Tortoise is a product' and 'the positioning is unchanged' are independent statements",
    "roles": [
@@ -3646,7 +3651,7 @@
    ],
    "evidence": "competing answers to one question (['capability', 'exists', 'keep', 'milliseconds', 'path', 'performs', 'read', 'specifically', 'under'] vs ['all', 'being', 'exists', 'fixed', 'incidental', 'ms', 'not', 'performance', 'read-path', 'readout', 'target', 'thing']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the 50 ms target stated twice",
    "roles": [
@@ -3679,7 +3684,7 @@
    ],
    "evidence": "competing answers to one question (['capability', 'exists', 'keep', 'milliseconds', 'path', 'performs', 'read', 'specifically', 'under'] vs ['against', 'any', 'background', 'change', 'commitment', 'evaluated', 'housekeeping', 'latency', 'load-bearing', 'mechanism', 'milliseconds', 'not', 'path', 'read', 'schedule', 'scope', 'should', 'stated', 'stays', 'under', 'whether']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "same job, same stated latency commitment",
    "roles": [
@@ -3709,7 +3714,7 @@
    ],
    "evidence": "competing answers to one question (['all', 'being', 'exists', 'fixed', 'incidental', 'ms', 'not', 'performance', 'read-path', 'readout', 'target', 'thing'] vs ['against', 'any', 'background', 'change', 'commitment', 'evaluated', 'housekeeping', 'latency', 'load-bearing', 'mechanism', 'milliseconds', 'not', 'path', 'read', 'schedule', 'scope', 'should', 'stated', 'stays', 'under', 'whether']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xdoc-b",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "same job, same stated latency commitment",
    "roles": [
@@ -3737,7 +3742,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the belief that it is routine maintenance vs what it actually does",
    "roles": [
@@ -3765,7 +3770,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the belief that it is routine maintenance vs the latency it exists to protect",
    "roles": [
@@ -3794,7 +3799,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['every', 'hot', 'night', 'region', 'rewrites'] vs ['against', 'any', 'benefit', 'breakage', 'customer-visible', 'decision', 'detail', 'gate', 'internal', 'keep', 'known', 'maintenance', 'merely', 'must', 'not', 'performance', 'rework', 'source', 'weighed']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the rewrite is the compaction the other side calls a source of breakage",
    "roles": [
@@ -3823,7 +3828,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['cached', 'drops', 'embedding', 'occasionally'] vs ['against', 'any', 'benefit', 'breakage', 'customer-visible', 'decision', 'detail', 'gate', 'internal', 'keep', 'known', 'maintenance', 'merely', 'must', 'not', 'performance', 'rework', 'source', 'weighed']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the dropped embedding is the failure mode behind the breakage",
    "roles": [
@@ -3852,7 +3857,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['behind', 'cached', 'dropped', 'embedding', 'failure', 'hot-region', 'load', 'mechanism', 'mode', 'nightly', 'rewrite', 'support'] vs ['against', 'any', 'benefit', 'breakage', 'customer-visible', 'decision', 'detail', 'gate', 'internal', 'keep', 'known', 'maintenance', 'merely', 'must', 'not', 'performance', 'rework', 'source', 'weighed']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "xpara-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same finding, one side elaborated",
    "roles": [
@@ -3882,7 +3887,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['asked', 'decision', 'later', 'past', 'question', 're-surfaces', 'related', 'ships'] vs ['box', 'conversations', 'graph', 'rather', 'renewal', 'search', 'start', 'than', 'why']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "easy-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the capability is given as the CAUSE of the behaviour",
    "roles": [
@@ -3914,7 +3919,7 @@
    ],
    "evidence": "competing answers to one question (['asked', 'decision', 'later', 'past', 'question', 're-surfaces', 'related', 'ships'] vs [\"customer's\", 'decision', 'entry', 'graph', 'mind', 'not', 'point', 'positioning', 'product', 'search']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "easy-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the positioning restates what the capability implies",
    "roles": [
@@ -3945,7 +3950,7 @@
    ],
    "evidence": "competing answers to one question (['box', 'conversations', 'graph', 'rather', 'renewal', 'search', 'start', 'than', 'why'] vs [\"customer's\", 'decision', 'entry', 'graph', 'mind', 'not', 'point', 'positioning', 'product', 'search']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "easy-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the graph (not search) is where a conversation starts",
    "roles": [
@@ -3976,7 +3981,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['12', 'confirmed', 'email', \"kimmy's\", 'march'] vs ['buyer-confirmed', 'commitment', 'contractual', 'internally-held', 'not', 'now', 'obligation', 'pending', 'sign-off']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same status shift, restated",
    "roles": [
@@ -4008,7 +4013,7 @@
    ],
    "evidence": "competing answers to one question (['commitment', 'own', 'pending', 'previously', 'sign-off', 'treated'] vs ['behind', \"buyer's\", 'confirmation', 'contractual', 'defending', 'expectation', 'hardening', 'number', 'own', 'proposal', 'rather', 'stands', 'still', 'than']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both describe the same shift from internal to buyer-confirmed",
    "roles": [
@@ -4036,7 +4041,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['buyer-confirmed', 'changed', 'commitment', 'internally-held', 'itself', 'obligation', 'status', \"target's\", 'unchanged', 'value', 'while'] vs ['behind', \"buyer's\", 'confirmation', 'contractual', 'defending', 'expectation', 'hardening', 'number', 'own', 'proposal', 'rather', 'stands', 'still', 'than']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "enrich-02",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the same status shift, restated",
    "roles": [
@@ -4064,7 +4069,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "unrelated",
    "why": "a raw transcript turn is not a proposition that anything can contradict; the other side only says the status changed",
    "roles": [
@@ -4092,7 +4097,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
    "roles": [
@@ -4120,7 +4125,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the red palette was never confirmed",
    "roles": [
@@ -4148,7 +4153,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say the red claim lacked confirmation",
    "roles": [
@@ -4179,7 +4184,7 @@
    ],
    "evidence": "competing answers to one question (['blue', 'decision', 'red', 'reversed'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the summary already reports that red was rejected \u2014 same claim, twice",
    "roles": [
@@ -4212,7 +4217,7 @@
    ],
    "evidence": "competing answers to one question (['alerting', 'believed', 'reads', 'red', 'right', 'surface', 'urgent'] vs ['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
    "roles": [
@@ -4241,7 +4246,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['alerting', 'critical', 'every', 'look', 'makes', 'not', 'precisely', 'red', 'ship', 'should', 'surface', 'tile', 'wrong'] vs ['blue', 'decision', 'now']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "nand-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "both say red did not ship",
    "roles": [
@@ -4271,7 +4276,7 @@
    "dispatch_verdicts": [
     "held"
    ],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "'the decision is now blue' is the reversal of the belief that red was right",
    "roles": [
@@ -4304,7 +4309,7 @@
    ],
    "evidence": "competing answers to one question (['fix', 'shared', 'ships'] vs ['change', 'fixes', 'fully', 'independent', 'not', 'point', 'propagate', 'shared', 'single', 'whose']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "reuse-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "'the fix ships to both' and 'the fix is not scoped to one product' are one claim",
    "roles": [
@@ -4337,7 +4342,7 @@
    ],
    "evidence": "competing answers to one question (['change', 'fixes', 'fully', 'independent', 'not', 'point', 'propagate', 'shared', 'single', 'whose'] vs ['across', 'any', 'blast', 'carries', 'change', 'fix', 'localized', 'products', 'radius', 'ships', 'tempers', 'treated', 'work']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "reuse-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "reason",
    "why": "the shared module is the CAUSE of the blast radius",
    "roles": [
@@ -4365,7 +4370,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the products are separate vs the correction that they share a module",
    "roles": [
@@ -4393,7 +4398,7 @@
    "evidence": null,
    "doc_id": null,
    "dispatch_verdicts": [],
-   "class": "stated_alternative",
+   "class": "a",
    "subtype": "",
    "why": "a belief that the products are separate vs the correction that they share a module",
    "roles": [
@@ -4423,7 +4428,7 @@
    "answer_overlap": [],
    "evidence": "competing answers to one question (['link', 'magic', 'never', 'password', 'sends', 'stores'] vs ['auth', \"beta's\", 'independent', 'model', 'own', 'stands', 'track']) with a refutation cue \u2014 mutually exclusive",
    "doc_id": "samename-01",
-   "class": "spurious",
+   "class": "c",
    "subtype": "agreement",
    "why": "the passwordless model is what 'on its own track' points at",
    "roles": [

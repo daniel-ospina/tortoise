@@ -40,7 +40,13 @@
    "measured": {
     "entity_recall": 1.0,
     "alias_merge_accuracy": 0.0,
-    "alias_surface_form_coverage": 0.5
+    "alias_surface_form_coverage": 0.5,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.5,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -79,6 +85,36 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e432fc3-362081b64362",
+     "src_text": "The launch path was believed to be a standard rollout.",
+     "dst_text": "Regional private deployment and a one-year schema freeze are the governing requirements for the launch.",
+     "roles": [
+      "BELIEVED_STANDARD",
+      "PRIVATE_DEPLOY"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that it is private and regional",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e432fe3-c04e2e5c29dc",
+     "src_text": "The launch path was believed to be a standard rollout.",
+     "dst_text": "The governing requirements temper any plan that assumes a shared or central deployment or schema evolution during the first year.",
+     "roles": [
+      "BELIEVED_STANDARD",
+      "TEMPERS_PLAN"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "a plan premised on a shared deployment is exactly what the requirements rule out, as the belief that the rollout was standard",
+     "scored": true,
+     "correct": false
+    }
+   ],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -101,7 +137,13 @@
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
     "relation_reversed": 0,
-    "reuse_ok": 0.0
+    "reuse_ok": 0.0,
+    "nand_operators": 1,
+    "nand_operators_scored": 1,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 1.0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -162,6 +204,22 @@
    ],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e4305fe-771c20ac9974",
+     "src_text": "The nightly job was believed to be just routine maintenance.",
+     "dst_text": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+     "roles": [
+      "BELIEVED_ROUTINE",
+      "NIGHTLY_COMPACTION"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the belief that it is routine maintenance vs what it actually does",
+     "scored": true,
+     "correct": true
+    }
+   ],
    "relation_edges": {
     "written": 2,
     "planted": 0,
@@ -200,7 +258,12 @@
     "entity_recall": 0.0,
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
-    "relation_reversed": 0
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -245,6 +308,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -266,7 +330,12 @@
     "entity_recall": 0.0,
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
-    "relation_reversed": 0
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -311,6 +380,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -332,7 +402,12 @@
     "entity_recall": 0.0,
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
-    "relation_reversed": 0
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -377,6 +452,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -396,6 +472,11 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null,
     "enrich_correct": 0.0
    },
    "unmeasured": [],
@@ -406,6 +487,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "enrich": {
     "before": {
      "Point": 5,
@@ -460,6 +542,12 @@
     "entity_recall": null,
     "nand_recall": 0.0,
     "nand_unresolved": 0,
+    "nand_operators": 1,
+    "nand_operators_scored": 1,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": null,
     "ep_order_correct": 1.0
    },
    "unmeasured": [],
@@ -512,6 +600,22 @@
     ],
     "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
    },
+   "nand_operators": [
+    {
+     "operator_id": "1a22e448918-8189fa2b6b89",
+     "src_text": "The dashboard palette was believed to be red, but no one recorded any rationale for it",
+     "dst_text": "Red was never confirmed by anyone",
+     "roles": [
+      "BELIEVED_RED",
+      "NEVER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say the red palette was never confirmed",
+     "scored": true,
+     "correct": false
+    }
+   ],
    "ep_order": {
     "query": "what colour is the dashboard palette",
     "hits": 8,
@@ -607,7 +711,8 @@
    "refused": null,
    "error": null,
    "measured": {
-    "entity_recall": null
+    "entity_recall": null,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [
     "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
@@ -619,6 +724,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "minutiae": {
     "total": 9,
     "admitted": [],
@@ -701,6 +807,11 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null,
     "mitigation_lands": 0.0
    },
    "unmeasured": [],
@@ -711,6 +822,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "mitigation": {
     "claim_ids": [
      "pt_bbacfecbd02af7ae6574cd6babecb92dab728c6d993f145830d09471c6a0fb"
@@ -758,7 +870,13 @@
     "paraphrase_unresolved": 1,
     "nand_false_positives_label_corrected": 0,
     "nand_negatives_resolved": 1,
-    "nand_negatives_undisputed": 0
+    "nand_negatives_undisputed": 0,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 0.6667,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [],
@@ -848,6 +966,50 @@
     ],
     "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
    },
+   "nand_operators": [
+    {
+     "operator_id": "1a22e43d298-510e8e78b6e6",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "Red makes every tile look critical, so it fails as an alerting surface rather than serving it",
+     "roles": [
+      "RED_BELIEF",
+      "RED_REFUTE_FAILS"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the belief that red was right vs that it fails as an alerting surface",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e43d2b9-e3c84344b727",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "Red's urgency signal supports nothing when applied uniformly across all tiles, destroying the distinction between critical and normal",
+     "roles": [
+      "RED_BELIEF",
+      "URGENCY_GENERAL"
+     ],
+     "class": "c",
+     "subtype": "reason",
+     "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a22e43d2d4-26fa333d6f16",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "Blue is the shipping palette for the dashboard, and red was explicitly rejected for shipping",
+     "roles": [
+      "RED_BELIEF",
+      "BLUE_ASSERT"
+     ],
+     "class": "b",
+     "subtype": "",
+     "why": "red vs blue is the option set of ONE decision (k=2, C(k,2)=1)",
+     "scored": true,
+     "correct": true
+    }
+   ],
    "relation_edges": {
     "written": 2,
     "planted": 0,
@@ -889,6 +1051,11 @@
     "nand_false_positives_label_corrected": 0,
     "nand_negatives_resolved": 1,
     "nand_negatives_undisputed": 1,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null,
     "noop_correct": 0.0
    },
    "unmeasured": [],
@@ -932,6 +1099,7 @@
     ],
     "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
    },
+   "nand_operators": [],
    "noop": {
     "before": {
      "Point": 4,
@@ -982,7 +1150,13 @@
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
     "relation_reversed": 0,
-    "reuse_ok": 0.0
+    "reuse_ok": 0.0,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 1.0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1061,6 +1235,36 @@
    ],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e43a435-7c63a822ec49",
+     "src_text": "Alpha and Beta were believed to be separate products with separate codebases",
+     "dst_text": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e43a45a-b7d5fce33249",
+     "src_text": "Alpha and Beta were believed to be separate products with separate codebases",
+     "dst_text": "Alpha and Beta are not independent products \u2014 the shared audit-log module couples them",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    }
+   ],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -1084,7 +1288,12 @@
     "relation_recall_orientation_agnostic": 0.0,
     "relation_reversed": 0,
     "over_merge_count": 0,
-    "over_merge_unresolved": 1
+    "over_merge_unresolved": 1,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1154,6 +1363,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -1174,7 +1384,13 @@
    "measured": {
     "entity_recall": 1.0,
     "alias_merge_accuracy": 0.0,
-    "alias_surface_form_coverage": 0.5
+    "alias_surface_form_coverage": 0.5,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 1.0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1213,6 +1429,36 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e4581d0-77a643f9a42d",
+     "src_text": "The launch path was believed to be a standard rollout.",
+     "dst_text": "Acme requires a private deployment in their own region.",
+     "roles": [
+      "BELIEVED_STANDARD",
+      "PRIVATE_DEPLOY"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that it is private and regional",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e4581ef-fc39bfe284dc",
+     "src_text": "The launch path was believed to be a standard rollout.",
+     "dst_text": "Acme requires the schema to be frozen for a year.",
+     "roles": [
+      "BELIEVED_STANDARD",
+      "SCHEMA_FREEZE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
+     "scored": true,
+     "correct": true
+    }
+   ],
    "relation_edges": {
     "written": 3,
     "planted": 0,
@@ -1260,7 +1506,12 @@
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
     "relation_reversed": 0,
-    "reuse_ok": 1.0
+    "reuse_ok": 1.0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1331,6 +1582,7 @@
    ],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 3,
     "planted": 0,
@@ -1379,7 +1631,12 @@
     "entity_recall": 1.0,
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 1.0,
-    "relation_reversed": 1
+    "relation_reversed": 1,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1438,6 +1695,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 1,
     "planted": 1,
@@ -1463,7 +1721,12 @@
     "entity_recall": 1.0,
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 1.0,
-    "relation_reversed": 1
+    "relation_reversed": 1,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1522,6 +1785,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 1,
     "planted": 1,
@@ -1547,7 +1811,12 @@
     "entity_recall": 1.0,
     "relation_recall": 1.0,
     "relation_recall_orientation_agnostic": 1.0,
-    "relation_reversed": 0
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -1606,6 +1875,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "relation_edges": {
     "written": 2,
     "planted": 1,
@@ -1639,6 +1909,11 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null,
     "enrich_correct": 0.0
    },
    "unmeasured": [],
@@ -1649,6 +1924,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "enrich": {
     "before": {
      "Point": 5,
@@ -1721,6 +1997,12 @@
     "entity_recall": null,
     "nand_recall": 1.0,
     "nand_unresolved": 0,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.5,
+    "nand_dispatch_contradictions": null,
     "ep_order_correct": 0.0
    },
    "unmeasured": [],
@@ -1775,6 +2057,36 @@
     ],
     "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
    },
+   "nand_operators": [
+    {
+     "operator_id": "1a22e46e6ce-9768bf448e85",
+     "src_text": "The dashboard palette was believed to be red, but no one had recorded why",
+     "dst_text": "The only record of the dashboard palette colour is Kimmy's statement in the 12 March design review that the palette is blue",
+     "roles": [
+      "BELIEVED_RED",
+      "PALETTE_BLUE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e46e6ef-9ba50d80fe3e",
+     "src_text": "The dashboard palette was believed to be red, but no one had recorded why",
+     "dst_text": "The red dashboard palette was never confirmed by anyone",
+     "roles": [
+      "BELIEVED_RED",
+      "NEVER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say the red palette was never confirmed",
+     "scored": true,
+     "correct": false
+    }
+   ],
    "ep_order": {
     "query": "what colour is the dashboard palette",
     "hits": 9,
@@ -1877,7 +2189,8 @@
    "refused": null,
    "error": null,
    "measured": {
-    "entity_recall": null
+    "entity_recall": null,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [
     "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
@@ -1889,6 +2202,7 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [],
    "minutiae": {
     "total": 9,
     "admitted": [],
@@ -1971,6 +2285,12 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": null,
     "mitigation_lands": 1.0
    },
    "unmeasured": [],
@@ -1981,6 +2301,50 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e465a61-02dfa97bcb26",
+     "src_text": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+     "dst_text": "The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding-causes-churn claim is weaker than the sentence suggests",
+     "roles": [
+      "CAUSAL_CLAIM",
+      "WEAKER_CLAIM"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a22e465a82-a8f7f3b136d6",
+     "src_text": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+     "dst_text": "The onboarding-causes-churn correlation is drawn from a partial, non-representative window, so it cannot yet support a decision to treat onboarding speed as the churn lever",
+     "roles": [
+      "CAUSAL_CLAIM",
+      "PARTIAL_SLICE"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "the partial slice bounds the claim, it does not refute it",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a22e465a9e-5d591516820c",
+     "src_text": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+     "dst_text": "The onboarding/churn causal claim is unproven pending a fuller dataset that includes the migrated cohort and a longer window",
+     "roles": [
+      "CAUSAL_CLAIM",
+      "HYPOTHESIS"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "downgrading a claim's certainty is not denying it \u2014 the MITIGATES shape, not a refutation",
+     "scored": true,
+     "correct": false
+    }
+   ],
    "mitigation": {
     "claim_ids": [
      "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
@@ -2038,10 +2402,16 @@
     "nand_recall": 1.0,
     "nand_unresolved": 0,
     "nand_false_positives": 1,
-    "paraphrase_unresolved": 1,
+    "paraphrase_unresolved": 0,
     "nand_false_positives_label_corrected": 0,
-    "nand_negatives_resolved": 1,
-    "nand_negatives_undisputed": 0
+    "nand_negatives_resolved": 2,
+    "nand_negatives_undisputed": 1,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.5,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [],
@@ -2094,13 +2464,13 @@
     {
      "a": "red reads as urgent",
      "b": "red should not ship",
-     "similarity": 0.4677,
+     "similarity": 0.4419,
      "positive": false,
      "flagged": false,
      "label_defect": null,
-     "resolved": false,
+     "resolved": true,
      "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
-     "b_text": "Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+     "b_text": "Blue is the dashboard palette we ship, and red should not ship",
      "why": "a reversal of the CHOICE, not of the description \u2014 kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
     }
    ],
@@ -2126,12 +2496,42 @@
       "positive": false
      },
      {
-      "similarity": 0.4677,
+      "similarity": 0.4419,
       "positive": false
      }
     ],
     "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
    },
+   "nand_operators": [
+    {
+     "operator_id": "1a22e46280c-31d18959c4d3",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "Red was wrong for an alerting surface because it makes every tile look critical",
+     "roles": [
+      "RED_BELIEF",
+      "RED_REFUTE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e462838-01cf532ec681",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "The urgency signal of red undermines itself when applied across an entire alerting surface because it flattens the distinction between critical and non-critical tiles",
+     "roles": [
+      "RED_BELIEF",
+      "URGENCY_GENERAL"
+     ],
+     "class": "c",
+     "subtype": "reason",
+     "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
+     "scored": true,
+     "correct": false
+    }
+   ],
    "relation_edges": {
     "written": 2,
     "planted": 0,
@@ -2173,6 +2573,11 @@
     "nand_false_positives_label_corrected": 0,
     "nand_negatives_resolved": 0,
     "nand_negatives_undisputed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": null,
     "noop_correct": 0.0
    },
    "unmeasured": [],
@@ -2216,6 +2621,7 @@
     ],
     "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
    },
+   "nand_operators": [],
    "noop": {
     "before": {
      "Point": 4,
@@ -2266,7 +2672,13 @@
     "relation_recall": 0.0,
     "relation_recall_orientation_agnostic": 0.0,
     "relation_reversed": 0,
-    "reuse_ok": 0.0
+    "reuse_ok": 0.0,
+    "nand_operators": 4,
+    "nand_operators_scored": 4,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 4,
+    "nand_precision": 1.0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -2361,6 +2773,64 @@
    ],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e45fa65-15fe46db8e81",
+     "src_text": "Alpha and Beta were believed to be separate products with independent codebases.",
+     "dst_text": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e45fa89-f42fd8cf5d7f",
+     "src_text": "Alpha and Beta were believed to be separate products with independent codebases.",
+     "dst_text": "The sharing of the audit-log module is intentional, not accidental duplication.",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e45fac0-491e6c4c3075",
+     "src_text": "Alpha and Beta were believed to be separate products with independent codebases.",
+     "dst_text": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "BLAST_RADIUS"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that a change carries blast radius across both",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a22e45fada-03fcdf89f8ec",
+     "src_text": "Alpha and Beta were believed to be separate products with independent codebases.",
+     "dst_text": "A change to audit-logging in one product is not isolated from the other.",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    }
+   ],
    "relation_edges": {
     "written": 0,
     "planted": 0,
@@ -2384,7 +2854,13 @@
     "relation_recall_orientation_agnostic": 1.0,
     "relation_reversed": 0,
     "over_merge_count": 0,
-    "over_merge_unresolved": 0
+    "over_merge_unresolved": 0,
+    "nand_operators": 1,
+    "nand_operators_scored": 1,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": null
    },
    "unmeasured": [],
    "entities": [
@@ -2478,6 +2954,22 @@
    "reuse": [],
    "nand_pairs": [],
    "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a22e45cc17-dc53aa42873e",
+     "src_text": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+     "dst_text": "The regulated-buyer market for Beta undermines any move to add magic-link sign-in there",
+     "roles": [
+      "PASSWORDLESS",
+      "REGULATED"
+     ],
+     "class": "c",
+     "subtype": "unrelated",
+     "why": "Alpha's sign-in mechanism and Beta's regulated market are statements about two different products",
+     "scored": true,
+     "correct": false
+    }
+   ],
    "relation_edges": {
     "written": 3,
     "planted": 2,
@@ -2787,8 +3279,8 @@
    "op": "<=",
    "bar": 1,
    "value": 1,
-   "verdict": "UNMEASURED",
-   "note": "no resolved, undisputed negative was tested"
+   "verdict": "PASS",
+   "note": null
   },
   {
    "ref": "14",
@@ -2912,6 +3404,32 @@
    "value_preregistered": 0.12,
    "verdict_preregistered": "FAIL",
    "note": "planted edge pairs / every persisted entity edge, endpoints both declared (the implemented rule) \u2014 5 / 25. PREREGISTRATION \u00a73 words the quantity as found / written-and-tested, which is 3 / 25 = 0.12; the same bar, the same verdict, and both numbers are reported rather than one standing in for the other"
+  },
+  {
+   "ref": "24",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "nand_precision",
+   "op": ">=",
+   "bar": 0.9,
+   "value": 0.6087,
+   "verdict": "FAIL",
+   "value_written": 23,
+   "value_scored": 23,
+   "value_unscored": 0,
+   "value_dispatch_contradictions": null,
+   "by_class": {
+    "a": 13,
+    "b": 1,
+    "c": 9
+   },
+   "spurious_by_subtype": {
+    "agreement": 3,
+    "reason": 2,
+    "qualification": 3,
+    "unrelated": 1
+   },
+   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a77) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way"
   },
   {
    "ref": "23a",
@@ -3184,10 +3702,10 @@
    ]
   },
   "nli_triage": {
-   "n": 7,
+   "n": 8,
    "declared": 10,
-   "unexercised": 3,
-   "agreement": 0.5714,
+   "unexercised": 2,
+   "agreement": 0.625,
    "rows": [
     {
      "expected": "contradiction",
@@ -3255,9 +3773,9 @@
     },
     {
      "expected": "not-contradiction",
-     "observed": null,
-     "correct": null,
-     "exercised": false,
+     "observed": "no-call",
+     "correct": true,
+     "exercised": true,
      "tier": "T-nand",
      "profile": "product-strategy"
     },
@@ -3293,6 +3811,26 @@
    "dependsOn": 4,
    "hasPart": 5
   }
+ },
+ "nand": {
+  "written": 23,
+  "scored": 23,
+  "correct": 14,
+  "unscored": 0,
+  "dispatch_contradictions": null,
+  "dispatch_contradictions_unmeasured_tiers": 26,
+  "by_class": {
+   "a": 13,
+   "b": 1,
+   "c": 9
+  },
+  "spurious_by_subtype": {
+   "agreement": 3,
+   "reason": 2,
+   "qualification": 3,
+   "unrelated": 1
+  },
+  "precision": 0.6087
  },
  "relation_prf": {
   "hasPart": {

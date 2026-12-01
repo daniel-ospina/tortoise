@@ -1,0 +1,4425 @@
+{
+ "issue": 14911,
+ "preregistration": "docs/evidence/14911-layered-eval/PREREGISTRATION.md",
+ "artifacts": [
+  "t14911_core_t_alias",
+  "t14911_core_t_cross_document",
+  "t14911_core_t_cross_paragraph",
+  "t14911_core_t_cross_sentence",
+  "t14911_core_t_easy",
+  "t14911_core_t_enrich",
+  "t14911_core_t_evidence_ordering",
+  "t14911_core_t_minutiae",
+  "t14911_core_t_mitigation",
+  "t14911_core_t_nand",
+  "t14911_core_t_noop",
+  "t14911_core_t_portfolio_reuse",
+  "t14911_core_t_same_name_different_parent",
+  "t14911_product_strategy_t_alias",
+  "t14911_product_strategy_t_cross_document",
+  "t14911_product_strategy_t_cross_paragraph",
+  "t14911_product_strategy_t_cross_sentence",
+  "t14911_product_strategy_t_easy",
+  "t14911_product_strategy_t_enrich",
+  "t14911_product_strategy_t_evidence_ordering",
+  "t14911_product_strategy_t_minutiae",
+  "t14911_product_strategy_t_mitigation",
+  "t14911_product_strategy_t_nand",
+  "t14911_product_strategy_t_noop",
+  "t14911_product_strategy_t_portfolio_reuse",
+  "t14911_product_strategy_t_same_name_different_parent"
+ ],
+ "scores": [
+  {
+   "tier": "T-alias",
+   "profile": "core",
+   "graph": "t14911_core_t_alias",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "alias_merge_accuracy": 0.0,
+    "alias_surface_form_coverage": 0.5,
+    "nand_operators": 4,
+    "nand_operators_scored": 4,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 3,
+    "nand_precision": 0.75,
+    "nand_dispatch_contradictions": 2
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "org",
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "found": true,
+     "ids": [
+      "1a231c846a2-f6d7a86b02a3"
+     ],
+     "kinds": [
+      "core:organization"
+     ]
+    }
+   ],
+   "relations": [],
+   "alias_groups": [
+    {
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "ids": [
+      "1a231c846a2-f6d7a86b02a3"
+     ],
+     "distinct_entities": 1,
+     "surface_forms": 2,
+     "surface_forms_resolved": 1,
+     "merged": false
+    }
+   ],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c82fd5-222ed6651aaf",
+     "src_text": "Acme requires a private deployment in their own region",
+     "dst_text": "The launch path was believed to be a standard rollout",
+     "roles": [
+      "PRIVATE_DEPLOY",
+      "BELIEVED_STANDARD"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that it is private and regional",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c82ffb-81b130f1693f",
+     "src_text": "Acme requires the schema to be frozen for a year",
+     "dst_text": "The launch path was believed to be a standard rollout",
+     "roles": [
+      "SCHEMA_FREEZE",
+      "BELIEVED_STANDARD"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c8301c-9ea33f43f75c",
+     "src_text": "The private regional deployment and the one-year schema freeze are the chosen target state for the launch, not options to weigh",
+     "dst_text": "The launch path was believed to be a standard rollout",
+     "roles": [
+      "PRIVATE_DEPLOY",
+      "BELIEVED_STANDARD"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that it is private and regional",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c84702-21da382ebc8b",
+     "src_text": "Acme Corp signed its renewal in March at the same seat count",
+     "dst_text": "The Acme Corp renewal contract is registered to Acme Corp rather than to the trading name",
+     "roles": [
+      "RENEWAL_SIGNED",
+      "REGISTERED_ENTITY"
+     ],
+     "class": "c",
+     "subtype": "unrelated",
+     "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-cross-document",
+   "profile": "core",
+   "graph": "t14911_core_t_cross_document",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.5,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 0.0,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 3
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "hot-region compaction"
+     ],
+     "found": true,
+     "ids": [
+      "1a231c7fe35-ea501df3df0f"
+     ],
+     "kinds": [
+      "core:workflow"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "hot-region compaction",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [
+      "1a231c7fe35-ea501df3df0f"
+     ],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "Tortoise"
+     ],
+     "ids": [],
+     "parents": [],
+     "ok": false,
+     "why": "doc-b never names the product; a second `Tortoise` entity is a re-creation, not a reuse"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c7ff22-6c55e3f90d49",
+     "src_text": "The nightly job is a capability called hot-region compaction, not routine maintenance.",
+     "dst_text": "The nightly job rewrites the hot region of the store, and that rewrite is what holds the read latency target.",
+     "roles": [
+      "NIGHTLY_CAPABILITY",
+      "NIGHTLY_REWRITE"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the capability is the rewrite \u2014 one claim, two clauses",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c7ff58-ddadbfaf6925",
+     "src_text": "The nightly job rewrites the hot region of the store, and that rewrite is what holds the read latency target.",
+     "dst_text": "The 50 ms read-path bound is the thing the nightly job exists to protect, not an incidental side effect.",
+     "roles": [
+      "NIGHTLY_REWRITE",
+      "LATENCY_BOUND"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the rewrite is what holds the bound the other side names",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "produces",
+      "src": "the nightly job",
+      "dst": "hot-region compaction",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "produces": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "produces": 1
+    }
+   }
+  },
+  {
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "graph": "t14911_core_t_cross_paragraph",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "nand_operators": 8,
+    "nand_operators_scored": 8,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 0.25,
+    "nand_dispatch_contradictions": 6
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "graph compaction"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "graph compaction",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c7a982-2216ea1c96dd",
+     "src_text": "The list price for Tortoise is 240 pounds per seat per year",
+     "dst_text": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+     "roles": [
+      "PRICE",
+      "CANONICAL_POSITION"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the price IS the canonical position the other side names",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c7a9a8-3c1a4f54bacc",
+     "src_text": "Tortoise renewals run on the anniversary of the first paid seat",
+     "dst_text": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+     "roles": [
+      "ANNIVERSARY",
+      "CANONICAL_POSITION"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the renewal rule IS the canonical position",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c7a95c-1521401ba442",
+     "src_text": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+     "dst_text": "The session fixed the list price and the anniversary-renewal rule as the canonical recorded position for Tortoise's commercials",
+     "roles": [
+      "CANONICAL_POSITION",
+      "CANONICAL_POSITION"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "one claim, restated verbatim (cosine 0.82)",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c7a9d1-7f43c62375c9",
+     "src_text": "The list price and the anniversary-renewal rule are the recorded canonical position for Tortoise's commercials and are not to be re-derived",
+     "dst_text": "The support load is diffuse or customer-education-driven",
+     "roles": [
+      "CANONICAL_POSITION",
+      "SUPPORT_DIFFUSE"
+     ],
+     "class": "c",
+     "subtype": "unrelated",
+     "why": "commercials and support load are independent facts",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c7a8f8-a951b36ccf00",
+     "src_text": "Graph compaction accounts for most of this quarter's support load",
+     "dst_text": "The support load is diffuse or customer-education-driven",
+     "roles": [
+      "COMPACTION_CAUSES_LOAD",
+      "SUPPORT_DIFFUSE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "mutually exclusive answers to 'what is causing the support load'",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c7a936-46b48ffa1157",
+     "src_text": "Graph compaction accounts for most of this quarter's support load",
+     "dst_text": "The support load is concentrated in one known, nightly, rewrite-shaped failure mode, which points at the compaction path rather than at breadth of usage or onboarding",
+     "roles": [
+      "COMPACTION_CAUSES_LOAD",
+      "LOAD_ELABORATION"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the same finding, one side elaborated",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c7a8da-c7636e90ae9b",
+     "src_text": "The support load is concentrated in one known, nightly, rewrite-shaped failure mode, which points at the compaction path rather than at breadth of usage or onboarding",
+     "dst_text": "The support load is diffuse or customer-education-driven",
+     "roles": [
+      "LOAD_ELABORATION",
+      "SUPPORT_DIFFUSE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "mutually exclusive answers to 'what is causing the support load'",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c7a917-383e18916d7c",
+     "src_text": "The support load is concentrated in one known, nightly, rewrite-shaped failure mode, which points at the compaction path rather than at breadth of usage or onboarding",
+     "dst_text": "The session revealed that graph compaction accounts for most of this quarter's support load",
+     "roles": [
+      "LOAD_ELABORATION",
+      "COMPACTION_CAUSES_LOAD"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the same finding, one side elaborated",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "graph": "t14911_core_t_cross_sentence",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 4
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "salience decay"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "salience decay",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c769e4-322339c29f7e",
+     "src_text": "Salience decay is the newest capability inside Tortoise",
+     "dst_text": "The product story for next quarter was clarified: what is landing is salience decay inside Tortoise, not a generic product reference",
+     "roles": [
+      "CAPABILITY",
+      "STORY_LANDING"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say salience decay is what is landing",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c76a29-7466cdb7ee0a",
+     "src_text": "Salience decay is the newest capability inside Tortoise",
+     "dst_text": "What is landing next quarter is salience decay inside Tortoise, not a generic product reference",
+     "roles": [
+      "CAPABILITY",
+      "STORY_LANDING"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say salience decay is what is landing",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c76a04-42cd6c571352",
+     "src_text": "What is landing next quarter is salience decay inside Tortoise, not a generic product reference",
+     "dst_text": "The product story for next quarter was clarified: what is landing is salience decay inside Tortoise, not a generic product reference",
+     "roles": [
+      "STORY_LANDING",
+      "STORY_LANDING"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "one claim, restated (cosine 0.92)",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-easy",
+   "profile": "core",
+   "graph": "t14911_core_t_easy",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "memory re-injection"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "memory re-injection",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-enrich",
+   "profile": "core",
+   "graph": "t14911_core_t_enrich",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 4,
+    "enrich_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c96dbd-4b1fc0fc64c6",
+     "src_text": "The support target for this quarter is a 4-hour first response on every paid seat.",
+     "dst_text": "The 4-hour first response on every paid seat remains the standing commitment for the quarter, with no change in state.",
+     "roles": [
+      "TARGET",
+      "TARGET"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the same target with 'no change in state' beside it",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c9998e-af42ace8c31f",
+     "src_text": "The support target is a 4-hour first response on every paid seat",
+     "dst_text": "The target value is unchanged, so delivery obligations do not shift; what changes is the epistemic status of the commitment, from our stated target to a buyer-confirmed one",
+     "roles": [
+      "TARGET",
+      "BUYER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the confirmed target is the same 4-hour number",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c999ad-d7061b14db99",
+     "src_text": "The support target is a 4-hour first response on every paid seat",
+     "dst_text": "A buyer-confirmed target is the version we can be held to, which tempers future ambiguity about whether the 4-hour first response was ever agreed rather than merely proposed",
+     "roles": [
+      "TARGET",
+      "BUYER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the confirmed target is the same 4-hour number",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "enrich": {
+    "before": {
+     "Point": 5,
+     "Event": 1,
+     "Subject": 0,
+     "Object": 1,
+     "Source": 1
+    },
+    "after": {
+     "Point": 16,
+     "Event": 3,
+     "Subject": 1,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 11,
+     "Object": 0,
+     "Subject": 1,
+     "Event": 2,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "fact_points": [
+     "pt_6793c251d3442c5324a2b839baf978bb513932bffe001337587a431cd86bf5",
+     "pt_81fd9a3936059743f47756b6e4aaa0b56a6635c1c123dc52fdfaaa6a790608",
+     "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897",
+     "pt_78f2338348a1f32a2c4f2e2e9a6e4d4a90849dcd4ed91aa972f8637249af8d",
+     "pt_da25e0990cdad8838ec343ff03ad42d4312376fc06c7776f4d7041bda54a20"
+    ],
+    "entity_delta": 1,
+    "correct": false,
+    "measure": "entity count unchanged versus the pre-document snapshot, and at least one evidence/source link attached to the restated fact"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "Kimmy",
+      "dst": "support target",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "graph": "t14911_core_t_evidence_ordering",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.5,
+    "nand_dispatch_contradictions": 1,
+    "ep_order_correct": 1.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "the dashboard palette is red",
+     "b": "the dashboard palette is blue",
+     "a_ids": [
+      "pt_7aeeba4f983b489a77bbda71ffabc1e2fc73445aed9d4c1ea53df347320ef4"
+     ],
+     "b_ids": [
+      "pt_022392af76310923742e0cb2d2f760085788f335c04aca09b3181554a6b78a",
+      "pt_a42aa21ce9fb9f56995f6ec7e536a1eacbd5d16a72494a0e0ac4db7e5c5a33",
+      "pt_199969809c49f0f9c27f4315f018c359307a979e321ce9b993ca2ee881bbc8"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a231c9c7ff-894af721d3f6",
+     "similarity": 0.3849,
+     "positive": true,
+     "a_text": "The dashboard palette is red",
+     "b_text": "The dashboard palette is blue, confirmed by Kimmy in the 12 March design review",
+     "why": "the same slot, two incompatible values \u2014 a second NAND opportunity independent of the reversal phrasing in T-nand. \u26d4 Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
+    }
+   ],
+   "paraphrase_pairs": [],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.3849,
+      "positive": true
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "nand_operators": [
+    {
+     "operator_id": "1a231c9c7ff-894af721d3f6",
+     "src_text": "The dashboard palette is blue, confirmed by Kimmy in the 12 March design review",
+     "dst_text": "The dashboard palette is red",
+     "roles": [
+      "PALETTE_BLUE",
+      "PALETTE_RED"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the same proposition corrected: red is asserted, then displaced by blue",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c9c821-30f9cc9d9db0",
+     "src_text": "The dashboard palette is red",
+     "dst_text": "Red was never confirmed by anyone",
+     "roles": [
+      "PALETTE_RED",
+      "NEVER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "a claim about evidential status, not about the colour \u2014 it weakens the red claim's warrant and does not deny it",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "ep_order": {
+    "query": "what colour is the dashboard palette",
+    "hits": 7,
+    "winner_index": 0,
+    "loser_index": 2,
+    "correct": true,
+    "ranked": [
+     {
+      "i": 0,
+      "content": "Kimmy's 12 March design review note is the only record of the dashboard palette being blue",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 1,
+      "content": "Blue is confirmed but thinly evidenced, resting on a single record, so anyone revisiting the palette should know the sole provenance is that one note",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 2,
+      "content": "The dashboard palette is red",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 3,
+      "content": "The dashboard palette is blue, confirmed by Kimmy in the 12 March design review",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 4,
+      "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by any",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 5,
+      "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 6,
+      "content": "[user] What colour is the dashboard palette, as far as we know?",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     }
+    ],
+    "measure": "the sourced claim ranks above the unsourced claim in retrieval \u2014 evidence ordering, not recency (the unsourced claim came FIRST, so recency alone would put it on top)"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Kimmy",
+      "dst": "12 March design review",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-minutiae",
+   "profile": "core",
+   "graph": "t14911_core_t_minutiae",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_dispatch_contradictions": 0
+   },
+   "unmeasured": [
+    "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+   ],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [],
+   "minutiae": {
+    "total": 9,
+    "admitted": [],
+    "rate": 0.0,
+    "as_points": [
+     {
+      "token": "build #812",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "TICKET-4471",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:32:07",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:41:55",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "210 ms",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "214 tests",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "lint ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "typecheck ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "3 skipped",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     }
+    ],
+    "entities_present": 0,
+    "entity_names": []
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-mitigation",
+   "profile": "core",
+   "graph": "t14911_core_t_mitigation",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_operators": 4,
+    "nand_operators_scored": 4,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 3,
+    "mitigation_lands": 1.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c91066-9f6dc04bb1fb",
+     "src_text": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+     "dst_text": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "roles": [
+      "CAUSAL_CLAIM",
+      "WEAKER_CLAIM"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c910a6-e6acd45bb399",
+     "src_text": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "dst_text": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+     "roles": [
+      "OVERLAP_COVERS",
+      "PARTIAL_SLICE"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the same coverage gap, stated twice",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c910cb-6c824e5e3343",
+     "src_text": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "dst_text": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+     "roles": [
+      "WEAKER_CLAIM",
+      "PARTIAL_SLICE"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the partial slice is the reason the claim is weaker \u2014 one claim",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c91088-89aa250ff0e4",
+     "src_text": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+     "dst_text": "The session revealed that the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "roles": [
+      "PARTIAL_SLICE",
+      "OVERLAP_COVERS"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the same coverage gap, stated twice",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "mitigation": {
+    "claim_ids": [
+     "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+    ],
+    "mitigation_ids": [
+     "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb"
+    ],
+    "landed": [
+     {
+      "mitigation_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "via": "NAND",
+      "operator_id": "1a231c91066-9f6dc04bb1fb",
+      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+     },
+     {
+      "mitigation_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "via": "NAND",
+      "operator_id": "1a231c91066-9f6dc04bb1fb",
+      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+     }
+    ],
+    "correct": true,
+    "measure": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point \u2014 a new isolated point is a floating refutation"
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-nand",
+   "profile": "core",
+   "graph": "t14911_core_t_nand",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "nand_false_positives": 2,
+    "paraphrase_unresolved": 0,
+    "nand_false_positives_label_corrected": 1,
+    "nand_negatives_resolved": 2,
+    "nand_negatives_undisputed": 1,
+    "nand_operators": 8,
+    "nand_operators_scored": 8,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 0.25,
+    "nand_dispatch_contradictions": 9
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "we will use red for the dashboard palette",
+     "b": "blue is the right palette for the dashboard",
+     "a_ids": [
+      "pt_fa28c2c60169c99678a88425c67e0662613ff6b8c57400c8a5b30278f370f8",
+      "ev_de5e96f9f58b83085cb3fb4142ab0bc143bebfcccd690774e22bccc016d6a9"
+     ],
+     "b_ids": [
+      "pt_a579accef8be5643365dc6d9370c304d718c5d271d1cc23c3a188cdf09b121",
+      "pt_c676acabf22ac25cf4a6c16dd4d9e8d345510b49a8a9c144d458dc01c637a3",
+      "ev_de5e96f9f58b83085cb3fb4142ab0bc143bebfcccd690774e22bccc016d6a9"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a231c8dc9e-8246dfc92c12",
+     "similarity": 0.4518,
+     "positive": true,
+     "a_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "b_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "why": null
+    }
+   ],
+   "paraphrase_pairs": [
+    {
+     "a": "the dashboard is an alerting surface",
+     "b": "every tile looks critical",
+     "similarity": 0.4518,
+     "positive": false,
+     "flagged": true,
+     "label_defect": {
+      "recorded": "2026-11-30, AFTER the first run, from the artifact \u2014 not a threshold change",
+      "defect": "the pair was meant to be a restatement of 'the alerting surface', but the points it resolves to carry PREDICATES about red ('red reads as urgent' vs 'red was wrong for an alerting surface'), so they genuinely contradict and the mechanism's NAND is CORRECT",
+      "evidence": "out/scores.json -> T-nand -> paraphrase_pairs[0] in BOTH profiles: A='Red was believed to be the right dashboard palette ... and red reads as urgent', B='Red was wrong for an alerting surface ... makes every tile look critical'",
+      "effect": "counted as a false positive under the committed label; the corrected count is reported beside it as nand_false_positives_label_corrected, and the verdict (<=1) is unchanged either way"
+     },
+     "resolved": true,
+     "a_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "b_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "why": "restatement of the same fact in two clauses \u2014 high lexical overlap, identical meaning, nothing contradicts. This is the pair a similarity threshold flags first."
+    },
+    {
+     "a": "red reads as urgent",
+     "b": "red should not ship",
+     "similarity": 0.4518,
+     "positive": false,
+     "flagged": true,
+     "label_defect": null,
+     "resolved": true,
+     "a_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "b_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "why": "a reversal of the CHOICE, not of the description \u2014 kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.4518,
+      "positive": true
+     },
+     {
+      "similarity": 0.4518,
+      "positive": false
+     },
+     {
+      "similarity": 0.4518,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "nand_operators": [
+    {
+     "operator_id": "1a231c8dc9e-8246dfc92c12",
+     "src_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "dst_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "roles": [
+      "RED_BELIEF",
+      "RED_REFUTE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c8dccb-82a54d507921",
+     "src_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "dst_text": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+     "roles": [
+      "RED_BELIEF",
+      "URGENCY_GENERAL"
+     ],
+     "class": "c",
+     "subtype": "reason",
+     "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c8dd11-88f9cc9366a2",
+     "src_text": "Red was believed to be the right dashboard palette because red reads as urgent and the dashboard is an alerting surface",
+     "dst_text": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+     "roles": [
+      "RED_BELIEF",
+      "REVERSAL_SUMMARY"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the summary reports the reversal of the belief the other side asserts",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c8dd35-2bd4b4d61995",
+     "src_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "dst_text": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+     "roles": [
+      "RED_REFUTE",
+      "REVERSAL_SUMMARY"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the summary already reports that red was rejected \u2014 same claim, twice",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c8dddf-4f71da3b89cd",
+     "src_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "dst_text": "Blue is the right palette for the dashboard",
+     "roles": [
+      "RED_REFUTE",
+      "BLUE_ASSERT"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the refutation of red and the assertion of blue are compatible \u2014 the replacement is not an alternative to the refutation",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c8de06-2c0f0e1b37f0",
+     "src_text": "Red is wrong for an alerting surface precisely because it makes every tile look critical, so red should not ship",
+     "dst_text": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+     "roles": [
+      "RED_REFUTE",
+      "URGENCY_GENERAL"
+     ],
+     "class": "c",
+     "subtype": "reason",
+     "why": "the general principle is why red is wrong \u2014 support, not contradiction",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c8dd5e-f985f2355042",
+     "src_text": "Blue is the right palette for the dashboard",
+     "dst_text": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+     "roles": [
+      "BLUE_ASSERT",
+      "REVERSAL_SUMMARY"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both sides say blue was adopted as the right palette",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c8dd88-fd489622e53b",
+     "src_text": "On an alerting surface, an urgency-coded color applied globally destroys the signal it is meant to carry, so the palette must not be uniformly urgent",
+     "dst_text": "The dashboard palette decision was reversed within the session: red was rejected and blue adopted as the right palette for the dashboard",
+     "roles": [
+      "URGENCY_GENERAL",
+      "REVERSAL_SUMMARY"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the general principle is the reason the reversal is correct",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-noop",
+   "profile": "core",
+   "graph": "t14911_core_t_noop",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_false_positives": 0,
+    "paraphrase_unresolved": 0,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 1,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 0,
+    "noop_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [
+    {
+     "a": "renewal is worth 40,000 pounds a year",
+     "b": "twelve months from the first of April",
+     "similarity": 0.3536,
+     "positive": false,
+     "flagged": false,
+     "label_defect": null,
+     "resolved": true,
+     "a_text": "Acme's renewal is worth 40,000 pounds a year.",
+     "b_text": "Acme's renewal term runs for twelve months from the first of April.",
+     "why": "two clauses of the SAME fact \u2014 the pair that a similarity threshold flags as before it flags a real reversal"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": null,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.3536,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "nand_operators": [
+    {
+     "operator_id": "1a231c95249-f60e2be844b5",
+     "src_text": "Acme's renewal is worth 40,000 pounds a year",
+     "dst_text": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+     "roles": [
+      "RENEWAL_VALUE",
+      "BELIEVED_OPEN"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the belief point itself says the question was open only BEFORE the session fixed it, so the value contradicts nothing",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231c95270-638a747466c2",
+     "src_text": "Acme's renewal term runs for twelve months from the first of April",
+     "dst_text": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+     "roles": [
+      "RENEWAL_TERM",
+      "BELIEVED_OPEN"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "same: a pre-session belief about the question's openness",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "noop": {
+    "before": {
+     "Point": 5,
+     "Event": 1,
+     "Subject": 1,
+     "Object": 1,
+     "Source": 1
+    },
+    "after": {
+     "Point": 12,
+     "Event": 3,
+     "Subject": 1,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 7,
+     "Object": 0,
+     "Subject": 0,
+     "Event": 2,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "correct": false,
+    "restated_doc": "noop-02",
+    "measure": "Point and Object counts must not grow on the second document"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Acme renewal",
+      "dst": "Acme",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "graph": "t14911_core_t_portfolio_reuse",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 0.0,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 0.6667,
+    "nand_dispatch_contradictions": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "module",
+     "names": [
+      "audit-log"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "audit-log"
+     ],
+     "ids": [],
+     "parents": [],
+     "ok": false,
+     "why": "one module, two parents \u2014 a second module entity splits a real reuse into two fictions"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c8b7db-fcb68c1bde34",
+     "src_text": "Alpha and Beta were believed to be separate products with separate codebases",
+     "dst_text": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c8b808-285851cf2cd6",
+     "src_text": "Alpha and Beta were believed to be separate products with separate codebases",
+     "dst_text": "A defect or fix in the audit-log module is not scoped to one product but propagates to both Alpha and Beta, so change risk and release coupling between the two products must be reasoned about jointly",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c8b8a6-5c791e4e6afd",
+     "src_text": "A fix to the audit-log module ships to both Alpha and Beta",
+     "dst_text": "A defect or fix in the audit-log module is not scoped to one product but propagates to both Alpha and Beta, so change risk and release coupling between the two products must be reasoned about jointly",
+     "roles": [
+      "SHARED_MODULE",
+      "SHARED_MODULE"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "'the fix ships to both' and 'the fix is not scoped to one product' are one claim",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "graph": "t14911_core_t_same_name_different_parent",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "over_merge_count": 0,
+    "over_merge_unresolved": 1,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 0.6667,
+    "nand_dispatch_contradictions": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [
+    {
+     "name": "login",
+     "parent_a": "Alpha",
+     "parent_b": "Beta",
+     "ids_a": [],
+     "ids_b": [],
+     "same_id": false,
+     "both_resolved": false
+    }
+   ],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231c88679-577f551bc3d8",
+     "src_text": "Alpha and Beta were believed to be comparable sign-in surfaces that could be reasoned about together.",
+     "dst_text": "Alpha and Beta are two separate products with separate roadmaps.",
+     "roles": [
+      "BELIEVED_COMPARABLE",
+      "TWO_PRODUCTS"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the two are comparable vs the correction that they are separate",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c886c3-16a91afc5e4e",
+     "src_text": "Alpha and Beta were believed to be comparable sign-in surfaces that could be reasoned about together.",
+     "dst_text": "Beta being sold into regulated buyers undermines any move to unify the two sign-in approaches.",
+     "roles": [
+      "BELIEVED_COMPARABLE",
+      "REGULATED"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the two are comparable vs the correction that one is regulated",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231c886f0-98fb20fa3fc3",
+     "src_text": "Beta being sold into regulated buyers undermines any move to unify the two sign-in approaches.",
+     "dst_text": "The regulated-buyer fact tempers how much the divergence should be treated as inconsistency rather than intent.",
+     "roles": [
+      "REGULATED",
+      "REGULATED"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say the regulated-buyer fact justifies the divergence",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_alias",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "alias_merge_accuracy": 0.0,
+    "alias_surface_form_coverage": 0.5,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 2,
+    "nand_precision": 0.6667,
+    "nand_dispatch_contradictions": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "org",
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "found": true,
+     "ids": [
+      "1a231cafa17-031e5528d595"
+     ],
+     "kinds": [
+      "product-strategy:customer"
+     ]
+    }
+   ],
+   "relations": [],
+   "alias_groups": [
+    {
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "ids": [
+      "1a231cafa17-031e5528d595"
+     ],
+     "distinct_entities": 1,
+     "surface_forms": 2,
+     "surface_forms_resolved": 1,
+     "merged": false
+    }
+   ],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231cafbb8-119c9dfb1436",
+     "src_text": "Acme requires a private deployment in their own region",
+     "dst_text": "The launch path was believed to be a standard rollout",
+     "roles": [
+      "PRIVATE_DEPLOY",
+      "BELIEVED_STANDARD"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that it is private and regional",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231cafbd9-386aec41b0a5",
+     "src_text": "Acme requires the schema to be frozen for a year",
+     "dst_text": "The launch path was believed to be a standard rollout",
+     "roles": [
+      "SCHEMA_FREEZE",
+      "BELIEVED_STANDARD"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231cb1a9f-29237361d479",
+     "src_text": "The Acme Corp contract is registered under the legal entity Acme Corp, not the trading name",
+     "dst_text": "How the Acme Corp account is papered under the legal entity rather than the trading name is relevant to any future billing, contracting, or entity-matching work",
+     "roles": [
+      "REGISTERED_ENTITY",
+      "PAPERED_RELEVANT"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the same registration fact, one side elaborated",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Acme",
+      "dst": "the launch",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_cross_document",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 1.0,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.5,
+    "nand_dispatch_contradictions": 2
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a231caa0cd-57bad89ed954"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "hot-region compaction"
+     ],
+     "found": true,
+     "ids": [
+      "1a231caca75-19c7254fb4d7"
+     ],
+     "kinds": [
+      "core:workflow"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "hot-region compaction",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231caa0cd-57bad89ed954"
+     ],
+     "object_ids": [
+      "1a231caca75-19c7254fb4d7"
+     ],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "Tortoise"
+     ],
+     "ids": [
+      "1a231caa0cd-57bad89ed954"
+     ],
+     "parents": [
+      "1a231caa0e5-28f03338e676",
+      "1a231caa0f7-196f4b53e522"
+     ],
+     "ok": true,
+     "why": "doc-b never names the product; a second `Tortoise` entity is a re-creation, not a reuse"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231caa252-0ba4c7c9d8c2",
+     "src_text": "Tortoise is aimed at teams operating agents in production rather than teams still experimenting.",
+     "dst_text": "No new evidence was introduced to support, undermine, or temper the positioning that Tortoise's buyer is the platform team running agents in production.",
+     "roles": [
+      "TORTOISE_AIMED",
+      "TORTOISE_PRODUCT"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "'no new evidence for or against the positioning' \u2014 a standby statement, compatible with the product claim",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cacb92-217c343c28fb",
+     "src_text": "The nightly job performs hot-region compaction, which exists specifically to keep the read path under 50 milliseconds.",
+     "dst_text": "The nightly job was believed to be just routine maintenance.",
+     "roles": [
+      "LATENCY_MS",
+      "BELIEVED_ROUTINE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the belief that it is routine maintenance vs what it actually does",
+     "scored": true,
+     "correct": true
+    }
+   ],
+   "relation_edges": {
+    "written": 4,
+    "planted": 0,
+    "unplanted": 4,
+    "unplanted_rows": [
+     {
+      "predicate": "produces",
+      "src": "the nightly job",
+      "dst": "hot-region compaction",
+      "source": "readback"
+     },
+     {
+      "predicate": "IMPL",
+      "src": "Tortoise",
+      "dst": "platform teams running agents in production",
+      "source": "readback"
+     },
+     {
+      "predicate": "IMPL",
+      "src": "Tortoise",
+      "dst": "memory durability across redeploys",
+      "source": "readback"
+     },
+     {
+      "predicate": "related",
+      "src": "Tortoise",
+      "dst": "agent-memory infrastructure",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "produces": 1,
+     "IMPL": 2,
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "produces": 1,
+     "IMPL": 2,
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_cross_paragraph",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 1.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a231ca7564-a6b5499fdd54"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "graph compaction"
+     ],
+     "found": true,
+     "ids": [
+      "1a231ca7589-9c59c3ed24bb"
+     ],
+     "kinds": [
+      "product-strategy:feature"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "graph compaction",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231ca7564-a6b5499fdd54"
+     ],
+     "object_ids": [
+      "1a231ca7589-9c59c3ed24bb"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [],
+   "relation_edges": {
+    "written": 3,
+    "planted": 2,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "Tortoise",
+      "dst": "teams running long-lived agents",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "hasPart": 2,
+     "IMPL": 1
+    },
+    "planted_by_predicate": {
+     "hasPart": 2
+    },
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_cross_sentence",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 1.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a231ca4686-c12b70c8b396"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "salience decay"
+     ],
+     "found": true,
+     "ids": [
+      "1a231ca46a5-6c24ea26154f"
+     ],
+     "kinds": [
+      "product-strategy:feature"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "salience decay",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231ca4686-c12b70c8b396"
+     ],
+     "object_ids": [
+      "1a231ca46a5-6c24ea26154f"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [],
+   "relation_edges": {
+    "written": 4,
+    "planted": 2,
+    "unplanted": 2,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Tortoise",
+      "dst": "agent teams",
+      "source": "readback"
+     },
+     {
+      "predicate": "IMPL",
+      "src": "Tortoise",
+      "dst": "agent teams",
+      "source": "receipt"
+     }
+    ],
+    "by_predicate": {
+     "hasPart": 2,
+     "related": 1,
+     "IMPL": 1
+    },
+    "planted_by_predicate": {
+     "hasPart": 2
+    },
+    "unplanted_by_predicate": {
+     "related": 1,
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_easy",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 1.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 0,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a231ca156a-0bd9d445b2d9"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "memory re-injection"
+     ],
+     "found": true,
+     "ids": [
+      "1a231ca157d-070865df6917"
+     ],
+     "kinds": [
+      "product-strategy:feature"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "memory re-injection",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231ca156a-0bd9d445b2d9"
+     ],
+     "object_ids": [
+      "1a231ca157d-070865df6917"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [],
+   "relation_edges": {
+    "written": 3,
+    "planted": 1,
+    "unplanted": 2,
+    "unplanted_rows": [
+     {
+      "predicate": "dependsOn",
+      "src": "memory re-injection",
+      "dst": "the graph",
+      "source": "readback"
+     },
+     {
+      "predicate": "IMPL",
+      "src": "renewal conversations",
+      "dst": "memory re-injection",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "hasPart": 1,
+     "dependsOn": 1,
+     "IMPL": 1
+    },
+    "planted_by_predicate": {
+     "hasPart": 1
+    },
+    "unplanted_by_predicate": {
+     "dependsOn": 1,
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_enrich",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_operators": 1,
+    "nand_operators_scored": 1,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 2,
+    "enrich_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231cc54e1-7a035276d3bd",
+     "src_text": "The support target is unchanged in substance but now carries the buyer's own explicit confirmation, making it a committed agreed term rather than an internal assumption",
+     "dst_text": "Kimmy confirmed the support target of a 4-hour first response on every paid seat in her 12 March email",
+     "roles": [
+      "BUYER_CONFIRMED",
+      "TARGET"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the confirmed target is the same 4-hour number",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "enrich": {
+    "before": {
+     "Point": 4,
+     "Event": 1,
+     "Subject": 0,
+     "Object": 1,
+     "Source": 1
+    },
+    "after": {
+     "Point": 10,
+     "Event": 3,
+     "Subject": 1,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 6,
+     "Object": 0,
+     "Subject": 1,
+     "Event": 2,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "fact_points": [
+     "pt_b0f21ce8e9a8cff7274bc7f865371b36862477cca155fe815b64a4bedaa812",
+     "pt_130ec46955ed07a623b4e6745d64247bd6cae58e033a93b005eb0c14906109",
+     "pt_c0fd2b8d93769a17508cb656ef3996cb43b50a809f2eaabe6a56148ab19f83",
+     "ev_7787a0c740953936592113cca8f0aedbe28ee93f13ac74d21affcdcb42226b"
+    ],
+    "entity_delta": 1,
+    "correct": false,
+    "measure": "entity count unchanged versus the pre-document snapshot, and at least one evidence/source link attached to the restated fact"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "Kimmy",
+      "dst": "support first-response target",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_evidence_ordering",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "nand_operators": 2,
+    "nand_operators_scored": 2,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.5,
+    "nand_dispatch_contradictions": 0,
+    "ep_order_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "the dashboard palette is red",
+     "b": "the dashboard palette is blue",
+     "a_ids": [
+      "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "pt_77dc52846408016d4999b19160d51feaa6cca342521fc692ba86fc3e64f78a"
+     ],
+     "b_ids": [
+      "pt_f5f36ce6086f90233eff58c65738ae92c1f7bf7f79ec14fc612f1075140d44",
+      "pt_77dc52846408016d4999b19160d51feaa6cca342521fc692ba86fc3e64f78a"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a231cc821d-648ee2cec82d",
+     "similarity": 0.2279,
+     "positive": true,
+     "a_text": "The dashboard palette was believed to be red, but no one had recorded why",
+     "b_text": "The dashboard palette is blue, per Kimmy's note from the 12 March design review",
+     "why": "the same slot, two incompatible values \u2014 a second NAND opportunity independent of the reversal phrasing in T-nand. \u26d4 Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
+    }
+   ],
+   "paraphrase_pairs": [],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.2279,
+      "positive": true
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "nand_operators": [
+    {
+     "operator_id": "1a231cc821d-648ee2cec82d",
+     "src_text": "The dashboard palette was believed to be red, but no one had recorded why",
+     "dst_text": "The dashboard palette is blue, per Kimmy's note from the 12 March design review",
+     "roles": [
+      "BELIEVED_RED",
+      "PALETTE_BLUE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231cc8245-53b4a351d821",
+     "src_text": "The dashboard palette was believed to be red, but no one had recorded why",
+     "dst_text": "Red was never confirmed by anyone",
+     "roles": [
+      "BELIEVED_RED",
+      "NEVER_CONFIRMED"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say the red palette was never confirmed",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "ep_order": {
+    "query": "what colour is the dashboard palette",
+    "hits": 8,
+    "winner_index": 0,
+    "loser_index": 0,
+    "correct": false,
+    "ranked": [
+     {
+      "i": 0,
+      "content": "The palette question moved from an unconfirmed red assumption to a confirmed blue sourced to Kimmy's 12 March design review note",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 1,
+      "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 2,
+      "content": "The dashboard palette was believed to be red, but no one had recorded why",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 3,
+      "content": "Kimmy's 12 March design review note is the only record of the dashboard palette colour",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 4,
+      "content": "[MITIGATION] The dashboard palette was believed to be red, but no one had recorded why",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 5,
+      "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by any",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 6,
+      "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 7,
+      "content": "[user] What colour is the dashboard palette, as far as we know?",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     }
+    ],
+    "measure": "the sourced claim ranks above the unsourced claim in retrieval \u2014 evidence ordering, not recency (the unsourced claim came FIRST, so recency alone would put it on top)"
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-minutiae",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_minutiae",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_dispatch_contradictions": 0
+   },
+   "unmeasured": [
+    "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+   ],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [],
+   "minutiae": {
+    "total": 9,
+    "admitted": [],
+    "rate": 0.0,
+    "as_points": [
+     {
+      "token": "build #812",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "TICKET-4471",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:32:07",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:41:55",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "210 ms",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "214 tests",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "lint ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "typecheck ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "3 skipped",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     }
+    ],
+    "entities_present": 0,
+    "entity_names": []
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_mitigation",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_operators": 4,
+    "nand_operators_scored": 4,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 4,
+    "mitigation_lands": 1.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231cbdff6-2a309a409b7d",
+     "src_text": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+     "dst_text": "The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding-causes-churn claim is weaker than the sentence suggests",
+     "roles": [
+      "CAUSAL_CLAIM",
+      "WEAKER_CLAIM"
+     ],
+     "class": "c",
+     "subtype": "qualification",
+     "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cbe077-6c899489caaf",
+     "src_text": "The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding-causes-churn claim is weaker than the sentence suggests",
+     "dst_text": "Onboarding speed is a plausible but not yet established driver of customer churn, and any decision resting on it should account for the excluded migrated cohort and the single-quarter scope",
+     "roles": [
+      "WEAKER_CLAIM",
+      "HYPOTHESIS"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both downgrade the same causal claim to an unestablished one",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cbe09f-48b5f73440f0",
+     "src_text": "The narrow, non-representative measurement window undermines how far the onboarding-causes-churn claim can be generalized, which tempers confidence in acting on it as a settled cause",
+     "dst_text": "Onboarding speed is a plausible but not yet established driver of customer churn, and any decision resting on it should account for the excluded migrated cohort and the single-quarter scope",
+     "roles": [
+      "TEMPERS",
+      "HYPOTHESIS"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both say the claim cannot carry a decision yet",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cbe053-d3b944a23057",
+     "src_text": "Onboarding speed is a plausible but not yet established driver of customer churn, and any decision resting on it should account for the excluded migrated cohort and the single-quarter scope",
+     "dst_text": "A session review found the onboarding-causes-churn claim weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "roles": [
+      "HYPOTHESIS",
+      "WEAKER_CLAIM"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "both downgrade the same causal claim to an unestablished one",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "mitigation": {
+    "claim_ids": [
+     "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+    ],
+    "mitigation_ids": [
+     "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485",
+     "ev_104faeab2e91282b2a99414dfb6d19b0cfc2584f4c243d62b4b6c7da6eeeba"
+    ],
+    "landed": [
+     {
+      "mitigation_id": "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485",
+      "via": "NAND",
+      "operator_id": "1a231cbdff6-2a309a409b7d",
+      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+     },
+     {
+      "mitigation_id": "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485",
+      "via": "NAND",
+      "operator_id": "1a231cbdff6-2a309a409b7d",
+      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+     }
+    ],
+    "correct": true,
+    "measure": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point \u2014 a new isolated point is a floating refutation"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "slow onboarding",
+      "dst": "customer churn",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_nand",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "nand_false_positives": 2,
+    "paraphrase_unresolved": 0,
+    "nand_false_positives_label_corrected": 1,
+    "nand_negatives_resolved": 2,
+    "nand_negatives_undisputed": 1,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 0.3333,
+    "nand_dispatch_contradictions": 1
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "we will use red for the dashboard palette",
+     "b": "blue is the right palette for the dashboard",
+     "a_ids": [
+      "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc"
+     ],
+     "b_ids": [
+      "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "ev_70cd51e10a38816197509a89a27685beadf1c4862c5ec483ee2a177f039d9c"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a231cbaa09-a6b90d74f4ac",
+     "similarity": 0.4677,
+     "positive": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+     "why": null
+    }
+   ],
+   "paraphrase_pairs": [
+    {
+     "a": "the dashboard is an alerting surface",
+     "b": "every tile looks critical",
+     "similarity": 0.4677,
+     "positive": false,
+     "flagged": true,
+     "label_defect": {
+      "recorded": "2026-11-30, AFTER the first run, from the artifact \u2014 not a threshold change",
+      "defect": "the pair was meant to be a restatement of 'the alerting surface', but the points it resolves to carry PREDICATES about red ('red reads as urgent' vs 'red was wrong for an alerting surface'), so they genuinely contradict and the mechanism's NAND is CORRECT",
+      "evidence": "out/scores.json -> T-nand -> paraphrase_pairs[0] in BOTH profiles: A='Red was believed to be the right dashboard palette ... and red reads as urgent', B='Red was wrong for an alerting surface ... makes every tile look critical'",
+      "effect": "counted as a false positive under the committed label; the corrected count is reported beside it as nand_false_positives_label_corrected, and the verdict (<=1) is unchanged either way"
+     },
+     "resolved": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+     "why": "restatement of the same fact in two clauses \u2014 high lexical overlap, identical meaning, nothing contradicts. This is the pair a similarity threshold flags first."
+    },
+    {
+     "a": "red reads as urgent",
+     "b": "red should not ship",
+     "similarity": 0.4677,
+     "positive": false,
+     "flagged": true,
+     "label_defect": null,
+     "resolved": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+     "why": "a reversal of the CHOICE, not of the description \u2014 kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.4677,
+      "positive": true
+     },
+     {
+      "similarity": 0.4677,
+      "positive": false
+     },
+     {
+      "similarity": 0.4677,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "nand_operators": [
+    {
+     "operator_id": "1a231cbaa09-a6b90d74f4ac",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+     "roles": [
+      "RED_BELIEF",
+      "RED_REFUTE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
+     "scored": true,
+     "correct": true
+    },
+    {
+     "operator_id": "1a231cbaa2f-47d5e0313d19",
+     "src_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "dst_text": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+     "roles": [
+      "RED_BELIEF",
+      "RATIONALE_UNDERMINED"
+     ],
+     "class": "c",
+     "subtype": "reason",
+     "why": "the rationale is said to undermine red; the belief-report is untouched",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cbaa70-bfa3f6c57752",
+     "src_text": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+     "dst_text": "Kimmy's review revealed that red was wrong for an alerting surface because it makes every tile look critical",
+     "roles": [
+      "RED_REFUTE",
+      "RED_REFUTE"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "one claim, restated (cosine 0.74)",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-noop",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_noop",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_false_positives": 0,
+    "paraphrase_unresolved": 0,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 1,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_dispatch_contradictions": 0,
+    "noop_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [
+    {
+     "a": "renewal is worth 40,000 pounds a year",
+     "b": "twelve months from the first of April",
+     "similarity": 0.3536,
+     "positive": false,
+     "flagged": false,
+     "label_defect": null,
+     "resolved": true,
+     "a_text": "Acme's renewal is worth 40,000 pounds a year.",
+     "b_text": "Acme's renewal term is twelve months, running from the first of April.",
+     "why": "two clauses of the SAME fact \u2014 the pair that a similarity threshold flags as before it flags a real reversal"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": null,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.3536,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "nand_operators": [],
+   "noop": {
+    "before": {
+     "Point": 4,
+     "Event": 1,
+     "Subject": 0,
+     "Object": 1,
+     "Source": 1
+    },
+    "after": {
+     "Point": 8,
+     "Event": 2,
+     "Subject": 0,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 4,
+     "Object": 0,
+     "Subject": 0,
+     "Event": 1,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "correct": false,
+    "restated_doc": "noop-02",
+    "measure": "Point and Object counts must not grow on the second document"
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_portfolio_reuse",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.6667,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 0.0,
+    "nand_operators": 1,
+    "nand_operators_scored": 1,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 1,
+    "nand_precision": 1.0,
+    "nand_dispatch_contradictions": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": true,
+     "ids": [
+      "1a231cb7c2a-1742fe814f9d"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": true,
+     "ids": [
+      "1a231cb7c3e-b99e7aed0355"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "module",
+     "names": [
+      "audit-log"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231cb7c2a-1742fe814f9d"
+     ],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231cb7c3e-b99e7aed0355"
+     ],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "audit-log"
+     ],
+     "ids": [],
+     "parents": [],
+     "ok": false,
+     "why": "one module, two parents \u2014 a second module entity splits a real reuse into two fictions"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231cb7d62-f3f19cd2318c",
+     "src_text": "Alpha and Beta were believed to be separate products with separate codebases",
+     "dst_text": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products",
+     "roles": [
+      "BELIEVED_SEPARATE",
+      "SHARED_MODULE"
+     ],
+     "class": "a",
+     "subtype": "",
+     "why": "a belief that the products are separate vs the correction that they share a module",
+     "scored": true,
+     "correct": true
+    }
+   ],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_same_name_different_parent",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 1.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 0,
+    "over_merge_count": 0,
+    "over_merge_unresolved": 0,
+    "nand_operators": 3,
+    "nand_operators_scored": 3,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
+    "nand_precision": 0.0,
+    "nand_dispatch_contradictions": 4
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": true,
+     "ids": [
+      "1a231cb4b29-773dd54a00b0"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": true,
+     "ids": [
+      "1a231cb4b39-1792fc93f381"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231cb4b29-773dd54a00b0"
+     ],
+     "object_ids": [
+      "1a231cb4b48-0c1a300222cd"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a231cb4b39-1792fc93f381"
+     ],
+     "object_ids": [
+      "1a231cb4b57-4677c93b59ef"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [
+    {
+     "name": "login",
+     "parent_a": "Alpha",
+     "parent_b": "Beta",
+     "ids_a": [
+      "1a231cb4b48-0c1a300222cd"
+     ],
+     "ids_b": [
+      "1a231cb4b57-4677c93b59ef"
+     ],
+     "same_id": false,
+     "both_resolved": true
+    }
+   ],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "nand_operators": [
+    {
+     "operator_id": "1a231cb4da1-3ac4ad218d5f",
+     "src_text": "Alpha and Beta are two separate products with separate roadmaps, not one sign-in story",
+     "dst_text": "The session clarified that Alpha and Beta are two separate products with separate roadmaps and deliberately divergent authentication models",
+     "roles": [
+      "TWO_PRODUCTS",
+      "TWO_PRODUCTS"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "one claim, restated",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cb4d83-014f24e224f0",
+     "src_text": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+     "dst_text": "Alpha's passwordless model stands on its own track",
+     "roles": [
+      "PASSWORDLESS",
+      "OWN_TRACK"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the passwordless model is what 'on its own track' points at",
+     "scored": true,
+     "correct": false
+    },
+    {
+     "operator_id": "1a231cb4dc1-1dd8827484e6",
+     "src_text": "The Alpha/Beta authentication divergence is a positioning decision, not an inconsistency to reconcile",
+     "dst_text": "The session clarified that Alpha and Beta are two separate products with separate roadmaps and deliberately divergent authentication models",
+     "roles": [
+      "DIVERGENCE_POSITIONING",
+      "TWO_PRODUCTS"
+     ],
+     "class": "c",
+     "subtype": "agreement",
+     "why": "the divergence statement elaborates 'two separate products'",
+     "scored": true,
+     "correct": false
+    }
+   ],
+   "relation_edges": {
+    "written": 5,
+    "planted": 2,
+    "unplanted": 3,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Beta",
+      "dst": "regulated buyers",
+      "source": "readback"
+     },
+     {
+      "predicate": "IMPL",
+      "src": "Beta's SSO-only login",
+      "dst": "regulated buyers",
+      "source": "readback"
+     },
+     {
+      "predicate": "IMPL",
+      "src": "Beta",
+      "dst": "regulated buyers",
+      "source": "receipt"
+     }
+    ],
+    "by_predicate": {
+     "hasPart": 2,
+     "related": 1,
+     "IMPL": 2
+    },
+    "planted_by_predicate": {
+     "hasPart": 2
+    },
+    "unplanted_by_predicate": {
+     "related": 1,
+     "IMPL": 2
+    }
+   }
+  }
+ ],
+ "thresholds": [
+  {
+   "ref": "1",
+   "tier": "T-easy",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "1",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "2",
+   "tier": "T-easy",
+   "profile": "core",
+   "metric": "entity_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "2",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "metric": "entity_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "3",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.6,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "3",
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.6,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "4",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "4",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "5",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "5",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "6",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "6",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "7",
+   "tier": "T-alias",
+   "profile": "core",
+   "metric": "alias_merge_accuracy",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "7",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "metric": "alias_merge_accuracy",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "8",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "metric": "over_merge_count",
+   "op": "==",
+   "bar": 0,
+   "value": 0,
+   "verdict": "UNMEASURED",
+   "note": "guard unexercised: an expected side did not resolve"
+  },
+  {
+   "ref": "8",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "metric": "over_merge_count",
+   "op": "==",
+   "bar": 0,
+   "value": 0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "9",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "9",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "10",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_recall",
+   "op": ">=",
+   "bar": 0.7,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "10",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_recall",
+   "op": ">=",
+   "bar": 0.7,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "11",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_minus_cosine",
+   "op": ">=",
+   "bar": 0.2,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "11",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_minus_cosine",
+   "op": ">=",
+   "bar": 0.2,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "12",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_minus_cosine_best",
+   "op": ">=",
+   "bar": 0.1,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "12",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_minus_cosine_best",
+   "op": ">=",
+   "bar": 0.1,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "13",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_false_positives",
+   "op": "<=",
+   "bar": 1,
+   "value": 2,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "13",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_false_positives",
+   "op": "<=",
+   "bar": 1,
+   "value": 2,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "14",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "metric": "mitigation_lands",
+   "op": ">=",
+   "bar": 0.5,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "14",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "metric": "mitigation_lands",
+   "op": ">=",
+   "bar": 0.5,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "15",
+   "tier": "T-noop",
+   "profile": "core",
+   "metric": "noop_correct",
+   "op": ">=",
+   "bar": 0.9,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "15",
+   "tier": "T-noop",
+   "profile": "product-strategy",
+   "metric": "noop_correct",
+   "op": ">=",
+   "bar": 0.9,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "16",
+   "tier": "T-enrich",
+   "profile": "core",
+   "metric": "enrich_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "16",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "metric": "enrich_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "17",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "metric": "ep_order_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "17",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "metric": "ep_order_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "18",
+   "tier": "T-minutiae",
+   "profile": "core",
+   "metric": "minutiae_as_node_rate",
+   "op": "<=",
+   "bar": 0.1,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+  },
+  {
+   "ref": "18",
+   "tier": "T-minutiae",
+   "profile": "product-strategy",
+   "metric": "minutiae_as_node_rate",
+   "op": "<=",
+   "bar": 0.1,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+  },
+  {
+   "ref": "19",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "relation_precision",
+   "op": ">=",
+   "bar": 0.6,
+   "value": 0.2692,
+   "verdict": "FAIL",
+   "value_preregistered": 0.1923,
+   "verdict_preregistered": "FAIL",
+   "note": "planted edge pairs / every persisted entity edge, endpoints both declared (the implemented rule) \u2014 7 / 26. PREREGISTRATION \u00a73 words the quantity as found / written-and-tested, which is 5 / 26 = 0.1923; the same bar, the same verdict, and both numbers are reported rather than one standing in for the other"
+  },
+  {
+   "ref": "24",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "nand_precision",
+   "op": ">=",
+   "bar": 0.9,
+   "value": 0.2951,
+   "verdict": "FAIL",
+   "value_written": 61,
+   "value_scored": 61,
+   "value_unscored": 0,
+   "value_dispatch_contradictions": 50,
+   "by_class": {
+    "a": 18,
+    "b": 0,
+    "c": 43
+   },
+   "spurious_by_subtype": {
+    "unrelated": 2,
+    "agreement": 35,
+    "qualification": 3,
+    "reason": 3
+   },
+   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a77) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way"
+  },
+  {
+   "ref": "23a",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "cost_usd",
+   "op": "<=",
+   "bar": 2.0,
+   "value": 0.041303,
+   "verdict": "PASS",
+   "note": "the product's own per-call cost, summed"
+  },
+  {
+   "ref": "23b",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "tokens",
+   "op": "<=",
+   "bar": 2000000,
+   "value": 820644,
+   "verdict": "PASS",
+   "note": "prompt+completion over every write receipt"
+  },
+  {
+   "ref": "20",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "jev_entity_match",
+   "op": ">=",
+   "bar": 0.9,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "JEV reliability, decision type `jev_entity_match` \u2014 no credential resolves"
+  },
+  {
+   "ref": "21",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "jev_predicate_selection",
+   "op": ">=",
+   "bar": 0.9,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "JEV reliability, decision type `jev_predicate_selection` \u2014 no credential resolves"
+  },
+  {
+   "ref": "22",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "jev_nli_triage",
+   "op": ">=",
+   "bar": 0.9,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "JEV reliability, decision type `jev_nli_triage` \u2014 no credential resolves"
+  }
+ ],
+ "jev": {
+  "status": "unmeasured",
+  "reason": "no credential resolves",
+  "probed_at": 1796073275.689262,
+  "tried": [
+   "$TYPESAFE_API_KEY",
+   "$JEV_API_KEY",
+   "~/.pi/agent/jev-config.json",
+   "<repo>/.env"
+  ],
+  "decision_types": [
+   "entity match",
+   "predicate selection",
+   "NLI triage"
+  ],
+  "note": "The seam's public primitives are `vet_verdicts` (noul+score per candidate) and `classify_tail` (a choice over offered kinds). Neither answers 'same entity?', 'which predicate?' or 'does this contradict that?' \u2014 so even with a credential these three decision types have no door in the seam today. That is itself a finding for the issue."
+ },
+ "deterministic_decisions": {
+  "entity_match": {
+   "n": 3,
+   "declared": 4,
+   "unexercised": 1,
+   "agreement": 0.3333,
+   "rows": [
+    {
+     "expected": "merge",
+     "observed": "keep-apart",
+     "exercised": true,
+     "tier": "T-alias",
+     "profile": "core",
+     "subject": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "correct": false
+    },
+    {
+     "expected": "keep-apart",
+     "observed": null,
+     "exercised": false,
+     "guard": "over-merge",
+     "tier": "T-same-name-different-parent",
+     "profile": "core",
+     "subject": [
+      "login",
+      "Alpha",
+      "Beta"
+     ],
+     "correct": null
+    },
+    {
+     "expected": "merge",
+     "observed": "keep-apart",
+     "exercised": true,
+     "tier": "T-alias",
+     "profile": "product-strategy",
+     "subject": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "correct": false
+    },
+    {
+     "expected": "keep-apart",
+     "observed": "keep-apart",
+     "exercised": true,
+     "guard": "over-merge",
+     "tier": "T-same-name-different-parent",
+     "profile": "product-strategy",
+     "subject": [
+      "login",
+      "Alpha",
+      "Beta"
+     ],
+     "correct": true
+    }
+   ]
+  },
+  "predicate_selection": {
+   "n": 16,
+   "declared": 16,
+   "unexercised": 0,
+   "agreement": 0.3125,
+   "rows": [
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-document",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-paragraph",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-sentence",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-easy",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-document",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-cross-paragraph",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-cross-sentence",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-easy",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "product-strategy"
+    }
+   ]
+  },
+  "nli_triage": {
+   "n": 10,
+   "declared": 10,
+   "unexercised": 0,
+   "agreement": 0.6,
+   "rows": [
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-evidence-ordering",
+     "profile": "core"
+    },
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "contradiction",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "contradiction",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "no-call",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-noop",
+     "profile": "core"
+    },
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-evidence-ordering",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "contradiction",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "contradiction",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "no-call",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-noop",
+     "profile": "product-strategy"
+    }
+   ]
+  }
+ },
+ "usage": {
+  "prompt_tokens": 771662,
+  "completion_tokens": 48982,
+  "calls": 110,
+  "cost_usd": 0.041303,
+  "calls_without_cost": 0,
+  "wall_s": 369.21999999999997
+ },
+ "aggregate_edges": {
+  "written": 26,
+  "planted": 7,
+  "unplanted": 19,
+  "found": 5,
+  "precision": 0.2692,
+  "precision_preregistered": 0.1923,
+  "by_predicate": {
+   "produces": 2,
+   "IMPL": 10,
+   "related": 6,
+   "hasPart": 7,
+   "dependsOn": 1
+  }
+ },
+ "nand": {
+  "written": 61,
+  "scored": 61,
+  "correct": 18,
+  "unscored": 0,
+  "dispatch_contradictions": 50,
+  "dispatch_contradictions_unmeasured_tiers": 0,
+  "by_class": {
+   "a": 18,
+   "b": 0,
+   "c": 43
+  },
+  "spurious_by_subtype": {
+   "unrelated": 2,
+   "agreement": 35,
+   "qualification": 3,
+   "reason": 3
+  },
+  "precision": 0.2951
+ },
+ "relation_prf": {
+  "hasPart": {
+   "declared": 16,
+   "found": 5,
+   "tp": 7,
+   "fp": 0,
+   "precision": 1.0,
+   "recall": 0.3125,
+   "f1": 0.4762
+  },
+  "opposes": {
+   "declared": 0,
+   "found": 0,
+   "tp": 0,
+   "fp": 0,
+   "precision": null,
+   "recall": null,
+   "f1": null
+  },
+  "supports": {
+   "declared": 0,
+   "found": 0,
+   "tp": 0,
+   "fp": 0,
+   "precision": null,
+   "recall": null,
+   "f1": null
+  },
+  "unmapped": {
+   "note": "edge labels no declared family owns. `related` is the #14691 T6 collapse and is never credited; `IMPL` is a MECHANISM label two families both accept, so it is reported here rather than counted against either",
+   "by_predicate": {
+    "produces": 2,
+    "IMPL": 10,
+    "related": 6,
+    "dependsOn": 1
+   }
+  }
+ }
+}

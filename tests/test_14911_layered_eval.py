@@ -521,7 +521,7 @@ def test_the_bars_are_the_ones_the_preregistration_fixed():
         {"precision": 0.5})}
     live_jev = {r["ref"]: r for r in module.jev_threshold_rows({"status": "unmeasured"})}
     live = {**live_global, **live_jev}
-    assert set(live) == {"19", "20", "21", "22", "23a", "23b"}, (
+    assert set(live) == {"19", "20", "21", "22", "23a", "23b", "24"}, (
         f"the global/JEV rows are now {sorted(live)} — re-point this arm at their refs")
     pre = {}
     for line in table.splitlines():
@@ -538,6 +538,22 @@ def test_the_bars_are_the_ones_the_preregistration_fixed():
     stated_bars = {"19": [pre[19][1][0]],
                    "20": [pre[20][1][0]], "21": [pre[21][1][0]], "22": [pre[22][1][0]],
                    "23a": [pre[23][1][0]], "23b": [pre[23][1][1]]}
+    # ⛔ ROW 24 IS DECLARED IN THE ADDENDUM, not in §3 — it was added 2026-12-01, after the
+    # first run, and writing it into §3 would rewrite a pre-registration. Its bar is read
+    # from the addendum's own table and compared to the live row the same way, so the new
+    # row is graded rather than assumed.
+    addendum_section = prereg.split("## 8. Instrument addendum", 1)
+    assert len(addendum_section) == 2, (
+        "PREREGISTRATION.md no longer carries the `## 8. Instrument addendum` heading this "
+        "arm reads row 24's bar from — re-point the anchor rather than letting the added "
+        "bar go ungraded")
+    row24 = re.search(r"^\|\s*24\s*\|\s*([^|]+?)\s*\|[^|]*\|\s*([^|]+?)\s*\|\s*$",
+                      addendum_section[1], re.M)
+    assert row24 is not None, (
+        "the addendum states no row 24 — the NAND-precision bar added after the first run "
+        "must be a written row a reviewer can grade, not a claim in prose")
+    bar24 = float(re.search(r"[-+]?\d+(?:\.\d+)?", row24.group(2)).group(0))
+    stated_bars["24"] = [bar24]
     for ref, bars in stated_bars.items():
         assert live[ref]["bar"] == bars[0], (
             f"ref {ref}'s bar is {live[ref]['bar']} in the scorer but {bars[0]} in "
@@ -634,7 +650,10 @@ def _report_threshold_rows() -> list[tuple[str, str]]:
 #: Which report row group states which refs' verdicts. `(all)` carries ref 19 and the two
 #: cost rows (23a/23b); `(JEV)` carries 20–22 as ONE sentence, which is why that group is
 #: graded by PRESENCE rather than by a token count (three UNMEASURED rows are one word here).
-_REPORT_GROUP_REFS = {"(all)": ("19", "23a", "23b"), "(JEV)": ("20", "21", "22")}
+# Row 24 (NAND precision) was added 2026-12-01 by the instrument addendum
+# (PREREGISTRATION.md §8, REPORT.md §9) and belongs to the `(all)` group it is
+# reported in — dropping it from this tuple is how a global row goes ungraded.
+_REPORT_GROUP_REFS = {"(all)": ("19", "24", "23a", "23b"), "(JEV)": ("20", "21", "22")}
 
 
 def test_the_report_quotes_the_numbers_the_artifacts_hold():
