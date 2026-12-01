@@ -207,8 +207,8 @@ Two further findings make "where must the cascade escalate?" answerable in a way
    decisions at all, so there is no
    band to read and it is not a zero),
    `connection_dispatch.stats.bands.*` is `choice: 0, escalated: 0`, with `held` non-zero in **55 of
-   those 64** — the remaining 9 held nothing to hold (e.g.
-   `impl.held: 5` on `T-portfolio-reuse`, `nand.held: 1–10`). Ambiguous decisions were **held**, not
+   those 64** (e.g. `impl.held: 5` on `T-portfolio-reuse`, `nand.held: 1–10`) — the remaining 9 held
+   nothing to hold (all five bands `held: 0`). Ambiguous decisions were **held**, not
    decided: the JEV rung is armed only by `TORTOISE_S3_DISPATCH_JEV=1` (off by default) and the
    `escalate` rung has **no caller** in the capture path (`#14912`'s own residual 0). So a
    credential would not have measured anything — the per-decision question is not "is JEV good
@@ -219,7 +219,8 @@ Two further findings make "where must the cascade escalate?" answerable in a way
    `admission` with **counts** (`stats`) plus an anomaly row per demoted mention **when the test
    applies** (`admission.evidence`, non-empty in 8 of the 68 — 5 of 34 in run 1, 3 of 34 in run 2,
    11 rows against **52** demoted mentions; `tortoise/admission.py:365` builds the list from
-   `demoted`, but the abstain return at `:351` emits `evidence: []` *after* `stats.demoted` was
+   `demoted`, but the abstain branch at `:351` (its `return` at `:363`) emits `evidence: []` *after*
+   `stats.demoted` was
    counted at `:349`, so the 14 receipts whose whole batch demoted — `applied: false`, "not one
    entity in this batch types into a declared kind" — carry a demotion count and no row, and an
    *admitted* mention emits none) — and stage 1's five `stats.batch_norm_*` counters (34 of 34 in each after run),
