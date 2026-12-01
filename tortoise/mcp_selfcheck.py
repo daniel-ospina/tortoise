@@ -601,7 +601,8 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         if _pi_extension_dir_is_loadable(root):
             continue
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
-            if _pi_extension_path_is_loadable(candidate):
+            # ⛔ NO DESCENT IN THE ROOTS SCAN: these are pi's AUTO-DISCOVERED children.
+            if _pi_extension_path_is_loadable(candidate, descend=False):
                 return True
     # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
     # may point at a path outside its two extension roots; deciding "not installed"
@@ -625,12 +626,17 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     return False
 
 
-def _pi_extension_path_is_loadable(path: Path) -> bool:
+def _pi_extension_path_is_loadable(path: Path, *, descend: bool = True) -> bool:
     """Would pi resolve at least one LOADER ENTRY from this settings entry?
 
     ⛔ EXISTS IS NOT LOADABLE. pi's collector needs an entry it can run: `index.ts` /
     `index.js`, a `package.json` whose `pi.extensions` resolves, OR — for a NAMED
-    directory — an entry ONE LEVEL DOWN (`<dir>/src/index.ts`). Crediting a named
+    directory — an entry ONE LEVEL DOWN (`<dir>/src/index.ts`). ⛔ `descend` is False for
+    an AUTO-DISCOVERED child of an extensions root: pi calls `resolveExtensionEntries`
+    ONCE on that directory and accepts only `pi.extensions` / `index.ts` / `index.js`,
+    while a directory NAMED by the settings may be descended. Passing one rule to both
+    arms credited a `mcp-client` whose entry sat at `src/index.ts` in the auto-scanned
+    root — pi loaded nothing and the installer greened `.mcp.json`. Crediting a named
     directory on `Path(entry).exists()` alone resolved through a loader with nothing to
     load: measured, `extensions: ["~/.pi/agent/vendor/mcp-client"]` over an EMPTY
     directory wrote `<repo>/.mcp.json`, reported `OK … 1 tools registered`, and wrote the
@@ -643,6 +649,8 @@ def _pi_extension_path_is_loadable(path: Path) -> bool:
         return False
     if _pi_extension_dir_is_loadable(path):
         return True
+    if not descend:
+        return False
     try:
         children = [child for child in path.iterdir() if child.is_dir()]
     except OSError:

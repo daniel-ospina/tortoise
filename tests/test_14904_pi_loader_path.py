@@ -1097,3 +1097,36 @@ def test_a_NAMED_directory_with_no_loader_entry_is_not_credited(
 
     # …and the write then targets the extension's layer, not the built-in's.
     assert next(iter(mcp_selfcheck.active_loaders("pi", project))).name == "mcp-client"
+
+
+def test_the_AUTO_SCANNED_extension_is_not_descended_but_a_NAMED_one_is(
+        project, tmp_path, monkeypatch):
+    """pi descends a NAMED settings directory and NOT an auto-discovered child.
+
+    ⛔ THE FALSE GREEN THIS CLOSES: `~/.pi/agent/extensions/mcp-client/` holding
+    `package.json` (no `pi` block) + `src/index.ts` was credited here, while pi calls
+    `resolveExtensionEntries` ONCE on an auto-discovered child and accepts only
+    `pi.extensions` / `index.ts` / `index.js`. Measured on the real binary: pi emitted no
+    load attempt at all, the verifier wrote and greened `<repo>/.mcp.json`, and
+    `pi mcp list` then reported "No MCP servers configured".
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    nested = home / ".pi" / "agent" / "extensions" / "mcp-client"
+    (nested / "src").mkdir(parents=True)
+    (nested / "package.json").write_text(
+        json.dumps({"name": "pi-mcp-client", "main": "src/index.ts"}), encoding="utf-8")
+    (nested / "src" / "index.ts").write_text("// entry\n", encoding="utf-8")
+
+    assert mcp_selfcheck._pi_extension_dir_is_loadable(nested) is False
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
+        "an auto-discovered child is NOT descended by pi")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"]
+
+    # The SAME tree, NAMED by the settings, IS descended — the fix must not be a delete.
+    settings = home / ".pi" / "agent" / "settings.json"
+    moved = home / ".pi" / "agent" / "vendor" / "mcp-client"
+    moved.parent.mkdir(parents=True)
+    nested.rename(moved)
+    settings.write_text(json.dumps({"extensions": [str(moved)]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
