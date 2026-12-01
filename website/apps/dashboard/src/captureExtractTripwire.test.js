@@ -120,17 +120,39 @@ test('#14907: the recording switch reads BOTH halves, so it is OFF when either i
   // Organization, so a recording-OFF org renders an ON switch whose off click
   // writes `session_recording:false, capture_extract:false` — silently turning
   // extraction off. Pin the literal expression, not its pieces.
+  // ⛔ review cycle 8 added a THIRD conjunct (`recordingStateKnown`): the switch
+  // must not render a state it never loaded. The combinator is still what this
+  // asserts — every conjunct ANDed — because `||` anywhere still reads ON for
+  // every Organization.
   assert.match(read,
-    /const wizardRecordingOn = !!\(onboarding && onboarding\.session_recording\)\s*\n\s*&& \(onboarding\.capture_extract !== false\)/,
-    'the two halves are ANDed: OFF when either half is off (a `||` reads ON for every org)')
-  const absent = read.replace('onboarding.capture_extract !== false', '')
-  assert.notEqual(absent, read, 'extraction must be one of the two halves')
-  assert.match(absent, /session_recording\),?\s*\n?\s*&& ?\(?\)?/,
-    'dropping the extraction half must leave a dangling conjunction, never a complete expression')
+    /const wizardRecordingOn = recordingStateKnown\s*\n\s*&& !!onboarding\.session_recording\s*\n\s*&& \(onboarding\.capture_extract !== false\)/,
+    'every conjunct is ANDed: OFF when the state is unknown or either half is off')
+  // declared ABOVE the slice start, so read it from the whole file
+  assert.match(mainJsx,
+    /const recordingStateKnown = Boolean\(onboarding\)/,
+    'the derivation must expose whether the projection was READ at all (unknown is not off)')
+  // Each conjunct, removed, must leave a DANGLING operator rather than a
+  // complete expression (the original mutant dropped a whole half and left a
+  // valid `&&` chain). The dangle is spelled differently per half, so assert the
+  // accidental VALIDITY instead of one regex: parse it and require a SyntaxError.
+  const halves = {
+    'onboarding.session_recording': /&&\s*!!\s*\n\s*&&/,
+    'onboarding.capture_extract !== false': /&&\s*\(\s*\)/,
+    recordingStateKnown: /= \s*\n\s*&&/,
+  }
+  for (const [half, dangle] of Object.entries(halves)) {
+    assert.ok(read.includes(half), `${half} must be one of the conjuncts`)
+    assert.match(read.replace(half, ''), dangle,
+      `dropping ${half} must leave a dangling conjunction, never a complete expression`)
+  }
 })
 
 test('#14907: block 4 renders ONE switch wired to the combined handler', () => {
-  const block = slice('{recordingCapable && (', '</WizardBlock>', 'recording block')
+  // ⛔ review cycle 8: block 4 now has TWO mutually-exclusive arms (state known →
+  // the switch; state unknown → an honest error line). The invariant is still
+  // exactly one SWITCH, and the ordinal must not skip between the arms.
+  const block = slice('{recordingCapable && !recordingStateKnown && (', '</WizardBlock>', 'recording block (unknown arm)')
+    + slice('{recordingCapable && recordingStateKnown && (', '</WizardBlock>', 'recording block (known arm)')
   assert.equal((block.match(/role="switch"/g) || []).length, 1,
     'block 4 is ONE switch (two would ask the same question twice)')
   assert.match(block, /aria-checked=\{wizardRecordingOn\}/,

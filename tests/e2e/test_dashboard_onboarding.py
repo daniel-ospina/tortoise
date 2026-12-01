@@ -1392,7 +1392,11 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     page.get_by_role("button", name="I already have a key — paste it instead").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
     page.get_by_role("button", name="Use this key").click()
-    alert_el = page.locator("[role=alert]")
+    # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
+    # Organization's capture settings could not be read (an unknown state must not
+    # be rendered as "off"), so an unscoped `[role=alert]` is ambiguous here. Scope
+    # to the alert that carries the refusal copy this assertion is about.
+    alert_el = page.locator("[role=alert]", has_text=alert)
     expect(alert_el).to_be_visible(timeout=5_000)
     assert alert in alert_el.inner_text(), \
         f"the {refusal} refusal must explain itself: {alert_el.inner_text()!r}"
@@ -1416,7 +1420,11 @@ def test_owner_connect_paste_rejects_malformed_input(page: Page) -> None:
     assert use.is_disabled(), "an empty paste box must not be submittable"
     page.get_by_label("Paste an API key").fill("not-a-tortoise-key")
     use.click()
-    alert_el = page.locator("[role=alert]")
+    # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
+    # Organization's capture settings could not be read (an unknown state must not
+    # be rendered as "off"), so an unscoped `[role=alert]` is ambiguous here. Scope
+    # to the alert that carries the refusal copy this assertion is about.
+    alert_el = page.locator("[role=alert]", has_text="does not look like a Tortoise API key")
     expect(alert_el).to_be_visible(timeout=5_000)
     assert "does not look like a Tortoise API key" in alert_el.inner_text()
     # #14907: the instructions render regardless of a key; the malformed value
@@ -1434,7 +1442,8 @@ def test_owner_connect_mint_cap_keeps_the_paste_escape(page: Page) -> None:
     cap = _wire(page, role="owner", mint_status=402)
     _walk_to_connect(page)
     page.get_by_role("button", name="Create an API key").click()
-    alert_el = page.locator("[role=alert]")
+    # scoped: block 4 has its own alert when the capture settings were not served
+    alert_el = page.locator("[role=alert]", has_text="limit of API keys")
     expect(alert_el).to_be_visible(timeout=10_000)
     assert "limit of API keys" in alert_el.inner_text(), \
         f"the cap must be explained as a limit, not an error: {alert_el.inner_text()!r}"
@@ -1565,7 +1574,7 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
                 mint_error_detail="MINT-FAILURE-SENTINEL")
     _walk_to_connect(page)
     page.get_by_role("button", name="Create an API key").click()
-    alert_el = page.locator("[role=alert]")
+    alert_el = page.locator("[role=alert]", has_text="MINT-FAILURE-SENTINEL")
     expect(alert_el).to_contain_text("MINT-FAILURE-SENTINEL", timeout=10_000)
     assert len(cap["mint"]) == 1, f"exactly one attempted mint: {cap['mint']}"
     # the disclosure stays CLOSED (the 402 path is the only one that opens it) …
