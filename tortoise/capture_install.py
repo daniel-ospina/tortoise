@@ -767,22 +767,22 @@ def _symlink_escape(root: Path, target: Path, *, label: str) -> str:
 
 
 def _refuse_symlinked_root(root: Path, label: str) -> str:
-    """Refusal message when a removal's ROOT is itself a symlink.
+    """Refusal message when a removal target that is a DIRECTORY is a symlink.
 
-    :func:`_symlink_escape` walks the components of ``target`` *under* ``root``
-    (``target.relative_to(root).parts``), so it structurally can never see
-    ``root`` itself — when the target IS the root, ``rel_parts`` is empty and
-    the loop does not run. That is harmless for the INSTALL, because install
-    passes ``home`` as its guard root (``_install_guard``), which makes the
-    seam directory an *intermediate* component and therefore visible to the
-    check. Removal passes the seam directory AS the root, so without this the
-    two disagree about the same tree: ``install`` refuses to write through a
-    symlinked ``~/.pi/agent/extensions``, while ``off`` would follow it and
-    delete the files at the link's target (and, for OpenClaw's plugin
-    directory, then fail ``rmdir`` with a reason that blamed the wrong thing).
+    This is the LEAF case, and it is needed only because :func:`_symlink_escape`
+    deliberately ACCEPTS an in-root leaf symlink (``_atomic_bytes`` replaces it
+    with a regular file, so an install through one ends in a state ``status``
+    reads as current). That carve-out is right for a FILE and wrong for a
+    DIRECTORY this verb is about to delete: unlinking the link is harmless, but
+    deleting *through* it takes whatever the link points at.
 
-    A delete has no undo, so removal is the stricter side, not the looser one:
-    a linked root is refused, never followed. Returns ``""`` when safe.
+    It is NOT a substitute for the parent-component check: removal also runs
+    :func:`_symlink_escape` at the INSTALLER's guard root, which is what makes a
+    symlinked ancestor (``~/.openclaw/extensions``, ``~/.pi/agent``) refuse —
+    with the seam dir as the root, that ancestor is above the root and
+    invisible, so the two verbs would disagree one component up (#14907).
+
+    Returns ``""`` when safe.
     """
     if root.is_symlink():
         return (
@@ -4074,11 +4074,18 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
             "incomplete (broken package?), so own-vs-foreign cannot be "
             "decided and NOTHING was removed. Reinstall tortoise."))
     escape = ""
-    refusal = _refuse_symlinked_root(root_dir, "Pi extensions directory")
-    if refusal:
-        return InstallResult(harness, error=refusal)
+    # The guard root is the INSTALLER's, not the seam dir, and that is the whole
+    # point: `_symlink_escape` walks the components of a target UNDER the root
+    # it is given, so with ``root_dir`` as the root a symlinked ``~/.pi/agent``
+    # is invisible (it is ABOVE the root) — install refuses it (its guard root
+    # is the home, making it an intermediate component) while ``off`` would
+    # follow the link and delete inside its target. Using the SAME root here
+    # makes the two verbs structurally incapable of disagreeing: a symlinked
+    # seam dir is an INTERMEDIATE component and is refused, and a symlinked
+    # ancestor is refused as escaping the root (#14907).
+    guard_root, guard_label = _install_guard(harness, home)
     for dst, _shipped in artifacts:
-        escape = _symlink_escape(root_dir, dst, label="pi extensions dir")
+        escape = _symlink_escape(guard_root, dst, label=guard_label)
         if escape:
             return InstallResult(harness, error=f"Refusing: {escape}")
     return _remove_artifact_seam(harness, root=root_dir, dry_run=dry_run,
@@ -4116,6 +4123,16 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     refusal = _refuse_symlinked_root(plugin_dir, "OpenClaw plugin directory")
     if refusal:
         return InstallResult(harness, checked=checked, error=refusal)
+    # Ancestor coverage at the INSTALLER's root (see `_remove_pi`). This check
+    # is what makes a symlinked ``~/.openclaw/extensions`` refuse; the root
+    # check above is what makes a symlinked plugin dir refuse, because
+    # ``_symlink_escape``'s in-root carve-out accepts a LEAF link and this leaf
+    # is a directory we are about to delete.
+    guard_root, guard_label = _install_guard(harness, home)
+    escape = _symlink_escape(guard_root, plugin_dir, label=guard_label)
+    if escape:
+        return InstallResult(harness, checked=checked,
+                             error=f"Refusing: {escape}")
     if plugin_dir.exists() and not plugin_dir.is_dir():
         return InstallResult(harness, checked=checked, error=(
             f"Refusing: {plugin_dir} exists but is not a directory — nothing "

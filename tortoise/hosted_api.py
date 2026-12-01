@@ -45260,7 +45260,7 @@ class OnboardingCheckpointRequest(BaseModel):
     status: str | None = None
     # #2407: "not sure yet — decide later" fork-card answer — a MARKER
     # (true) that records fork_unsure_at server-side WITHOUT consuming the
-    # set-once fork value. Never a timestamp from the client (server-stamped).
+    # fork value. Never a timestamp from the client (server-stamped).
     fork_unsure_at: bool | None = None
     model_config = {"extra": "forbid"}
 

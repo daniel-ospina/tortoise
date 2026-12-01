@@ -7,7 +7,7 @@
 // render: `main.jsx` is the whole application (browser globals, live session,
 // CSS) and cannot be imported by a test. Before this file existed, the only
 // guard that could see the row was a static source pin
-// (`harnessDisclosureTripwire.test.js`), which is a tripwire and not a proof —
+// (`harnessRowsTripwire.test.js`), which is a tripwire and not a proof —
 // review of PR #4890 showed each hardening of it inviting the next evasion.
 //
 // So the row is an ordinary component with a NARROW prop surface (`state`,

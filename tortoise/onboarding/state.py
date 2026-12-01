@@ -108,8 +108,7 @@ MAP_MERGE = "map-merge"       # member_progress: user-scoped JSON-string merge
 # FLOW keys — the graph-owned set. jsonb NEVER holds these (router strips
 # them before the allowlist filter; the registration-split negatives pin it).
 # fork_unsure_at (#2407, Data Model 1): the "not sure yet — decide later"
-# fork-card record. Server-stamped ISO timestamp; the set-once fork value is
-# NOT consumed (fork stays NULL so the card keeps rendering as answerable).
+# fork-card record. Server-stamped ISO timestamp; the fork value is NOT consumed (fork stays NULL so the card keeps rendering as answerable).
 FLOW_KEYS: frozenset[str] = frozenset({
     "fork", "status", "version", "completed_steps",
     "member_progress", "last_decide_attempt", "compact",
@@ -1026,7 +1025,7 @@ def write_fork_unsure_at(graph: Any, org_id: str, at: str, *,
     """#2407 "not sure yet — decide later" record (Data Model 1 encoding).
 
     Records the moment the fork question was deferred WITHOUT consuming the
-    set-once fork value: ``fork`` stays NULL, so the fork card keeps
+    fork value: ``fork`` stays NULL, so the fork card keeps
     rendering as answerable ('ask'). The timestamp is server-stamped ISO
     (the endpoint computes it); a repeat answer LWW re-stamps (never a 409).
     Returns:
