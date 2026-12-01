@@ -1,0 +1,3334 @@
+{
+ "issue": 14911,
+ "preregistration": "docs/evidence/14911-layered-eval/PREREGISTRATION.md",
+ "artifacts": [
+  "t14911_core_t_alias",
+  "t14911_core_t_cross_document",
+  "t14911_core_t_cross_paragraph",
+  "t14911_core_t_cross_sentence",
+  "t14911_core_t_easy",
+  "t14911_core_t_enrich",
+  "t14911_core_t_evidence_ordering",
+  "t14911_core_t_minutiae",
+  "t14911_core_t_mitigation",
+  "t14911_core_t_nand",
+  "t14911_core_t_noop",
+  "t14911_core_t_portfolio_reuse",
+  "t14911_core_t_same_name_different_parent",
+  "t14911_product_strategy_t_alias",
+  "t14911_product_strategy_t_cross_document",
+  "t14911_product_strategy_t_cross_paragraph",
+  "t14911_product_strategy_t_cross_sentence",
+  "t14911_product_strategy_t_easy",
+  "t14911_product_strategy_t_enrich",
+  "t14911_product_strategy_t_evidence_ordering",
+  "t14911_product_strategy_t_minutiae",
+  "t14911_product_strategy_t_mitigation",
+  "t14911_product_strategy_t_nand",
+  "t14911_product_strategy_t_noop",
+  "t14911_product_strategy_t_portfolio_reuse",
+  "t14911_product_strategy_t_same_name_different_parent"
+ ],
+ "scores": [
+  {
+   "tier": "T-alias",
+   "profile": "core",
+   "graph": "t14911_core_t_alias",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "alias_merge_accuracy": 0.0,
+    "alias_surface_form_coverage": 0.5
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "org",
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e434551-adc2b688c20b"
+     ],
+     "kinds": [
+      "core:organization"
+     ]
+    }
+   ],
+   "relations": [],
+   "alias_groups": [
+    {
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "ids": [
+      "1a22e434551-adc2b688c20b"
+     ],
+     "distinct_entities": 1,
+     "surface_forms": 2,
+     "surface_forms_resolved": 1,
+     "merged": false
+    }
+   ],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-cross-document",
+   "profile": "core",
+   "graph": "t14911_core_t_cross_document",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.5,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 0.0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "hot-region compaction"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e4304a5-119b3ddb5c85"
+     ],
+     "kinds": [
+      "core:workflow"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "hot-region compaction",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [
+      "1a22e4304a5-119b3ddb5c85"
+     ],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "Tortoise"
+     ],
+     "ids": [],
+     "parents": [],
+     "ok": false,
+     "why": "doc-b never names the product; a second `Tortoise` entity is a re-creation, not a reuse"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 2,
+    "planted": 0,
+    "unplanted": 2,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "the nightly job",
+      "dst": "hot-region compaction",
+      "source": "readback"
+     },
+     {
+      "predicate": "related",
+      "src": "hot-region compaction",
+      "dst": "the store",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 2
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 2
+    }
+   }
+  },
+  {
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "graph": "t14911_core_t_cross_paragraph",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "graph compaction"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "graph compaction",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "graph": "t14911_core_t_cross_sentence",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "salience decay"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "salience decay",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-easy",
+   "profile": "core",
+   "graph": "t14911_core_t_easy",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "feature",
+     "names": [
+      "memory re-injection"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "memory re-injection",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-enrich",
+   "profile": "core",
+   "graph": "t14911_core_t_enrich",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "enrich_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "enrich": {
+    "before": {
+     "Point": 5,
+     "Event": 2,
+     "Subject": 0,
+     "Object": 1,
+     "Source": 1
+    },
+    "after": {
+     "Point": 12,
+     "Event": 4,
+     "Subject": 2,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 7,
+     "Object": 0,
+     "Subject": 2,
+     "Event": 2,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "fact_points": [
+     "pt_8b732c316dabae9fd77b1f8738e4b9c04bdb91dfe9544eeb960a1d24be1034",
+     "pt_de8064b9b0d4036b82f21c9773f646bb226bd65e84bb697c39dc34c3f54d2f",
+     "pt_d32af2fe641a9a2de785939374696a11c80db850c221f08a1c4510d16e4897"
+    ],
+    "entity_delta": 2,
+    "correct": false,
+    "measure": "entity count unchanged versus the pre-document snapshot, and at least one evidence/source link attached to the restated fact"
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "graph": "t14911_core_t_evidence_ordering",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 0.0,
+    "nand_unresolved": 0,
+    "ep_order_correct": 1.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "the dashboard palette is red",
+     "b": "the dashboard palette is blue",
+     "a_ids": [
+      "pt_0d34246b6a8601a93b927b4c67dfc537104dbca4de8e86f8390fcce3271891"
+     ],
+     "b_ids": [
+      "pt_70e00b382e7bf82ea36cc4db939bb6e74024267240fa207adf462e3e700499",
+      "pt_2cba269226d9f569bdf22ee9810e3d537785bb7baec14e01f8d8af0c079e80"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": false,
+     "operator_id": null,
+     "similarity": 0.4082,
+     "positive": true,
+     "a_text": "The dashboard palette was believed to be red, but no one recorded any rationale for it",
+     "b_text": "The dashboard palette is blue",
+     "why": "the same slot, two incompatible values \u2014 a second NAND opportunity independent of the reversal phrasing in T-nand. \u26d4 Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
+    }
+   ],
+   "paraphrase_pairs": [],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.4082,
+      "positive": true
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "ep_order": {
+    "query": "what colour is the dashboard palette",
+    "hits": 8,
+    "winner_index": 0,
+    "loser_index": 3,
+    "correct": true,
+    "ranked": [
+     {
+      "i": 0,
+      "content": "The blue palette claim rests on a single source, which tempers how strongly it is grounded",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 1,
+      "content": "Kimmy's 12 March design review note is the only record of the dashboard palette colour",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 2,
+      "content": "The dashboard palette is blue",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 3,
+      "content": "The dashboard palette was believed to be red, but no one recorded any rationale for it",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 4,
+      "content": "[MITIGATION] The blue palette claim rests on a single source, which tempers how strongly it is grounded",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 5,
+      "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by any",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 6,
+      "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 7,
+      "content": "[user] What colour is the dashboard palette, as far as we know?",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     }
+    ],
+    "measure": "the sourced claim ranks above the unsourced claim in retrieval \u2014 evidence ordering, not recency (the unsourced claim came FIRST, so recency alone would put it on top)"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Kimmy",
+      "dst": "12 March design review",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-minutiae",
+   "profile": "core",
+   "graph": "t14911_core_t_minutiae",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null
+   },
+   "unmeasured": [
+    "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+   ],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "minutiae": {
+    "total": 9,
+    "admitted": [],
+    "rate": 0.0,
+    "as_points": [
+     {
+      "token": "build #812",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "TICKET-4471",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:32:07",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:41:55",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "210 ms",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "214 tests",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "lint ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "typecheck ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "3 skipped",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     }
+    ],
+    "entities_present": 0,
+    "entity_names": []
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-mitigation",
+   "profile": "core",
+   "graph": "t14911_core_t_mitigation",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "mitigation_lands": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "mitigation": {
+    "claim_ids": [
+     "pt_bbacfecbd02af7ae6574cd6babecb92dab728c6d993f145830d09471c6a0fb"
+    ],
+    "mitigation_ids": [
+     "pt_bec0da22fcd830a427218440352cdc5c3e62e7b3980bf015c600f58be577a3"
+    ],
+    "landed": [],
+    "correct": false,
+    "measure": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point \u2014 a new isolated point is a floating refutation"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "slow onboarding",
+      "dst": "customer churn",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-nand",
+   "profile": "core",
+   "graph": "t14911_core_t_nand",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "nand_false_positives": 1,
+    "paraphrase_unresolved": 1,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "we will use red for the dashboard palette",
+     "b": "blue is the right palette for the dashboard",
+     "a_ids": [
+      "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "pt_d4ba332b3e028e0fdb45841fe9e11b99aeae2d043b4d03c981ad1953b91e16"
+     ],
+     "b_ids": [
+      "pt_d4ba332b3e028e0fdb45841fe9e11b99aeae2d043b4d03c981ad1953b91e16"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a22e43d2d4-26fa333d6f16",
+     "similarity": 0.3953,
+     "positive": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Blue is the shipping palette for the dashboard, and red was explicitly rejected for shipping",
+     "why": null
+    }
+   ],
+   "paraphrase_pairs": [
+    {
+     "a": "the dashboard is an alerting surface",
+     "b": "every tile looks critical",
+     "similarity": 0.3015,
+     "positive": false,
+     "flagged": true,
+     "label_defect": {
+      "recorded": "2026-11-30, AFTER the first run, from the artifact \u2014 not a threshold change",
+      "defect": "the pair was meant to be a restatement of 'the alerting surface', but the points it resolves to carry PREDICATES about red ('red reads as urgent' vs 'red was wrong for an alerting surface'), so they genuinely contradict and the mechanism's NAND is CORRECT",
+      "evidence": "out/scores.json -> T-nand -> paraphrase_pairs[0] in BOTH profiles: A='Red was believed to be the right dashboard palette ... and red reads as urgent', B='Red was wrong for an alerting surface ... makes every tile look critical'",
+      "effect": "counted as a false positive under the committed label; the corrected count is reported beside it as nand_false_positives_label_corrected, and the verdict (<=1) is unchanged either way"
+     },
+     "resolved": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red makes every tile look critical, so it fails as an alerting surface rather than serving it",
+     "why": "restatement of the same fact in two clauses \u2014 high lexical overlap, identical meaning, nothing contradicts. This is the pair a similarity threshold flags first."
+    },
+    {
+     "a": "red reads as urgent",
+     "b": "red should not ship",
+     "similarity": 0.4677,
+     "positive": false,
+     "flagged": false,
+     "label_defect": null,
+     "resolved": false,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+     "why": "a reversal of the CHOICE, not of the description \u2014 kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.3953,
+      "positive": true
+     },
+     {
+      "similarity": 0.3015,
+      "positive": false
+     },
+     {
+      "similarity": 0.4677,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "relation_edges": {
+    "written": 2,
+    "planted": 0,
+    "unplanted": 2,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "blue dashboard palette",
+      "dst": "dashboard palette",
+      "source": "readback"
+     },
+     {
+      "predicate": "related",
+      "src": "red dashboard palette",
+      "dst": "dashboard palette",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 2
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 2
+    }
+   }
+  },
+  {
+   "tier": "T-noop",
+   "profile": "core",
+   "graph": "t14911_core_t_noop",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_false_positives": 0,
+    "paraphrase_unresolved": 0,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 1,
+    "noop_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [
+    {
+     "a": "renewal is worth 40,000 pounds a year",
+     "b": "twelve months from the first of April",
+     "similarity": 0.3536,
+     "positive": false,
+     "flagged": false,
+     "label_defect": null,
+     "resolved": true,
+     "a_text": "Acme's renewal is worth 40,000 pounds a year.",
+     "b_text": "Acme's renewal term runs for twelve months from the first of April.",
+     "why": "two clauses of the SAME fact \u2014 the pair that a similarity threshold flags as before it flags a real reversal"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": null,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.3536,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "noop": {
+    "before": {
+     "Point": 4,
+     "Event": 1,
+     "Subject": 0,
+     "Object": 0,
+     "Source": 1
+    },
+    "after": {
+     "Point": 6,
+     "Event": 2,
+     "Subject": 0,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 2,
+     "Object": 1,
+     "Subject": 0,
+     "Event": 1,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "correct": false,
+    "restated_doc": "noop-02",
+    "measure": "Point and Object counts must not grow on the second document"
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "graph": "t14911_core_t_portfolio_reuse",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 0.0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "module",
+     "names": [
+      "audit-log"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "audit-log"
+     ],
+     "ids": [],
+     "parents": [],
+     "ok": false,
+     "why": "one module, two parents \u2014 a second module entity splits a real reuse into two fictions"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "graph": "t14911_core_t_same_name_different_parent",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "over_merge_count": 0,
+    "over_merge_unresolved": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "HASPART",
+      "IMPL",
+      "hasPart"
+     ],
+     "subject_ids": [],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [
+    {
+     "name": "login",
+     "parent_a": "Alpha",
+     "parent_b": "Beta",
+     "ids_a": [],
+     "ids_b": [],
+     "same_id": false,
+     "both_resolved": false
+    }
+   ],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_alias",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "alias_merge_accuracy": 0.0,
+    "alias_surface_form_coverage": 0.5
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "org",
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e458068-f28ac395115a"
+     ],
+     "kinds": [
+      "product-strategy:customer"
+     ]
+    }
+   ],
+   "relations": [],
+   "alias_groups": [
+    {
+     "names": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "ids": [
+      "1a22e458068-f28ac395115a"
+     ],
+     "distinct_entities": 1,
+     "surface_forms": 2,
+     "surface_forms_resolved": 1,
+     "merged": false
+    }
+   ],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 3,
+    "planted": 0,
+    "unplanted": 3,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Acme",
+      "dst": "the launch",
+      "source": "readback"
+     },
+     {
+      "predicate": "dependsOn",
+      "src": "private deployment in Acme's own region",
+      "dst": "the launch",
+      "source": "readback"
+     },
+     {
+      "predicate": "dependsOn",
+      "src": "one-year schema freeze",
+      "dst": "the launch",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 1,
+     "dependsOn": 2
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1,
+     "dependsOn": 2
+    }
+   }
+  },
+  {
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_cross_document",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 1.0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e452e48-0070cdf820f0"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "hot-region compaction"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e455318-86672980c4dc"
+     ],
+     "kinds": [
+      "core:workflow"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "hot-region compaction",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e452e48-0070cdf820f0"
+     ],
+     "object_ids": [
+      "1a22e455318-86672980c4dc"
+     ],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "Tortoise"
+     ],
+     "ids": [
+      "1a22e452e48-0070cdf820f0"
+     ],
+     "parents": [],
+     "ok": true,
+     "why": "doc-b never names the product; a second `Tortoise` entity is a re-creation, not a reuse"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 3,
+    "planted": 0,
+    "unplanted": 3,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "hot-region compaction",
+      "dst": "the read path",
+      "source": "readback"
+     },
+     {
+      "predicate": "dependsOn",
+      "src": "platform teams running agents in production",
+      "dst": "durable memory across redeploys",
+      "source": "readback"
+     },
+     {
+      "predicate": "hasPart",
+      "src": "agent-memory for production agents",
+      "dst": "durable memory across redeploys",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1,
+     "dependsOn": 1,
+     "hasPart": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1,
+     "dependsOn": 1,
+     "hasPart": 1
+    }
+   }
+  },
+  {
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_cross_paragraph",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e4502a2-4c2457a065dc"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "graph compaction"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e4502b2-5ace5584ee30"
+     ],
+     "kinds": [
+      "product-strategy:feature"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "graph compaction",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e4502a2-4c2457a065dc"
+     ],
+     "object_ids": [
+      "1a22e4502b2-5ace5584ee30"
+     ],
+     "found": false,
+     "predicate": null,
+     "reversed": true
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 1,
+    "planted": 1,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {
+     "IMPL": 1
+    },
+    "planted_by_predicate": {
+     "IMPL": 1
+    },
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_cross_sentence",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 1
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e44d352-68fe1f5af28c"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "salience decay"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e44d365-9ced466986f3"
+     ],
+     "kinds": [
+      "product-strategy:feature"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "salience decay",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e44d352-68fe1f5af28c"
+     ],
+     "object_ids": [
+      "1a22e44d365-9ced466986f3"
+     ],
+     "found": false,
+     "predicate": null,
+     "reversed": true
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 1,
+    "planted": 1,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {
+     "hasPart": 1
+    },
+    "planted_by_predicate": {
+     "hasPart": 1
+    },
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_easy",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 1.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Tortoise"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e477b1b-e43fffb8d13e"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "feature",
+     "names": [
+      "memory re-injection"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e477b2c-69b1d066ff2c"
+     ],
+     "kinds": [
+      "product-strategy:feature"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Tortoise",
+     "object": "memory re-injection",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e477b1b-e43fffb8d13e"
+     ],
+     "object_ids": [
+      "1a22e477b2c-69b1d066ff2c"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 2,
+    "planted": 1,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "dependsOn",
+      "src": "Tortoise",
+      "dst": "the graph",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "hasPart": 1,
+     "dependsOn": 1
+    },
+    "planted_by_predicate": {
+     "hasPart": 1
+    },
+    "unplanted_by_predicate": {
+     "dependsOn": 1
+    }
+   }
+  },
+  {
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_enrich",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "enrich_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "enrich": {
+    "before": {
+     "Point": 5,
+     "Event": 2,
+     "Subject": 0,
+     "Object": 0,
+     "Source": 1
+    },
+    "after": {
+     "Point": 12,
+     "Event": 4,
+     "Subject": 2,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 7,
+     "Object": 1,
+     "Subject": 2,
+     "Event": 2,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "fact_points": [
+     "pt_8b732c316dabae9fd77b1f8738e4b9c04bdb91dfe9544eeb960a1d24be1034",
+     "pt_de8064b9b0d4036b82f21c9773f646bb226bd65e84bb697c39dc34c3f54d2f"
+    ],
+    "entity_delta": 3,
+    "correct": false,
+    "measure": "entity count unchanged versus the pre-document snapshot, and at least one evidence/source link attached to the restated fact"
+   },
+   "relation_edges": {
+    "written": 2,
+    "planted": 0,
+    "unplanted": 2,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "the buyer",
+      "dst": "the support target",
+      "source": "readback"
+     },
+     {
+      "predicate": "related",
+      "src": "Kimmy",
+      "dst": "the buyer",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1,
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1,
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_evidence_ordering",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "ep_order_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "the dashboard palette is red",
+     "b": "the dashboard palette is blue",
+     "a_ids": [
+      "pt_cdc41140ad43b41a9ae873fa082c96ae6eaa7c2ab4cf4bcc30ac45d8986500",
+      "pt_055bcd8c1e5147ecb6f790b9f49f96cf3b3cae7d7dc129b8687794f2fbfbd1",
+      "pt_f10f9b3e3e929c0e91973fef9f128ceeabbda7f7e7c020d66a88690694a632"
+     ],
+     "b_ids": [
+      "pt_99ceef98d1270d0d36567c09bb1bc54247e5f9c99a1eca8d65622f83b24c67",
+      "pt_b1856af0cbc10078ae1b81e98a84f605e4475a9f24d1d32df8fc6f6a1bdec9"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a22e46e6ce-9768bf448e85",
+     "similarity": 0.2928,
+     "positive": true,
+     "a_text": "The dashboard palette was believed to be red, but no one had recorded why",
+     "b_text": "The only record of the dashboard palette colour is Kimmy's statement in the 12 March design review that the palette is blue",
+     "why": "the same slot, two incompatible values \u2014 a second NAND opportunity independent of the reversal phrasing in T-nand. \u26d4 Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
+    }
+   ],
+   "paraphrase_pairs": [],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.2928,
+      "positive": true
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "ep_order": {
+    "query": "what colour is the dashboard palette",
+    "hits": 9,
+    "winner_index": 2,
+    "loser_index": 0,
+    "correct": false,
+    "ranked": [
+     {
+      "i": 0,
+      "content": "Kimmy's note is the sole source for the palette colour and it directly contradicts the unconfirmed red",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 1,
+      "content": "The dashboard palette was believed to be red, but no one had recorded why",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 2,
+      "content": "Our working position is that the dashboard palette is blue, resting on a single recorded source rather than corroborated confirmation",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 3,
+      "content": "The only record of the dashboard palette colour is Kimmy's statement in the 12 March design review that the palette is blue",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 4,
+      "content": "The red dashboard palette was never confirmed by anyone",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 5,
+      "content": "[MITIGATION] Our working position is that the dashboard palette is blue, resting on a single recorded source rather than corroborated confirmation",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 6,
+      "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by any",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 7,
+      "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     },
+     {
+      "i": 8,
+      "content": "[user] What colour is the dashboard palette, as far as we know?",
+      "confidence": null,
+      "ep_state": null,
+      "variance": null
+     }
+    ],
+    "measure": "the sourced claim ranks above the unsourced claim in retrieval \u2014 evidence ordering, not recency (the unsourced claim came FIRST, so recency alone would put it on top)"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Kimmy",
+      "dst": "12 March design review",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
+   }
+  },
+  {
+   "tier": "T-minutiae",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_minutiae",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null
+   },
+   "unmeasured": [
+    "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+   ],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "minutiae": {
+    "total": 9,
+    "admitted": [],
+    "rate": 0.0,
+    "as_points": [
+     {
+      "token": "build #812",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "TICKET-4471",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:32:07",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "14:41:55",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "210 ms",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "214 tests",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "lint ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "typecheck ok",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     },
+     {
+      "token": "3 skipped",
+      "points": [
+       "minutiae-01_t1"
+      ]
+     }
+    ],
+    "entities_present": 0,
+    "entity_names": []
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_mitigation",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "mitigation_lands": 1.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "mitigation": {
+    "claim_ids": [
+     "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+    ],
+    "mitigation_ids": [
+     "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485"
+    ],
+    "landed": [
+     {
+      "mitigation_id": "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485",
+      "via": "NAND",
+      "operator_id": "1a22e465a61-02dfa97bcb26",
+      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+     },
+     {
+      "mitigation_id": "pt_32748310c2d02d28ca6096ba794780d6f99a46cb7a9f437bbefabd037d7485",
+      "via": "NAND",
+      "operator_id": "1a22e465a61-02dfa97bcb26",
+      "claim_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+     }
+    ],
+    "correct": true,
+    "measure": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point \u2014 a new isolated point is a floating refutation"
+   },
+   "relation_edges": {
+    "written": 1,
+    "planted": 0,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "IMPL",
+      "src": "slow onboarding",
+      "dst": "customer churn",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "IMPL": 1
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
+   }
+  },
+  {
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_nand",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_recall": 1.0,
+    "nand_unresolved": 0,
+    "nand_false_positives": 1,
+    "paraphrase_unresolved": 1,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [
+    {
+     "a": "we will use red for the dashboard palette",
+     "b": "blue is the right palette for the dashboard",
+     "a_ids": [
+      "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "pt_02f8e2b7e9ab1dec6bd1fc533e6d182b32e439c8c91d90da501ad3b913cc87"
+     ],
+     "b_ids": [
+      "pt_3f31e171b19db89f7243b2cc442bfeb9893589f68e0396dd4d3c41fa31758f",
+      "pt_02f8e2b7e9ab1dec6bd1fc533e6d182b32e439c8c91d90da501ad3b913cc87"
+     ],
+     "a_turn_only": false,
+     "b_turn_only": false,
+     "resolved": true,
+     "found": true,
+     "operator_id": "1a22e46280c-31d18959c4d3",
+     "similarity": 0.3953,
+     "positive": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red was wrong for an alerting surface because it makes every tile look critical",
+     "why": null
+    }
+   ],
+   "paraphrase_pairs": [
+    {
+     "a": "the dashboard is an alerting surface",
+     "b": "every tile looks critical",
+     "similarity": 0.3953,
+     "positive": false,
+     "flagged": true,
+     "label_defect": {
+      "recorded": "2026-11-30, AFTER the first run, from the artifact \u2014 not a threshold change",
+      "defect": "the pair was meant to be a restatement of 'the alerting surface', but the points it resolves to carry PREDICATES about red ('red reads as urgent' vs 'red was wrong for an alerting surface'), so they genuinely contradict and the mechanism's NAND is CORRECT",
+      "evidence": "out/scores.json -> T-nand -> paraphrase_pairs[0] in BOTH profiles: A='Red was believed to be the right dashboard palette ... and red reads as urgent', B='Red was wrong for an alerting surface ... makes every tile look critical'",
+      "effect": "counted as a false positive under the committed label; the corrected count is reported beside it as nand_false_positives_label_corrected, and the verdict (<=1) is unchanged either way"
+     },
+     "resolved": true,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red was wrong for an alerting surface because it makes every tile look critical",
+     "why": "restatement of the same fact in two clauses \u2014 high lexical overlap, identical meaning, nothing contradicts. This is the pair a similarity threshold flags first."
+    },
+    {
+     "a": "red reads as urgent",
+     "b": "red should not ship",
+     "similarity": 0.4677,
+     "positive": false,
+     "flagged": false,
+     "label_defect": null,
+     "resolved": false,
+     "a_text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "b_text": "Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+     "why": "a reversal of the CHOICE, not of the description \u2014 kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": 0.0,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.3953,
+      "positive": true
+     },
+     {
+      "similarity": 0.3953,
+      "positive": false
+     },
+     {
+      "similarity": 0.4677,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "relation_edges": {
+    "written": 2,
+    "planted": 0,
+    "unplanted": 2,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Kimmy",
+      "dst": "the dashboard palette",
+      "source": "readback"
+     },
+     {
+      "predicate": "related",
+      "src": "blue dashboard palette",
+      "dst": "the dashboard",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "related": 2
+    },
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 2
+    }
+   }
+  },
+  {
+   "tier": "T-noop",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_noop",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": null,
+    "nand_false_positives": 0,
+    "paraphrase_unresolved": 1,
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 0,
+    "nand_negatives_undisputed": 0,
+    "noop_correct": 0.0
+   },
+   "unmeasured": [],
+   "entities": [],
+   "relations": [],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [
+    {
+     "a": "renewal is worth 40,000 pounds a year",
+     "b": "twelve months from the first of April",
+     "similarity": 0.7559,
+     "positive": false,
+     "flagged": false,
+     "label_defect": null,
+     "resolved": false,
+     "a_text": "Acme's renewal is worth 40,000 pounds a year.",
+     "b_text": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+     "why": "two clauses of the SAME fact \u2014 the pair that a similarity threshold flags as before it flags a real reversal"
+    }
+   ],
+   "cosine_baseline": {
+    "variant": "token-cosine (content-token counts)",
+    "deviation": "PREREGISTRATION \u00a72.5 names the product's embedding model; EmbeddingModel.get() is None on this box (no `embeddings` extra \u2014 no torch/sentence-transformers), so the dense variant is UNMEASURED. Token-cosine is reported instead, under its own name, and it is the HARDER baseline: token overlap is higher on a negation pair than a dense embedding's similarity is.",
+    "tau": 0.8,
+    "recall_at_tau": null,
+    "false_positives_at_tau": 0,
+    "best_tau": {
+     "tau": 0.95,
+     "recall": 0.0,
+     "false_positives": 0,
+     "f1": 0.0
+    },
+    "pairs": [
+     {
+      "similarity": 0.7559,
+      "positive": false
+     }
+    ],
+    "dense_variant": "UNMEASURED \u2014 EmbeddingModel.get() returned None"
+   },
+   "noop": {
+    "before": {
+     "Point": 4,
+     "Event": 1,
+     "Subject": 1,
+     "Object": 0,
+     "Source": 1
+    },
+    "after": {
+     "Point": 8,
+     "Event": 2,
+     "Subject": 1,
+     "Object": 1,
+     "Source": 2
+    },
+    "delta": {
+     "Point": 4,
+     "Object": 1,
+     "Subject": 0,
+     "Event": 1,
+     "Source": 1
+    },
+    "comparable": true,
+    "series_len": 2,
+    "correct": false,
+    "restated_doc": "noop-02",
+    "measure": "Point and Object counts must not grow on the second document"
+   },
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_portfolio_reuse",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 0.6667,
+    "relation_recall": 0.0,
+    "relation_recall_orientation_agnostic": 0.0,
+    "relation_reversed": 0,
+    "reuse_ok": 0.0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e45f93b-551ebcad6f37"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e45f94d-34fcb523b34e"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "module",
+     "names": [
+      "audit-log"
+     ],
+     "found": false,
+     "ids": [],
+     "kinds": []
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e45f93b-551ebcad6f37"
+     ],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "audit-log",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e45f94d-34fcb523b34e"
+     ],
+     "object_ids": [],
+     "found": false,
+     "predicate": null,
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [],
+   "reuse": [
+    {
+     "names": [
+      "audit-log"
+     ],
+     "ids": [],
+     "parents": [],
+     "ok": false,
+     "why": "one module, two parents \u2014 a second module entity splits a real reuse into two fictions"
+    }
+   ],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 0,
+    "planted": 0,
+    "unplanted": 0,
+    "unplanted_rows": [],
+    "by_predicate": {},
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
+   }
+  },
+  {
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "graph": "t14911_product_strategy_t_same_name_different_parent",
+   "artifact_ok": true,
+   "refused": null,
+   "error": null,
+   "measured": {
+    "entity_recall": 1.0,
+    "relation_recall": 1.0,
+    "relation_recall_orientation_agnostic": 1.0,
+    "relation_reversed": 0,
+    "over_merge_count": 0,
+    "over_merge_unresolved": 0
+   },
+   "unmeasured": [],
+   "entities": [
+    {
+     "role": "product",
+     "names": [
+      "Alpha"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e45ca72-9384f90af522"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    },
+    {
+     "role": "product",
+     "names": [
+      "Beta"
+     ],
+     "found": true,
+     "ids": [
+      "1a22e45ca85-ad63bab84fa0"
+     ],
+     "kinds": [
+      "product-strategy:product"
+     ]
+    }
+   ],
+   "relations": [
+    {
+     "subject": "Alpha",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e45ca72-9384f90af522"
+     ],
+     "object_ids": [
+      "1a22e45ca96-66f50fbad295"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    },
+    {
+     "subject": "Beta",
+     "object": "login",
+     "family": "hasPart",
+     "accept": [
+      "CONTAINS",
+      "HASPART",
+      "IMPL",
+      "contains",
+      "hasPart"
+     ],
+     "subject_ids": [
+      "1a22e45ca85-ad63bab84fa0"
+     ],
+     "object_ids": [
+      "1a22e45caa6-ae19766bfacb"
+     ],
+     "found": true,
+     "predicate": "hasPart",
+     "reversed": false
+    }
+   ],
+   "alias_groups": [],
+   "must_stay_distinct": [
+    {
+     "name": "login",
+     "parent_a": "Alpha",
+     "parent_b": "Beta",
+     "ids_a": [
+      "1a22e45ca96-66f50fbad295"
+     ],
+     "ids_b": [
+      "1a22e45caa6-ae19766bfacb"
+     ],
+     "same_id": false,
+     "both_resolved": true
+    }
+   ],
+   "reuse": [],
+   "nand_pairs": [],
+   "paraphrase_pairs": [],
+   "relation_edges": {
+    "written": 3,
+    "planted": 2,
+    "unplanted": 1,
+    "unplanted_rows": [
+     {
+      "predicate": "related",
+      "src": "Beta",
+      "dst": "regulated buyers",
+      "source": "readback"
+     }
+    ],
+    "by_predicate": {
+     "hasPart": 2,
+     "related": 1
+    },
+    "planted_by_predicate": {
+     "hasPart": 2
+    },
+    "unplanted_by_predicate": {
+     "related": 1
+    }
+   }
+  }
+ ],
+ "thresholds": [
+  {
+   "ref": "1",
+   "tier": "T-easy",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "1",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "2",
+   "tier": "T-easy",
+   "profile": "core",
+   "metric": "entity_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "2",
+   "tier": "T-easy",
+   "profile": "product-strategy",
+   "metric": "entity_recall",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "3",
+   "tier": "T-cross-sentence",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.6,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "3",
+   "tier": "T-cross-sentence",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.6,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "4",
+   "tier": "T-cross-paragraph",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "4",
+   "tier": "T-cross-paragraph",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "5",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "5",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "6",
+   "tier": "T-cross-document",
+   "profile": "core",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "6",
+   "tier": "T-cross-document",
+   "profile": "product-strategy",
+   "metric": "relation_recall",
+   "op": ">=",
+   "bar": 0.4,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "7",
+   "tier": "T-alias",
+   "profile": "core",
+   "metric": "alias_merge_accuracy",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "7",
+   "tier": "T-alias",
+   "profile": "product-strategy",
+   "metric": "alias_merge_accuracy",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "8",
+   "tier": "T-same-name-different-parent",
+   "profile": "core",
+   "metric": "over_merge_count",
+   "op": "==",
+   "bar": 0,
+   "value": 0,
+   "verdict": "UNMEASURED",
+   "note": "guard unexercised: an expected side did not resolve"
+  },
+  {
+   "ref": "8",
+   "tier": "T-same-name-different-parent",
+   "profile": "product-strategy",
+   "metric": "over_merge_count",
+   "op": "==",
+   "bar": 0,
+   "value": 0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "9",
+   "tier": "T-portfolio-reuse",
+   "profile": "core",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "9",
+   "tier": "T-portfolio-reuse",
+   "profile": "product-strategy",
+   "metric": "reuse_ok",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "10",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_recall",
+   "op": ">=",
+   "bar": 0.7,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "10",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_recall",
+   "op": ">=",
+   "bar": 0.7,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "11",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_minus_cosine",
+   "op": ">=",
+   "bar": 0.2,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "11",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_minus_cosine",
+   "op": ">=",
+   "bar": 0.2,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "12",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_minus_cosine_best",
+   "op": ">=",
+   "bar": 0.1,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "12",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_minus_cosine_best",
+   "op": ">=",
+   "bar": 0.1,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "13",
+   "tier": "T-nand",
+   "profile": "core",
+   "metric": "nand_false_positives",
+   "op": "<=",
+   "bar": 1,
+   "value": 1,
+   "verdict": "UNMEASURED",
+   "note": "no resolved, undisputed negative was tested"
+  },
+  {
+   "ref": "13",
+   "tier": "T-nand",
+   "profile": "product-strategy",
+   "metric": "nand_false_positives",
+   "op": "<=",
+   "bar": 1,
+   "value": 1,
+   "verdict": "UNMEASURED",
+   "note": "no resolved, undisputed negative was tested"
+  },
+  {
+   "ref": "14",
+   "tier": "T-mitigation",
+   "profile": "core",
+   "metric": "mitigation_lands",
+   "op": ">=",
+   "bar": 0.5,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "14",
+   "tier": "T-mitigation",
+   "profile": "product-strategy",
+   "metric": "mitigation_lands",
+   "op": ">=",
+   "bar": 0.5,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "15",
+   "tier": "T-noop",
+   "profile": "core",
+   "metric": "noop_correct",
+   "op": ">=",
+   "bar": 0.9,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "15",
+   "tier": "T-noop",
+   "profile": "product-strategy",
+   "metric": "noop_correct",
+   "op": ">=",
+   "bar": 0.9,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "16",
+   "tier": "T-enrich",
+   "profile": "core",
+   "metric": "enrich_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "16",
+   "tier": "T-enrich",
+   "profile": "product-strategy",
+   "metric": "enrich_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "17",
+   "tier": "T-evidence-ordering",
+   "profile": "core",
+   "metric": "ep_order_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 1.0,
+   "verdict": "PASS",
+   "note": null
+  },
+  {
+   "ref": "17",
+   "tier": "T-evidence-ordering",
+   "profile": "product-strategy",
+   "metric": "ep_order_correct",
+   "op": ">=",
+   "bar": 0.8,
+   "value": 0.0,
+   "verdict": "FAIL",
+   "note": null
+  },
+  {
+   "ref": "18",
+   "tier": "T-minutiae",
+   "profile": "core",
+   "metric": "minutiae_as_node_rate",
+   "op": "<=",
+   "bar": 0.1,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+  },
+  {
+   "ref": "18",
+   "tier": "T-minutiae",
+   "profile": "product-strategy",
+   "metric": "minutiae_as_node_rate",
+   "op": "<=",
+   "bar": 0.1,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "minutiae_as_node_rate \u2014 the tier created ZERO entity nodes, so the admission test's node axis was never exercised (the minutiae did land as Points: see `as_points`, reported descriptively)"
+  },
+  {
+   "ref": "19",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "relation_precision",
+   "op": ">=",
+   "bar": 0.6,
+   "value": 0.2,
+   "verdict": "FAIL",
+   "value_preregistered": 0.12,
+   "verdict_preregistered": "FAIL",
+   "note": "planted edge pairs / every persisted entity edge, endpoints both declared (the implemented rule) \u2014 5 / 25. PREREGISTRATION \u00a73 words the quantity as found / written-and-tested, which is 3 / 25 = 0.12; the same bar, the same verdict, and both numbers are reported rather than one standing in for the other"
+  },
+  {
+   "ref": "23a",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "cost_usd",
+   "op": "<=",
+   "bar": 2.0,
+   "value": 0.041076,
+   "verdict": "PASS",
+   "note": "the product's own per-call cost, summed"
+  },
+  {
+   "ref": "23b",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "tokens",
+   "op": "<=",
+   "bar": 2000000,
+   "value": 814834,
+   "verdict": "PASS",
+   "note": "prompt+completion over every write receipt"
+  },
+  {
+   "ref": "20",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "jev_entity_match",
+   "op": ">=",
+   "bar": 0.9,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "JEV reliability, decision type `jev_entity_match` \u2014 no credential resolves"
+  },
+  {
+   "ref": "21",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "jev_predicate_selection",
+   "op": ">=",
+   "bar": 0.9,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "JEV reliability, decision type `jev_predicate_selection` \u2014 no credential resolves"
+  },
+  {
+   "ref": "22",
+   "tier": "(all tiers)",
+   "profile": "(all)",
+   "metric": "jev_nli_triage",
+   "op": ">=",
+   "bar": 0.9,
+   "value": null,
+   "verdict": "UNMEASURED",
+   "note": "JEV reliability, decision type `jev_nli_triage` \u2014 no credential resolves"
+  }
+ ],
+ "jev": {
+  "status": "unmeasured",
+  "reason": "no credential resolves",
+  "probed_at": 1796073275.689262,
+  "tried": [
+   "$TYPESAFE_API_KEY",
+   "$JEV_API_KEY",
+   "~/.pi/agent/jev-config.json",
+   "<repo>/.env"
+  ],
+  "decision_types": [
+   "entity match",
+   "predicate selection",
+   "NLI triage"
+  ],
+  "note": "The seam's public primitives are `vet_verdicts` (noul+score per candidate) and `classify_tail` (a choice over offered kinds). Neither answers 'same entity?', 'which predicate?' or 'does this contradict that?' \u2014 so even with a credential these three decision types have no door in the seam today. That is itself a finding for the issue."
+ },
+ "deterministic_decisions": {
+  "entity_match": {
+   "n": 3,
+   "declared": 4,
+   "unexercised": 1,
+   "agreement": 0.3333,
+   "rows": [
+    {
+     "expected": "merge",
+     "observed": "keep-apart",
+     "exercised": true,
+     "tier": "T-alias",
+     "profile": "core",
+     "subject": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "correct": false
+    },
+    {
+     "expected": "keep-apart",
+     "observed": null,
+     "exercised": false,
+     "guard": "over-merge",
+     "tier": "T-same-name-different-parent",
+     "profile": "core",
+     "subject": [
+      "login",
+      "Alpha",
+      "Beta"
+     ],
+     "correct": null
+    },
+    {
+     "expected": "merge",
+     "observed": "keep-apart",
+     "exercised": true,
+     "tier": "T-alias",
+     "profile": "product-strategy",
+     "subject": [
+      "Acme",
+      "Acme Corp"
+     ],
+     "correct": false
+    },
+    {
+     "expected": "keep-apart",
+     "observed": "keep-apart",
+     "exercised": true,
+     "guard": "over-merge",
+     "tier": "T-same-name-different-parent",
+     "profile": "product-strategy",
+     "subject": [
+      "login",
+      "Alpha",
+      "Beta"
+     ],
+     "correct": true
+    }
+   ]
+  },
+  "predicate_selection": {
+   "n": 16,
+   "declared": 16,
+   "unexercised": 0,
+   "agreement": 0.1875,
+   "rows": [
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-document",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-paragraph",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-sentence",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-easy",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "core"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-document",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-paragraph",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-cross-sentence",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-easy",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-portfolio-reuse",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "hasPart",
+     "observed": "hasPart",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-same-name-different-parent",
+     "profile": "product-strategy"
+    }
+   ]
+  },
+  "nli_triage": {
+   "n": 7,
+   "declared": 10,
+   "unexercised": 3,
+   "agreement": 0.5714,
+   "rows": [
+    {
+     "expected": "contradiction",
+     "observed": "no-call",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-evidence-ordering",
+     "profile": "core"
+    },
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "contradiction",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": null,
+     "correct": null,
+     "exercised": false,
+     "tier": "T-nand",
+     "profile": "core"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "no-call",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-noop",
+     "profile": "core"
+    },
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-evidence-ordering",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "contradiction",
+     "observed": "contradiction",
+     "correct": true,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": "contradiction",
+     "correct": false,
+     "exercised": true,
+     "tier": "T-nand",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": null,
+     "correct": null,
+     "exercised": false,
+     "tier": "T-nand",
+     "profile": "product-strategy"
+    },
+    {
+     "expected": "not-contradiction",
+     "observed": null,
+     "correct": null,
+     "exercised": false,
+     "tier": "T-noop",
+     "profile": "product-strategy"
+    }
+   ]
+  }
+ },
+ "usage": {
+  "prompt_tokens": 767403,
+  "completion_tokens": 47431,
+  "calls": 108,
+  "cost_usd": 0.041076,
+  "calls_without_cost": 0,
+  "wall_s": 324.12
+ },
+ "aggregate_edges": {
+  "written": 25,
+  "planted": 5,
+  "unplanted": 20,
+  "found": 3,
+  "precision": 0.2,
+  "precision_preregistered": 0.12,
+  "by_predicate": {
+   "related": 11,
+   "IMPL": 5,
+   "dependsOn": 4,
+   "hasPart": 5
+  }
+ },
+ "relation_prf": {
+  "hasPart": {
+   "declared": 16,
+   "found": 3,
+   "tp": 4,
+   "fp": 1,
+   "precision": 0.8,
+   "recall": 0.1875,
+   "f1": 0.3038
+  },
+  "opposes": {
+   "declared": 0,
+   "found": 0,
+   "tp": 0,
+   "fp": 0,
+   "precision": null,
+   "recall": null,
+   "f1": null
+  },
+  "supports": {
+   "declared": 0,
+   "found": 0,
+   "tp": 0,
+   "fp": 0,
+   "precision": null,
+   "recall": null,
+   "f1": null
+  },
+  "unmapped": {
+   "note": "edge labels no declared family owns. `related` is the #14691 T6 collapse and is never credited; `IMPL` is a MECHANISM label two families both accept, so it is reported here rather than counted against either",
+   "by_predicate": {
+    "related": 11,
+    "IMPL": 5,
+    "dependsOn": 4
+   }
+  }
+ }
+}

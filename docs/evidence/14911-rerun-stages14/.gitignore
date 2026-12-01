@@ -1,0 +1,6 @@
+# The SDK event log is raw JSONL — scratch, not evidence (the same rule the
+# instrument's own bundle carries at `docs/evidence/14911-layered-eval/.gitignore`).
+# The tier artifacts (`<run>/tier-*.json`), `scores.json` and `run-index.json` ARE
+# evidence and are committed: `score_tiers.py` is a pure function of them.
+*/events.jsonl
+*/events.jsonl.position
