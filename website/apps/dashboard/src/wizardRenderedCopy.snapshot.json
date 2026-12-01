@@ -43,6 +43,10 @@
       "\"Claude Code\"",
       "\"your agent\""
     ],
+    "connectionObtainedThisVisit": [
+      "true",
+      "false"
+    ],
     "doneHarnessSentenceName": [
       "\"Claude Code\"",
       "\"Your agent\""
@@ -366,12 +370,22 @@
       "kind": "inline",
       "renders": [
         {
-          "label": "doneHarnessSentenceName=\"Claude Code\"",
+          "label": "connectionObtainedThisVisit=true,doneHarnessSentenceName=\"Claude Code\"",
           "text": "Success. Claude Code just called Tortoise.",
           "tags": []
         },
         {
-          "label": "doneHarnessSentenceName=\"Your agent\"",
+          "label": "connectionObtainedThisVisit=true,doneHarnessSentenceName=\"Your agent\"",
+          "text": "Success. Your agent just called Tortoise.",
+          "tags": []
+        },
+        {
+          "label": "connectionObtainedThisVisit=false,doneHarnessSentenceName=\"Claude Code\"",
+          "text": "Success. Your agent just called Tortoise.",
+          "tags": []
+        },
+        {
+          "label": "connectionObtainedThisVisit=false,doneHarnessSentenceName=\"Your agent\"",
           "text": "Success. Your agent just called Tortoise.",
           "tags": []
         }

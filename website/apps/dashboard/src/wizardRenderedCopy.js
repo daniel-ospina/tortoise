@@ -95,6 +95,13 @@ export const WORLD = Object.freeze({
   // (`Success. <harness> just called Tortoise.`). Both a named harness and the
   // neutral fallback are live values of the derivation.
   doneHarnessName: [jsSource('Claude Code'), jsSource('your agent')],
+  // #14918 review cycle 9: whether THIS visit observed the connection land. The
+  // success line names the harness only in the `true` arm (a flip the user
+  // watched); on `false` — the Organization was already connected when they
+  // walked in — it states the org-scope truth instead of crediting a harness
+  // that never ran. Both arms are live: the browser lane only ever renders the
+  // unconnected page, so this pin is the only witness for the connected one.
+  connectionObtainedThisVisit: ['true', 'false'],
   // #14918 review: the live line OPENS a sentence, so it reads
   // `doneHarnessSentenceName` (the sentence-initial form of the same value,
   // derived in main.jsx). Both arms are enumerated here so the snapshot keeps

@@ -1649,6 +1649,16 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
     'the advance button names the next step in the wizard, not the dashboard')
   assert.doesNotMatch(owner, /\['pi', 'cursor'\]\.includes\(wizardHarness\)/,
     'no second literal leaf list may re-appear for the continue label')
+  // ⛔ review cycle 9: the correction above was applied to ONE of the two advance
+  // labels. The mint-cap remedy — reachable by any capped owner/admin who pastes a
+  // durable key, the only gate on that button — still said "Continue to dashboard"
+  // while `wizardHarnessContinue` ends in `setWizardStep(3)`, the data-sources
+  // step. No e2e enumerates that third literal, so it needs a pin: NO advance
+  // label may name the dashboard while the button goes to step 3.
+  assert.doesNotMatch(mainJsx, /'Continue to dashboard'/,
+    'no advance label may name the dashboard — every advance lands on the data-sources step')
+  assert.match(mainJsx, /'Continue to data sources'/,
+    'the cap-remedy advance names its real destination too')
 })
 
 // #3218 (item 3): the parenthetical beside the key said "shown once", which

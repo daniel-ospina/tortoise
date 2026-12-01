@@ -2154,6 +2154,30 @@ function claimIntentInFlight() {
   // with no observed edge. The guard that a graph-down `'unavailable'` string
   // never reads as connected lives in the helper.
   const serverHarnessConnected = harnessConnectionObserved(onboarding)
+  // ⛔ #14918 review cycle 9 (P1): the harness page's success line NAMED the leaf
+  // the user had just clicked while its PREDICATE is Organization-wide — the
+  // shared connection helper reads `completed_steps.includes('harness-connected')`,
+  // which the server files off ANY agent-credentialed write and records no
+  // harness for (`hosted_api.py`: "An AGENT-credentialed graph write IS the
+  // observation"). So an Organization whose edge already existed — a teammate's
+  // harness, or the build fork's `POST /v1/points` — could open step 2, pick
+  // Cursor, and read "Success. Cursor just called Tortoise." for a harness that
+  // had never run. The poll cannot tell "arrived while you were here" (the intent)
+  // from "was already true when you walked in", because it returns early once the
+  // flag is set.
+  //
+  // `connectEntryDisconnected` is frozen at the FIRST render that sees a
+  // projection: if the flag was already true when we walked in (or was still
+  // unknown), the page states the truth at ORGANIZATION scope instead of
+  // upgrading it to a per-harness claim. A flip observed during the visit keeps
+  // the name — the user is looking at the harness they just set up, and that is
+  // the announcement this caption exists for.
+  const connectEntryDisconnectedRef = React.useRef(null)
+  if (connectEntryDisconnectedRef.current === null && onboarding) {
+    connectEntryDisconnectedRef.current = !serverHarnessConnected
+  }
+  const connectionObtainedThisVisit = serverHarnessConnected
+    && connectEntryDisconnectedRef.current === true
   // `wizardPaused` is set ONLY by a live Skip escape — the connect step's two
   // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
   // the picker's own nav was DELETED by #14907) PLUS the Data-sources step's own
@@ -10572,7 +10596,10 @@ function claimIntentInFlight() {
                           <div role="status">
                             {serverHarnessConnected && (
                               <p className="wizard-caption">
-                                Success. {doneHarnessSentenceName} just called Tortoise.
+                                {/* cycle 9: the name only when THIS visit saw the
+                                    edge land; otherwise the org-scope truth, which
+                                    is the pinned neutral arm. */}
+                                Success. {connectionObtainedThisVisit ? doneHarnessSentenceName : 'Your agent'} just called Tortoise.
                               </p>
                             )}
                           </div>
@@ -10633,7 +10660,12 @@ function claimIntentInFlight() {
                         <div className="wizard-nav-actions">
                           {wizardDurableKey && (
                             <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy}>
-                              {wizardConnectBusy ? 'Checking…' : 'Continue to dashboard'}
+                              {/* cycle 9: same correction as the arm above — the
+                                  destination is the data-sources step
+                                  (`wizardHarnessContinue` ends in `setWizardStep(3)`),
+                                  so "Continue to dashboard" named a place the button
+                                  never goes. */}
+                              {wizardConnectBusy ? 'Checking…' : 'Continue to data sources'}
                             </button>
                           )}
                           <button type="button" className="ghost" onClick={() => { setWizardPaused(true); setWizardStep(3) }}>Skip for now</button>

@@ -147,6 +147,24 @@ test('#14907: the recording switch reads BOTH halves, so it is OFF when either i
   }
 })
 
+// ⛔ #14918 review cycle 9 (P1): the harness page's success line must not credit a
+// leaf the user merely CLICKED — the connection flag is Organization-wide and the
+// server records no harness for it. The name is allowed only when THIS visit saw
+// the edge land, which requires the entry snapshot to be FROZEN at the first
+// projection: recomputing it every render makes an Organization that was already
+// connected look exactly like a flip (measured: that mutant ran the suite green).
+test('#14918: the connection claim is gated on an entry snapshot, not a live flag', () => {
+  assert.match(mainJsx,
+    /if \(connectEntryDisconnectedRef\.current === null && onboarding\) \{/,
+    'the entry snapshot must be taken ONCE, and only from a real projection')
+  assert.match(mainJsx,
+    /const connectionObtainedThisVisit = serverHarnessConnected\s*\n\s*&& connectEntryDisconnectedRef\.current === true/,
+    'the claim needs BOTH the flag AND that the visit started disconnected')
+  assert.match(mainJsx,
+    /Success\. \{connectionObtainedThisVisit \? doneHarnessSentenceName : 'Your agent'\}/,
+    'without a flip the line states the org-scope truth, never a per-harness credit')
+})
+
 test('#14907: block 4 renders ONE switch wired to the combined handler', () => {
   // ⛔ review cycle 8: block 4 now has TWO mutually-exclusive arms (state known →
   // the switch; state unknown → an honest error line). The invariant is still
