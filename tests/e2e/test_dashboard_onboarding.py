@@ -416,6 +416,39 @@ def _walk_to_connect(page: Page) -> None:
     # #3218: the self-fork option is first-person now.
     page.get_by_role("button", name="For my internal setup").click()
     expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
+    # #14907: NOTHING is pre-selected any more (the state starts `null`), so the
+    # connect page renders the picker and NO per-harness surface until a leaf is
+    # picked — `wizardHarness && (…)` wraps every numbered block and the advance
+    # button is `disabled` while the pick is empty. Every downstream journey in
+    # this module was written against the old `useState('claude')` default, so the
+    # shared walk now MAKES that pick explicitly instead of inheriting it. Two
+    # clicks, deliberately: a family click only REVEALS its surfaces (#14907), it
+    # does not select one.
+    page.get_by_role("button", name="Claude", exact=True).click()
+    page.get_by_role("button", name="Claude Code").click()
+
+
+def _advance_connect_to_data_sources(page: Page) -> None:
+    """Take the connect step's ONLY forward control (#14907).
+
+    "Skip for now" is deleted from the picker arm — the advance is the only way
+    forward and Back the only way out — so every journey that used to skip past
+    connect takes the advance instead. It lands on the SAME step (the
+    data-sources grid, index 3); the one difference is that the advance clears
+    `wizardPaused` where the old skip set it, and #14907's done heading no longer
+    distinguishes the two.
+
+    The label is the advance's, and it is one of two literals: a keyed leaf reads
+    "Done — continue to data sources" (the destination it actually goes to), a
+    key-less OAuth leaf reads its own `HARNESS_CONTINUE_LABEL` ("I've connected it
+    — Continue →"). Both are matched here so callers do not care which.
+    """
+    page.get_by_role(
+        "button",
+        name=re.compile(r"Done — continue to data sources|I've connected it — Continue"),
+    ).click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Additional data sources", timeout=10_000)
 
 
 def _measure_key_row(page: Page) -> dict:
@@ -575,11 +608,14 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # renders its setup prompt (procedure step 2) and the wizard can advance.
     expect(page.locator(".wizard-prompt-card").first).to_be_visible(timeout=5_000)
     # #3232: the default Claude Code leaf now renders the restart/verify block, so
-    # its advance reads "Done — Continue to dashboard" (the same group as
+    # its advance reads "Done — continue to data sources" (the same group as
     # Pi/Cursor); the single-block "I've set it up" label is for leaves with no
     # second part.
-    expect(page.get_by_role("button", name="Done — Continue to dashboard")).to_be_visible(timeout=5_000)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: the wizard's forward control changed twice — "Skip for now" is
+    # deleted from the picker arm (the advance is the ONLY forward control) and
+    # the advance's label now names the step it actually goes to.
+    expect(page.get_by_role("button", name="Done — continue to data sources")).to_be_visible(timeout=5_000)
+    _advance_connect_to_data_sources(page)
     # #3513: the connect step's Skip now lands on the DATA-SOURCES step (index
     # 3) — the integrations grid — not on done. It is the single source-list
     # presentation in the product. The GRID itself is asserted in the dedicated
@@ -587,19 +623,18 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # (GRID_PROJECTION), while this journey deliberately keeps `_wire`'s default
     # 401 so the walk still exercises the step-0 read-only org summary shape.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Choose your memory sources", timeout=10_000)
+        "Additional data sources", timeout=10_000)
     # Skip does NOT block on an incomplete connection and advances to done.
     page.get_by_role("button", name="Skip", exact=True).click()
     # STEP 4: done — the wizard REPORTS what the server observed; NO
     # `harness-connected` write and NO onboarding_complete PATCH (the node's
     # gate owns completion; accept-and-drop).
-    # #2912 (PR-gate UX): skipping = the PAUSED state, so the <h1> names that
-    # state. It used to read "You're all set" — the opposite — directly above
-    # the not-connected body. review cycle 6 (item 2): the paused wording is the
-    # OBSERVATION phrasing on both forks — the categorical "your agent is not
-    # connected yet" is false for a captured session.
+    # #2912 (PR-gate UX): the <h1> names the state, never "You're all set" —
+    # the opposite — directly above the not-connected body. #14907: BOTH
+    # observation strings are deleted; the heading states the outstanding ACTION
+    # and (this fork) the harness it is outstanding IN.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Setup paused — no connection observed yet", timeout=10_000)
+        "Finish connecting in Claude Code", timeout=10_000)
     # #3428/#2937 (lane B3, review cycle 1 P1-2): the old paused body
     # ("…your agent isn't connected yet") was deleted with the human writer;
     # retarget the surviving copy on the VISIBLE final screen.
@@ -653,7 +688,9 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     _seed_cookie(page, "u-onb")
     _wire(page, key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION)
     _walk_to_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: "Skip for now" is deleted from the connect step; the advance is the
+    # only forward control and lands on the same data-sources step.
+    _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
     # the sr-only step count reads "of 5" (the literal regression this pins).
     # #3513 review P1: the wizard renders TWO span.sr-only[role='status'] nodes
@@ -709,7 +746,9 @@ def test_coming_soon_modal_dialog_contract_and_skip_reaches_done(page: Page) -> 
     _seed_cookie(page, "u-onb")
     _wire(page, key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION)
     _walk_to_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: "Skip for now" is deleted from the connect step; the advance is the
+    # only forward control and lands on the same data-sources step.
+    _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
 
     dialog = page.locator("[role='dialog']")
@@ -764,7 +803,9 @@ def _open_grid(page: Page, **wire_kwargs) -> dict:
     cap = _wire(page, key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION,
                 **wire_kwargs)
     _walk_to_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    # #14907: "Skip for now" is deleted from the connect step; the advance is the
+    # only forward control and lands on the same data-sources step.
+    _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
     return cap
 
@@ -1184,10 +1225,8 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     # what used to make this pass as a false positive, so this control is the
     # direct test of the fix.
     # #3232: Claude Code is a two-block leaf now — its advance reads "Done …".
-    page.get_by_role("button", name="Done — Continue to dashboard").click()
-    # #3513: the connect advance lands on the Data-sources step; take its Skip.
-    _skip_data_sources_to_done(page)
-    # #3428 (lane B3, review cycle 1 P1-3): scope the exit evidence to the
+    # #3232: Claude Code is a two-block leaf now — its advance reads "Done …".
+    page.get_by_role("button", name="Done — continue to data sources").click()
     # VISIBLE final screen. review cycle 6 (item 2): "No connection observed
     # yet" is also text inside the sr-only step announcement (clipped, not
     # display:none), so an unscoped `body` assertion would still pass if only the
@@ -1227,13 +1266,14 @@ def test_owner_wizard_complete_exit_after_mint_is_modal_free(page: Page) -> None
     _wire(page, role="owner")
     _walk_to_connect(page)
     _mint_from_connect(page)
-    page.get_by_role("button", name="Skip for now").click()
+    _advance_connect_to_data_sources(page)
     # #3513: the connect skip lands on the Data-sources step; take its Skip.
     _skip_data_sources_to_done(page)
-    # #2912 (PR-gate UX): skipped → paused, and the heading says so (cycle 6
-    # item 2: the observation phrasing, both forks).
+    # #2912 (PR-gate UX): the advance clears `wizardPaused`, and #14907 gives the
+    # heading ONE arm for both — it states the outstanding ACTION, never an
+    # observation about the server, so the old paused wording is gone.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Setup paused — no connection observed yet", timeout=10_000)
+        "Finish connecting in Claude Code", timeout=10_000)
     page.locator(".wizard-actions").get_by_role("button", name="Go to dashboard").click(timeout=15_000)
     _expect_left_wizard(page)
     assert page.locator("[role=dialog]").count() == 0, \
@@ -1947,18 +1987,24 @@ def _skip_data_sources_to_done(page: Page) -> None:
     title to the paused wording. Wait on the step TITLE, never on the grid:
     `MemorySources` renders its error card when the onboarding projection is
     unserved (see GRID_PROJECTION), and the step is real either way."""
-    expect(page.locator(".welcome-title")).to_have_text("Choose your memory sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
 
 
 def _advance_to_done(page: Page) -> None:
-    """Land on the done step from the connect step's skip escape (the done
+    """Land on the done step from the connect step's advance button (the done
     step's body is gated on the SERVER projection, so how we advanced does not
     matter — this keeps the capture-tense tests focused on the projection).
-    #3513: the connect skip lands on the Data-sources step (index 3), so take
-    the grid step's own skip to reach done (index 4)."""
-    page.get_by_role("button", name="Skip for now").click()
+    #3513: the connect advance lands on the Data-sources step (index 3), so take
+    the grid step's own skip to reach done (index 4).
+
+    ⛔ #14907 — "Skip for now" is DELETED from the connect step (the advance is
+    the only forward control), so the escape this helper used to take no longer
+    exists. The advance lands on the SAME step; the one behavioural difference is
+    `wizardPaused`, which #14907 also stops distinguishing (the done heading
+    states the outstanding ACTION on both arms), so no caller's reading changes."""
+    _advance_connect_to_data_sources(page)
     _skip_data_sources_to_done(page)
 
 
@@ -2085,8 +2131,10 @@ def test_build_fork_done_step_never_claims_a_harness_or_filing(page: Page) -> No
     # <h1> assertion is what keeps the ordering from silently regressing.
     # review cycle 6 (item 2): the observation phrasing is now the ONLY paused
     # string (the self fork prints it too), so this pins the shared wording.
+    # #14907: BOTH observation strings are deleted; the build fork's own arm is
+    # `Finish connecting in your app` (wizardFlow.FINISH_CONNECTING_IN_APP).
     expect(page.locator(".welcome-title")).to_have_text(
-        "Setup paused — no connection observed yet", timeout=10_000)
+        "Finish connecting in your app", timeout=10_000)
     text = page.locator("div.done").inner_text()
     assert "we can't tell it's connected yet" in text, \
         f"the build body must state the honest not-observed case: {text!r}"
