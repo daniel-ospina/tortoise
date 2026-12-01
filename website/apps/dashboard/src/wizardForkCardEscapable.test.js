@@ -188,7 +188,8 @@ test('#14935 P1: the ANSWERED complete org is locked, and Continue is on screen'
   assert.equal(deadEnd(card), null, 'a locked card must carry its own forward control')
   const options = card.buttons.filter((b) => b.isOption)
   assert.deepEqual(options.map((b) => b.disabled), [true, true, true],
-    'a complete org WITH an answer locks every option — the server refuses a change there (state.py:1024-1032)')
+    'a complete org WITH an answer locks every option — the server refuses a change there '
+    + '(tortoise/onboarding/state.py:1027-1034)')
   const continueControl = card.buttons.find((b) => b.label.startsWith('Continue'))
   assert.ok(continueControl && !continueControl.disabled,
     'Continue must be enabled for an answered org — it is the ONLY forward control once the options lock')
@@ -199,13 +200,17 @@ test('#14935 P1: the probe\'s world is the app\'s derivation, pinned at the call
   // text copied out of main.jsx. Copied text drifts: a call-site edit would leave
   // both worlds rendering from the stale copy while the app ships something else,
   // and this file — the one that exists to catch a dead card — would stay green on
-  // exactly the re-opened defect. So the copies are pinned to their call sites.
-  assert.match(mainJsxSrc,
-    /const wizardForkLocked = forkAnswerLocked\(onboarding && onboarding\.onboarding_complete\)/,
-    'the WORLD binds `wizardForkLocked` from this derivation — change both together')
-  assert.match(mainJsxSrc,
-    /const wizardFork = wizardForkChosen \|\| \(onboarding && onboarding\.fork\) \|\| ''/,
-    'the WORLD binds `wizardFork` from this derivation — change both together')
+  // exactly the re-opened defect. So each copy is pinned to its call site, ANCHORED
+  // to a whole declaration line and counted (a bare substring search would also be
+  // satisfied by a commented-out copy left beside a renamed live one — the shape
+  // most likely to produce the drift this row exists for).
+  const WIZARD_FORK_LOCKED = /^\s*const wizardForkLocked = forkAnswerLocked\(onboarding && onboarding\.onboarding_complete\)\s*$/m
+  const WIZARD_FORK = /^\s*const wizardFork = wizardForkChosen \|\| \(onboarding && onboarding\.fork\) \|\| ''\s*$/m
+  for (const [name, re] of [['wizardForkLocked', WIZARD_FORK_LOCKED], ['wizardFork', WIZARD_FORK]]) {
+    const hits = mainJsxSrc.match(new RegExp(re.source, 'gm')) || []
+    assert.equal(hits.length, 1,
+      `the WORLD binds \`${name}\` from main.jsx's derivation — it must occur exactly once, uncommented (found ${hits.length}); change this file with it`)
+  }
 })
 
 test('#14935 P1 falsifiability: the pre-fix predicate renders a dead end, and this checker says so', async () => {
