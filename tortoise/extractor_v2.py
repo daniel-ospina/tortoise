@@ -1163,6 +1163,27 @@ def _classify_later_enabled() -> bool:
     return is_truthy(os.environ.get("TORTOISE_CLASSIFY_LATER"))
 
 
+def _s3_dispatch_jev_enabled() -> bool:
+    """``#14910`` stage 3: arm the type-dispatched connection's MODEL rung.
+
+    OFF by default, and the default is the reason this is a flag rather than a
+    wire: the ambiguous band's rung is a JEV closed ``choice`` through
+    ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
+    2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
+    the capture path for every ambiguous parent/predicate decision. Unarmed, the
+    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
+    ambiguous decision is ``held`` (reported, never guessed) — which is the same
+    shape the eval measured, where no JEV credential resolved at all.
+
+    ⛔ Callers must be able to tell which shape ran, so the rung that answered is
+    on every decision record (``connection_dispatch.stats.bands``) rather than
+    implied by this flag. Arming it on a box without a credential fails CLOSED —
+    ``classify_tail`` counts ``unavailable`` and returns no assignment, so the
+    decision stays ``held``.
+    """
+    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+
+
 def _s4_delta_enabled() -> bool:
     """#1789: the call-time S4 delta-contract toggle — DEFAULT-ON.
 
@@ -11014,6 +11035,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     master = master or build_master_list()
     idx = _index_search(search)
     warnings: list[str] = []
+    # #14910 stage 2 — the identity-outcome ladder for the cheap outcomes
+    # (NOOP / ATTACH_SOURCE / UPDATE / NEW). Imported here, not at module top,
+    # because `batch_normalise` reads this module's committed bands lazily and a
+    # top-level back-edge would close the cycle.
+    from tortoise.batch_normalise import identity_outcome
     # #11653: the entity population S3 could not identify, normalised to
     # `{name: reason}` so the hold record carries WHY it is unresolved.
     if isinstance(held_entities, Mapping):  # keys NORMALISED (F3)
@@ -11618,11 +11644,25 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # point_ids maps the content to the EXISTING id so operators
             # referencing the folded point resolve to the canonical one.
             pid = decision.prior_id or pid
+            # #14910 stage 2: the SOURCE axis the D1 verdict has no input for.
+            # This stage can answer it only as far as it can SEE it: the graph's
+            # source links are not on the S3 rows, so the honest state here is
+            # `unknown`, and the outcome stays NOOP. The write seam — which does
+            # hold the canonical's sources — refines it to ATTACH_SOURCE and
+            # writes the link (`_capture_session`). Fabricating `new source`
+            # here would mint a link nothing in this stage could justify.
+            _stage2 = identity_outcome(
+                {"content": content}, [],
+                decision={"decision": "NOOP", "prior_id": pid,
+                          "overlap": decision.overlap,
+                          "reason": decision.reason,
+                          "evidence": decision.evidence})
             noops.append({
                 "point_id": pid, "session_ref": session_id,
                 "overlap": decision.overlap,
                 "evidence": decision.evidence,
                 "content": _prior_row_content(idx["points"], pid, content),
+                "identity_outcome": _stage2,
                 "reason": decision.reason})   # "identical" | "paraphrase"
             point_ids[n] = pid
             link_before_create.append({
@@ -15874,6 +15914,353 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
             _bump_census_class(error_census, "classify_error")
 
+    # ── batch normalisation (#14910 stage 1) — the "both new" fix ────────
+    # The batch is ONE DOCUMENT (`batch_normalise.BATCH_BOUNDARY`). Before the
+    # D3 resolution pass and before S5 materialises anything, the batch's typed
+    # mentions are clustered (a) against each other and (b) against S3's
+    # kind-constrained candidates, and the RENAME MAP that falls out is applied
+    # here — so *"feature X belongs to product Y"* with neither endpoint
+    # existing lands as two canonical entities and one edge, and two spellings
+    # of one entity (`Acme` / `Acme Corp`) land as ONE node.
+    #
+    # ⛔ It runs BEFORE D3 on purpose (`#14398`'s ladder): the deterministic
+    # band decides the easy majority, and a cluster whose store binding is still
+    # ambiguous is left UN-NORMALISED — its spellings then reach `resolve_entities`
+    # exactly as before, which is the LLM rung and already carries the bounded
+    # candidate table, the strict JSON contract and the validation. Building a
+    # second escalation here would be a second decision path for one decision.
+    # ⛔ "Held" in this stage means *not normalised*, never *not created*: the
+    # entity still flows through D3's hold population and S5's create gate,
+    # which own that verdict — so a stage-1 refusal can lose normalisation but
+    # never a node.
+    batch_norm: dict = {"stats": {}, "clusters": [], "warnings": []}
+    if complete_list:
+        try:
+            from tortoise.batch_normalise import plan_batch
+            _bn = plan_batch(complete_list, search)
+            if _bn.get("rename_map"):
+                # ONE rename implementation: the same builder D3's resolution
+                # uses, so the two stages cannot disagree about which channels
+                # carry a name (entity names, about_entities, slots, and the
+                # #10999 relation endpoints).
+                complete_list = _apply_entity_resolution(
+                    complete_list,
+                    {_old: {"id": "", "name": _new}
+                     for _old, _new in _bn["rename_map"].items()})
+            batch_norm["stats"] = _bn.get("stats") or {}
+            batch_norm["warnings"] = list(_bn.get("warnings") or [])
+            batch_norm["clusters"] = [
+                {"names": list(_c.get("names") or ()),
+                 "canonical": _c.get("canonical"),
+                 "decision": (_c.get("plan") or {}).get("decision"),
+                 "id": (_c.get("plan") or {}).get("id"),
+                 "band": (_c.get("plan") or {}).get("band"),
+                 "rung": (_c.get("plan") or {}).get("rung"),
+                 "evidence": (_c.get("plan") or {}).get("evidence")}
+                for _c in (_bn.get("clusters") or [])]
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"batch normalisation failed: {type(e).__name__}: {e} — kept "
+                "the un-normalised list (pre-#14910 behaviour)")
+            _bump_census_class(error_census, "batch_normalisation_failed")
+
+    # ── ADMISSION TEST (#14910 stage 4) — a mention becomes a node only if it
+    # types into a kind the active core/pack DECLARES; everything else is kept
+    # as evidence (quote + source + what it supports) and never materialised.
+    #
+    # It runs BEFORE the connection dispatch on purpose: a dispatch that offered
+    # a demoted mention as an endpoint would propose an edge to a node this
+    # capture will not create (`_endpoint_reason` refuses it downstream, but the
+    # connection would be counted as found and lost).
+    #
+    # ⛔ The universe is the GRAPH's approval set (`graph_installed_namespaces`),
+    # the same resolver the classifier's kind index is gated on (#5163), so the
+    # admission test and the classifier cannot disagree about what this graph
+    # allows. `None` (no records) means the catalog union, and an EMPTY set is a
+    # graph deliberately pinned to core alone (pack_state's own distinction).
+    # ⛔ And the test ABSTAINS rather than deleting: an unreadable vocabulary or
+    # a wholly untyped batch keeps every entity and says so (see
+    # `tortoise/admission.py`'s "abstain, never destroy").
+    # ⛔ COPY-ON-WRITE, before either stage below mutates the list. `complete_list`
+    # may still BE `embed_list` (its assignment above) when nothing between S4 and
+    # here rebound it, and `result["s2_embed"]` is that same dict — so a key write
+    # on it would report stage-4 demotions and stage-3 dispatch rows as S2's OWN
+    # output, which is what `_capture_step_witness` reads. A CALL that reads the
+    # merged list is the shape the E4 union guard accepts (a `{**complete_list,
+    # ...}` rebind is the shape it reds, by design).
+    complete_list = dict(complete_list)
+    admission: dict = {"stats": {}, "evidence": [], "warnings": [],
+                      "applied": False}
+    if complete_list and (complete_list.get("entities") or []):
+        try:
+            from tortoise.admission import admit_entities, declared_kind_universe
+
+            _installed = None
+            if sdk is not None:
+                from tortoise.pack_state import graph_installed_namespaces
+
+                _installed = graph_installed_namespaces(sdk)
+            _adm = admit_entities(
+                complete_list,
+                universe=declared_kind_universe(active=_installed),
+                source=f"session:{session_id}")
+            admission = {k: _adm.get(k) for k in
+                         ("stats", "evidence", "warnings", "applied")}
+            if _adm.get("applied"):
+                # ONE list, so the demoted mentions cannot leak back in through
+                # a later stage that reads `complete_list["entities"]`.
+                # ⛔ ITEM assignment, never a `{**complete_list, ...}` REBIND: the
+                # E4 union's own guard (`test_extractor_v4_s4_stage_claims`) reds
+                # ANY rebinding of the merge target between the merge and the
+                # output, because a rebinding is the shape that has silently
+                # dropped the union before (`complete_list = s4`). Mutating the
+                # key keeps the merged list ITSELF the value that reaches
+                # `result["embed_list"]`.
+                # ── LAYER-1: WHICH demotions this stage may actually make ──
+                # The two demotion verdicts are NOT the same fact, and only one
+                # of them can be dropped from a payload a claim references:
+                #
+                # * `not_typed` — the mention carried a LAYER LABEL (`Object`) or
+                #   a NIL bucket (`other`): the extractor named NOTHING, so there
+                #   is no entity to keep. Its reference is STRIPPED below (the
+                #   `_strip_reference_sets` half), which is the only honest repair:
+                #   leaving it dangles and 422s the session, and re-minting a node
+                #   for a name nobody typed is the anti-noise defect this stage
+                #   exists to prevent.
+                # * `not_declared` — the mention carried a NAMED kind the active
+                #   packs do not declare (`core:location`). That entity EXISTS; it
+                #   is the vocabulary that is narrow. If a surviving item in THIS
+                #   capture references it, it is RESTORED rather than dropped —
+                #   `vet_gate`'s recorded Layer-1 rule for the identical situation
+                #   ("a referenced entity proposed for DISCARD is downgraded to
+                #   KEEP, because `commit_schema` requires `about_entities ⊆
+                #   entities` and a removal would 422 the whole session").
+                #   ⛔ Stripping this arm instead is NOT equivalent, and
+                #   `test_near_dup_merge_5006` measured it: a point's entity set
+                #   is the input to the S5 fusion's LOSSY/MERGE decision, so
+                #   emptying the reference silently turned an admissible MERGE
+                #   into a NOOP (`stats["merges"]` 1 → 0) — the write path losing
+                #   a verdict nobody asked it to reconsider.
+                _demoted_rows = [e for e in (_adm.get("evidence") or [])
+                                 if isinstance(e, dict)]
+                _entities_now = [x for x in (complete_list.get("entities") or [])
+                                 if isinstance(x, dict)]
+
+                def _row_key(row: object) -> tuple[str, str]:
+                    """`(name, kind)` — the identity every other stage uses.
+
+                    `_merge_key` keys an entity on `(name, kind)`, so one NAME can
+                    be both admitted AND demoted (a mention typed twice, e.g.
+                    `{name}×Object` beside `{name}×declared`), and those two rows
+                    are different things.
+                    """
+                    if not isinstance(row, dict):
+                        return ("", "")
+                    return (str(row.get("name") or "").strip().casefold(),
+                            str(row.get("kind") or "").strip().casefold())
+
+                _admitted_keys = {_row_key(x) for x in (_adm["entities"] or [])
+                                  if isinstance(x, dict)}
+                _rows_by_key = {_row_key(x): x for x in _entities_now}
+                _restored_keys: set[tuple[str, str]] = set()
+                _strip_names: set[str] = set()
+                if _demoted_rows:
+                    from tortoise.vet_gate import (
+                        _norm as _vg_norm,
+                    )
+                    from tortoise.vet_gate import (
+                        _referenced_entity_names,
+                    )
+                    _referenced = _referenced_entity_names(complete_list, set())
+                    for _row in _demoted_rows:
+                        _name = str(_row.get("name") or "").strip()
+                        if not _name:
+                            continue
+                        _key = _row_key(_row)
+                        if (_row.get("verdict") == "not_declared"
+                                and _vg_norm(_name) in _referenced):
+                            # A NAMED kind the packs do not declare, referenced by
+                            # a surviving item: RESTORE this ROW. `not_declared`
+                            # says the VOCABULARY is narrow, not that the mention
+                            # named nothing.
+                            if _key not in _admitted_keys:
+                                _restored_keys.add(_key)
+                        else:
+                            _strip_names.add(_name)
+                    # ⛔ A NAME that is (or is about to be) MATERIALISED is never
+                    # stripped: the reference resolves to a node this capture
+                    # writes, so Layer-1 already holds for it and stripping severs
+                    # the claim's only tie to it (measured on such a batch:
+                    # `about_entities` came out `[]` while the name sat in
+                    # `entities[]`). That set is the ADMITTED keys UNION the
+                    # RESTORED ones — a restored row is demoted by admission, so it
+                    # is not in `_adm["entities"]`, and reading only that set still
+                    # stripped the reference to the node the restore had just
+                    # created (measured: `about_entities` `[]` beside a written
+                    # `Tortoise`).
+                    _materialised_names = {k[0] for k in _admitted_keys} | {
+                        k[0] for k in _restored_keys}
+                    _strip_names = {
+                        n for n in _strip_names
+                        if n.casefold() not in _materialised_names}
+                complete_list["entities"] = list(_adm["entities"]) + [
+                    _rows_by_key[k] for k in _restored_keys
+                    if k in _rows_by_key]
+                if _restored_keys:
+                    # The restored ROWS are NODES, not evidence: the record must
+                    # not claim to have demoted what it kept. Filtered on the
+                    # `(name, kind)` identity, NEVER the bare name — a same-name
+                    # row of a different kind that WAS stripped keeps its evidence
+                    # (and its quote), or the strip warning below would point at a
+                    # record that no longer exists.
+                    admission["evidence"] = [
+                        e for e in _demoted_rows if _row_key(e) not in _restored_keys]
+                    _restored_names = sorted(k[0] for k in _restored_keys)
+                    _adm_stats_r = admission.setdefault("stats", {})
+                    _adm_stats_r["restored_referenced"] = len(_restored_keys)
+                    _adm_stats_r["admitted"] = (
+                        int(_adm_stats_r.get("admitted") or 0) + len(_restored_keys))
+                    _adm_stats_r["demoted"] = max(
+                        0, int(_adm_stats_r.get("demoted") or 0) - len(_restored_keys))
+                    _adm_stats_r["not_declared"] = max(
+                        0, int(_adm_stats_r.get("not_declared") or 0)
+                        - len(_restored_keys))
+                    admission.setdefault("warnings", []).append(
+                        f"{len(_restored_keys)} mention(s) typed into a kind the "
+                        "active packs do not declare were RESTORED as nodes "
+                        "because an item in this capture references them "
+                        "(Layer-1: `about_entities ⊆ entities`; dropping them "
+                        "would 422 the session or silently rewrite the S5 fusion "
+                        "decision): " + ", ".join(_restored_names[:8]))
+                    # ⛔ AND ADMISSION'S OWN WARNING IS RE-CUT. It lists the mentions
+                    # "kept as EVIDENCE, not nodes", and the restore just removed
+                    # rows from `evidence` — left alone it asserts a demotion this
+                    # stage reversed and points at records that no longer exist
+                    # (measured: warnings named `Tortoise` as EVIDENCE while
+                    # `evidence` was empty and `Tortoise` was a written node).
+                    _remaining = [str(e.get("name") or "").strip()
+                                  for e in (admission.get("evidence") or [])
+                                  if str(e.get("name") or "").strip()]
+                    admission["warnings"] = [
+                        w for w in (admission.get("warnings") or [])
+                        if not (isinstance(w, str)
+                                and "kept as EVIDENCE, not nodes" in w)]
+                    if _remaining:
+                        admission["warnings"].append(
+                            f"admission test: {len(_remaining)} of "
+                            f"{(admission.get('stats') or {}).get('entities', len(_remaining))}"
+                            " mention(s) typed into no declared kind and were "
+                            "kept as EVIDENCE, not nodes: "
+                            + ", ".join(sorted(_remaining)[:8]))
+                if _strip_names:
+                    # ⛔ BOTH halves, and all-or-nothing: `_strip_carriers` and
+                    # `_prune_held_operators` are the two helpers EVERY hold in
+                    # this module uses (#11021 `route_mentions`, #11653
+                    # `execute_embed`), and both are non-mutating — so the three
+                    # results are computed BEFORE any is written and a raise
+                    # leaves the entity set as admission left it.
+                    _kept_pts, _n_pts = _strip_carriers(
+                        complete_list.get("points"), _strip_names)
+                    _kept_evs, _n_evs = _strip_carriers(
+                        complete_list.get("events"), _strip_names)
+                    _kept_ops, _n_ops = _prune_held_operators(
+                        complete_list.get("operators"), _strip_names)
+                    # ⛔ THE OPERATOR HALF IS NOT OPTIONAL. `execute_embed`'s
+                    # mint-before-wire pass (#2552) materialises an unresolvable
+                    # operator endpoint as a fabricated statement Point, and its
+                    # entity guard reads `emitted_entity_names` — built from the
+                    # ADMITTED payload entities. Demoting a mention therefore
+                    # DISARMS the guard that refused to mint it, and an operator
+                    # naming that mention comes back as a claim node: the stage
+                    # whose whole purpose is "this mention never becomes a node"
+                    # would manufacture one out of it (measured: a demoted
+                    # `build #812` operator endpoint minted as a statement Point
+                    # under a resolved lookup; the embedded backend's #10997 S3
+                    # hold masks it, which is why no test reds).
+                    for _sec, _kept in (("points", _kept_pts),
+                                        ("events", _kept_evs),
+                                        ("operators", _kept_ops)):
+                        if isinstance(complete_list.get(_sec), list):
+                            complete_list[_sec] = _kept
+                    _adm_stats = admission.setdefault("stats", {})
+                    _adm_stats["points_refs_stripped"] = _n_pts
+                    _adm_stats["events_refs_stripped"] = _n_evs
+                    _adm_stats["operators_dropped"] = _n_ops
+                    if _n_pts or _n_evs or _n_ops:
+                        admission.setdefault("warnings", []).append(
+                            "admission test: a NOT-TYPED demotion owes both "
+                            "Layer-1 reference sets and the operator mint guard "
+                            f"(`about_entities ⊆ entities`) — stripped {_n_pts} "
+                            f"point(s) / {_n_evs} event(s) and dropped {_n_ops} "
+                            "operator(s) that named one; each mention is in "
+                            "`evidence` with the quote it came from")
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"admission test failed: {type(e).__name__}: {e} — every "
+                "entity was kept (pre-#14910 stage-4 behaviour)")
+            _bump_census_class(error_census, "admission_failed")
+
+    # ── TYPE-DISPATCHED CONNECTION (#14910 stage 3) — each connection type gets
+    # its OWN search (parent identification / declared-relation closed choice /
+    # edge-level mitigation / entailment check / question-scoped NLI triage).
+    #
+    # It runs on the NORMALISED entity set (stage 1's canonical names) and AFTER
+    # the admission test, so a connection is only ever proposed between entities
+    # this capture will actually create.
+    #
+    # ⛔ The output rides the EXISTING write vocabulary — relation rows in the
+    # `#10999` channel's own shape and operator rows in S5's — so no second write
+    # path is created and every edge still passes `plan_relation_edges`'
+    # declared-pair gate. ⛔ No predicate outside the packs' declared set can be
+    # emitted: `connection_dispatch.admissible_predicates()` is the whole
+    # universe the search may answer with.
+    connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
+                                 "warnings": []}
+    if complete_list and (complete_list.get("entities") or []):
+        try:
+            from tortoise.connection_dispatch import dispatch_connections
+
+            # The ladder's model rung is ARMED only when the flag is set (see
+            # `_s3_dispatch_jev_enabled`): unarmed, the dispatch is band-only and
+            # an ambiguous decision is `held`. The decider is constructed here and
+            # called inside the dispatch, so an absent credential fails closed
+            # (`classify_tail` counts `unavailable` and assigns nothing).
+            _s3_decider = None
+            if _s3_dispatch_jev_enabled():
+                try:
+                    from tortoise.s2_decision_seam import classify_decider
+
+                    _s3_decider = classify_decider()
+                except Exception as _dec_exc:
+                    connection_dispatch.setdefault("warnings", []).append(
+                        "connection dispatch: the jev rung could not be armed "
+                        f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
+                        "ambiguous decision stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider)
+            connection_dispatch = {
+                "stats": _cd.get("stats") or {},
+                "decisions": _cd.get("decisions") or [],
+                "nand": _cd.get("nand") or [],
+                "warnings": _cd.get("warnings") or [],
+            }
+            _new_rel = list(_cd.get("relations") or [])
+            if _new_rel:
+                # ⛔ APPEND onto the merged list, never a `{**complete_list, ...}`
+                # rebind (same E4 reason as the admission write above): the
+                # merged list must BE the object the output reads.
+                complete_list["relations"] = list(
+                    complete_list.get("relations") or ()) + _new_rel
+            _new_ops = list(_cd.get("operators") or [])
+            if _new_ops:
+                complete_list["operators"] = list(
+                    complete_list.get("operators") or ()) + _new_ops
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"connection dispatch failed: {type(e).__name__}: {e} — no "
+                "type-dispatched connection was proposed for this capture "
+                "(pre-#14910 stage-3 behaviour)")
+            _bump_census_class(error_census, "connection_dispatch_failed")
+
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +
     # about_entities/slot refs to canonical existing names so execute_embed's
@@ -16102,6 +16489,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   # #10999: no relations when S5 itself failed — the channel
                   # is S5's output and nothing upstream can stand in for it.
                   "relations": [],
+                  "batch_normalisation": batch_norm,
+                  "admission": admission,
+                  "connection_dispatch": connection_dispatch,
                   "minted_kinds": [], "stats": {},
                   "held": [], "held_drained": [],
                   "hold": {"store_supplied": False, "store": None}}
@@ -16212,6 +16602,45 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                            if isinstance(c, dict)]
         result["chain_notes"] = chain_enforcer_notes + llm_chain_notes
     result["session_id"] = session_id
+    # #14910 stage 1: the batch-normalisation surface (additive; empty block when
+    # the batch named no entities). It says which clusters the run formed, which
+    # one bound to an existing id and by WHICH rung, so "the batch normalised"
+    # is a record rather than a claim.
+    result["batch_normalisation"] = batch_norm
+    # #14910 stages 3+4: the ADMISSION record (what was kept as evidence instead
+    # of becoming a node, with its quote and source) and the CONNECTION record
+    # (each connection with the band and rung that decided it, plus the NAND
+    # triage beside its cosine baseline). Both additive, both always present, so
+    # "the mechanism acted" is a record rather than a claim.
+    result["admission"] = admission
+    result["connection_dispatch"] = connection_dispatch
+    if admission.get("warnings") or connection_dispatch.get("warnings"):
+        result.setdefault("warnings", []).extend(
+            list(admission.get("warnings") or ())
+            + list(connection_dispatch.get("warnings") or ()))
+    if isinstance(result.get("stats"), dict):
+        _adm_stats = admission.get("stats") or {}
+        result["stats"]["admission_admitted"] = _adm_stats.get("admitted", 0)
+        result["stats"]["admission_demoted"] = _adm_stats.get("demoted", 0)
+        result["stats"]["admission_applied"] = bool(admission.get("applied"))
+        _cd_stats = connection_dispatch.get("stats") or {}
+        for _k in ("nand", "families"):
+            if _k == "families":
+                for _fam, _n in (_cd_stats.get("families") or {}).items():
+                    result["stats"][f"connections_{_fam}"] = _n
+            else:
+                result["stats"]["nand_contradictions"] = (
+                    (_cd_stats.get("nand") or {}).get("contradiction", 0))
+    if batch_norm.get("warnings"):
+        # The run-level channel is where a normalisation note belongs (it is
+        # not an error: the batch still landed). Appended at PUBLISH time —
+        # this function has no run-level `warnings` list at the stage-1 site.
+        result.setdefault("warnings", []).extend(batch_norm["warnings"])
+    if isinstance(result.get("stats"), dict):
+        _bn = batch_norm.get("stats") or {}
+        for _k in ("clusters", "in_batch_merges", "store_reuses",
+                   "scope_split", "scope_ambiguous"):
+            result["stats"][f"batch_norm_{_k}"] = _bn.get(_k, 0)
     result["story_arc"] = story_arc
     result["embed_list"] = complete_list
     result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop

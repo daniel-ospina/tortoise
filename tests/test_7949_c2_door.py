@@ -872,6 +872,8 @@ def test_the_seam_ledger_is_the_codes_not_the_issues():
         ("extractor_v2", "_vet_enabled"): False,
         ("extractor_v2", "_classify_later_enabled"): False,
         ("s2_decision_seam", "seam_enabled"): False,
+        # #14910 stage 3: the ambiguous-band JEV rung, off ⇒ band-only.
+        ("extractor_v2", "_s3_dispatch_jev_enabled"): False,
         # ⚠️ default-ON since #10996 — the issue's ledger says off.
         ("value_gate", "value_gate_enabled"): True,
         ("extractor_v2", "_s4_delta_enabled"): True,
@@ -1656,7 +1658,7 @@ def test_the_PUBLISHED_ledgers_are_the_codes_not_a_second_transcription():
 
 
 def _md_seam_table() -> dict[str, str]:
-    """§1.6.2's six rows, parsed out of the registration document itself."""
+    """§1.6.2's rows, parsed out of the registration document itself."""
     text = REGISTRATION.with_name("PRE-REGISTRATION.md").read_text(encoding="utf-8")
     rows: dict[str, str] = {}
     for line in text.splitlines():
@@ -1680,7 +1682,8 @@ def test_the_registration_records_the_door_and_the_corpus_attribution():
     assert "extract_session_v2" in door["entry_point"]
     assert {row["env"] for row in door["seams"]} == {
         "TORTOISE_VET", "TORTOISE_CLASSIFY_LATER", "TORTOISE_S2_DECISION_SEAM",
-        "TORTOISE_VALUE_GATE", "TORTOISE_S4_DELTA", "TORTOISE_LABEL_ORDER"}
+        "TORTOISE_S3_DISPATCH_JEV", "TORTOISE_VALUE_GATE", "TORTOISE_S4_DELTA",
+        "TORTOISE_LABEL_ORDER"}
 
     # The ARM is a FOURTH published copy of the pin set, and it was bound to
     # nothing until the #10983 review (cycle 4): dropping TORTOISE_EXTRACT_MODEL

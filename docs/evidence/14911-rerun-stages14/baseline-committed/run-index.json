@@ -1,0 +1,435 @@
+{
+ "issue": 14911,
+ "db": "127.0.0.1:16416/tortoise_test_matrix",
+ "python": "3.12.13",
+ "started_index_at": 1796072767.910689,
+ "runs": [
+  {
+   "profile": "core",
+   "tier": "T-alias",
+   "path": "out/tier-core-t_alias.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 43092,
+    "completion_tokens": 2380,
+    "calls": 6,
+    "calls_without_cost": 0,
+    "cost_usd": 0.002239
+   },
+   "wall_s": 15.93
+  },
+  {
+   "profile": "core",
+   "tier": "T-cross-document",
+   "path": "out/tier-core-t_cross_document.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 43831,
+    "completion_tokens": 3039,
+    "calls": 6,
+    "calls_without_cost": 0,
+    "cost_usd": 0.002527
+   },
+   "wall_s": 19.52
+  },
+  {
+   "profile": "core",
+   "tier": "T-cross-paragraph",
+   "path": "out/tier-core-t_cross_paragraph.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 23282,
+    "completion_tokens": 2341,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001684
+   },
+   "wall_s": 14.11
+  },
+  {
+   "profile": "core",
+   "tier": "T-cross-sentence",
+   "path": "out/tier-core-t_cross_sentence.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 21865,
+    "completion_tokens": 1387,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001219
+   },
+   "wall_s": 10.31
+  },
+  {
+   "profile": "core",
+   "tier": "T-easy",
+   "path": "out/tier-core-t_easy.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 21783,
+    "completion_tokens": 1384,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001154
+   },
+   "wall_s": 10.25
+  },
+  {
+   "profile": "core",
+   "tier": "T-enrich",
+   "path": "out/tier-core-t_enrich.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 43408,
+    "completion_tokens": 2101,
+    "calls": 7,
+    "calls_without_cost": 0,
+    "cost_usd": 0.002186
+   },
+   "wall_s": 16.88
+  },
+  {
+   "profile": "core",
+   "tier": "T-evidence-ordering",
+   "path": "out/tier-core-t_evidence_ordering.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22126,
+    "completion_tokens": 1327,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001221
+   },
+   "wall_s": 9.44
+  },
+  {
+   "profile": "core",
+   "tier": "T-minutiae",
+   "path": "out/tier-core-t_minutiae.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 32399,
+    "completion_tokens": 819,
+    "calls": 5,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001096
+   },
+   "wall_s": 9.73
+  },
+  {
+   "profile": "core",
+   "tier": "T-mitigation",
+   "path": "out/tier-core-t_mitigation.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 21933,
+    "completion_tokens": 1467,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001234
+   },
+   "wall_s": 10.09
+  },
+  {
+   "profile": "core",
+   "tier": "T-nand",
+   "path": "out/tier-core-t_nand.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22072,
+    "completion_tokens": 1531,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.00127
+   },
+   "wall_s": 10.16
+  },
+  {
+   "profile": "core",
+   "tier": "T-noop",
+   "path": "out/tier-core-t_noop.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 41687,
+    "completion_tokens": 1262,
+    "calls": 6,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001711
+   },
+   "wall_s": 10.31
+  },
+  {
+   "profile": "core",
+   "tier": "T-portfolio-reuse",
+   "path": "out/tier-core-t_portfolio_reuse.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22615,
+    "completion_tokens": 2073,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001516
+   },
+   "wall_s": 12.77
+  },
+  {
+   "profile": "core",
+   "tier": "T-same-name-different-parent",
+   "path": "out/tier-core-t_same_name_different_parent.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 23155,
+    "completion_tokens": 2401,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001684
+   },
+   "wall_s": 13.54
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-alias",
+   "path": "out/tier-product_strategy-t_alias.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 44136,
+    "completion_tokens": 2737,
+    "calls": 7,
+    "calls_without_cost": 0,
+    "cost_usd": 0.002431
+   },
+   "wall_s": 18.47
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-cross-document",
+   "path": "out/tier-product_strategy-t_cross_document.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 43449,
+    "completion_tokens": 2734,
+    "calls": 6,
+    "calls_without_cost": 0,
+    "cost_usd": 0.002353
+   },
+   "wall_s": 19.79
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-cross-paragraph",
+   "path": "out/tier-product_strategy-t_cross_paragraph.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 23171,
+    "completion_tokens": 1915,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001497
+   },
+   "wall_s": 13.13
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-cross-sentence",
+   "path": "out/tier-product_strategy-t_cross_sentence.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 21725,
+    "completion_tokens": 1285,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001119
+   },
+   "wall_s": 9.26
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-easy",
+   "path": "out/tier-product_strategy-t_easy.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 21637,
+    "completion_tokens": 1114,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001006
+   },
+   "wall_s": 8.09
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-enrich",
+   "path": "out/tier-product_strategy-t_enrich.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 42813,
+    "completion_tokens": 2018,
+    "calls": 6,
+    "calls_without_cost": 0,
+    "cost_usd": 0.002046
+   },
+   "wall_s": 15.78
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-evidence-ordering",
+   "path": "out/tier-product_strategy-t_evidence_ordering.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22263,
+    "completion_tokens": 1735,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.00132
+   },
+   "wall_s": 10.04
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-minutiae",
+   "path": "out/tier-product_strategy-t_minutiae.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 32307,
+    "completion_tokens": 675,
+    "calls": 5,
+    "calls_without_cost": 0,
+    "cost_usd": 0.000901
+   },
+   "wall_s": 7.97
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-mitigation",
+   "path": "out/tier-product_strategy-t_mitigation.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22946,
+    "completion_tokens": 2252,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.00156
+   },
+   "wall_s": 13.12
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-nand",
+   "path": "out/tier-product_strategy-t_nand.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22738,
+    "completion_tokens": 2073,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001481
+   },
+   "wall_s": 11.58
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-noop",
+   "path": "out/tier-product_strategy-t_noop.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 41318,
+    "completion_tokens": 1031,
+    "calls": 6,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001543
+   },
+   "wall_s": 9.85
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-portfolio-reuse",
+   "path": "out/tier-product_strategy-t_portfolio_reuse.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22660,
+    "completion_tokens": 2119,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001517
+   },
+   "wall_s": 11.81
+  },
+  {
+   "profile": "product-strategy",
+   "tier": "T-same-name-different-parent",
+   "path": "out/tier-product_strategy-t_same_name_different_parent.json",
+   "ok": true,
+   "refused": null,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 22992,
+    "completion_tokens": 2231,
+    "calls": 3,
+    "calls_without_cost": 0,
+    "cost_usd": 0.001561
+   },
+   "wall_s": 12.19
+  }
+ ],
+ "jev_probe": {
+  "probed_at": 1796073275.689262,
+  "api_key_resolves": false,
+  "tried": [
+   "$TYPESAFE_API_KEY",
+   "$JEV_API_KEY",
+   "~/.pi/agent/jev-config.json",
+   "<repo>/.env"
+  ]
+ },
+ "reindexed_at": 1796073278.9667408
+}

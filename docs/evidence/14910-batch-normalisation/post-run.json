@@ -1,0 +1,67 @@
+{
+  "both_new": {
+    "object_names": [
+      "Product Y",
+      "login"
+    ],
+    "object_count": 2,
+    "hasPart_edges": [
+      [
+        "Product Y",
+        "hasPart",
+        "login"
+      ]
+    ],
+    "errors": []
+  },
+  "alias": {
+    "acme_named_nodes": [
+      "Acme Corp"
+    ],
+    "count": 1,
+    "errors": []
+  },
+  "login_guard": {
+    "clusters_same_parent": 1,
+    "clusters_two_parents": 2,
+    "store_binding_decision": "create",
+    "store_scope_refusals": 1
+  },
+  "identity_outcomes": {
+    "before": {
+      "points": 1,
+      "sources": [
+        "session:session_c1d7ea1a610b"
+      ],
+      "sources_attached": 0
+    },
+    "after_new_source": {
+      "points": 1,
+      "sources": [
+        "session:session_c1d7ea1a610b",
+        "session:session_f7eda7b728a4"
+      ],
+      "sources_attached": 1,
+      "outcome": "attach_source"
+    },
+    "after_same_source": {
+      "points": 1,
+      "sources": [
+        "session:same-doc",
+        "session:session_c1d7ea1a610b",
+        "session:session_f7eda7b728a4"
+      ],
+      "sources_attached": 0,
+      "outcome": "noop"
+    },
+    "pid": "pt_18de47b173a5ba6f40e064f472e4c17d5fe85fc193a912ba3afbf4706cff51",
+    "mid_sources": {
+      "points": 1,
+      "sources": [
+        "session:same-doc",
+        "session:session_c1d7ea1a610b",
+        "session:session_f7eda7b728a4"
+      ]
+    }
+  }
+}
