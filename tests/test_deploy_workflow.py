@@ -3293,7 +3293,7 @@ def test_the_record_arming_verify_recipe_reads_a_surface_that_exists():
     # above can SEE, so one consequence cannot cover both (#10083 review P2,
     # measured — the last-cycle finding). `ControlPlaneOffloadError.refused` is
     # `True` only for a refusal or a cancellation before any worker ran the
-    # callable (`monitoring.py:2317-2322`), where the callable did not and will
+    # callable (`ControlPlaneOffloadError.refused`), where the callable did not and will
     # not run; a plain BOUND MISS on a submission a worker already picked up is
     # `refused=False`, `_cp_offload` returns `None` (`hosted_api.py:8734-8736`),
     # and that worker runs the resolver to completion — `asyncio.wait_for`

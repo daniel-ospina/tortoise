@@ -441,7 +441,7 @@ class UnsupportedCypherOperatorError(ValueError):
     ``cypher`` is retained as an ATTRIBUTE for a caller that wants it, but is
     deliberately NOT interpolated into the message: this exception propagates
     through `mcp_server`'s ``_SafeError(_scrub_error(str(e)))`` to the tenant, and
-    ``_scrub_error`` strips credentials and host:port but nothing else — so a
+    ``_scrub_error`` strips credentials and host-like tokens, not query text — so a
     query in the message would reach a tenant verbatim. That is exactly what
     `security.redact_error`'s contract forbids ("Never includes full Cypher,
     query text, or tracebacks … so tenants never see DB/query internals").
@@ -554,9 +554,13 @@ class WriteNotLandedError(RuntimeError):
     ``CREATE``:
 
     * **no record was committed** (``record_committed=False``, the default) —
-      either the journal append failed (and the cache write was then skipped by
-      the §17.1 ordering), or no journal is configured, in which case the
-      read-back miss is a genuinely LOST write. Re-issuing is correct.
+      ONE OF THREE producers, and they are not the same fault: the journal
+      append failed (the §17.1 ordering then skipped the cache write), no
+      journal is configured at all, or — since #14002 — a CUT-OVER graph's
+      RECORD declined the row, in which case the append was SKIPPED BY DESIGN
+      and ``journal_write_failures: 0`` is that arm's HEALTHY shape, not a
+      false green. A door that measured which arm it was says so; the three
+      arms live in ``live_write.not_landed_arm_detail`` (#14163).
     * **read-back empty after a COMMITTED append** (``record_committed=True``)
       — the TRUTH holds the record and the cache merely has not materialised
       it. A replay heals it (the ordering contract's replay-healable window),
@@ -589,15 +593,32 @@ class WriteNotLandedError(RuntimeError):
     DELETE`` raised and the read-back raised too (``destroy_verified=False``),
     so the destroy's landing is UNKNOWN and no record is written. It states
     that the destroy is unverified — not which store holds what — and tells the
-    caller to establish the cache state first: a present node is re-issued, an
-    absent one is repaired with a destructive ``rebuild_all``.
+    caller to establish the cache state first: a present node is re-issued, and
+    an absent one's repair FOLLOWS THE GRAPH — a DESTRUCTIVE ``rebuild_all`` on
+    a journal-backed graph, where the replay re-creates the Point from the
+    journal, but the RECORD itself on a cut-over graph, where the journal holds
+    no delete line and a replay would RESURRECT the Point just removed.
 
     #7951 — and the delete door's ``record_committed=False`` arm gets its own
-    three clauses too (#7951 review round 3). ``False`` from `_emit_event`
-    means only that the journal ``append`` RAISED, and an append can land the
-    record and then raise (a partial `write(2)` stopped by ENOSPC/EIO, or a
-    write whose close failed — #5612 removed the buffered flush that used to be
-    the common case), so the shared create-shaped text was wrong
+    three clauses too (#7951 review round 3). On THAT door's signal ``False``
+    names NO store: this door still OR-s the two producers, because
+    `_journal_entity_mutation` forwards the signal verbatim and no delete
+    branch reads a measured arm (#14846 review round 11 — the text here used to
+    say the signal ``means the journal append RAISED`` and then, in the same
+    breath, that the arms are OR-ed; it said both and could be true of
+    neither). So its cause clause names BOTH producers and claims neither. On
+    a journal-backed graph an append can land the record and then raise (a
+    partial `write(2)` stopped by ENOSPC/EIO, or a write whose close failed —
+    #5612 removed the buffered flush that used to be the common case); on a
+    CUT-OVER graph the append is SKIPPED BY DESIGN (#14002, the record owns the
+    graph's positions), so `journal_write_failures: 0` is that arm's healthy
+    shape and the store which COULD have taken the row is the RECORD — a refusal
+    names its own token, while a seam OUTAGE leaves `armed` unmeasured — the
+    OTHER `armed is False` arm (an unarmed deployment, or a `project=` returning
+    `None`) IS a measurement, and it is not this one — so nothing here claims a
+    decline (#14846 review round 12, corrected rounds 13-14).
+    Either way the shared
+    create-shaped text was wrong
     twice over on this door: "no rebuild record was committed for it" when the
     record may be durably on disk, and "the write was not applied, so re-issue
     it" when a blind re-issue appends a SECOND delete record for one intent.
@@ -650,6 +671,11 @@ class WriteNotLandedError(RuntimeError):
         # layer up.
         self.destroy_verified = destroy_verified
         _where = f" on graph {graph!r}" if graph else ""
+        # `True` only on the arm whose CAUSE is the caller's measured `detail`
+        # (see the create arm below): the bracketed suffix is for doors that can
+        # only add a fact BESIDE the class's own prose, and appending the same
+        # sentence twice would be worse than the OR it replaces (#14163).
+        _detail_is_cause = False
         if record_committed:
             if operation == "delete_point":
                 # NOT PRODUCED BY `delete_point` SINCE #9207 — kept because the
@@ -724,11 +750,30 @@ class WriteNotLandedError(RuntimeError):
                 "the cache and the TRUTH still agree, and the delete must be "
                 "RE-ISSUED; node ABSENT with no "
                 f"{self.record} record ⇒ the destroy landed unrecorded — the "
-                "cache is BEHIND the TRUTH (`missing_in_cache`: the journal still "
-                "holds the Point, the cache does not) — and the repair is a "
+                "cache is BEHIND the TRUTH (`missing_in_cache` is "
+                "record-to-cache: the TRUTH still holds the Point — the record "
+                "on a CUT-OVER graph, the journal on a journal-backed one — "
+                "while the cache does not) — and the repair FOLLOWS THE GRAPH, "
+                "NOT THIS MESSAGE: on a JOURNAL-BACKED graph it is a "
                 "DESTRUCTIVE `rebuild_all`, which re-creates the Point from the "
-                "journal; the delete must then be RE-ISSUED, or the Point the "
-                "rebuild just restored stays live"
+                "journal — but the same #2944 guard refuses `rebuild_all`, "
+                "pre-wipe, on every production name, so a production graph has "
+                "the same two options as the cut-over case below; on a CUT-OVER "
+                "graph the journal holds no delete record "
+                "for a replay, so a rebuild RESURRECTS the Point this call "
+                "removed — and no delete door can append the destroying row "
+                "while the node is absent (every door probes the cache first), "
+                "so the cut-over remedy is RECORD-SOURCED: materialise the "
+                "Point from the record (`python -m tortoise record-restore`, "
+                "which WIPES this cache graph and rebuilds it from the record — "
+                "on a test or disposable graph; #2944's guard REFUSES the wipe "
+                "on every production name (`org_<org_id>`), where restoring the "
+                "Point is an operator decision about the graph's disposability, "
+                "not a retry), or accept the divergence, which `record-reconcile` "
+                "counts as "
+                "`missing_in_cache` and nothing repairs in place. Either way "
+                "the delete must be RE-ISSUED once the Point is back (an issue "
+                "while the node is absent returns `False` and records nothing)"
             )
         elif operation == "delete_point":
             # The DELETE door's unconfirmed arm, REWRITTEN FOR #9207's ORDER.
@@ -756,14 +801,33 @@ class WriteNotLandedError(RuntimeError):
             # longer holds the Point — either this statement applied and the
             # reply was lost, or the Point was already gone`). What is true on
             # BOTH paths is the destroy: it landed.
+            # ⛔ THIS CAUSE MAY NOT NAME A STORE (#14846 review round 11, P2).
+            # `False` reaches this branch from TWO producers and the door
+            # measures neither: a journal append that RAISED (on a
+            # journal-backed graph), and — since #14002 — a RECORD that
+            # declined the row on a CUT-OVER graph, where the append is skipped
+            # by design. The pre-review text said "the JSONL journal append …
+            # did not confirm (it raised)" flatly, which is #14163's own defect
+            # (a reader sent to the healthy store) on this door. So: name both
+            # arms, and let the reader measure which one it is.
             _cause = (
                 "the destroy LANDED in the cache (the statement returned, or it "
                 "reported a failure after the write had already applied and the "
-                "read-back proved the Point gone), and the JSONL journal append "
-                "for its record did not confirm (it raised) — the op=delete "
-                "record MAY have landed anyway: the journal write can land "
+                "read-back proved the Point gone), and the record for it is "
+                "UNCONFIRMED — WHICH store this names depends on the graph, "
+                "because this door OR-s two producers: on a JOURNAL-BACKED "
+                "graph the JSONL journal append raised, and the op=delete "
+                "record MAY have landed anyway (the journal write can land "
                 "partially and then raise (ENOSPC/EIO), or land and then fail "
-                "on close. Nothing was written by this door that claims more "
+                "on close); on a CUT-OVER graph the append never ran — #14002 "
+                "skips it because the record owns the graph's positions — so "
+                "journal_write_failures staying 0 is the healthy shape of this "
+                "arm, and the store which COULD have taken the row is the "
+                "RECORD — a refusal names its own token, while a seam OUTAGE "
+                "leaves `armed` unmeasured — the `armed=False` arm (unarmed "
+                "deployment, or a `project=` returning `None`) is a "
+                "measurement and is not this one — so nothing here "
+                "claims a decline. Nothing written by this door asserts more "
                 "than the cache state it read"
             )
             _contract = (
@@ -773,20 +837,60 @@ class WriteNotLandedError(RuntimeError):
                 "holds this Point (or it was already absent when the statement "
                 "ran) while the TRUTH still does, and NOTHING repairs that by "
                 "itself — `recover_from_log` rebuilds only an EMPTY graph, and "
-                "`reconcile` only counts the divergence. The repair is a "
-                "DESTRUCTIVE `rebuild_all`, which re-creates the Point from the "
-                "journal; the delete must then be re-issued (a re-issue before "
-                "that returns `False` for the absent node and records nothing). "
-                "Do not treat this call as a completed delete."
+                "`reconcile` only counts the divergence. ⛔ THE REPAIR FOLLOWS "
+                "THE GRAPH, NOT THIS MESSAGE (#14846 review round 11): on a "
+                "JOURNAL-BACKED graph it is a DESTRUCTIVE `rebuild_all`, which "
+                "re-creates the Point from the journal (the same #2944 guard "
+                "refuses it, pre-wipe, on every production name) — but on a "
+                "CUT-OVER "
+                "graph the journal holds no delete record for a replay, so a "
+                "rebuild RESURRECTS the Point this call removed — and the "
+                "RECORD still holds it, so no delete door can append the "
+                "destroying row while the node is absent (every door probes the "
+                "cache first). The cut-over remedy is therefore RECORD-SOURCED: "
+                "materialise the Point from the record (`python -m tortoise "
+                "record-restore`, which WIPES this cache graph and rebuilds it "
+                "from the record — on a test or disposable graph; #2944's guard "
+                "REFUSES the wipe on every production name (`org_<org_id>`), "
+                "where restoring the Point is an operator decision about the "
+                "graph's disposability, not a retry), or accept the divergence, "
+                "which "
+                "`record-reconcile` counts as `missing_in_cache` and nothing "
+                "repairs in place. Either way the delete must be re-issued once "
+                "the Point is back (an issue while the node is absent returns "
+                "`False` and records nothing). Do not treat this call as a "
+                "completed delete."
             )
         else:
             _headline = f"the Point {point_id!r} was not committed{_where}"
-            _cause = (
+            # ⛔ A DOOR THAT KNOWS WHICH STORE REFUSED SAYS SO INSTEAD OF OR-ing
+            # (#14163). The default below names the TWO journal causes because
+            # this class cannot tell them apart: an append that raised, and a
+            # deployment with no journal configured. Since #14002 there is a
+            # THIRD producer — a RECORD that declined a cut-over graph's write —
+            # and it is not a journal failure at all, so a reader sent to the
+            # journal found `journal_write_failures: 0` and a healthy append.
+            # `create_point` now passes the arm it measured, so the measured arm
+            # REPLACES the guess rather than sitting beside it.
+            # ⛔ THE RULE IS ABOUT THIS BRANCH, NOT ABOUT "WHO PASSES `detail`"
+            # (#14846 review round 3, measured): TWO other call sites already pass
+            # a `detail` — `delete_point`'s T3c UNVERIFIED arm and its
+            # destroy-landed arm (`sdk.py`, third positional argument) — and they
+            # reach the DELETE branches above, which never read `_cause`, so their
+            # text is unchanged and their `detail` keeps its bracketed suffix.
+            # Precisely: a door in the GENERIC CREATE/UPDATE branch that passes
+            # `detail` is declaring it the CAUSE. Any future door that reaches
+            # this branch with a `detail` meant as a FACT BESIDE the class's prose
+            # would silently lose its bracket — `test_an_unreadable_after_state_
+            # writes_no_record_and_claims_nothing` pins the delete side of that
+            # boundary so such a migration reddens.
+            _cause = detail or (
                 "no rebuild record was committed for it — the JSONL journal "
                 "append FAILED (and the #7951 §17.1 ordering then skipped the "
                 "cache write), or this SDK has no journal configured at all, so "
                 "the write has no durable home"
             )
+            _detail_is_cause = bool(detail)
             _contract = (
                 "The caller must not treat this call as successful: the "
                 "write was not applied, so re-issue it once a rebuild record "
@@ -801,5 +905,5 @@ class WriteNotLandedError(RuntimeError):
         super().__init__(
             f"{operation}: {_headline}: "
             f"{_cause}. {_contract} (#7209)"
-            + (f" [{detail}]" if detail else "")
+            + (f" [{detail}]" if detail and not _detail_is_cause else "")
         )

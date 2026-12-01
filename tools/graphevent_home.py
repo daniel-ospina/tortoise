@@ -292,7 +292,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1029",
+        "line": "1117",
         "reader": "purge_expired",
         "snippets": ("MATCH (n:GraphEvent) WHERE n.ts < $cutoff",
                      "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)"),
@@ -302,7 +302,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1043",
+        "line": "1131",
         "reader": "purge_overflow (count)",
         "snippets": ("MATCH (n:GraphEvent) RETURN count(n)",),
         "needs": "a whole-label count",
@@ -311,7 +311,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1053",
+        "line": "1141",
         "reader": "purge_overflow (delete)",
         "snippets": ("MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
                      "DETACH DELETE n RETURN count(*)"),
@@ -330,7 +330,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1104",
+        "line": "1192",
         "reader": "_refresh_first_seq",
         "snippets": ("OPTIONAL MATCH (e:GraphEvent)",),
         "needs": "aggregate (min) computed inside an RMW on :GraphEventMeta",
@@ -375,8 +375,8 @@ READERS: tuple[dict[str, Any], ...] = (
                "EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is "
                "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
                "at `:647`), and the export endpoint's own whole-graph scan is "
-               "`hosted_api.py:37292` (`_export_graph_snapshot`; the `"
-               "\"GraphEvent\" in labels` branch is `:37322` and the append `:37330` — a "
+               "`hosted_api.py:37650` (`_export_graph_snapshot`; the `"
+               "\"GraphEvent\" in labels` branch is `:37680` and the append `:37688` — a "
                "SERVING reader under this census's own class rule, so the `serving: 1` "
                "count in this file excludes it). No row carries either (#14204). ⚠️ This "
                "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "

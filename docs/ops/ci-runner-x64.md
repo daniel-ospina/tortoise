@@ -803,7 +803,7 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
 3. **`ubuntu-latest` remains ambiguous by design.** Any job asking for it can land on
    GitHub-hosted, an ARM64 runner, or one of these — that ambiguity is what the fallback is
    for, and why the legs that need a specific class are version-pinned.
-4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 5 of 11 required legs,
+4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 5 of 12 required legs,
    and that exposure is deliberate but uncomfortable.** It is off as a DEFAULT and it is recorded in
    its own section, with an `OVERRIDES:` line (`→ The fast-matrix split is OPT-IN`). In one line:
    under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)` and `(j)` name `[self-hosted, self-hosted-x64]`,
@@ -907,7 +907,7 @@ Measured at head `3eaf43fda`, job scope returned one `ci_ordering_half_violation
 a REQUIRED fast shard (run `41002293616`, `test (e)`). `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
 now forbids the job-scope form, so "put it back on the job" is a red check, not a simplification.
 
-### Residual: under `pool-split` the pool is a PIN on 5 of 11 required legs
+### Residual: under `pool-split` the pool is a PIN on 5 of 12 required legs
 
 **OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `pool-split` names
 `[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), because a mode
@@ -986,7 +986,7 @@ job itself:
   self-hosted runner lost communication with the server"*. The zero-step count is the
   discriminator: none of the job's own steps ran, so none of them caused it. Re-run before
   investigating a harness — a red here READS as a harness defect, which is #9018's misdiagnosis one
-  layer up. Absence from the required aggregate's `needs:` (`python-ci.yml:5603`) buys no landing:
+  layer up. Absence from the required aggregate's `needs:` (`python-ci.yml:5612`) buys no landing:
   the rail blocks on any red on the PR's tree, so this one costs a re-run.
 
 ⛔ **Do not copy this pin onto a required leg.** The override is scoped to NON-REQUIRED jobs whose red
@@ -1289,7 +1289,7 @@ CI_SHARD_ROUTING=pool-split  set 2026-11-18T16:41:44Z
 ```
 
 So the split is **engaged**, and the `test` job's own matrix shows it — five required fast shards ask
-for `[self-hosted, self-hosted-x64]` and six for `ubuntu-latest`:
+for `[self-hosted, self-hosted-x64]` and seven for `ubuntu-latest`:
 
 ```text
 run 45969747799 — every job of the run, grouped by the label class it asked for
@@ -1301,11 +1301,11 @@ run 45969747799 — every job of the run, grouped by the label class it asked fo
 Every sentence above that says "off by default", "4 of 9", or "no required leg is pinned to the
 pool" describes the SHIP state and the shard set as it stood at 9 shards. Both moved without the
 prose moving with them: the variable was set 2026-11-18, and `config/ci-surfaces.yml::fast_shards`
-is now **11**, which silently added `test (j)` to the pool-routed set — the departure-count drift this
+is now **12**, which silently added `test (j)` to the pool-routed set — the departure-count drift this
 page has been corrected for once already (#13596), one layer over.
 `tests/test_ci_runner_x64_install.py::test_the_pool_split_rows_are_counted_and_named_in_the_departure_record`
 now derives the pool-routed set from the real selector (`fast_matrix_include(..., routing="pool-split")`)
-and reds when the record disagrees, which is why "4 of 9" above reads "5 of 11".
+and reds when the record disagrees, which is why "4 of 9" above reads "5 of 12".
 
 ### Ask 1's capability list — MEASURED GREEN on pool hardware
 
@@ -1341,8 +1341,8 @@ job 140392397172  test (b)  pi-runner-cell3-x64-1  conclusion: failure
   runner class 'self-hosted' (pi-runner-cell3-x64-1/Linux-X64)
 ```
 
-28 m is that shard's committed budget — `WATCHDOG_HEADROOM` 2.0x its ~14 m estimate, above the 19 m
-floor — and every one of the 11 fast rows currently derives **28 m**. The same shard finished in
+28 m was that shard's committed budget — `WATCHDOG_HEADROOM` 2.0x its estimate, above the 19 m
+floor — and every one of the twelve fast rows currently derives **27 m** (11 rows at 28 m when that kill was recorded). The same shard finished in
 **16 m 05 s of pytest** on `pi-runner-x64-6`, so this is not the class: it is ONE box taking about
 twice as long under load, killed at 88% of its population.
 

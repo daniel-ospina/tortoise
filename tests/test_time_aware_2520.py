@@ -187,6 +187,85 @@ def test_legacy_outdated_flag_alone_is_not_stale():
     assert not is_stale_entry({"outdated": True, "status": "live"})
 
 
+def test_stale_on_the_position_axis_from_the_state_map():
+    """FAIL VALUE: ``False`` for an entry ended ONLY on the position axis.
+
+    #14796 (review round 8, F4 — the highest-value uncovered site): this
+    predicate decides PAGE SLOTS through ``prefer_latest_ids``, BEFORE any hit
+    dict is built, and nothing pinned its position clause. Reachable: the
+    entry is exactly the state map's shape
+    (``search_engine.fetch_point_epistemic_state``'s ``RETURN``, which now
+    emits ``isClosed`` / ``pipelineSlot``), and each fixture carries a
+    non-terminal ``status`` with NO window — so the word clause and every
+    window clause are silent and only the position read can answer.
+
+    ``isClosed=1`` is the shape a props door really stores
+    (``SET n += $props`` applies the caller's props verbatim), and it is
+    ENDED here just as ``bool()`` and the Cypher twin's ``<> false`` both say.
+    """
+    # the durable marker as a boolean
+    assert is_stale_entry({"status": "live", "isClosed": True})
+    # the stored INTEGER, verbatim from the props passthrough
+    assert is_stale_entry({"status": "live", "isClosed": 1})
+    # a stage in the terminal SLOT, with the marker never written
+    assert is_stale_entry({"status": "live", "pipelineSlot": "terminal"})
+    # controls: neither a non-terminal slot nor an absent axis is an ending
+    assert not is_stale_entry({"status": "live", "isClosed": False})
+    assert not is_stale_entry({"status": "live", "pipelineSlot": "active"})
+    assert not is_stale_entry({"status": "live"})
+
+
+def test_the_embedded_fallback_forwards_the_position_axis(monkeypatch):
+    """FAIL VALUE: both keys ABSENT from an embedded-fallback hit.
+
+    #14796 (review round 9, P1): the state map gained ``isClosed`` /
+    ``pipelineSlot``, but only the PRIMARY decoration forwarded them —
+    ``sdk._decorate_fallback_hits`` reads the same map and forwarded
+    ``status`` / ``superseded_by`` / ``supersedes`` / ``outdated`` / the window
+    fields / ``subject``, never the position pair. So on BOTH degraded tiers
+    (the snapshot and legacy-TF-IDF arms) an ordinary Point ended by
+    ``isClosed`` or a terminal stage read as CURRENT: ``is_stale_entry``
+    answered False and ask_lane's D8 gate answered from the lifecycle word
+    alone, on a read surface that advertises the same promoted state.
+
+    Hermetic: the state map is stubbed, so this pins the FORWARDING (the half
+    that was missing), not the query that fills it.
+    """
+    from tortoise import search_engine
+    from tortoise.sdk import _decorate_fallback_hits
+
+    state = {"closed": {"status": "live", "isClosed": True,
+                        "pipelineSlot": "terminal"},
+             "current": {"status": "live", "isClosed": False,
+                         "pipelineSlot": None}}
+    monkeypatch.setattr(search_engine, "fetch_point_epistemic_state",
+                        lambda graph, ids: state)
+    monkeypatch.setattr(search_engine, "subject_binding_available",
+                        lambda graph: True)
+
+    hits = {h["id"]: h for h in _decorate_fallback_hits(
+        [{"id": "closed"}, {"id": "current"}], object())}
+
+    # the FORWARDING, asserted field by field (not only end-to-end): a
+    # truthiness gate would drop a stored `false`, and the pair must land
+    # normalised exactly as `SearchResult.to_dict` normalises it.
+    assert hits["closed"]["isClosed"] is True, hits["closed"]
+    assert hits["closed"]["pipelineSlot"] == "terminal", hits["closed"]
+    assert is_stale_entry(hits["closed"])
+    # the control: an ordinary live hit now CARRIES isClosed=False (it did not
+    # before — the key is always in the map), and still carries no slot.
+    assert hits["current"]["isClosed"] is False, hits["current"]
+    assert "pipelineSlot" not in hits["current"], hits["current"]
+    assert not is_stale_entry(hits["current"])
+
+    # the stored INTEGER normalises to a bool on the wire, as on the primary
+    # path — the props passthrough really writes `1`.
+    state["closed"]["isClosed"] = 1
+    ints = {h["id"]: h for h in _decorate_fallback_hits(
+        [{"id": "closed"}], object())}
+    assert ints["closed"]["isClosed"] is True, ints["closed"]
+
+
 def test_falsy_numeric_window_is_still_a_window():
     """FAIL VALUE: ``False`` for a falsy epoch (``0``) — a truthiness test
     (``if not raw``) reads the 1970-01-01 epoch as "no window". Reachable:
@@ -601,6 +680,30 @@ def test_ended_claim_is_demoted_below_the_current_one():
     assert stats["reason"] == "latest-first"
     assert stats["ended"] == 1
     assert stats["demoted"] == ["ended"]
+
+
+def test_a_position_closed_claim_loses_its_page_slot():
+    """FAIL VALUE: a claim ended ONLY by ``isClosed`` keeps its page slot.
+
+    #14796 (review round 8, F4): the column this PR appends to
+    ``fetch_point_epistemic_state`` exists for THIS decision — the id-level
+    adapter runs before any hit dict exists, so a position-closed claim that is
+    not demoted here has already consumed the slot by the time any later
+    surface could notice. Reachable: the closed claim is FIRST in the input and
+    carries a non-terminal ``status`` with no window, so only the position
+    clause can move it.
+    """
+    states = {
+        "closed": {"status": "live", "isClosed": True},
+        "current": {"status": "live", "isClosed": False},
+    }
+    out, stats = prefer_latest_ids(
+        ["closed", "current"], states, query=_PRESENT,
+        question_date="2026-10-18")
+    assert out == ["current", "closed"]
+    assert stats["applied"] is True
+    assert stats["ended"] == 1
+    assert stats["demoted"] == ["closed"]
 
 
 def test_not_yet_effective_claim_is_demoted_too():

@@ -107,21 +107,41 @@ def test_extract_session_v2_rolls_provider_cost_and_tokens_per_stage():
 
 def test_extract_session_v2_discloses_calls_without_provider_cost():
     """A provider that reports NO charge (``last_cost_usd is None`` — the
-    deepseek-direct route today) must be disclosed via
-    ``calls_without_cost``, never silently priced at $0."""
+    deepseek-direct route today) is PRICED from the committed rate table,
+    never left at $0 (#5058).
+
+    Pre-#5058 this test asserted ``cost_usd == 0.0`` with
+    ``calls_without_cost == 3``, i.e. the disclosure was the whole answer: the
+    row, the capture ledger and the spend ceiling all read a zero on a
+    billable 47/47-call run. What the disclosure was protecting is preserved
+    and sharpened — a charge that CANNOT be resolved is still disclosed, and
+    never rendered as $0 (see the unknown-model test below) — but a charge
+    that can be priced now IS priced, and the row says which price book
+    produced it."""
     model = CostReportingModel(cost_usd=None)
     out = v2.extract_session_v2(model, _conv())
     llm = out["stats"]["llm"]
 
-    assert llm["cost_usd"] == 0.0            # nothing was reported
-    assert llm["calls_without_cost"] == 3    # and that is said out loud
-    assert llm["prompt_tokens"] == 300       # tokens still measured (repriceable)
-    # usage IS present (tokens arrived) — only the CHARGE is missing, so the
-    # lane stays priceable from the versioned map at report time.
+    # billed: 3 calls of 100 prompt / 10 completion at the table's rates, so
+    # the total is the map's arithmetic and nothing else invented it.
+    assert llm["cost_usd"] > 0.0
+    assert llm["cost_source"] == "table"
+    assert llm["cost_complete"] is True
+    assert llm["calls_priced_from_table"] == 3
+    assert llm["calls_without_cost"] == 0    # every call got a charge now
+    assert llm["prompt_tokens"] == 300       # tokens still measured
+    # the lane carries the same provenance, and the report-time repricer
+    # recomputes the SAME number from the same tokens (one table, one formula).
     lane = llm["by_stage"]["s1"][_PROVIDER][_MODEL]
     assert lane["usage_present"] is True
-    assert lane["cost_usd"] == 0.0
-    assert lane["calls_without_cost"] == 1
+    assert lane["cost_usd"] > 0.0
+    assert lane["calls_priced_from_table"] == 1
+    assert lane["calls_without_cost"] == 0
+    repriced, priced, _ = costing.price_usage_envelope(
+        {"by_stage": llm["by_stage"]})
+    assert priced is True
+    assert llm["cost_usd"] == pytest.approx(repriced, abs=1e-9)
+    assert llm["rate_table_version"] == costing.PRICING_MAP_VERSION
 
 
 def test_rollup_llm_merges_multiple_chunks_into_one_stage_bucket():
@@ -227,11 +247,11 @@ def test_call_once_attributes_cost_to_the_serving_route_on_failover():
 
 
 def test_rollup_honors_disclosed_calls_without_provider_cost():
-    """A stage whose provider reported NO charge must disclose every such
-    call, never silently price it at $0 — including the kind_classifier's
-    adjudication batches (which merge their accumulator into the session
-    roll-up). The disclosure must survive the merge, and a second batch on a
-    DIFFERENT route must keep its own lane."""
+    """A provider-silent batch is PRICED from the table like any other call
+    (#5058) — including the kind_classifier's adjudication batches, which
+    merge their accumulator into the session roll-up. The provenance must
+    survive the merge, and a second batch on a DIFFERENT route must keep its
+    own lane."""
     batch1: dict = {}
     v2._accumulate_call_cost(batch1, prompt_tokens=100, completion_tokens=10,
                              cost_usd=None, provider="deepseek",
@@ -250,14 +270,18 @@ def test_rollup_honors_disclosed_calls_without_provider_cost():
     llm: dict = {"calls": 0, "retries": 0, "truncated": 0,
                  "deadline_aborts": 0}
     v2._rollup_llm(llm, usage, "classify")
-    assert llm["calls_without_cost"] == 2          # both uncharged calls said
+    assert llm["calls_without_cost"] == 0          # both calls got a charge
+    assert llm["calls_priced_from_table"] == 2     # ... from the rate book
+    assert llm["cost_source"] == "mixed"           # beside a provider invoice
+    assert llm["cost_complete"] is True
     assert llm["prompt_tokens"] == 175
-    assert llm["cost_usd"] == pytest.approx(0.004, abs=1e-9)
+    assert llm["cost_usd"] > 0.004                 # invoice + table price
     assert set(llm["by_stage"]["classify"]) == {"deepseek", _PROVIDER}
     silent = llm["by_stage"]["classify"]["deepseek"]["deepseek-v4-flash"]
-    assert silent["cost_usd"] == 0.0
-    assert silent["calls_without_cost"] == 2
-    assert silent["usage_present"] is True         # tokens present → priceable
+    assert silent["cost_usd"] > 0.0                 # priced, not zeroed
+    assert silent["calls_without_cost"] == 0
+    assert silent["calls_priced_from_table"] == 2
+    assert silent["usage_present"] is True
 
 
 # ── the hosted row (allowlist + writer) ────────────────────────────────────
@@ -412,26 +436,35 @@ def test_measurement_is_emitted_and_repriced_end_to_end():
     """The whole chain on the real code path, with no mock at any seam:
     ``extract_session_v2`` (provider reports NO charge — deepseek-direct
     today) → ``_rollup_llm`` → ``_capture_cost_props`` → report-time
-    ``cost_per_session_distribution`` repricing from raw tokens via the
-    versioned map. This is the acceptance evidence: a per-session COST that
-    actually exists, not an estimate in a draft doc."""
+    ``cost_per_session_distribution``. This is the acceptance evidence: a
+    per-session COST that actually exists, not an estimate in a draft doc.
+
+    #5058: the cost now exists at EVERY seam, not only after the report's
+    reprice — the row itself carries it, stamped with the price book, and the
+    report recomputes the same number from the same tokens (so the two can
+    never quote different prices for one capture)."""
     from tortoise import hosted_api as ha
 
     out = v2.extract_session_v2(CostReportingModel(cost_usd=None), _conv())
     props = ha._capture_cost_props("sess-e2e", {"stats": out["stats"]})
     assert props is not None
-    assert props["calls_without_cost"] == 3
+    assert props["calls_without_cost"] == 0
+    assert props["cost_source"] == "table"
+    assert props["cost_complete"] is True
+    assert props["calls_priced_from_table"] == 3
 
     dist = costing.cost_per_session_distribution([{"properties": props}])
     assert dist["n"] == 1
     assert dist["unpriced_sessions"] == 0
+    # the stored total came from the rate book, so it is reported as the MAP's
+    # money — not credited to the provider that never invoiced it.
     assert dist["source"] == "map"
+    assert dist["p50"] == pytest.approx(props["cost_usd"], abs=1e-9)
 
     rate = costing.PRICING_MAP[_PROVIDER][_MODEL]
-    per_lane = round(
-        (100 * rate["prompt_per_1m"] + 10 * rate["completion_per_1m"]) / 1e6,
-        6)
-    assert dist["p50"] == pytest.approx(round(3 * per_lane, 6), abs=1e-9)
+    per_lane = (100 * rate["prompt_per_1m"]
+                + 10 * rate["completion_per_1m"]) / 1e6
+    assert dist["p50"] == pytest.approx(3 * per_lane, abs=1e-5)
 
 
 # ── per-session aggregation + usage-less calls (review P1/P2) ────────────
@@ -1363,6 +1396,9 @@ class DistinctStageCostModel:
                           "prompt_cache_miss_tokens": 0,
                           "calls_without_cost": 0, "calls_without_usage": 0,
                           "calls_without_tokens": 0,
+                          # #5058: this stub REPORTS a provider charge, so
+                          # nothing was priced from the table.
+                          "calls_priced_from_table": 0,
                           "usage_present": True}))
             bucket["calls"] += 1
             bucket["prompt_tokens"] += pt
@@ -1390,6 +1426,14 @@ class DistinctStageCostModel:
             "deadline_aborts": 0,
             # #5868: no per-route sub-total overflowed in this stub's payload.
             "route_cost_overflows": 0,
+            # #5058: every charge came from the provider's own report, so the
+            # row says so — and says its total is complete.
+            "cost_source": "provider",
+            "cost_complete": True,
+            "calls_priced_from_table": 0,
+            "calls_metered": len(self.calls),
+            "rate_table": costing.PRICING_TABLE_NAME,
+            "rate_table_version": costing.PRICING_MAP_VERSION,
             # #3824: the call-evidence disclosure. Zero here because this
             # stub's calls DO reach a roll-up — the deep-equal below then
             # pins the whole payload, so a dropped or renamed key fails even
@@ -2475,7 +2519,13 @@ def test_token_normaliser_rejects_negatives_and_cannot_price_a_negative():
 
     assert props["prompt_tokens"] == 0
     assert props["completion_tokens"] == 0
-    assert props["cost_usd"] == 0.0
+    # #5058: no usable measurement means the PRICE IS UNKNOWN, not $0.00 — the
+    # rejected count leaves nothing to price, so the row declares the absence
+    # (``None`` + ``cost_source: "unknown"``) instead of wearing a zero that a
+    # genuinely free call would also wear.
+    assert props["cost_usd"] is None
+    assert props["cost_source"] == "unknown"
+    assert props["cost_complete"] is False
     assert props["calls_without_tokens"] == 1
     # no usable measurement -> EXCLUDED, never a negative and never fully priced
     assert dist["total_usd"] >= 0.0
@@ -2624,7 +2674,11 @@ def test_m2_missing_usage_block_is_disclosed_never_fabricated(
     assert llm["calls"] == 2            # the calls really happened
     assert llm["prompt_tokens"] == 0    # and no token was invented
     assert llm["completion_tokens"] == 0
-    assert llm["cost_usd"] == 0.0
+    # #5058: no usage at all means the price is UNKNOWN — declared as such
+    # (``None``), never a $0.00 that reads like a free call.
+    assert llm["cost_usd"] is None
+    assert llm["cost_source"] == "unknown"
+    assert llm["cost_complete"] is False
     assert llm["calls_without_usage"] == 2
     assert llm["calls_without_cost"] == 2
     assert all(bucket["usage_present"] is False
@@ -2634,7 +2688,7 @@ def test_m2_missing_usage_block_is_disclosed_never_fabricated(
 
     props = ha._capture_cost_props("sess-m2-cost", meta)
     assert props is not None
-    assert props["prompt_tokens"] == 0 and props["cost_usd"] == 0.0
+    assert props["prompt_tokens"] == 0 and props["cost_usd"] is None
 
     dist = costing.cost_per_session_distribution([{"properties": props}])
     assert dist["n"] == 0                       # NOT priced as a $0 session
@@ -2764,6 +2818,13 @@ def test_m2_capture_makes_calls_so_it_is_counted_not_absent(
         "calls_without_tokens": 0,
         "deadline_aborts": 0, "by_stage": {},
         "route_cost_overflows": 0,
+        # #5058: calls WERE made and no roll-up survived them (F2), so the
+        # price is UNKNOWN — ``unattributed >= 1`` is exactly that fact. The
+        # zeroed ``cost_usd`` above is the F2 shape, and this declaration is
+        # what keeps it from reading as "nothing was spent, and we know it".
+        "cost_complete": False, "cost_source": "unknown",
+        "calls_priced_from_table": 0, "calls_metered": 0,
+        "rate_table": None, "rate_table_version": None,
         "unattributed": props["unattributed"],
     }
 
@@ -3030,7 +3091,10 @@ def test_report_cli_discloses_an_unrepresentable_subtotal_without_a_price(
     assert "by_stage sub-totals unrepresentable: 3" in text, text
     # ... TOGETHER WITH the line that disclosure points the reader at — a
     # pointer into this branch is only honest if its referent is here too
-    assert "calls served without a charge" in text, text
+    # (#5058: the line is now ``calls whose price is unknown`` — the counter's
+    # meaning changed with the table price, and a label that still said "served
+    # without a charge" would assert the opposite of what it counts)
+    assert "calls whose price is unknown" in text, text
 
     clean = dict(unpriced)
     clean["properties"] = dict(unpriced["properties"],

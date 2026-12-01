@@ -8700,6 +8700,8 @@ def _record_health() -> dict:
             record_refusing,
             record_write_applied_count,
             record_write_failure_counts,
+            record_write_failure_durability_counts,
+            record_write_retry_outcome_counts,
         )
     except Exception as exc:  # liveness must answer, always
         # NOTHING could be evaluated — the seam itself did not import. So `error`
@@ -8710,6 +8712,10 @@ def _record_health() -> dict:
         return {"armed": False, "ok": False, "dsn": None,
                 "single_tenant_declared": False,
                 "record_write_failures": None,
+                # #14860: present-and-null for the same reason as every key
+                # above — a missing key must not read as "nothing was lost".
+                "record_write_failures_durability": None,
+                "record_write_retries": None,
                 "record_non_journal_skips": None,
                 "record_position_unproven": None,
                 # #14582: present-and-null for the same reason as every key above
@@ -8735,6 +8741,13 @@ def _record_health() -> dict:
                 # a consumer must not read a missing key as "no writes" (#9548).
                 "record_writes_applied": None, "record_last_write_at": None,
                 "degraded": None, "degraded_reasons": None,
+                # #14860 round-1 review P3-1: present-and-``None`` like the
+                # ``degraded`` beside it. Its ABSENCE was defensible by the
+                # ``refusing`` precedent, but ``degraded_durability`` is a sibling
+                # of ``degraded`` (which IS seeded), and the runbook documents the
+                # ``null`` meaning — so a consumer keying on
+                # ``b["degraded_durability"]`` must not raise here.
+                "degraded_durability": None,
                 # No ``refusing``: nothing was evaluated, so the key is ABSENT
                 # rather than ``None`` (#10648 review P3).
                 "counters_error": reason, "tenancy_error": reason,
@@ -8751,6 +8764,29 @@ def _record_health() -> dict:
         "dsn": None,
         "single_tenant_declared": False,
         "record_write_failures": None,
+        # ⛔ #14860: THE SAME REFUSALS, SPLIT BY WHETHER ANYTHING CAN HEAL THEM.
+        # `record_write_failures` above is the HISTORY (reason → total, the shape
+        # every existing reader keys on); this is the ANSWER an operator needs
+        # first — `lost` means no journal line exists for those records, so no
+        # replay will ever write them (data loss), and `lagging` means a line
+        # exists and a replay owns it. #14002 made the difference structural and
+        # nothing said it: the hosted app carried `{write_failed: 23}` over 23
+        # records that were GONE, and the same reading covered a mere lag.
+        #
+        # ⛔ ALERT ON THE `lost` MAP AT A RATE, NOT AT ZERO (#14860 ask 3): the
+        # counter is cumulative and never resets, so `any(lost) ⇒ page` would pin
+        # a deployment red for the life of the process (#10185's forbidden fold).
+        # A non-zero DELTA over N minutes is the paging rule; `degraded_durability`
+        # below is the "right now" reading of the same fact.
+        #
+        # Seeded ``None`` for the #9548 missing-key class: a key assigned only in
+        # the ``else`` arm is ABSENT exactly when the snapshot failed, and an
+        # absent key reads as "nothing was lost".
+        "record_write_failures_durability": None,
+        # #14860 ask 2: the BOUNDED RETRY's own channel. `recovered` is writes the
+        # bound SAVED from the map above; `exhausted` is writes that spent it and
+        # are counted as lost/lagging like any other refusal.
+        "record_write_retries": None,
         "record_non_journal_skips": None,
         "record_position_unproven": None,
         # #12943: seeded ``None`` for the same reason as the three above — this
@@ -8818,6 +8854,11 @@ def _record_health() -> dict:
         # with no verdict is a counter nobody reads.
         "degraded": None,
         "degraded_reasons": None,
+        # #14860: seeded ``None`` for the reason above — "not evaluated" and
+        # "nothing is refusing" are DIFFERENT facts, and this key is published on
+        # the success arm only when the verdict could be read (``refusal_error``
+        # names the other case).
+        "degraded_durability": None,
         # ⛔ NOT SEEDED HERE (#10648 review P3). WHAT is refusing and HOW LONG
         # AGO is set on the SUCCESS path only — ``{"reason", "age_s"}`` or
         # ``None``. ``degraded`` is this block's boolean; ``refusing`` is its
@@ -8851,6 +8892,13 @@ def _record_health() -> dict:
         # as a current fact (#9548 review cycles 3-4). The published shape is
         # therefore all-read or all-``None``, and ``counters_error`` names which.
         failures = record_write_failure_counts()
+        # #14860: the durability split, read in the SAME snapshot so the block
+        # stays all-read or all-``None``. Its shape is monitoring's closed,
+        # zero-padded set (`{"lost": {}, "lagging": {}, "unstated": {}}`), so a
+        # class with no refusals is a real empty dict and never an absent key.
+        failures_by_durability = record_write_failure_durability_counts()
+        # #14860: the bounded retry's outcomes, same snapshot.
+        retries = record_write_retry_outcome_counts()
         # The sibling keys, not folded into the counter above: a
         # `no_durable_journal` decline is the HEALTHY M2 lane and a
         # `position_unproven` append is healed by a replay, so neither may
@@ -8893,6 +8941,11 @@ def _record_health() -> dict:
         block["ok"] = False
     else:
         block["record_write_failures"] = failures
+        # #14860: published TOGETHER with the total above, in the same `else`
+        # arm — a split published on a different arm than its total is exactly
+        # the half-read snapshot this block refuses (#9548 cycles 3-4).
+        block["record_write_failures_durability"] = failures_by_durability
+        block["record_write_retries"] = retries
         block["record_non_journal_skips"] = skips
         block["record_position_unproven"] = unproven
         block["record_writes_applied"] = applied
@@ -9019,6 +9072,22 @@ def _record_health() -> dict:
             block["refusing"] = refusing
             reason = refusing["reason"] if refusing else None
             block["degraded"] = bool(refusing)
+            # #14860: WHICH CLASS the newest refusal is — `lost` (no journal
+            # line: nothing will ever write this record), `lagging` (a line
+            # exists; a replay owns it) or `unstated` (the counting site could
+            # not say; no production site needs it now). Published BESIDE
+            # the bool so an operator reading a red deployment never has to
+            # guess whether the rows are recoverable — and so a `lagging`-only
+            # page can be routed differently from a `lost` one.
+            # ``None`` when nothing is refusing: the documented absence, not a
+            # third state (#10648 review P3's rule for `refusing`). ⛔ READ WITH
+            # ``.get``, never indexed: this block is fed by a seam a test can
+            # stand in for, and a stand-in that answers the pre-#14860 shape
+            # (`{"reason", "age_s"}`) must not turn a monitoring read into a
+            # KeyError on the endpoint Fly probes — the same "liveness must
+            # answer, always" contract every sibling read here keeps.
+            block["degraded_durability"] = (
+                refusing.get("durability") if refusing else None)
             block["degraded_reasons"] = (
                 {reason: failures.get(reason, 0)}
                 if isinstance(reason, str) else {})
@@ -10211,6 +10280,18 @@ async def get_current_org(request: Request) -> dict:
         if org_id is None:
             await _audit_auth_failure(request, "invalid_key")
             raise HTTPException(status_code=401, detail="Invalid API key")
+        # #8694: a DELEGATED (deleg=0) key holds INHERITED authority, so it is
+        # only as live as the key it was minted from — a revoked parent takes
+        # the child down with it, AT RESOLUTION (never merely out of a list).
+        # The Supabase twin lives in ``resolve_api_key`` and the MCP/selfhost
+        # twin in ``TortoiseSDK._apikey_verify``; this is the REST/selfhost
+        # door, and leaving it out would make selfhost the fail-open lane.
+        # A directly-minted key carries a NULL lineage and is unaffected.
+        from tortoise.sdk import _registry_key_lineage_live
+        if created_by_key_id is not None and not _registry_key_lineage_live(
+                sdk._get_registry(), created_by_key_id):
+            await _audit_auth_failure(request, "parent_key_revoked")
+            raise HTTPException(status_code=401, detail="Invalid API key")
         # #685: track last_used_at for key hygiene/rotation — write-through on
         # every successful auth. The registry graph is small (orgs × keys) and
         # a single indexed SET on an already-fetched node adds negligible overhead.
@@ -11106,8 +11187,9 @@ def _bind_record_tenant(sdk: TortoiseSDK, org: dict) -> None:
     Fail-soft and DELIBERATELY so: a record-binding fault must not fail the
     request (#5148's rule — the record is a derived, replayable store, and this
     runs before any write). A refusal to name a tenant is not an error either:
-    the seam counts ``no_tenant`` and a replay heals the gap, which is the
-    documented fail-closed direction (#9192), not a regression.
+    the seam counts ``no_tenant`` as ``lagging`` — a PRE-WRITE refusal keeps the
+    caller's append, so a replay heals it (#14860) — which is the documented
+    fail-closed direction (#9192), not a regression.
     """
     tenant = _resolve_record_tenant(org)
     if tenant is None:
@@ -12547,6 +12629,19 @@ async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
         if _cost_props is None:
             return
         from tortoise.metering import record_capture_usage
+        # #5058 residual, stated rather than implied: the ledger column is a
+        # float, so an UNKNOWN total (``cost_complete`` false / ``cost_usd``
+        # ``None``) lands here as 0.0 — the ceiling cannot yet tell "nothing
+        # spent" from "price unknown". The counter and the source ride the
+        # analytics row beside it (``capture_cost``), and this line makes the
+        # residual observable instead of silent; closing it needs a column,
+        # which is a metering schema change and not this issue's shape.
+        if not _cost_props.get("cost_complete", True):
+            logging.getLogger("tortoise.api").warning(
+                "capture ledger records a cost FLOOR (session=%s "
+                "cost_source=%s calls_without_cost=%s)",
+                session_id, _cost_props.get("cost_source"),
+                _cost_props.get("calls_without_cost"))
         # #5045: the SAME measured token counts ride the ledger as the
         # analytics row — carried from ``_cost_props``, never re-derived from
         # cost. WORKLOAD only; the spend ceiling never reads them.
@@ -17195,6 +17290,16 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
     from tortoise.status_vocabulary import STATUS_DEGRADED as _STATUS_DEGRADED
     from tortoise.truncation import truncation_field
 
+    # #14033: the STATE-QUESTION report's sink. Always on, for the same reason the
+    # truncation marker below is: the defect it fixes is a SILENT decline — a caller
+    # who asked an ending question that the router did not recognise gets relevance
+    # rows, which may be empty or unrelated, and nothing in the reply distinguishes
+    # that from "nothing has ended". Gating it behind a flag would preserve exactly
+    # the silence (#14033 acceptance item 4). The payload is minted in
+    # `tortoise/state_intent.py` (its ONE home) and is written whenever the ROUTE published it
+    # (a `commitments` shape fires with `state_cue()` None); so a plain query stays byte-identical.
+    state_out: dict = {}
+
     # The sink is the READ PATH's carrier for both fields; each field is
     # emitted only under its own flag. The ONE exception is the impairment
     # term: a residency-only deployment that could not assess the store still
@@ -17284,7 +17389,8 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
             results = await _read_offload(
                 lambda: sdk._tortoise_fts_query(
                     q, limit=limit, read_status_out=status_out,
-                    _truncation_out=trunc_out),
+                    _truncation_out=trunc_out,
+                    _state_question_out=state_out),
                 op="search")
         except HTTPException:
             # #10602 review P1: the read lane's capacity refusal is an
@@ -17321,6 +17427,12 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
     # is unreachable by any follow-up call: exempted pagination (which reports
     # ``total``/``hasMore``) is a different surface, see ``truncation.py``.
     response.update(truncation_field(trunc_out))
+    # #14033: the state-question report — present whenever the READ published one,
+    # which the ROUTE decides (a commitments shape fires with `state_cue()` None);
+    # absent where neither a shape nor a cue was seen or a knob was supplied, so a
+    # caller who never asks about state gets a byte-identical response.
+    if state_out.get("state_question"):
+        response["state_question"] = state_out["state_question"]
     if status_out is not None:
         # The SDK sets `status` on every return path; a missing term is a bug,
         # not a reason to emit null under a vocabulary of exactly four terms.
@@ -19851,6 +19963,55 @@ async def register_user(request: Request, response: Response):
                 },
             )
 
+            # #14858: the register lane seeds the OWNER MEMBERSHIP, exactly as
+            # the Supabase lane does. `provision_org` is handed, ABOVE at `:19864`,
+            # `p_identity=f"reg-{sha256(email.lower())[:12]}"`, and the migration
+            # upserts an OWNER membership anchored on it — so on Supabase an
+            # API-registered org HAS an owner row. The registry lane never
+            # wrote one, which made the org unclosable through
+            # `_require_owner` (export / delete 403 to every principal), and is
+            # why the hosted e2e suite could not delete what it created.
+            # ⛔ This is PARITY with a lane that already does it, not a new
+            # policy: same anchor, same role.
+            #
+            # ⛔ WHAT THIS DOES **NOT** DO — do not read it as "the human who
+            # registered can now administer and close the org". On the registry
+            # lane (self-host) they cannot: `/v1/claim/email` 400s on
+            # `is_supabase_enabled()` (`:40924`); `/v1/claim` is instead refused
+            # by `_gotrue_email_confirmed` (`:40779`), which fails closed on an
+            # unreachable GoTrue — so no account is assigned `reg-<sha256(email.lower())>`. The
+            # principals that CAN hold that session are the ones that can sign
+            # with this deployment's JWKS key: an operator, or the test harness
+            # (which is what makes the #14858 teardown work on the CI lane).
+            # The remaining gap — a registry-lane registrant having no path to
+            # a human principal at all — is a product question tracked in
+            # #14895; it is NOT created or widened here (before this row
+            # existed, nobody could own such an org either).
+            #
+            # ⛔ BOTH SPELLINGS, because the two readers disagree:
+            # `_membership_create` writes `joinedAt` (sdk.py), while
+            # `_org_members_sync` SELECTS `joined_at` and `/internal/provision`
+            # writes `joined_at` (hosted_api.py:7727-7729), and `_org_members_sync` returns it
+            # from `:37428-37431`. Writing only `joinedAt`
+            # exported an owner entry with `joined_at: null` for exactly the
+            # principal this change introduces (#14858 review 9).
+            import hashlib as _hl_owner
+            _reg_identity = ("reg-" + _hl_owner.sha256(
+                email.lower().encode()).hexdigest()[:12])
+            sdk._get_registry().query(
+                """
+                CREATE (m:Membership {
+                    id: $mid, user_id: $uid, org_id: $tid,
+                    role: 'owner', status: 'active',
+                    joinedAt: $now, joined_at: $now, created_at: $now
+                })
+                """,
+                params={
+                    "mid": _short_id(), "uid": _reg_identity,
+                    "tid": org_id, "now": now,
+                },
+            )
+
             # Create APIKey node
             api_key_id = _short_id()
             sdk._get_registry().query(
@@ -19917,6 +20078,15 @@ async def register_user(request: Request, response: Response):
             )
             sdk._get_registry().query(
                 "MATCH (k:APIKey {org_id: $id}) DETACH DELETE k", params={"id": org_id}
+            )
+            # #14858: the owner membership this lane now seeds is part of the
+            # same provisioning, so the rollback must undo it too — otherwise a
+            # failure after the create leaves an OWNER row for a Team that no
+            # longer exists (the Supabase lane's `provision_org` is one
+            # transaction, so it cannot leave one).
+            sdk._get_registry().query(
+                "MATCH (m:Membership {org_id: $id}) DETACH DELETE m",
+                params={"id": org_id},
             )
             try:
                 org_graph = sdk._get_proj().db.select_graph(graph_name)
@@ -21228,6 +21398,27 @@ async def _key_created_analytics(org: dict, kid: str, key_prefix: str) -> None:
     )
 
 
+def _key_lineage_live(parent_key_id: str) -> bool:
+    """#8694: does ``parent_key_id``'s ANCESTRY still authorize at resolution?
+
+    The lane-agnostic seam for the two twins the resolve doors already read —
+    ``supabase_control.key_lineage_live`` (REST ``resolve_api_key``) and
+    ``sdk._registry_key_lineage_live`` (the registry/selfhost door). Exists so
+    the rotate endpoint can ask the SAME question its own mint's consumer will
+    ask, instead of minting a replacement and discovering the answer as a 401.
+    """
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+        key_lineage_live,
+    )
+    if is_supabase_enabled():
+        return key_lineage_live(get_control_plane(), parent_key_id)
+    from tortoise.sdk import _registry_key_lineage_live
+    return _registry_key_lineage_live(
+        _make_sdk(namespace="registry")._get_registry(), parent_key_id)
+
+
 def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     """#4355: read the displaceable row's CLASS + label (both auth lanes).
 
@@ -21275,6 +21466,11 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
     nothing. Registry: the Cypher twin, whose own matched-row count is the
     claim (the existing CAS idiom, cf. the accept-rotate lane). A False result
     is NOT an error — the caller compensates and refuses.
+
+    ⛔ The CLAIM itself is one statement, and that is what makes the verdict
+    trustworthy. #8694's descendant sweep follows it and is deliberately
+    BEST-EFFORT (see the two arms): it is inventory truth, not authority, so
+    its failure must never be reported as a lost claim.
     """
     from tortoise.supabase_control import (
         claim_api_key_revocation,
@@ -21289,6 +21485,26 @@ def _claim_key_revocation(org_id: str, key_id: str, now: str) -> bool:
         "SET k.revoked_at = $now RETURN k.id",
         params={"tid": org_id, "id": key_id, "now": now},
     ).result_set
+    if rows:
+        # #8694: the claimant's victory cascades — a rotate destroys a
+        # credential, so whatever that credential delegated dies with it. The
+        # loser stamps nothing it did not release (this is inside the claim).
+        #
+        # ⛔ BEST-EFFORT, twin of the Supabase arm's note: the claim is
+        # already won by the SET above (its matched-row count IS the claim), and
+        # the sweep only keeps the INVENTORY truthful — resolution is the
+        # load-bearing half. A raise escaping here would report a LOST claim for
+        # a row this call just revoked, and the endpoint would roll back its
+        # replacement and 409, leaving the caller with no usable key.
+        from tortoise.sdk import _registry_revoke_key_descendants
+        try:
+            _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+        except Exception:
+            _logger.exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "claim — the row is revoked and the claim stands; the "
+                "descendants' stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(rows)
 
 
@@ -21310,10 +21526,11 @@ def _force_revoke_key_row(org_id: str, key_id: str, now: str) -> None:
         _sb_revoke(get_control_plane(), key_id, now)
         return
     sdk = _make_sdk(namespace="registry")
-    sdk._get_registry().query(
-        "MATCH (k:APIKey {org_id: $tid, id: $id}) SET k.revoked_at = $now",
-        params={"tid": org_id, "id": key_id, "now": now},
-    )
+    # #8694: SHARED with the revoke primitive and the cascade — the org
+    # predicate this lane carries was the only difference between three
+    # spellings of the same write.
+    from tortoise.sdk import _registry_stamp_revoked
+    _registry_stamp_revoked(sdk._get_registry(), key_id, now, org_id=org_id)
 
 
 @app.post("/v1/team/keys")
@@ -21821,7 +22038,46 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         final_scopes = [s for s in target_scopes
                         if s in _MINTABLE_SCOPES] or ["graphs:read"]
         delegation_depth = 0
-        caller_key_id = org.get("key_id")
+        # #8694 (revoke cascade) — a SELF-rotate must NOT hang the replacement
+        # off the credential it replaces. `org["key_id"]` is the caller's own
+        # key, so when the caller rotates ITSELF the replacement would be a
+        # live descendant of the displaced row and #8694 would kill it twice
+        # over, one line after this mint decides the replacement is good:
+        # (a) the destructive leg's cascade stamps every live descendant of
+        # `key_id`, and (b) even unstamped, RESOLUTION walks
+        # `created_by_key_id` upward and fails closed on a revoked ancestor
+        # (`key_lineage_live`), so the revealed plaintext would 401 forever.
+        # A rotate INHERITS the displaced key's authority, so the replacement
+        # takes that key's own ancestry — exactly like the owner branch above:
+        # a SIBLING of the row being replaced, never its child. When the caller
+        # rotates a DIFFERENT key (one it minted), the lineage stays the
+        # caller, and the replacement is that victim's sibling — the cascade
+        # never reaches it either way.
+        caller_key_id = (row.get("created_by_key_id")
+                         if key_id == org.get("key_id")
+                         else org.get("key_id"))
+    # ── #8694: never INHERIT a dead chain ──
+    # Resolution makes inherited authority load-bearing (`key_lineage_live`
+    # walks `created_by_key_id` and fails closed), so a replacement parented
+    # onto a revoked-or-absent ancestor is minted DEAD: a 200 whose revealed
+    # plaintext 401s forever — the same failure the SELF-rotate re-parenting
+    # above closes, one branch over. The shape is real data, not a contrivance:
+    # `revoke_api_key`'s own note names it (a parent revoked before this rule
+    # existed, or revoked out of band), and an owner rotating such a child is
+    # exactly who needs it repaired. A dead chain grants nothing to inherit, so
+    # the replacement is minted with NO lineage: its class is unchanged (the
+    # delegated depth and scopes are still the target's, so it is not laundered
+    # into an owner-class key), it simply stops pointing at a credential that
+    # no longer authorizes anything.
+    inherited_lineage_dropped = False
+    if caller_key_id is not None and not await asyncio.to_thread(
+            _key_lineage_live, caller_key_id):
+        inherited_lineage_dropped = True
+        _logger.info(
+            "rotate: dropping the dead inherited lineage %s of %s (org %s) — "
+            "inheriting it would mint a replacement resolution rejects",
+            caller_key_id, key_id, org["org_id"])
+        caller_key_id = None
     if target_graph is not None:
         _ensure_graph_exists(org["org_id"], target_graph)
     # Inherited metadata — a body-omitted value must never WIDEN the replacement
@@ -21942,7 +22198,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     await _async_audit(
         request, org["org_id"], "api_key_rotate",
         resource_type="api_key", resource_id=kid,
-        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked},
+        detail={"replaced_key_id": key_id, "replaced_revoked": replaced_revoked,
+                "inherited_lineage_dropped": inherited_lineage_dropped},
     )
     # #308 (R2): a rotate is a mint — the velocity evaluation must run here
     # exactly as it does on the mint path (its own comment names rotation).
@@ -22131,11 +22388,21 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     org from the key itself and ignore the query (byte-compatible by
     design).
     #2297 POLICY A: the SESSION lane is owner/admin-gated (a member must not
-    revoke keys it cannot toggle — #1148 parity); KEY-auth unchanged."""
+    revoke keys it cannot toggle — #1148 parity); KEY-auth unchanged.
+
+    #8694: revocation CASCADES. Revoking a key also revokes every key DELEGATED
+    from it (its ``created_by_key_id`` descendants, walked by
+    ``revoke_key_descendants`` / ``_registry_revoke_key_descendants``), and one
+    ``api_key_revoke`` audit event names the cascade. The load-bearing half is
+    NOT here: the delegated-lineage gate at RESOLUTION (``key_lineage_live`` /
+    ``_registry_key_lineage_live``) is what makes a revoked ancestor take its
+    children down on every revoke path, including the ones that grow no stamp.
+    The response shape is unchanged (``revoked``/``already``/``revoked_at``)."""
     from tortoise.supabase_control import (
         api_key_by_id,
         get_control_plane,
         is_supabase_enabled,
+        revoke_key_descendants,
     )
     from tortoise.supabase_control import (
         revoke_api_key as _sb_revoke,
@@ -22179,48 +22446,126 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
             # must own the key unconditionally — a None org fails closed
             # (the old strict `!=` behavior), never a silent revoke widen.
             _ensure_key_in_pinned_org(org["org_id"], row.get("org_id"), required=True)
-            if row.get("revoked_at") is not None:
-                return {"revoked": True, "already": True, "key_id": key_id}
             from datetime import datetime
             now = datetime.now(UTC).isoformat()
-            await _cp_offload(
+            if row.get("revoked_at") is not None:
+                # #8694: the parent is already dead, but its delegated children
+                # may still be LIVE (a parent revoked before this rule existed,
+                # or one revoked out of band). Re-revoking is idempotent in the
+                # parent and converges the INVENTORY here — the resolve gate
+                # already made the children unusable, this makes the listing
+                # say so. Response shape is unchanged (byte-identical).
+                # #8694: BEST-EFFORT, like the registry arm below and like the
+                # sweep inside `revoke_api_key` itself. This arm IS the retry
+                # path, so an escape here is STABLE: every retry re-enters it and
+                # 500s about a key that is already revoked.
+                try:
+                    await _cp_offload(
+                        lambda: revoke_key_descendants(get_control_plane(),
+                                                      key_id, now),
+                        op="revoke_key_descendants")
+                except Exception:
+                    logging.getLogger("tortoise.api").exception(
+                        "#8694: the already-revoked convergence sweep for %s "
+                        "failed — the key IS revoked and the revoke stands; "
+                        "descendant stamps may be stale (resolution still "
+                        "refuses them)", key_id)
+                return {"revoked": True, "already": True, "key_id": key_id}
+            cascaded = await _cp_offload(
                 lambda: _sb_revoke(get_control_plane(), key_id, now),
                 op="revoke_api_key")
         except HTTPException:
             raise
         except Exception:
-            import logging
+            # ⛔ NO function-local `import logging` (see the registry branch): it
+            # makes `logging` LOCAL for the whole function and every best-effort
+            # handler above raises UnboundLocalError instead of logging.
             logging.getLogger("tortoise.api").exception("revoke_api_key failed")
             raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+        # #8694: one audit event naming the CASCADE (the rows this revoke
+        # stamped), so a parent revocation's blast radius is legible from the
+        # trail instead of only from the child rows' timestamps.
+        await _async_audit(
+            request, org["org_id"], "api_key_revoke",
+            resource_type="api_key", resource_id=key_id,
+            # #8694: `cascaded: None` = the sweep FAILED and the blast radius is
+            # UNKNOWN. Recording `[]`/0 there would assert "nothing was
+            # delegated", which is a different (and possibly false) fact.
+            detail={"cascaded_key_ids": None if cascaded is None else list(cascaded),
+                    "cascaded": None if cascaded is None else len(cascaded),
+                    "cascade_failed": cascaded is None},
+        )
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
     sdk = _make_sdk(namespace="registry")
     try:
-        rows = sdk._get_registry().query(
-            "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.revoked_at",
-            params={"id": key_id},
-        ).result_set
-        if not rows:
+        # #8694: read the row through the SDK's own by-id reader — the SAME one
+        # `_apikey_revoke` and the lineage gate read, so the three cannot drift
+        # on which columns mean "live" (`_rotatable_key_row` is the OTHER
+        # reader here: it projects the tenancy props a rotate needs, and adding
+        # liveness to a projection nobody asked for is how a cheap revoke read
+        # becomes an expensive one).
+        from tortoise.sdk import (
+            _registry_api_key_row,
+            _registry_revoke_key_descendants,
+            _registry_stamp_revoked,
+        )
+        row = _registry_api_key_row(sdk._get_registry(), key_id)
+        if row is None:
             raise HTTPException(status_code=404, detail="API key not found")
         # #2299: same consolidated fail-closed (registry lane — the resolved
         # org is the authority; keys are org-scoped by the key there).
         # required=True, same as the supabase lane: the resolved org must
         # own the key unconditionally (a None org fails closed, matching
         # the old strict `!=`).
-        _ensure_key_in_pinned_org(org["org_id"], rows[0][0], required=True)
-        if rows[0][1] is not None:
-            return {"revoked": True, "already": True, "key_id": key_id}
+        _ensure_key_in_pinned_org(org["org_id"], row["org_id"], required=True)
         from datetime import datetime
         now = datetime.now(UTC).isoformat()
-        sdk._get_registry().query(
-            "MATCH (k:APIKey {id: $id}) SET k.revoked_at = $now",
-            params={"id": key_id, "now": now},
-        )
+        if row["revoked_at"] is not None:
+            # #8694: same inventory convergence as the Supabase lane above —
+            # BEST-EFFORT, same reason (the row is already revoked, so there is
+            # nothing left to fail: a stale child stamp must not become a 500).
+            try:
+                _registry_revoke_key_descendants(sdk._get_registry(), key_id, now)
+            except Exception:
+                logging.getLogger("tortoise.api").exception(
+                    "#8694: registry inventory convergence for %s failed — the "
+                    "row is ALREADY revoked; descendant stamps may be stale "
+                    "(resolution still refuses them)", key_id)
+            return {"revoked": True, "already": True, "key_id": key_id}
+        _registry_stamp_revoked(sdk._get_registry(), key_id, now)
+        # #8694: revocation CASCADES to the delegated descendants (the same
+        # stamp the Supabase lane performs inside `revoke_api_key`).
+        # ⛔ BEST-EFFORT, mirroring that function: the stamp above IS the revoke,
+        # the sweep only keeps the inventory truthful, and `cascaded = None`
+        # records "unknown" rather than falsely asserting "nothing delegated".
+        try:
+            cascaded = _registry_revoke_key_descendants(sdk._get_registry(),
+                                                        key_id, now)
+        except Exception:
+            logging.getLogger("tortoise.api").exception(
+                "#8694: the REGISTRY revoke cascade for %s failed AFTER the "
+                "stamp — the row is revoked and the revoke stands; the "
+                "descendants' inventory stamp is stale (resolution still "
+                "refuses them)", key_id)
+            cascaded = None
     except HTTPException:
         raise
     except Exception:
-        import logging
+        # ⛔ NO `import logging` HERE: a function-local import makes `logging` a
+        # LOCAL name for the WHOLE function, so the best-effort handlers above
+        # would hit UnboundLocalError and turn the swallowed sweep back into a
+        # 500 — the exact defect they exist to prevent. Module-level import only.
         logging.getLogger("tortoise.api").exception("revoke_api_key failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+    await _async_audit(
+        request, org["org_id"], "api_key_revoke",
+        resource_type="api_key", resource_id=key_id,
+        # #8694: `None` = the sweep FAILED, blast radius UNKNOWN (see the
+        # Supabase lane's note: `[]`/0 asserts "nothing was delegated").
+        detail={"cascaded_key_ids": None if cascaded is None else list(cascaded),
+                "cascaded": None if cascaded is None else len(cascaded),
+                "cascade_failed": cascaded is None},
+    )
     return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
 
@@ -22994,7 +23339,7 @@ class VolunteerContextRequest(BaseModel):
     window: list[VolunteerTurnRequest] = Field(...)
     session_id: str | None = Field(None, max_length=256)
     prior_context: str | None = Field(None, max_length=20000)
-    min_confidence: float = Field(0.7, ge=0.0, le=1.0)
+    min_confidence: float = Field(0.7, ge=0.0, le=1.0)  # SETTLED only — see EOF
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
 
@@ -27804,6 +28149,19 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
             # dedup resolution carries NO terminal filter, so it can re-key
             # the successor onto an already-dead node and raise on the
             # TARGET — the identical retry-proof 500 on the other endpoint.
+            # ⛔ #14796 DECLARED EXCEPTION — these two calls cannot carry the
+            # position axis, and the reason is the CONTRACT, not this call site:
+            # `_prior_state` is a `(status, outdated)` PAIR produced by
+            # `live.classify_lifecycle_fanout` over `live.LIFECYCLE_FANOUT_QUERY`
+            # (3 columns), whose tuple arity is shared with
+            # `sdk._assert_lifecycle_guard`'s statement IN LOCKSTEP — the whole
+            # point of that helper is that the pre-check and the guard ask the
+            # SAME question about the SAME row. Widening it means changing both
+            # statements, the classifier's public tuple and its five consumers
+            # (including the log lines below, which index `[0]`/`[1]`) — a
+            # change to the WRITE GUARD's own residual, which #13450 records as
+            # its separate decision rather than a tidy-up here. Passing an axis
+            # this row does not have would read as answered and answer nothing.
             _prior_state = _terminal_state(pr.existing_id)
             _succ_state = _terminal_state(resolved_pid)
             if _prior_state is not None and _is_terminal_status(*_prior_state):
@@ -45924,6 +46282,14 @@ _ALLOWED_ANALYTICS_PROPS = {
     "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
     "cost_usd", "calls_without_cost", "calls_without_usage",
     "calls_without_tokens", "deadline_aborts", "by_stage",
+    # #5058: the pricing PROVENANCE of ``cost_usd`` — which price book priced
+    # the call(s) (``provider`` / ``table`` / ``mixed`` / ``unknown`` / ``none``),
+    # whether the total is complete, and the table + version that produced it.
+    # Without these the row cannot say whether a ``0.0`` is a free call, an
+    # unpriced one, or a table price — the ambiguity #5058 was filed on, and
+    # the exact silent-strip mode #3359 and #5868 each lost a field to.
+    "cost_source", "cost_complete", "calls_priced_from_table", "calls_metered",
+    "rate_table", "rate_table_version",
     # #3843: the capture_cost row's harness dimension reuses the `harness` key
     # already registered above (the onboarding emits carry it), so no new name
     # is introduced and the flat allowlist is not widened for every event.
@@ -47541,8 +47907,48 @@ def _capture_cost_props(session_id: str, meta: dict,
             _normalise_token_count(llm.get("prompt_cache_hit_tokens")) or 0),
         "prompt_cache_miss_tokens": (
             _normalise_token_count(llm.get("prompt_cache_miss_tokens")) or 0),
-        "cost_usd": round(float(llm.get("cost_usd", 0.0) or 0.0), 6),
+        # #5058: ``None`` when the total is UNKNOWN (every metered call was
+        # unpriced — ``cost_source == "unknown"``). A ``0.0`` there would be
+        # indistinguishable from a genuinely free call, and the row already
+        # carries ``cost_complete: False`` + ``cost_source: "unknown"`` to say
+        # so at the same seam.
+        # (``.get`` default 0.0 on purpose: a row with NO roll-up at all is the
+        # #3824 F2 zeroed shape, not an unknown price — only an explicit
+        # ``None`` from the roll-up declares "unknown".)
+        "cost_usd": (None if llm.get("cost_usd", 0.0) is None
+                     else round(float(llm.get("cost_usd") or 0.0), 6)),
         "calls_without_cost": int(llm.get("calls_without_cost", 0) or 0),
+        # #5058: the pricing PROVENANCE, carried onto the emitted row so the
+        # analytics reader, the capture ledger and the spend ceiling can tell
+        # a provider invoice from a table price from an UNKNOWN total. A row
+        # with ``calls_without_cost > 0`` used to ride here as
+        # ``cost_usd: 0.0`` with its only disclosure in a counter nobody read
+        # — which is how a $0.00 spend ceiling stayed silently disarmed. The
+        # ``cost_source`` value is one of provider / table / mixed / unknown /
+        # none (see ``extractor_v2._rollup_llm``); ``rate_table(_version)``
+        # names the price book in force for the row (``calls_priced_from_table``
+        # says whether it actually priced anything).
+        #
+        # #5058 review P1: the #3824 F2 row — calls WERE made and no roll-up
+        # survived them (``unattributed > 0``, so ``llm`` is ``{}`` here) — is
+        # the definition of an unknown price, and the plain defaults stamped it
+        # ``cost_complete: True`` / ``cost_source: "none"`` next to its own
+        # ``unattributed: 2``: "nothing spent, and we know it" over a capture we
+        # could not measure. It declares UNKNOWN instead. ``cost_usd`` stays
+        # 0.0 on that row (the F2 contract is "every measured field zeroed"),
+        # which the declaration beside it makes readable: the zero is an
+        # absence, not a bill of zero.
+        "cost_complete": bool(llm.get("cost_complete", True)) and not unattributed,
+        "cost_source": (llm.get("cost_source")
+                        or ("unknown" if unattributed else "none")),
+        "calls_priced_from_table": (
+            int(llm.get("calls_priced_from_table", 0) or 0)),
+        # the denominator of ``cost_complete``: calls that reached the
+        # accumulator at all (a capture with none of them has nothing to price
+        # and nothing unknown — the #3824 F2 zeroed shape).
+        "calls_metered": int(llm.get("calls_metered", 0) or 0),
+        "rate_table": llm.get("rate_table"),
+        "rate_table_version": llm.get("rate_table_version"),
         # #3359: a call that returned NO usage block at all (no tokens, no
         # charge) is a distinct disclosure from one that returned tokens but
         # no charge — both ride the row, so neither is silently a clean $0.
@@ -55357,7 +55763,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 207 tracked files (485 distinct
+# ABSOLUTE line number from 210 tracked files (491 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason
@@ -55421,3 +55827,20 @@ def _session_list_conds(actor_filter: str | None) -> tuple[list[str], dict]:
 from tortoise.gate_visibility import report_effective_switches as _report_gates  # noqa: E402
 
 _report_gates()
+
+# ── #14892: ``min_confidence`` bounds SETTLED claims only ────────────────────
+# A contested claim that carries an ACTIVE NAND and is touched by the window is
+# admitted at ANY measured mean, so a caller CANNOT suppress dispute surfacing
+# by raising ``min_confidence`` to 1.0 — a belief floor answers "is this claim
+# well supported", and a dispute does not pose that question. That is the point
+# of #14857; ``tortoise/volunteer.py``'s ``validate_request`` and
+# ``_admitted_dispute`` state it in full. ⛔ Stated at the END of the module on
+# purpose, like the `list_sessions` note above: this file is cited by ABSOLUTE
+# line number (see the census note there), and a comment placed above
+# ``VolunteerContextRequest`` shifts every one of the 60 ``hosted_api.py:<n>``
+# cites whose TARGET LINE NUMBER EXCEEDS that insertion point — every one of
+# them then names the line 8 rows early. (The cites that name an EARLIER line
+# cannot move, and did not.) Measured, and invisible to both
+# ``hosted_api_cite_census.py --check`` (which grades figures, not addresses)
+# and ``tests/test_docs_citation_refs.py`` (a shift onto a different non-blank
+# line stays green). The field carries a one-line pointer instead.

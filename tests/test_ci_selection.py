@@ -2054,6 +2054,37 @@ def test_the_9572_seed_surface_pins_are_selected_on_their_own_modules():
         )
 
 
+def test_the_14858_teardown_pins_are_selected_on_the_module_they_pin():
+    """#14858 review P1: the org-teardown pins must run on a `hosted_api.py` diff.
+
+    `tools/ci_selection.py --register` writes a new file under `core` — the
+    FALLBACK that a `SOURCE_PATTERNS` match REPLACES in `select()`. The three
+    #14858 pins exist to guard `tortoise/hosted_api.py`'s org doors (the
+    `/v1/register` owner-membership seed and its rollback, `/internal/provision`,
+    `/v1/organizations`, `/v1/agent/signup`, `/v1/onboarding/team`), and that
+    module is an EXACT `api` match — so a `core`-only registration selected
+    `api`/`onboarding` and NONE of the three (measured, before the `api` rows:
+    `surfaces=['api','onboarding']`, no `test_14858_*` in `test_files`). Deleting
+    the seed tomorrow would then have run nowhere.
+
+    Asserted on the FILES and the SURFACE: `api` is selected without the entries,
+    so a `surfaces` check alone can only pass.
+    """
+    pins = ("test_14858_hosted_teardown.py",
+            "test_14858_org_teardown.py",
+            "test_14858_register_owner_delete.py")
+    changed = "tortoise/hosted_api.py"
+    assert (REPO / changed).exists(), f"pinned file is gone: {changed}"
+    r = _sel([changed])
+    assert "api" in r["surfaces"], (
+        f"{changed} selects {r['surfaces']}, not api — the premise of this pin "
+        "changed; re-derive it")
+    missing = [p for p in pins if p not in r["test_files"]]
+    assert not missing, (
+        f"{changed} does not select {missing} — the teardown pins sleep on the "
+        "one diff that can remove the teardown they guard (#2938 silent-drop)")
+
+
 def test_the_10180_carry_pin_runs_on_the_module_that_carries_it():
     """#10180 review P2: the promote carry must be pinned where it is written.
 
@@ -15099,6 +15130,12 @@ ROWED_BY_THIS_FOLD = (
     # entry-rule pin sees it and a later edit cannot drop its `durations:` row
     # silently (the defect `#13110` and `#13826` each shipped).
     "test_relation_orientation_14304.py",
+    # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
+    # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
+    # two-orientation read. A file this lane ADDED, so it cannot have a row from
+    # anywhere else; named here so a later edit cannot drop its `durations:` row
+    # silently.
+    "test_14852_edge_direction.py",
     # #13110 (PR #13116) — the fold that registered `goalState` on both public doors.
     # `test_13110_goalstate_doors.py` is a file this fold ADDED; the second is `main`'s own
     # file, which the round-5 review reported rowless and this fold registered — `main` has
@@ -15468,6 +15505,22 @@ ROWED_BY_THIS_FOLD = (
     # and a shard weight that cannot move is not a pin. ⛔ The row is the flat
     # `DEFAULT_FAST_WEIGHT`, not a local reading (`#3400/#4348`).
     "test_14691_noise_evidence.py",
+    # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
+    # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
+    # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
+    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
+    # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
+    # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
+    "test_5058_provider_silent_cost.py",
+    # #8694 (this PR) — delegated-key revocation: the cascade, the lineage gate at
+    # resolution and the two audit rows. Registered on `api`, `core` and `sdk` (one pool
+    # member — the pool is a SET) and rowed in `durations:` at the flat
+    # `DEFAULT_FAST_WEIGHT`, because a file a PR ADDS cannot have a junit reading yet.
+    # ⛔ Until this review round the row was graded by NOTHING: the coverage floor is a
+    # ratio with headroom, so `--integrity` stayed green over a file packed at the flat
+    # default, and this tuple is the only place a row's EXISTENCE is graded.
+    "test_key_revocation_cascade_8694.py",
 )
 
 

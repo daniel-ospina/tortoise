@@ -209,7 +209,7 @@ each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
 `extractor_v2.py:157` (`from . import vet_gate as _vet_gate`, a module-level
 import beside `value_gate`), which is what reaches
 `vet_gate.vet_candidates` at `extractor_v2.py:8464` (⛔ as-of the PIN — §5's numbers below are
-`measured_at_commit`'s by rule, while at HEAD the same call is `:14498`, so re-pointing this one names
+`measured_at_commit`'s by rule, while at HEAD the same call is `:14958`, so re-pointing this one names
 two heads in a single paragraph; `e87d8108c0` did exactly that, `#14183` final review). That importer is L3's
 declared family (§3), so the single inbound edge is inside one lane rather than
 across the dependency graph: a `vet_gate` interface change is L3's business.
@@ -296,8 +296,8 @@ count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
 `tortoise/hosted_backup.py` — a file the population had not previously reached,
 carrying no `:Document` mention at `4f68a2aa7`, whose served-label bound added
 the pre-D10 dump/restore refusal and repair prose — #11682's BM25 corpus-join
-comment (`tortoise/search_engine.py:3512` — the counted `:Document` line; the block opens at
-`:3510`, one added line in an existing file, re-measured at this head because the
+comment (`tortoise/search_engine.py:3541` — the counted `:Document` line; the block opens at
+`:3539`, one added line in an existing file, re-measured at this head because the
 `:2107`/`:2109` this sentence used to carry was true only at `d06c001ff9` and had
 drifted since) — #12015's edge-vector prose, which added three lines to that same
 `hosted_backup.py` bound and one to `tortoise/cache_projection.py` (a file the
@@ -314,16 +314,16 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4543`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:37983` and `_file_human_approval`'s `:38025`, one line each in a file this population already
+`tortoise/sdk.py:38022` and `_file_human_approval`'s `:38064`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4448` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4543`; `sdk.py:37483` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37514`
+`:Document` retirement prose is at `:4543`; `sdk.py:37522` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37553`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:37983` in `record_decision` (opening `:37963`;
-`:37982` is the `:Source` line immediately above it) and `:38025` in `_file_human_approval`
-(opening `:38003`)**), whose
+`:Document` docstring lines are `:38022` in `record_decision` (opening `:38002`;
+`:38021` is the `:Source` line immediately above it) and `:38064` in `_file_human_approval`
+(opening `:38042`)**), whose
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the

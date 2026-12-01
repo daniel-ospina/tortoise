@@ -74,7 +74,7 @@ def test_invite_accept_flow_with_rbac(api, session_jwt):
     assert member_id in member_ids, f"accepted member missing: {member_ids}"
 
     # RBAC: a plain member cannot remove members (owner/admin only)
-    r = api.delete(f"/v1/organizations/{org_id}/members/{owner_id}", headers=hm)
+    r = api.fetch(f"/v1/organizations/{org_id}/members/{owner_id}", method="DELETE", headers=hm)
     assert r.status == 403, f"member removing owner must 403, got {r.status}"
 
 
@@ -111,5 +111,5 @@ def test_cross_team_key_revoke_403(api, tenant_factory):
     assert r.status == 200, r.text()
     b_key_id = r.json()["id"]
 
-    r = api.delete(f"/v1/team/keys/{b_key_id}", headers=ha)
+    r = api.fetch(f"/v1/team/keys/{b_key_id}", method="DELETE", headers=ha)
     assert r.status == 403, f"cross-team revoke must 403, got {r.status}: {r.text()}"

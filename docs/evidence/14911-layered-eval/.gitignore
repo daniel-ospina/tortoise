@@ -1,0 +1,5 @@
+# The SDK event log is raw JSONL, many hundreds of KB — scratch, not evidence.
+# The tier artifacts (out/tier-*.json) ARE evidence and are committed.
+out/events.jsonl
+out/events.jsonl.position
+out/smoke/

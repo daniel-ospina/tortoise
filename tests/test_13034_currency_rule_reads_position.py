@@ -532,6 +532,161 @@ class TestTheEpEvidenceSet:
             sdk.close()
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# 3b. #14796 — a record ended on the POSITION axis at every READER
+# ══════════════════════════════════════════════════════════════════════════
+
+
+@_needs_db
+class TestAnEndedOnPositionRecordIsNotServedAsMeasured:
+    """#14796 — the reader sites, on a record ended ONLY by the position axis.
+
+    `why._assemble_ep_rows` and all three rankers' signal batches gate a stored
+    posterior on `is_terminal_status` so a terminal record never serves it as a
+    MEASUREMENT (#2490). Every one of those sites passed TWO of the four
+    inputs — `(status, outdated)` — so a record ended on the POSITION axis
+    (`isClosed`, or a stage in the resolved `terminal` slot) with its status
+    still `live` took neither branch: `why` — the surface every agent read goes
+    through — answered `ep_state: "measured"` at the full stored posterior, and
+    so did the ranking rows.
+
+    The assertions are on the CLASSIFICATION, both sides of one write, on the
+    same claim: the value itself does not move (a #2490 ending freezes the
+    decayed posterior, it does not delete it), so a test that only asserted
+    "confidence changed" would pass for the wrong reason. `confidence_mean`
+    stays at the stored 0.9 and only `has_ep` / `ep_state` move — `measured` ⇒
+    `baseline`, the shared resolver's word for "a stored value EP did not
+    measure".
+    """
+
+    #: The two position markers, written verbatim through the props door — the
+    #: same two shapes `tests/test_13450_ep_position_axis_participation.py`
+    #: parameterises for the EP input arm, plus the WORD-axis control that
+    #: already worked, so a regression in either direction is visible.
+    _ENDINGS: ClassVar[tuple[tuple[str, dict], ...]] = (
+        ("isClosed", {"isClosed": True}),
+        ("terminal slot", {"pipelineSlot": "terminal"}),
+        ("word axis (control)", {"status": "deprecated"}),
+    )
+
+    @staticmethod
+    def _measured_claim(sdk) -> str:
+        """A live Point carrying a MEASURED pair — α=9, β=1 ⇒ mean 0.9."""
+        sfx = uuid.uuid4().hex[:8]
+        pid = sdk._create_point("statement", f"pos-{sfx}",
+                               status="live")["id"]
+        sdk._update_entity(pid, posterior_alpha=9.0, posterior_beta=1.0)
+        return pid
+
+    @staticmethod
+    def _end(sdk, pid: str, props: dict) -> None:
+        # ⛔ THROUGH THE SDK'S WRITE DOOR, NOT `proj.g.query`: the raw cypher these
+        # fixtures used to write is exactly the untyped receiver `tools/sdk_privatise.py`
+        # ratchets, and this file added two of them (#14801 review, finding 4).
+        #
+        # ⛔ AND THE CONTROL'S WORD IS `deprecated`, NOT `superseded` (#14801 review,
+        # round 2, measured). `_update_entity` is the apply-first door (the one
+        # `update_knowledge` relays into), and it calls
+        # `_assert_supersession_names_a_successor` (ONTOLOGY §5), which REFUSES a bare
+        # `status='superseded'` on a Point with no successor — measured through BOTH
+        # doors, `ValueError: update_knowledge refused status='superseded' … with no
+        # successor`. So the raw `SET n.status = 'superseded'` this fixture used to run
+        # was writing a state the product refuses to create, and no SDK door can
+        # reproduce it. `deprecated` is the terminal word that needs NO successor
+        # (`live.TERMINAL_STATUS_VALUES` ∪ `LEGACY_NON_CURRENT_STATUS_VALUES`), so the
+        # control keeps its subject — a terminal WORD alone, with neither position
+        # marker, stops the record being served as measured — while the write is legal.
+        # What is NOT identical to the raw statement: the word, and the journal record
+        # the door writes. Both are stated rather than glossed.
+        sdk._update_entity(pid, **props)
+
+    @staticmethod
+    def _surfaces(sdk, pid: str) -> dict:
+        """Every reader that decides "is this a measurement?" for one claim.
+
+        The same five `tests/test_11702_absent_belief_state.py` reads in
+        `_assert_absent_everywhere`, reached through the SAME calls: the real
+        queries, not a hand-built row — a hand-built row would pin this test to
+        the column order it was written against and could pass while the live
+        `RETURN` had stopped carrying the position columns.
+        """
+        from tortoise.ranking import (
+            GapsRanker,
+            GraphRanker,
+            StateRanker,
+            SubgraphExpander,
+        )
+        from tortoise.why import assemble_why_blocks
+
+        proj = sdk._get_proj()
+        node = next(n for n in SubgraphExpander(projection=proj).expand(
+            [pid], depth=1)["nodes"] if n.get("id") == pid)
+        return {
+            "why": assemble_why_blocks(proj, [pid])[pid].get("ep") or {},
+            "graph_ranking": GraphRanker(
+                projection=proj)._fetch_signals([pid], "point")[pid],
+            "recall_ranking": StateRanker(
+                projection=proj)._fetch_point_signals([pid])[pid],
+            "gaps_ranking": GapsRanker(
+                projection=proj)._fetch_confidence_signals(
+                    [pid], labels=["Point"])[pid],
+            "subgraph_node": node,
+        }
+
+    @pytest.mark.parametrize("axis,props", _ENDINGS)
+    def test_every_reader_stops_calling_it_measured(self, axis, props):
+        sdk = _fresh_sdk()
+        try:
+            pid = self._measured_claim(sdk)
+            before = self._surfaces(sdk, pid)
+            # ⛔ THE FIXTURE MUST REACH `measured` FIRST. Without this the
+            # assertions below could pass because nothing was ever believed —
+            # the vacuity class this file's own comments keep naming.
+            assert before["why"].get("has_ep") is True, before["why"]
+            assert before["why"].get("ep_state") == "measured", before["why"]
+            for surface in ("graph_ranking", "recall_ranking",
+                            "gaps_ranking", "subgraph_node"):
+                assert before[surface].get("ep_state") == "measured", (
+                    f"{surface} did not reach `measured` before the ending: "
+                    f"{before[surface]}")
+
+            self._end(sdk, pid, props)
+            after = self._surfaces(sdk, pid)
+
+            # (a) `why` — the customer-visible one. `has_ep` false ⇒ no
+            # measured posterior for an ended record.
+            assert after["why"].get("has_ep") is False, (
+                f"a record ended by {axis} is still served as MEASURED EP on "
+                f"`why`: {after['why']}")
+            assert after["why"].get("measured") is False, after["why"]
+            assert after["why"].get("ep_state") == "baseline", after["why"]
+
+            # (b) the ranking rows + the subgraph metadata. Collected, not
+            # short-circuited: the failure must name EVERY surface still
+            # calling it measured, not just the first one in the tuple.
+            still_measured = sorted(
+                surface for surface in ("graph_ranking", "recall_ranking",
+                                        "gaps_ranking", "subgraph_node")
+                if after[surface].get("ep_state") != "baseline")
+            assert not still_measured, (
+                f"a record ended by {axis} is still classified `measured` on "
+                f"{still_measured}: "
+                + repr({s: after[s] for s in still_measured}))
+            for surface in ("recall_ranking", "gaps_ranking"):
+                assert after[surface].get("has_ep") is False, after[surface]
+
+            # (c) the VALUE does not move — an ending reclassifies, it does not
+            # erase. This is what stops a green here from meaning "the read
+            # broke": the same stored 0.9 is still reported, only no longer as
+            # a measurement.
+            assert after["why"].get("confidence_mean") == pytest.approx(0.9), (
+                after["why"])
+            assert after["recall_ranking"].get("confidence") == pytest.approx(
+                0.9), after["recall_ranking"]
+        finally:
+            sdk.close()
+
+
 class TestTheMcpTagArm:
     """`tortoise_query(tag=…)` used to carry its own `status != 'retracted'`."""
 
@@ -666,19 +821,24 @@ _CENSUS_MODULES = (
     # (MEASURED over a mutant restoring that arm: zero hits). The row is
     # therefore a second line of defence, not the pin on this defect: the
     # structural pin below is what trips a reversion.
-    # ⛔ The membership arm is deliberately NOT added here. MEASURED at this head:
-    # teaching the detector `ast.In` produces ~10 pre-existing hits across
-    # `sdk.py` and `derived_invalidation.py`, and several are currency answers that
-    # read the word axis ALONE (`derived_invalidation.py:952`/`:999`,
-    # `sdk.py:27843`, `sdk.py:37177`, `sdk.py:37179`) — the SAME class #13450 fixed,
-    # whose widening is the ingest/direct-edge decision this PR states as a
-    # residual rather than a tidy-up. Landing the detector without that decision
-    # would either red four modules this PR does not own or exempt them by
-    # `(module, word)`, which is fail-open for any NEW bad membership there. The
-    # population is measured and filed instead; the ep.py reversion is caught
-    # STRUCTURALLY by `tests/test_13450_...::test_ep_imports_the_shared_answer...`
-    # (a real `ast.Call` to `ending_axes`, no `Name`/`Attribute` of the vocabulary),
-    # which is comment-immune — that is the arm the reversion trips.
+    # ⛔ The membership arm (`ast.In` / `ast.NotIn`) IS now taught, and it was
+    # measured before it shipped rather than assumed (#14796). The reason it was
+    # withheld until now is recorded here because it was TRUE of the detector as
+    # it stood: the arm keys on the operand's NAME, and every currency membership
+    # the fleet actually writes is spelled `x in TERMINAL_EXCLUDED_STATUSES` —
+    # whose COMPARATOR is an `ast.Name`, which `_name()` resolves to `""` unless
+    # the name is the bare local `status`. So the arm adds ZERO hits at this head
+    # across ALL of `tortoise/` (measured, both `ast.In` and `ast.NotIn`, over the
+    # whole tree): it catches a membership against a LITERAL vocabulary tuple
+    # (`status in ('retracted', 'superseded')`), which is how a future re-spelling
+    # would most naturally be written.
+    # ⛔ What it still does NOT catch, stated so the guard is not read as wider
+    # than it is: `status in TERMINAL_EXCLUDED_STATUSES`, `status.lower() in …`,
+    # and an `ast.Subscript` operand (`props["status"] == "retracted"`) are all
+    # invisible. The SPELLING census is therefore the second line of defence; the
+    # structural pin is the KEYWORD census below
+    # (`TestEveryCurrencyCallHandsItBothAxes`), which fails closed on the shared
+    # predicate itself and cannot be satisfied by a comment.
     "tortoise/ep.py",
 )
 
@@ -750,6 +910,22 @@ def _currency_comparisons(path: str) -> list[str]:
         # reddening a module this PR does not own.
         if isinstance(node, ast.Name) and node.id == "status":
             return "status"
+        # #14796 (review round 8): the CONTAINER arm. A membership is written
+        # against a literal collection — `status in ('retracted', 'superseded')`
+        # — whose comparator is an `ast.Tuple` / `ast.Set` / `ast.List`, NEVER an
+        # `ast.Constant`. Without this arm `_name` answered "" for exactly the
+        # shape the `ast.In` branch below documents, so that arm measured ZERO
+        # hits while its comment claimed the coverage: measured at 5fc92e3,
+        # `status in ('retracted','superseded')` → no hit and `status ==
+        # 'retracted'` → one. The element that would have been the right-hand
+        # word is returned, so the report keeps naming the terminal word rather
+        # than the container.
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for elt in node.elts:
+                named = _name(elt)
+                if named and _PY_COMPARISON.match(named):
+                    return named
+            return ""
         return ""
 
     for node in ast.walk(tree):
@@ -762,6 +938,18 @@ def _currency_comparisons(path: str) -> list[str]:
             for op, comp in zip(node.ops, node.comparators,
                                  strict=True):
                 right = _name(comp)
+                # #14796: membership too — a currency test written as
+                # `status in ('retracted', 'superseded')` answers the same
+                # question as `status == 'retracted'` and was invisible before.
+                if isinstance(op, (ast.In, ast.NotIn)):
+                    if "status" not in (left + right):
+                        continue
+                    word = (left if _PY_COMPARISON.match(left or "") else
+                            right if _PY_COMPARISON.match(right or "") else "")
+                    if word:
+                        found.append(f"{path}:{node.lineno}: "
+                                     f"{left} in {word!r}")
+                    continue
                 if not isinstance(op, (ast.Eq, ast.NotEq)):
                     continue
                 if "status" not in (left + right):
@@ -795,6 +983,77 @@ class TestNoReaderRespellsThePredicate:
         )
         hits = _currency_comparisons(str(scratch))
         assert any("status vs 'retracted'" in hit for hit in hits), hits
+
+    def test_the_census_sees_a_membership_against_a_literal_collection(
+            self, tmp_path):
+        """Non-vacuity pin for `_name`'s container arm (#14796, review round 8).
+
+        The `ast.In`/`ast.NotIn` arm's own comment claims it catches
+        `status in ('retracted', 'superseded')`. It did NOT: the comparator is an
+        `ast.Tuple`, `_name` had no container arm, and the arm measured ZERO hits
+        on exactly the spelling it advertised (measured at 5fc92e3). The arm is
+        therefore asserted on a scratch module — a detector that advertises a
+        coverage it does not have is the fail-open shape this class exists to
+        prevent, and silence is indistinguishable from soundness.
+        """
+        scratch = tmp_path / "scratch_membership.py"
+        scratch.write_text(
+            "def _decide(status):\n"
+            "    if status in ('retracted', 'superseded'):\n"
+            "        return True\n"
+            "    return False\n",
+            encoding="utf-8",
+        )
+        hits = _currency_comparisons(str(scratch))
+        assert any("status in 'retracted'" in hit for hit in hits), hits
+
+        scratch_set = tmp_path / "scratch_membership_set.py"
+        scratch_set.write_text(
+            "def _decide(status):\n"
+            "    return status not in {'retracted', 'deprecated'}\n",
+            encoding="utf-8",
+        )
+        set_hits = _currency_comparisons(str(scratch_set))
+        assert any("status in 'deprecated'" in hit
+                   or "status in 'retracted'" in hit
+                   for hit in set_hits), set_hits
+
+    def test_the_hit_wire_carries_the_position_axis(self):
+        """The PRODUCER half of the ask lane's D8 gate (#14796, round 8).
+
+        `ask_lane._ask_d8_decoration_unavailable` reads `isClosed` /
+        `pipelineSlot` off the HIT dict, and only
+        `tests/test_2294_ask_degradation_gate.py` covered it — by BUILDING the
+        dict itself, so the gate was green while no production hit carried the
+        keys and the conversion was INERT (measured at 5fc92e3). This pins the
+        wire: `to_dict()` emits both when the producing query projected them,
+        normalising the marker the way every reader reads it, and emits NEITHER
+        when it did not (the additive rule that keeps an unprojected hit
+        byte-identical).
+        """
+        from tortoise.search_engine import SearchResult
+
+        projected = SearchResult(
+            id="pt_x", content="c", point_kind="Point",
+            status="live", is_closed=1, pipeline_slot="terminal",
+        ).to_dict()
+        assert projected["isClosed"] is True, projected
+        assert projected["pipelineSlot"] == "terminal", projected
+        # ⛔ The integer must read as an ENDING, not as its identity: the Cypher
+        # twin tests `coalesce(n.isClosed, false) <> false` and
+        # `live.is_position_ended` reads the marker by `bool()`, so `isClosed=1`
+        # is ended on both. A wire that shipped `1` as-is would let a consumer
+        # that reads `is True` disagree with every other reader (the audit
+        # defect of the same round).
+        assert SearchResult(
+            id="pt_y", content="c", point_kind="Point", is_closed=0,
+        ).to_dict()["isClosed"] is False
+
+        unprojected = SearchResult(
+            id="pt_z", content="c", point_kind="Point", status="live",
+        ).to_dict()
+        assert "isClosed" not in unprojected, unprojected
+        assert "pipelineSlot" not in unprojected, unprojected
 
     def test_no_module_outside_live_spells_a_terminal_currency_filter(self):
         offenders = []
@@ -834,3 +1093,419 @@ class TestNoReaderRespellsThePredicate:
             src = Path(module).read_text(encoding="utf-8")
             assert symbol in src, f"{module} no longer uses {symbol}"
             assert live.__name__ and symbol in dir(live)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 6. #14796 — the STRUCTURAL census: every call hands the predicate its axes
+# ══════════════════════════════════════════════════════════════════════════
+
+#: The predicate under census. BOTH spellings, because a module is free to alias
+#: the import (`from tortoise.live import is_terminal_status as _is_terminal_status`,
+#: which `mcp_server` does) and an alias is still a call to this rule.
+_PREDICATE_NAMES = frozenset({"is_terminal_status", "_is_terminal_status"})
+
+#: The two keyword-only inputs that carry the POSITION axis. ONE of them is
+#: enough: `is_closed` alone answers "the durable marker is set", and
+#: `stage_slot` alone answers "a terminal stage", and a caller that has only one
+#: of them must still hand over what it has.
+_AXIS_KEYWORDS = frozenset({"is_closed", "stage_slot"})
+
+#: ⛔ THE DECLARED EXCEPTIONS — one entry per CALLABLE, never per module, so a
+#: NEW call in an exempted module still reds. The key is
+#: ``(module, enclosing qualname)``; the value is the reason, and the reason is
+#: asserted non-empty (an empty reason is how an exemption list becomes a
+#: fail-open list).
+#:
+#: ⛔ Adding an entry is a DECISION, not a tidy-up: it says "this call cannot
+#: answer the position axis", and the argument has to be about the ROW it is
+#: given, not about the module it lives in or the amount of work it would take.
+_TERMINAL_CALL_EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("tortoise/hosted_api.py", "_execute_commit_writes"): (
+        "The row is a 3-tuple from `live.classify_lifecycle_fanout` over "
+        "`live.LIFECYCLE_FANOUT_QUERY`, whose arity is shared IN LOCKSTEP with "
+        "`sdk._assert_lifecycle_guard`'s statement — the pre-check and the write "
+        "guard must ask the same question about the same row, so widening it "
+        "changes both statements, the classifier's public tuple and its five "
+        "consumers. That is the WRITE GUARD's own residual, recorded as #13450's "
+        "separate decision. See the site comment in hosted_api.py."),
+    ("tortoise/planned_occurrence.py", "_resolve_plan"): (
+        "The POSITION axis is answered by each CALLER, before any write: both "
+        "writers ask `plan_position(...)[\"ended\"]` — the ONE answer to 'still "
+        "open, ended, or unresolvable' — as their first act after this resolver "
+        "returns, and produce the '(closed marker set)' refusal this gate does "
+        "not. Re-deriving the resolved stage's slot here was tried and MEASURED "
+        "wrong (it reordered two pinned refusals and minted a second spelling of "
+        "a rule `plan_position` owns). A new caller must repeat that gate."),
+    ("tortoise/sdk.py", "_is_terminal_point_word"): (
+        "Not a currency call: its input is a status WORD from a row the caller "
+        "already holds, and what it feeds is the word reported in a refusal "
+        "message. It has no position axis to pass and none could be given to it; "
+        "renamed from `_is_terminal_point_status` so the census (and a reader) "
+        "can tell it apart from the reader rule."),
+}
+
+
+def _terminal_call_sites(path: str) -> list[tuple[str, int, frozenset[str]]]:
+    """Every CALL to the currency predicate in ``path`` — code, never prose.
+
+    Returns ``(enclosing qualname, lineno, keyword names)`` per call.
+
+    ⛔ ``live.py`` is NOT scanned — see ``_census_modules``, which excludes the
+    module that DECLARES the rule outright (``p.name != "live.py"``). It is an
+    EXCLUSION, not a name-based grandfather list: there is no per-callable
+    allowance for that file anywhere in this test, so its own axis-less calls
+    (``:671``, ``:696``, ``:1295`` at this head) are UNSCANNED. Stated because an
+    earlier cut of this docstring said the opposite — that the file was scanned
+    and its calls grandfathered by name — which would tell a reader auditing
+    coverage that the declaring module is covered when it is not.
+    """
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    out: list[tuple[str, int, frozenset[str]]] = []
+    stack: list[str] = []
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            stack.append(node.name)
+            for child in ast.iter_child_nodes(node):
+                _visit(child)
+            stack.pop()
+            return
+        if isinstance(node, ast.Call):
+            fn = node.func
+            name = (fn.id if isinstance(fn, ast.Name)
+                    else fn.attr if isinstance(fn, ast.Attribute) else None)
+            if name in _PREDICATE_NAMES:
+                out.append((".".join(stack), node.lineno,
+                            frozenset(k.arg for k in node.keywords
+                                      if k.arg is not None)))
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+
+    _visit(tree)
+    return out
+
+
+def _axis_less_calls(paths) -> tuple[list[str], list[str], int]:
+    """``(offenders, exempted, total)`` over the given modules."""
+    offenders: list[str] = []
+    exempted: list[str] = []
+    total = 0
+    for path in paths:
+        rel = str(path)
+        for qualname, lineno, kwargs in _terminal_call_sites(rel):
+            total += 1
+            if kwargs & _AXIS_KEYWORDS:
+                continue
+            if (rel, qualname) in _TERMINAL_CALL_EXCEPTIONS:
+                exempted.append(f"{rel}:{lineno} ({qualname})")
+                continue
+            offenders.append(f"{rel}:{lineno} ({qualname or '<module>'}) "
+                             f"passes only {sorted(kwargs)}")
+    return offenders, exempted, total
+
+
+def _census_modules() -> list[Path]:
+    """Every ``tortoise/**/*.py`` except the module that DECLARES the predicate."""
+    return sorted(p for p in Path("tortoise").rglob("*.py")
+                  if p.name != "live.py" and "__pycache__" not in p.parts)
+
+
+class TestEveryCurrencyCallHandsItBothAxes:
+    """#14796 — the KEYWORD census. Structure, so a comment cannot satisfy it.
+
+    The spelling census above can only see a comparison written out by hand. The
+    defect this class exists for is the opposite shape: a module that DOES import
+    the shared predicate and then hands it two of its four inputs. That is
+    invisible to any regex over the source and visible to the AST in one pass —
+    so this test walks every call in the package and asks the one question that
+    decides it: did the caller pass `is_closed=` or `stage_slot=`?
+
+    ⛔ IT FAILS CLOSED. There is no module-level exemption and no "the module is
+    mostly converted" allowance: an unlisted axis-less call reds, and adding an
+    entry to `_TERMINAL_CALL_EXCEPTIONS` is a decision that has to be argued
+    about the ROW that call is given (see the reasons there). A key is a
+    ``(module, enclosing qualname)`` pair, so a NEW call inside an exempted
+    callable still reds, and a new callable in an exempted module certainly does.
+    """
+
+    def test_no_call_site_omits_the_position_axis(self):
+        offenders, exempted, total = _axis_less_calls(_census_modules())
+        assert not offenders, (
+            "these calls hand `is_terminal_status` the lifecycle word only, so a "
+            "record ended on the POSITION axis (`isClosed`, or a stage in the "
+            "resolved `terminal` slot) is classified as STILL CURRENT there. Pass "
+            "the axis from the row in hand (design §6 requires one question, two "
+            "sources), or register the call in `_TERMINAL_CALL_EXCEPTIONS` with "
+            "the reason the ROW cannot carry it:\n" + "\n".join(offenders))
+        # ⛔ NON-VACUITY: a census that scanned nothing would also report no
+        # offenders, which is the fail-open shape this class exists to prevent.
+        # The floor is the measured population at #14796's head (25 calls across
+        # 14 modules, 21 of them carrying the axis), stated as a FLOOR rather
+        # than an equality so a conversion that REMOVES a call (by deleting the
+        # read) is still allowed while a scan that silently stopped seeing the
+        # tree reds.
+        assert total >= 20, (
+            f"the keyword census found only {total} calls to the shared "
+            f"predicate across {len(_census_modules())} modules — it is no "
+            "longer looking at the tree it is meant to guard")
+        assert len(exempted) == 4, (
+            "the declared-exception population moved; the register and the tree "
+            f"must be re-measured together (exempted: {exempted})")
+
+    def test_the_exception_register_cannot_be_satisfied_by_a_module(self):
+        """A key is a CALLABLE, and it carries a reason — asserted, not assumed.
+
+        This is the anti-fail-open half of the register: a ``("tortoise/x.py",
+        "")`` entry would exempt a whole module, and an empty reason would make
+        the exemption undocumented. Both are refused here rather than described
+        in a comment.
+        """
+        for (module, qualname), reason in _TERMINAL_CALL_EXCEPTIONS.items():
+            assert module.startswith("tortoise/") and module.endswith(".py"), (
+                f"exception key is not a module path: {module!r}")
+            assert qualname, (
+                f"{module} carries a MODULE-LEVEL exemption — the census must "
+                "name the callable that cannot answer the axis")
+            assert len(reason.split()) >= 15, (
+                f"the exception for {module}::{qualname} is not a reason; a "
+                "bare token here is how an exemption list becomes fail-open")
+
+    def test_the_census_sees_an_axis_less_call(self, tmp_path):
+        """Non-vacuity pin, on a scratch module — the detector's own truth table.
+
+        Without this, a refactor that stopped resolving `ast.Call` nodes (or
+        started filtering on the wrong keyword set) would leave the test above
+        green over a tree of axis-less calls.
+        """
+        scratch = tmp_path / "scratch_axisless.py"
+        scratch.write_text(
+            "from tortoise.live import is_terminal_status\n"
+            "\n"
+            "def decide(row):\n"
+            "    return is_terminal_status(row[4], bool(row[5]))\n"
+            "\n"
+            "def decide_with_axis(row):\n"
+            "    return is_terminal_status(row[4], bool(row[5]),\n"
+            "                              is_closed=row[6])\n",
+            encoding="utf-8",
+        )
+        offenders, exempted, total = _axis_less_calls([scratch])
+        assert total == 2, (offenders, exempted, total)
+        assert len(offenders) == 1, offenders
+        assert "decide" in offenders[0] and "decide_with_axis" not in offenders[0], (
+            offenders)
+
+
+# ══ #14796 review round 9 — the two halves a finding's remedy left unpinned ═══
+# Both exist because a recorded finding's FIX had no assertion behind it: deleting
+# the primary path's `is_closed=`/`pipeline_slot=` kwargs left 288 passed/0 failed
+# across five suites, and reverting audit's `bool(carrier_closed)` to `is True`
+# left 474 green across five audit files. Pinned here (not in a new file) because
+# this module is already the position-axis home AND already manifest-registered,
+# so the pin adds no row to `config/ci-surfaces.yml` — an insert there would shift
+# every `ci-surfaces.yml:NNNN` pointer below it (`:8825`, `:10481`, `:6387-:6717`).
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# ── 1. the primary decoration actually forwards the pair ──────────────────────
+def _fts_query_tree() -> ast.AST:
+    """``_tortoise_fts_query``'s body, parsed from the shipped sdk.py."""
+    source = (_REPO_ROOT / "tortoise" / "sdk.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_tortoise_fts_query":
+            return node
+    raise AssertionError(
+        "tortoise/sdk.py no longer defines _tortoise_fts_query — this pin's "
+        "subject moved, and it must be re-pointed rather than deleted")
+
+
+def _segment(source: str, node: ast.AST) -> str:
+    return ast.get_source_segment(source, node) or ""
+
+
+def test_the_primary_hit_carries_the_position_axis_from_the_state_map():
+    """FAIL VALUE: both keys absent from every primary-path hit.
+
+    The D8 gate in ``tortoise/ask_lane.py`` and ``time_aware.is_stale_entry``
+    read ``isClosed``/``pipelineSlot`` off the hit dict. ``SearchResult.to_dict``
+    emits them only when the producing query projected them, so this call site
+    is the whole producer half of the chain: with the kwargs gone the axis is
+    inert on EVERY production read while the suite stays green (measured above).
+    """
+    source = (_REPO_ROOT / "tortoise" / "sdk.py").read_text(encoding="utf-8")
+    body = _fts_query_tree()
+    calls = [n for n in ast.walk(body)
+             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "SearchResult"]
+    # ⛔ EXACTLY ONE, and the pin is required on EVERY one of them. A pin that
+    # merely required SOME call to carry the pair would go GREEN the day a second
+    # (dead, feature-flagged, or unreachable) construction site appeared carrying
+    # the kwargs while the real producer lost them — measured: a dead
+    # `if False:` `SearchResult(..., is_closed=…)` beside a stripped producer
+    # left this whole file green over an inert axis. The count is asserted because
+    # the answer "which call is the producer" is not decidable from source order.
+    assert len(calls) == 1, (
+        "the SearchResult construction count in _tortoise_fts_query moved "
+        f"({len(calls)}, expected 1) — re-point this pin at the producer rather "
+        "than letting a second site satisfy it")
+    found = {}
+    for call in calls:
+        for kw in call.keywords:
+            if kw.arg in ("is_closed", "pipeline_slot"):
+                found.setdefault(kw.arg, []).append(kw)
+
+    for kwarg, key in (("is_closed", "isClosed"), ("pipeline_slot", "pipelineSlot")):
+        assert kwarg in found, (
+            f"`{kwarg}=` is gone from _tortoise_fts_query's SearchResult(...) — "
+            f"the {key} marker then never reaches a hit and the position axis is "
+            "inert on every primary-path read")
+        for kw in found[kwarg]:
+            segment = _segment(source, kw.value)
+            assert "point_state" in segment, (
+                f"`{kwarg}=` no longer reads the epistemic state map "
+                f"(got {segment!r}) — the SAME map `status`/`outdated` come from "
+                "is the contract the recorded surface rows describe")
+            assert f'"{key}"' in segment, (
+                f"`{kwarg}=` reads a key other than {key!r} (got {segment!r}) — a "
+                "wrong STATE-MAP KEY leaves the gate inert with the suite green, "
+                "the exact class this pin exists for")
+
+
+# ── 2. audit's isClosed coercion, executed ───────────────────────────────────
+def _audit_4b_state():
+    """``audit_graph``'s nested ``_4b_state(row)``, as a callable.
+
+    The function is nested (it is a closure over ``audit_graph``'s locals with
+    no free variables), so it is rebuilt from its own code object instead of
+    copied: the test then executes the SHIPPED coercion rather than a paraphrase
+    of it. A refactor that lifts it out of ``audit_graph`` reds this lookup
+    (fail-closed) and the pin is re-pointed, never deleted.
+    """
+    import types
+
+    from tortoise import audit
+
+    candidates = [c for c in audit.audit_graph.__code__.co_consts
+                  if isinstance(c, types.CodeType) and c.co_name == "_4b_state"]
+    # ⛔ EXACTLY ONE: `next()` would silently execute the FIRST of two same-named
+    # nested functions, i.e. possibly a dead one, and the pin would then certify a
+    # coercion nothing runs.
+    assert len(candidates) == 1, (
+        "expected exactly one nested `_4b_state` in audit_graph, found "
+        f"{len(candidates)} — re-point this pin rather than trusting source order")
+    return types.FunctionType(candidates[0], audit.__dict__)
+
+
+def _row(*, carrier_status="live", carrier_closed=1, carrier_slot=None,
+         carrier_outdated=False, next_status="live", next_closed=None,
+         next_slot=None, next_outdated=False):
+    """One ``rows4b`` row, in the tuple order ``_4b_state`` unpacks.
+
+    The row is a supersession with a claimed successor: an active IMPL edge from
+    an operator Point onto a live successor. Only the position columns vary.
+    """
+    row = [None] * 30
+    row[0], row[1], row[2] = "sup-id", "sup-name", "sup-sb"   # sup_id/name/sb
+    row[3], row[4] = "IMPL", 0                                # edge_type, idx
+    row[5], row[6] = True, "IMPL"                             # is_op_flag, op_type
+    row[7], row[8] = "source", "source"                       # direction, edge_direction
+    row[9], row[10], row[11] = ["Point"], "active-id", "active-nid"
+    row[12], row[13] = True, None                             # sup_flag, sup_op_type
+    row[14], row[15] = 1, "carrier-id"                        # carrier_count, _carrier_id
+    row[16], row[17] = carrier_status, None                   # carrier_status, carrier_sb
+    row[18], row[19], row[20] = True, "IMPL", carrier_outdated
+    row[21], row[22], row[23] = 1, next_status, next_outdated
+    row[24], row[25] = True, "IMPL"                           # next_is_operator, next_op_type
+    row[26], row[27] = carrier_closed, carrier_slot           # carrier_closed, carrier_slot
+    row[28], row[29] = next_closed, next_slot                 # next_closed, next_slot
+    return row
+
+
+def test_a_stored_integer_marker_is_an_ending_in_the_audit_row():
+    """FAIL VALUE: ``carrier_terminal=False`` for a successor stored ``isClosed=1``.
+
+    ``update_entity``/``create_point`` pass props through with ``SET n += $props``,
+    so the property really holds the INTEGER ``1``. Every other reader normalises
+    with ``bool()`` — ``live.is_position_ended``, and the Cypher twin
+    ``coalesce(n.isClosed, false) <> false``, where ``1 <> false`` is TRUE — so
+    an ``is True`` test here called a node ENDED-by-position a LIVE head and the
+    emitted repair then targeted a node EP deliberately excludes.
+    """
+    state = _audit_4b_state()
+
+    closed = state(_row(carrier_closed=1))
+    assert closed["carrier_closed"] is True, closed["carrier_closed"]
+    assert closed["carrier_terminal"] is True
+    # The second hop is the same coercion, and it is a separate expression.
+    successor_closed = state(_row(next_closed=1))
+    assert successor_closed["next_closed"] is True
+    assert successor_closed["next_terminal"] is True
+
+    # Controls — the pin must not be satisfiable by always answering "ended".
+    for falsy in (False, 0, None):
+        live = state(_row(carrier_closed=falsy))
+        assert live["carrier_closed"] is False, (falsy, live["carrier_closed"])
+        assert live["carrier_terminal"] is False, falsy
+    # ...and the OTHER two axes must still end a row on their own, so a fix that
+    # neutralised the predicate instead of the coercion would also be caught.
+    assert state(_row(carrier_closed=None, carrier_slot="terminal"))["carrier_terminal"] is True
+    assert state(_row(carrier_closed=None, carrier_status="superseded"))["carrier_terminal"] is True
+
+
+def test_the_coercion_is_the_published_one_not_a_paraphrase():
+    """The row's own facts stay as measured: ``carrier_closed`` is a BOOL.
+
+    ⛔ The row hands ``is_closed`` the **raw** local, deliberately — the shared
+    predicate reads that argument with ``bool()`` itself, and ``audit.py``'s own
+    note beside the row records that the earlier claim here ("handed a real
+    bool", round-8 F3) was the wording that nothing made true. What the
+    ``bool()`` in the fact does is normalise the PUBLISHED key, so a reader of
+    the row cannot get the stored INTEGER's truthiness by accident. The two
+    ``*_terminal`` assertions above therefore cover the PREDICATE's ``bool()``,
+    not this coercion — and this test's ``isinstance`` checks red an ABSENT
+    coercion (a passthrough), never a STRICT one: under ``is True`` both facts
+    are still ``bool`` instances, so the row that reds it is
+    ``test_a_stored_integer_marker_is_an_ending_in_the_audit_row``'s
+    ``is True``/``is False`` fact assertions, not these.
+    """
+    state = _audit_4b_state()
+    row = state(_row(carrier_closed=1, next_closed=0))
+    assert isinstance(row["carrier_closed"], bool)
+    assert isinstance(row["next_closed"], bool)
+    # `outdated` keeps its STRICT test (a server-managed boolean, `live.py`): the
+    # integer 1 must NOT read as outdated, which is what makes these two columns
+    # different questions rather than one duplicated one. If this ever starts
+    # answering True, the `bool()` above was replaced by a truthiness test and
+    # the two axes have been conflated.
+    assert state(_row(carrier_outdated=1))["carrier_outdated"] is False
+    assert state(_row(next_outdated=1))["next_outdated"] is False
+
+
+def test_a_fallback_hit_the_map_never_described_carries_neither_key(monkeypatch):
+    """FAIL VALUE: ``isClosed: False`` stamped on a hit no state map described.
+
+    #14796 (review round 10, nit): the fallback forwards the pair through
+    ``st = state.get(r["id"]) or {}``, and that empty dict is exactly the "the
+    batch read did not return this id" case — a page row the producer's own
+    read missed. The PRIMARY path is ADDITIVE there and says so:
+    ``SearchResult.to_dict`` emits ``isClosed``/``pipelineSlot`` only when the
+    query projected them (``search_engine.py:2196-2199``). An unconditional
+    ``r["isClosed"] = bool(st.get("isClosed", False))`` therefore stamps a key
+    the primary path leaves out — a byte-different response for the same shape,
+    which is the drift this whole block exists to prevent.
+
+    Hermetic: the state map is stubbed EMPTY, so the pin is about the absence
+    case alone (the sibling pin in ``test_time_aware_2520`` covers the
+    forwarding itself).
+    """
+    from tortoise import search_engine
+    from tortoise.sdk import _decorate_fallback_hits
+
+    monkeypatch.setattr(search_engine, "fetch_point_epistemic_state",
+                        lambda graph, ids: {})
+    monkeypatch.setattr(search_engine, "subject_binding_available",
+                        lambda graph: True)
+
+    (hit,) = _decorate_fallback_hits([{"id": "unprojected"}], object())
+    assert "isClosed" not in hit, hit
+    assert "pipelineSlot" not in hit, hit

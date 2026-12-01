@@ -759,7 +759,8 @@ def test_the_refusal_window_clears_with_no_restart_and_no_reset():
         # Advance the clock PAST the window rather than sleeping it out.
         window = monitoring.RECORD_REFUSAL_WINDOW_SECONDS
         stamp = monitoring.record_last_refusal()
-        monitoring._RECORD_LAST_REFUSAL = (stamp[0] - window - 1.0, stamp[1])
+        monitoring._RECORD_LAST_REFUSAL = (stamp[0] - window - 1.0, stamp[1],
+                                          stamp[2])
         assert monitoring.record_refusing() is None, (
             "a quiet window must clear the signal with no restart (#10185)"
         )
@@ -770,11 +771,10 @@ def test_the_refusal_window_clears_with_no_restart_and_no_reset():
         )
     finally:
         monitoring.clear_record_last_refusal()
-        import contextlib
-        for reason in list(monitoring.record_write_failure_counts()):
-            if before.get(reason, 0) == 0:
-                with contextlib.suppress(KeyError):
-                    monitoring.RECORD_WRITE_FAILURE_COUNT.remove(reason)
+        # #14860: ONE call, not a per-reason `remove()`. The family carries two
+        # labels now and `Counter.remove` takes the FULL set, so removing by
+        # reason alone raised `ValueError: Incorrect label count` here.
+        monitoring.clear_record_write_failure_counters()
 
 
 def test_status_itself_degrades_not_only_the_sub_block(monkeypatch):

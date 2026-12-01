@@ -1482,6 +1482,18 @@ def _session_llm_usage_sink(stats: dict):
     """
     from tortoise.extractor_v2 import _accumulate_call_cost
 
+    # #5058 review P1: the accumulator prices a provider-SILENT call from the
+    # rate book over its reported tokens, and the book bills a cache-HIT prompt
+    # token at the cache rate (0.0028/1M) and a miss at the prompt rate
+    # (0.14/1M on the same route). This sink is the M2 capture lane, and it did
+    # not forward the split — so every cached input token was billed as a miss
+    # and a cache-dense capture came out ~2.1x high while still stamped
+    # ``cost_source: "table"`` / ``cost_complete: true``. A confidently wrong
+    # money figure is worse than the zero this PR removes, so the hit count is
+    # read through the SAME helper the adapters use (one spelling, not a
+    # second) rather than re-deriving the field name here.
+    from tortoise.model_adapters import _cache_hit_tokens
+
     def _sink(*, provider, model_id, usage, usage_present):
         u = usage if isinstance(usage, dict) else {}
         # Count AFTER accumulating (see the ORDER note above): a raise here
@@ -1491,6 +1503,7 @@ def _session_llm_usage_sink(stats: dict):
             stats,
             prompt_tokens=u.get("prompt_tokens"),
             completion_tokens=u.get("completion_tokens"),
+            cache_hit_tokens=_cache_hit_tokens(u),
             cost_usd=u.get("cost"),
             provider=provider, model=model_id)
         stats["attempts"] = int(stats.get("attempts", 0)) + 1
@@ -7350,12 +7363,21 @@ _SUPERSESSION_DEAD_SETS: dict[str, frozenset[str]] = {
 }
 
 
-def _is_terminal_point_status(status) -> bool:
+def _is_terminal_point_word(status) -> bool:
     """`live.is_terminal_status` without the legacy flag — the STATUS half only.
 
     The guard reads one column, so it asks the recorded predicate about that
     column rather than re-deriving a vocabulary (#10371's rule). The flag half is
     not consulted because the guard's question is worded from `status`.
+
+    ⛔ NOT THE READER RULE, and renamed so a census of one can tell (#14796). Its
+    input is a status WORD from a row the caller already holds, never the row, so
+    it has no position axis to pass and none could be given to it — and what it
+    feeds is a WORD for a refusal message (`dead_seen`), not a currency verdict.
+    It used to be called ``_is_terminal_point_status``, name-colliding with the
+    shared predicate exactly as ``cache_projection._is_terminal_status`` did.
+    When a caller needs CURRENCY it must call `live.is_terminal_status` with both
+    axes, and the census fails closed on that call.
     """
     from tortoise.live import is_terminal_status
     return is_terminal_status(status)
@@ -12328,6 +12350,16 @@ def _decorate_fallback_hits(results: list[dict], graph) -> list[dict]:
         # fallback owes the same terminality signal as the primary path.
         if st.get("outdated"):
             r["outdated"] = True
+        # #14796: the POSITION axis, forwarded exactly as the primary
+        # decoration does — ``isClosed`` always in the map (bool, default
+        # false), ``pipelineSlot`` only when a slot is stored. Without this a
+        # degraded read cannot tell a record ended by position from a live one,
+        # so ask_lane's D8 gate and time_aware's page-slot demotion answered
+        # from the lifecycle word alone on every hit this tier served.
+        if st.get("isClosed") is not None:
+            r["isClosed"] = bool(st["isClosed"])
+        if st.get("pipelineSlot") is not None:
+            r["pipelineSlot"] = st["pipelineSlot"]
         # E6 (#1538) D7: promoted window fields — additive, only when present.
         # #9741 review P3-2: PRESENT, not truthy. ``if st.get(key):`` dropped a
         # stored falsy bound outright (``validFrom=0``), so the fallback hit
@@ -13613,9 +13645,9 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                 if k_succ[1] < k_old[1]:
                     # Wording is pinned by two tests: the literal substring
                     # "inverted window", and scrub-stability under
-                    # mcp_server._scrub_error, whose `(host=|at |to )[\w.-]+`
-                    # rule rewrites any word ending in at/to followed by a
-                    # space — a scrubbed hint reaches the caller as `***`.
+                    # mcp_server._scrub_error, which redacts whatever follows
+                    # `at `/`to ` unless it is on that module's prose stoplist
+                    # — `at arm` reaches the caller as `at ***`.
                     raise InvertedSupersedeWindow(
                         f"supersede_point: refusing supersede {old_id!r} - "
                         f"{new_id!r} - the successor's window start "
@@ -16634,7 +16666,7 @@ class TortoiseSDK:
             # #5148's rule, applied to this seam too: the graph write and the
             # journal append already happened, so a failing import hook must
             # not hand the caller an ImportError for a write that SUCCEEDED.
-            self._record_write_failure("seam_unimportable", exc)
+            self._record_write_failure("seam_unimportable", exc, lost=journal_skipped)
             return None
         # DURABILITY IS READ, not assumed (#9231 review P1): no log at all is
         # NOT durable, and a log that declares itself a scratch buffer is not
@@ -16784,20 +16816,20 @@ class TortoiseSDK:
                                   graph_name=self._graph_name,
                                   uri_graph=_uri_graph_name(self._db_uri))
 
-    def _record_write_failure(self, reason: str, exc: BaseException) -> None:
+    def _record_write_failure(self, reason: str, exc: BaseException, *, lost: bool) -> None:
         """Count and report one armed record write that did not happen (#9188).
 
         Never raises: the caller's append has already committed, so a record
-        failure is a LOSS TO REPORT, not a capture failure. Counting is
-        best-effort in the same way (a metrics failure must not mask the
-        record failure).
+        failure is a LOSS TO REPORT, not a capture failure. ``lost`` is the
+        #14860 durability class and is REQUIRED because all three call sites can
+        answer it; counting is best-effort, so a metrics failure masks nothing.
         """
         with contextlib.suppress(Exception):
-            monitoring.record_record_write_failure(reason)
+            monitoring.record_record_write_failure(reason, lost=lost)
         _logger.warning(
-            "the record write did not happen (%s) — the journal has the record "
-            "and a replay heals the record: %s", reason, exc,
-        )
+            "the record write did not happen (%s) — %s: %s", reason,
+            "NO journal line exists, so nothing can replay it" if lost else
+            "the journal has the record and a replay heals the record", exc)
 
     def _record_write_without_journal(self, type_: str) -> None:
         """Count an ARMED record on a deployment with NO journal (#9188).
@@ -16824,7 +16856,7 @@ class TortoiseSDK:
         try:
             armed = record_writer.record_dsn() is not None
         except record_writer.RecordWriteError as exc:
-            self._record_write_failure("malformed_dsn", exc)
+            self._record_write_failure("malformed_dsn", exc, lost=True)
             return
         if armed:
             self._record_write_failure(
@@ -16833,7 +16865,7 @@ class TortoiseSDK:
                     f"{type_} was not recorded: the record is armed but this "
                     "process has no JSONL journal, so the record write has no "
                     "source (and no replay could heal it)"
-                ),
+                ), lost=True,
             )
 
     def _journal_entity_event(self, event: dict, *,
@@ -18909,10 +18941,10 @@ class TortoiseSDK:
         # state R2 exists to prevent (review cycle 7, FINDING 1).
         _record_committed = self._emit_event(
             "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
-            point=_intended)
+            point=_intended, write_sink=(_ws := []))
         if _record_committed is False:
-            from .exceptions import WriteNotLandedError
-            raise WriteNotLandedError(pid, getattr(proj, "graph_name", None))
+            from .live_write import raise_write_not_landed
+            raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
         # #7951 §17.1: the cache write runs inside the live-write scope — the
         # door declares itself to the guard, and every statement below runs
         # strictly AFTER the append above. Since #9124 the declaration is
@@ -24141,15 +24173,15 @@ class TortoiseSDK:
             # `_journal_write_failures` counter, which a CONCURRENT writer on
             # the same instance can move (#5612).
             _record_committed = self._emit_event(
-                "PointRevised", id=id,
+                "PointRevised", id=id, write_sink=(_ws := []),
                 new_content=props.get("content"), **emit_props)
             if _record_committed is False:
                 # No record ⇒ NO cache write: the revision is not applied, and
                 # the caller is told so rather than handed a silent success.
-                from .exceptions import WriteNotLandedError
-                raise WriteNotLandedError(
-                    id, getattr(proj, "graph_name", None),
-                    operation="update_point")
+                # The ARM is NAMED, not OR-ed (#14846 R12) — same signal.
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       _ws, operation="update_point")
 
         # ⛔ #13829 (review P2, PR #13835) — THE CACHE DECLINES HERE TOO.
         # The verdict published for this write had two holes on the DEFAULT MCP
@@ -24232,12 +24264,18 @@ class TortoiseSDK:
             if result.result_set:
                 return True
             rows = proj.g.query(
-                "MATCH (n:Point {id:$id}) RETURN n.status, n.outdated",
+                # #14796: the POSITION columns ride the SAME read, so the
+                # re-issue conjunct below asks the two-axis rule the WHERE it
+                # mirrors asks (`_live_only` reads both).
+                "MATCH (n:Point {id:$id}) RETURN n.status, n.outdated, "
+                "coalesce(n.isClosed, false), n.pipelineSlot",
                 params={"id": id},
             ).result_set
             if not rows:
                 return False
-            status, outdated = rows[0]
+            status, outdated = rows[0][0], rows[0][1]
+            _pos_closed = rows[0][2] if len(rows[0]) > 2 else None
+            _pos_slot = rows[0][3] if len(rows[0]) > 3 else None
             if status == 'live':
                 # #1088: already-live is an idempotent success for a
                 # STATUS-ONLY promote (the arm's post-check completes the
@@ -24261,7 +24299,8 @@ class TortoiseSDK:
             # the refusal. The predicate is the shared mirror
             # (`live.is_terminal_status`), never a second `outdated` test.
             if (status is None or status == 'draft') and not is_terminal_status(
-                    status, bool(outdated)):
+                    status, bool(outdated),
+                    is_closed=_pos_closed, stage_slot=_pos_slot):
                 return False
             if _raise_update_point_status_error(
                     proj, id, status_only=len(_props_param) == 1,
@@ -24936,9 +24975,9 @@ class TortoiseSDK:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(
                 id, getattr(proj, "graph_name", None),
-                "the destroy landed in the cache, and the journal append for "
-                "its record then did not confirm; if that record did not land "
-                "the TRUTH still holds this Point",
+                "the destroy landed in the cache and its record did not confirm —"
+                " on a cut-over graph the RECORD did not take it (declined, outaged or unarmed), otherwise the journal"
+                " append raised; if the record did not land the TRUTH still holds this Point",
                 operation="delete_point",
                 record="EntityMutated op=delete",
                 destroy_verified=True)
@@ -46204,6 +46243,18 @@ class TortoiseSDK:
         # read-status term. Default None = not computed, so every existing
         # caller is byte-identical (and pays nothing).
         _truncation_out: dict | None = None,
+        # #14033: PRIVATE — the STATE-QUESTION sink, the same caller-owned pattern
+        # ``_truncation_out`` uses. The state router either SERVES a state population
+        # (`ended` / `commitments`) or declines and lets the relevance read answer, and
+        # a declined state question is otherwise indistinguishable from an honest
+        # empty: the caller reads rows and cannot tell "the route did not engage" from
+        # "nothing has ended". ⛔ WRITTEN WHEN THE ROUTE PUBLISHED ONE on a PLAIN CALL — a cue
+        # is sufficient, NOT necessary (a ``commitments`` shape fires with ``state_cue()`` None);
+        # one that supplied NO retrieval knob (``_retrieval_knobs()``'s closed list, which the
+        # ended arm refuses by, read here as a guard), no ``ended_scope=``/``include_terminal=True``:
+        # those keep the read, no route, no report. NOT flag-gated (#8447: a default-off marker preserves
+        # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
+        _state_question_out: dict | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -46597,8 +46648,8 @@ class TortoiseSDK:
             """The retrieval keywords THIS call supplied — the ONE closed list.
 
             Two readers, one list (#13557/#13558): the ended-scope arm REFUSES
-            these beside a state enumeration, and the state-question router
-            serves a population only for a call that supplied NONE of them. A
+            these beside an enumeration, and the router serves a population only
+            for a call supplying `query`, EXEMPT as its SELECTOR, and NO OTHERS. A
             second, hand-written list at the router would be the #2901 defect
             (a call-site subset silently omitting a knob) one level up — a knob
             added here is therefore classified for both readers at once.
@@ -46678,12 +46729,28 @@ class TortoiseSDK:
         # on the module's own PRECISION contract (`state_intent.py`: where a
         # shape could go either way it does not fire), whose falsifier is the
         # pinned `NOT_SELECTED` table rather than this comment.
+        # ⛔ THE SINK IS CLEARED AT ENTRY, the hygiene `_truncation_out`'s seed
+        # performs a few hundred lines below and for the same reason: it is
+        # CALLER-OWNED and may be REUSED, so a report written by an EARLIER call
+        # would otherwise ride THIS call's verdict — and `routed` is the one key
+        # the served note tells a caller to branch on, so a stale `routed: True`
+        # reads as a false success. Popped BEFORE either publishing arm writes
+        # (this one and the second, later in the function).
+        if _state_question_out is not None:
+            _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
         if (query is not None and not ended_scope and not include_terminal
                 and not [k for k in _retrieval_knobs() if k != "query"]):
-            from .state_intent import COMMITMENTS, ENDED, detect_state_question
-
+            from .state_intent import (
+                COMMITMENTS,
+                ENDED,
+                MISSED_ROUTE_KIND_HINT,
+                detect_state_question,
+                missed_route_payload,
+                routed_payload,
+                state_cue,
+            )
             _state_q = detect_state_question(query)
             if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
@@ -46695,6 +46762,19 @@ class TortoiseSDK:
                 if entity_type in _ENDED_FAMILIES:
                     ended_scope = True
                     _scope_from_question = query
+                    # #14033: a ROUTED read says so. The population is served, and a
+                    # caller who mistook the rows for relevance hits has no other way
+                    # to know the words selected a population rather than ranked them.
+                    if _state_question_out is not None:
+                        _state_question_out["state_question"] = routed_payload(_state_q)
+                elif _state_question_out is not None:
+                    # #14033: a shape DID fire and the family refusal below is what
+                    # declined it. That is a different remedy from "no shape applied"
+                    # (the caller already asked a recognised question, so telling them
+                    # to ask one would be a runaround), which is why the reason is its
+                    # own closed token rather than the generic hint.
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _state_q.cue or "", "family")
             elif _state_q.population == COMMITMENTS:
                 # The commitment kinds are OBJECT kinds (ONTOLOGY §5), and the
                 # arm below intersects them with the caller's own `kind` — so a
@@ -46705,6 +46785,39 @@ class TortoiseSDK:
                 if entity_type == "object":
                     _commitment_scope = True
                     _scope_from_question = query
+                    # ⛔ THE REPORT IS WRITTEN AT THE SERVING SITE, NOT HERE
+                    # (#14780 review, cycle 3 finding 1). `kind` is not a
+                    # retrieval knob, so a `kind=` narrowing that excludes every
+                    # commitment kind leaves this arm and falls through to the
+                    # relevance read. A payload written at the routing decision
+                    # would then publish `routed: True` for a population this
+                    # read abandoned — on the one key the served note tells
+                    # callers to branch on. The ENDED arm cannot have this hole
+                    # (`ended_scope` is a serve, not a scope flag), so the report
+                    # belongs beside the serve for both.
+                elif _state_question_out is not None:
+                    # #14033: the shape DID fire and this read's ``entity_type`` is
+                    # what declined the population \u2014 the commitment kinds are
+                    # Object kinds (ONTOLOGY \u00a75), so a point/event/subject read
+                    # has no arm for them. Reported for the same reason the family
+                    # refusal above is: silence here reads as "nothing is
+                    # committed", and this arm is reachable on the ONLY publishing
+                    # channel (`GET /v1/search` never passes ``entity_type``, so its
+                    # default `point` is what a customer's commitment question gets).
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _state_q.cue or "", "family", COMMITMENTS)
+            elif _state_question_out is not None:
+                # #14033: NO shape applied. The relevance read below answers, and
+                # that answer is silent about the fact that the caller's state cue
+                # was seen and declined — so an empty or unrelated page reads as
+                # "nothing has ended". `state_cue` is deliberately WIDER than the
+                # shapes (it is a signal, not a router), so re-opening the hijack
+                # class is impossible here: it only adds a sentence to a reply whose
+                # rows the relevance read already decided.
+                _cue = state_cue(query)
+                if _cue:
+                    _state_question_out["state_question"] = missed_route_payload(
+                        _cue, "shape")
 
         if ended_scope:
             _refused_ended = _retrieval_knobs()
@@ -47243,6 +47356,10 @@ class TortoiseSDK:
             # relevance read it asked for instead of being told nothing is
             # committed. `query` is still intact — only the ended arm consumes it.
             if _commit_kinds:
+                if _state_question_out is not None:
+                    # Routed for real: the enumeration below IS the answer, so the
+                    # report is written here, immediately before it serves.
+                    _state_question_out["state_question"] = routed_payload(_state_q)
                 try:
                     _fatter = _commitments.enumerate_live_commitments(
                         graph, kinds=_commit_kinds, limit=limit + 1,
@@ -47270,6 +47387,17 @@ class TortoiseSDK:
                 _trunc["candidates"] = len(_fatter)
                 _trunc["exact"] = len(_fatter) <= limit
                 return _with_read_status(_fatter[:limit])
+            elif _state_question_out is not None:
+                # The caller's `kind` filter excludes every commitment kind, so
+                # this arm cannot serve the population. Report the refusal rather
+                # than a route that was abandoned. ⛔ It refuses on a DIFFERENT
+                # AXIS than `entity_type` above, so it serves that axis's own
+                # sentence: the entity_type hint would assert a cause that is
+                # false here (this read IS `object`) and prescribe a re-read that
+                # returns a byte-identical payload.
+                _state_question_out["state_question"] = missed_route_payload(
+                    _state_q.cue or "", "family", COMMITMENTS,
+                    remedy=MISSED_ROUTE_KIND_HINT)
 
         # C6 (#2520): resolve the freshness intent ONCE and derive the
         # DENSE-leg query. The anchor touches the embedding only — the
@@ -49370,6 +49498,25 @@ class TortoiseSDK:
                 # decoration gate included) can apply the shared
                 # ``live.is_terminal_status``. Additive in ``to_dict``.
                 outdated=bool(point_state.get(pid, {}).get("outdated")),
+                # #14796: the POSITION axis, from the SAME state map as the keys
+                # above. `None` (not projected / absent) keeps `to_dict` additive;
+                # a projected marker rides through as the query read it, and
+                # `to_dict` normalises it the way every consumer reads it. This is
+                # the wiring the ask lane's D8 gate was missing: the gate asks the
+                # hit dict for these two keys, and until this line NOTHING wrote
+                # them onto a hit, so the gate answered from the word axis alone
+                # on every production hit (review round 8, #14796).
+                # ⛔ COVERAGE, stated rather than implied: no test exercises THESE
+                # TWO kwargs. `tests/test_13034…::
+                # test_the_hit_wire_carries_the_position_axis` builds its own
+                # `SearchResult`, so a wrong STATE-MAP KEY here would leave the
+                # gate inert with the suite green — the same class F1 closes, one
+                # level down. The keys are `isClosed`/`pipelineSlot` because that
+                # is what `fetch_point_epistemic_state` emits; closing this gap
+                # needs a stub-graph test of that query, which the round-8 review
+                # records as owed (its F4/F6).
+                is_closed=point_state.get(pid, {}).get("isClosed"),
+                pipeline_slot=point_state.get(pid, {}).get("pipelineSlot"),
                 # E6 (#1538) D7: promoted window fields (additive — empty
                 # string when undated ⇒ no marker, byte-identical output).
                 # #9741 review P3-2: PRESENT, not truthy — ``x or pt.get(k) or
@@ -50305,7 +50452,11 @@ class TortoiseSDK:
             rows = proj.g.query(
                 "MATCH (p:Point {id:$id}) RETURN p.content, p.validFrom, "
                 "p.validTo, p.createdAt, p.validFromPrecision, "
-                "p.validToPrecision, p.status, p.outdated",
+                "p.validToPrecision, p.status, p.outdated, "
+                # #14796: the POSITION columns ride the SAME read, so the
+                # `terminal` field on each chain entry answers the two-axis
+                # rule instead of the lifecycle word alone.
+                "coalesce(p.isClosed, false), p.pipelineSlot",
                 params={"id": cur},
             ).result_set
             if not rows:
@@ -50315,7 +50466,8 @@ class TortoiseSDK:
                             "point_id": point_id,
                             "at_date": at_date, "chain": []}
                 break
-            content, vf, vt, created, vfp, vtp, st, od = rows[0]  # noqa: RUF059
+            (content, vf, vt, _created, vfp, vtp, st, od,
+             _p_closed, _p_slot) = rows[0]
             entry = {"id": cur, "content": content,
                      "valid_from": vf, "valid_to": vt,
                      # #11826: the STORED state, on the chain entry so
@@ -50328,7 +50480,9 @@ class TortoiseSDK:
                      # (``live.is_terminal_status``, the one mirror), so a
                      # caller reading this field cannot disagree with the loader
                      # about whether the entry point is dead.
-                     "terminal": is_terminal_status(st, bool(od))}
+                     "terminal": is_terminal_status(
+                         st, bool(od), is_closed=_p_closed,
+                         stage_slot=_p_slot)}
             entry.update(window_read_fields(vf, vt, vfp, vtp))
             chain.append(entry)
             older = proj.g.query(
@@ -52835,21 +52989,37 @@ class TortoiseSDK:
         """Revoke an API key (soft delete — sets revoked_at). Idempotent."""
         from datetime import datetime, timezone
         reg = self._get_registry()
-        rows = reg.query(
-            "MATCH (k:APIKey {id:$id}) RETURN k.revoked_at, k.org_id",
-            params={"id": key_id},
-        ).result_set
-        if not rows:
+        row = _registry_api_key_row(reg, key_id)
+        if row is None:
             return {"revoked": False, "reason": "not found"}
-        if rows[0][0] is not None:
+        if row["revoked_at"] is not None:
             return {"revoked": True, "already": True, "key_id": key_id}
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-        reg.query(
-            "MATCH (k:APIKey {id:$id}) SET k.revoked_at = $now",
-            params={"id": key_id, "now": now},
-        )
-        self._audit(rows[0][1], None, "apikey_revoke",
-                     resource_type="apikey", resource_id=key_id)
+        _registry_stamp_revoked(reg, key_id, now)
+        # #8694: revocation CASCADES to the delegated descendants — the audit
+        # below names the blast radius instead of leaving it reconstructible
+        # only from the child nodes. (The load-bearing half is the lineage gate
+        # in ``_apikey_verify``/``get_current_org``; this stamp keeps the
+        # inventory — ``_apikey_list``, the key counts, the dashboard — truthful.)
+        # ⛔ BEST-EFFORT: the stamp above IS the revoke; a sweep failure must not
+        # turn a completed revoke into an error at this door, and ``None`` keeps
+        # the audit from asserting "nothing was delegated" when the truth is
+        # "unknown". (Mirrors ``supabase_control.revoke_api_key``.)
+        try:
+            cascaded = _registry_revoke_key_descendants(reg, key_id, now)
+        except Exception:
+            logging.getLogger("tortoise.sdk").exception(
+                "#8694: the registry revoke cascade for %s failed AFTER the "
+                "stamp — the row is revoked and the revoke stands; the "
+                "descendants' inventory stamp is stale (resolution still "
+                "refuses them)", key_id)
+            cascaded = None
+        self._audit(row["org_id"], None, "apikey_revoke",
+                     resource_type="apikey", resource_id=key_id,
+                     detail={"cascaded_key_ids": cascaded,
+                             "cascaded": (None if cascaded is None
+                                          else len(cascaded)),
+                             "cascade_failed": cascaded is None})
         return {"revoked": True, "key_id": key_id, "revoked_at": now}
 
     def _apikey_verify(self, key_plaintext: str) -> dict | None:
@@ -52886,6 +53056,14 @@ class TortoiseSDK:
         ]
         if matches:
             m = matches[0]
+            # #8694: a DELEGATED key's authority is inherited, not owned — it
+            # is only as live as the key that minted it. This is the MCP
+            # (selfhost) door and ``hosted_api.get_current_org``'s registry
+            # branch is the REST one; both must ask, or a revoked parent's
+            # children keep entering through the door that does not.
+            if not _registry_key_lineage_live(self._get_registry(),
+                                              m.get("created_by_key_id")):
+                return None
             delegation_depth = m.get("delegation_depth")
             scopes = m.get("scopes") or []
             # C5 #2114 (parity): REST's registry-lane resolution derives the
@@ -54819,7 +54997,7 @@ class TortoiseSDK:
                     nameless.append("Point")
             for _id, _nid, stored_status, _succ in rows:
                 if (dead_seen is None and stored_status != _SUPERSEDED_STATUS
-                        and _is_terminal_point_status(stored_status)):
+                        and _is_terminal_point_word(stored_status)):
                     dead_seen = str(stored_status)
         if not nameless:
             # Every bound row ALREADY names a successor: the pair is coherent
@@ -62778,26 +62956,102 @@ class TortoiseSDK:
     # ── Query Helpers ─────────────────────────────────────────────
 
     def _get_owned_entities(self, subject_id: str) -> list:
-        """Return all entities owned by a Subject (governance query)."""
+        """Return every entity joined to a Subject by an `ownedBy` edge (governance).
+
+        #14852 — ⛔ THIS DOOR READ ONE ORIENTATION AND ANSWERED THE OTHER AS
+        ``[]``. `ownedBy` has a DECLARED direction (`docs/ONTOLOGY.md` §3.6,
+        `pack_registry.SEMANTICS_DIRECTIONS`: `x --ownedBy--> y` is *y owns x*),
+        and the write path that folded a stated sentence into an edge used to
+        store it in the sentence's word order (#14304/#14790) — so a graph
+        written before that fix holds `(owner)-[:ownedBy]->(owned)` and this
+        read, which matched only `(s)<-[:ownedBy]-(e)`, answered `[]` for a
+        subject that has owned entities. `#14691` measured exactly that on a
+        fresh corpus: **6 `ownedBy` rows, `[]` for all four owners asked**. An
+        empty list is a POSITIVE claim ("nothing is governed by this subject"),
+        so answering it from a one-sided match is the "absence read as an
+        answer" class `docs/ax/ax-principles.md` forbids.
+
+        Both orientations are therefore read, and every row says which one it
+        came from:
+
+        * ``direction: "in"`` — ``(e)-[:ownedBy]->(s)``: the DECLARED
+          orientation. `e` is an entity the subject OWNS; this is what the door
+          has always meant.
+        * ``direction: "out"`` — ``(s)-[:ownedBy]->(e)``: the edge runs
+          AGAINST the declaration, so it asserts that **`e` owns the subject**,
+          not that the subject owns `e` — and the row above it is not an owned
+          entity. It is reported rather than dropped because the inversion is a
+          fact about the graph a caller must be able to SEE (that is the whole
+          of #14852); a consumer that needs only the declared relation filters
+          on ``direction == "in"``, and one that ignores the key gets the same
+          answer this door gives on a correctly-written graph plus rows it can
+          now identify as inverted instead of silence.
+
+        ⛔ EACH ORIENTATION HAS ITS OWN ``LIMIT 100``, and that is not decoration.
+        A single window over the UNION let the FIRST branch spend it: measured on
+        this engine, 100 declared rows beside 1 inverted row returned the 100 and
+        dropped the inverted one — the exact signal this change exists to surface,
+        lost silently at the cap, i.e. the "absence read as an answer" defect one
+        level down. With a bound inside each branch, a busy declared side cannot
+        starve the reverse (measured: 105 declared + 3 inverted → 100 `in` and 3
+        `out`). The bound is per orientation and the reply carries no truncation
+        marker — a pre-existing property of this door (it was 100 before, with the
+        same silence), unchanged in kind and now symmetric across the two
+        directions instead of one-sided.
+
+        ``direction`` is relative to the SUBJECT the caller asked about — the
+        same rule (and the same two tokens) `entity_reads.entity_relations`
+        publishes for `GET /v1/entities/{id}/relations`, relative to the entity
+        that request names, so the two doors can be compared row for row. (Row for
+        row WHERE both doors resolve the same identity: this read resolves a
+        neighbour's identity in this module's order — ``id`` then ``url`` then
+        ``eventId`` — while `entity_relations` resolves ``id``, ``eventId``,
+        ``url``. A node carrying both ``url`` and ``eventId`` and no ``id`` would
+        therefore be named differently by the two doors; no writer in this tree
+        sets that shape, and the two orders are stated here rather than assumed
+        equal.)
+        ⛔ It is deliberately the ONLY new key: the remaining fields are the
+        entity's own stored properties, unrenamed, so a caller that reads them
+        positionally is unaffected. A node carrying a stored property literally
+        named `direction` has it replaced by the edge's orientation, which is
+        what the field means on this response.
+        """
         proj = self._get_proj()
         # Issue #327: start from the labeled, indexed Subject and traverse
-        # ownedBy inward. Narrowing: ownedBy/memberOf targets are canonically
+        # ownedBy. Narrowing: ownedBy/memberOf targets are canonically
         # Subject (#216); non-Subject targets are out of contract.
         # #3633 route-then-refuse: the `s.id = $sid OR s.name = $sid` start
         # unioned BOTH same-name carriers' owned entities. Resolve to exactly
         # one live id (>=2 -> AmbiguousEntityName), then traverse from that id.
         resolved_sid = resolve_entity_id_same_entity(
             proj.g, "Subject", subject_id)
+        # ⛔ `CALL { … } RETURN … LIMIT`, never `… UNION ALL … LIMIT` flat: the
+        # flat form SILENTLY DROPS the window on the deployed engine — the same
+        # FalkorDB shape `entity_reads.entity_relations` records at its own
+        # query (measured there: `SKIP 0/1/2/3 LIMIT 2` each returned the SAME
+        # first rows). The bound is the read's, not the caller's; it was 100
+        # before this change and it still is.
+        #
+        # Each branch binds `(s:Subject {id:$sid})` by PROPERTY MAP rather than
+        # `WHERE s.id = $sid`, which is the index-backed form `entity_relations`
+        # uses and needs no #6976 `WITH s` barrier: there is no id PREDICATE for
+        # a later MATCH to re-bind and drop. The self-loop is excluded on ONE
+        # branch only (a self-edge matches both orientations) so it is reported
+        # once, as outgoing — the rule, and the reason, are `entity_relations`'.
         r = proj.g.query(
-            # #6976: load-bearing `WITH s` — without it FalkorDB 6.0.0 drops the
-            # id predicate at the re-binding MATCH below (foreign rows).
-            # (#3633 removed the name arm that made this an id/name predicate.)
-            "MATCH (s:Subject) WHERE s.id = $sid "
-            "WITH s "
-            "MATCH (s)<-[:ownedBy]-(e) RETURN properties(e) LIMIT 100",
+            "CALL { "
+            "  MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e) "
+            "  WHERE id(e) <> id(s) "
+            "  RETURN e, 'in' AS direction LIMIT 100 "
+            "  UNION ALL "
+            "  MATCH (s:Subject {id:$sid})-[:ownedBy]->(e) "
+            "  RETURN e, 'out' AS direction LIMIT 100 "
+            "} "
+            "RETURN properties(e) AS props, direction",
             params={"sid": resolved_sid},
         )
-        return [dict(row[0]) for row in r.result_set]
+        return [{**dict(row[0]), "direction": row[1]}
+                for row in r.result_set]
     def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
@@ -63650,6 +63904,180 @@ def _wire_vocabulary_gap_run_reader_10626() -> None:
 _wire_vocabulary_gap_run_reader_10626()
 
 
+# ── #8694: registry twin of the delegated-key lineage gate ──────────────────
+#
+# The registry (selfhost) lane keeps its keys as ``APIKey`` nodes, with the SAME
+# ``created_by_key_id`` lineage the Supabase lane records, and it resolves
+# through TWO different functions: ``TortoiseSDK._apikey_verify`` (the MCP
+# ``OrgResolutionMiddleware`` lane, ``mcp_auth.py``) and
+# ``hosted_api.get_current_org``'s registry branch (the REST lane). Both must
+# consult the ancestor's ``revoked_at`` or a revoked parent's children keep
+# authenticating on one of the two doors.
+#
+# ``supabase_control.key_lineage_live`` / ``revoke_key_descendants`` are the
+# siblings of these two, and both pairs read the SAME
+# ``tortoise.auth.KEY_LINEAGE_MAX_DEPTH`` bound so the lanes cannot disagree
+# about how far they look (the constant is declared once, in ``auth``).
+#
+# Deliberately module-level private functions, not SDK methods: adding a public
+# ``TortoiseSDK`` method is a SURFACE change that needs owner sign-off, and this
+# is lane plumbing, not a capability anyone consumes.
+
+
+def _registry_api_key_row(reg, key_id: str) -> dict | None:
+    """#8694: ONE ``APIKey`` node by id, as the three facts both lanes need.
+
+    Pulled out of ``_apikey_revoke`` (its own read) so the lineage walk, the
+    cascade and the revoke primitive read a row the SAME way — one shape, one
+    place, so a later column addition cannot be added to one and forgotten in
+    the other. ``created_by_key_id`` is the JOIN KEY the whole #8694 rule hangs
+    on; ``org_id`` is what the audit event names; ``revoked_at`` is liveness.
+
+    None = no such node. Deliberately NOT ``properties(k)``: the proplist is
+    unbounded and unbounded payloads on a per-hop resolve read are how a cheap
+    check becomes an expensive one.
+    """
+    rows = reg.query(
+        "MATCH (k:APIKey {id:$id}) "
+        "RETURN k.revoked_at, k.org_id, k.created_by_key_id",
+        params={"id": key_id},
+    ).result_set
+    if not rows:
+        return None
+    return {"revoked_at": rows[0][0], "org_id": rows[0][1],
+            "created_by_key_id": rows[0][2]}
+
+
+def _registry_stamp_revoked(reg, key_id: str, now: str, *,
+                            org_id: str | None = None) -> None:
+    """#8694: UNCONDITIONAL ``revoked_at`` stamp on one node.
+
+    The write half of :func:`_registry_api_key_row`, shared by
+    ``_apikey_revoke`` (the revoke primitive),
+    :func:`_registry_revoke_key_descendants` (the cascade) and ``hosted_api``'s
+    rotate compensation (``_force_revoke_key_row``), so a child is stamped by
+    exactly the function that stamps a parent — one PLACE for the write, so a
+    later change to it cannot be made in one branch and forgotten in another.
+
+    ⛔ The two statements are spelled out in FULL rather than assembled as
+    ``f"{match} SET k.revoked_at = $now"`` from a local. That is not
+    decoration: ``tests/tool_surface_capabilities.py`` reads a mutating
+    statement out of the SOURCE text, and a clause carried by a local name
+    unparses to a placeholder — the statement then reads as non-mutating, so
+    ``_apikey_revoke`` drops out of ``sdk_operator_only_mutators()`` (a
+    capability-model change: an operator-only registry write silently becoming
+    tenant-scoped). The `SET` clause also has to keep a Cypher hint in the same
+    literal (``_CYPHER_HINT``); both spellings below carry their own ``MATCH``.
+
+    ``org_id`` adds the org predicate the compensation lane carries (it writes
+    the row this process just minted, so it scopes the write rather than
+    trusting the id alone). Optional because the id IS the identity on the
+    revoke/cascade paths, where the caller has already resolved and
+    org-checked the row.
+    """
+    if org_id is None:
+        reg.query(
+            "MATCH (k:APIKey {id:$id}) "
+            "SET k.revoked_at = $now",
+            params={"id": key_id, "now": now},
+        )
+        return
+    reg.query(
+        "MATCH (k:APIKey {org_id:$tid, id:$id}) "
+        "SET k.revoked_at = $now",
+        params={"tid": org_id, "id": key_id, "now": now},
+    )
+
+
+def _registry_key_lineage_live(reg, parent_key_id: str | None) -> bool:
+    """#8694: registry twin of ``supabase_control.key_lineage_live``.
+
+    Walks ``created_by_key_id`` upward from ``parent_key_id`` and fails closed
+    on a revoked ancestor, a missing ancestor node, a cycle, or a chain deeper
+    than ``KEY_LINEAGE_MAX_DEPTH``. ``None`` = a directly-minted key (no
+    inherited authority) = trivially live, so the owner/session-mint lane pays
+    no extra query.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    seen: set[str] = set()
+    current = parent_key_id
+    depth = 0
+    while current:
+        if current in seen or depth >= KEY_LINEAGE_MAX_DEPTH:
+            return False
+        seen.add(current)
+        depth += 1
+        row = _registry_api_key_row(reg, current)
+        if row is None or row["revoked_at"] is not None:
+            return False
+        current = row["created_by_key_id"]
+    return True
+
+
+def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
+    """#8694: registry twin of ``supabase_control.revoke_key_descendants``.
+
+    Stamps ``revoked_at`` on ``key_id``'s live delegated descendants and
+    returns the ids, breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH``
+    (written for depths > 0 even though one level exists today).
+
+    ⛔ LIVENESS DECIDES THE STAMP, NEVER THE WALK. The frontier read returns
+    EVERY child, revoked or not, and ``revoked_at`` is only consulted when the
+    write is made, so an already revoked child is not re-stamped (re-running
+    is free) while its own children are still REACHED. Filtering the walk
+    instead (``WHERE k.revoked_at IS NULL`` on the frontier read) prunes the
+    whole subtree under a pre-revoked middle node, leaving the grandchild's
+    INVENTORY row live (``revoked_at IS NULL``) behind a revoked grandparent —
+    an inventory lie, not an authority hole, but still a divergence from the
+    Supabase twin, which builds the tree from ALL ``org_api_keys`` rows and
+    tests ``live`` only at its stamp. Authority never depended on this walk:
+    the lineage gate at resolution kills the grandchild at both doors either
+    way. ``tests/test_key_revocation_cascade_8694.py``
+    (``test_a_live_grandchild_behind_a_pre_revoked_middle_node_dies``) holds
+    that shape so the predicate cannot come back unnoticed.
+
+    ⚠️ THE ONE REMAINING DIVERGENCE FROM THE TWIN IS ORG SCOPE, and it is stated
+    here rather than silently shared: this walk is keyed on
+    ``created_by_key_id`` ALONE and carries no ``org_id`` predicate (the
+    signature has no org to carry), while the Supabase twin builds its tree
+    from ``org_api_keys(cp, row["org_id"])`` — so a descendant row minted into
+    a DIFFERENT org would be stamped here and not there. No shipped mint writes
+    a foreign ``org_id`` (both writers pass the caller's own), so the case is
+    UNREACHABLE today and the authority half is untouched either way —
+    ``_registry_key_lineage_live`` and ``key_lineage_live`` are both by-id and
+    org-agnostic. It is recorded because the INVENTORY count (``cascaded``)
+    would be the thing that lied if a future mint ever made it reachable.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    stamped: list[str] = []
+    seen = {key_id}
+    frontier = [key_id]
+    depth = 0
+    while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
+        depth += 1
+        nxt: list[tuple[str, bool]] = []
+        for parent in frontier:
+            rows = reg.query(
+                "MATCH (k:APIKey {created_by_key_id:$pid}) "
+                "RETURN k.id, k.revoked_at",
+                params={"pid": parent},
+            ).result_set
+            # A cycle cannot loop: an id is walked at most once, and one
+            # already seen is not walked again.
+            for r in rows:
+                if r[0] not in seen:
+                    seen.add(r[0])
+                    nxt.append((r[0], r[1] is None))
+        for child, live in nxt:
+            if live:
+                _registry_stamp_revoked(reg, child, now)
+                stamped.append(child)
+        frontier = [child for child, _ in nxt]
+    return stamped
+
+
 # ⛔ #13829 — THE CACHE VERDICT IS SPENT AT THE DOOR, NOT AT THE ARM. `_enforce_quota`
 # publishes ONE `allowance_gate.CacheFoldDenial` per DOOR CALL when an over-cap
 # tenant's write is declared truth-carried (`mcp_server._container_truth_carried`,
@@ -63695,3 +64123,4 @@ def _wire_spends_published_cache_verdict_13829() -> None:
 
 
 _wire_spends_published_cache_verdict_13829()
+

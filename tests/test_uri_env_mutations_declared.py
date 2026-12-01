@@ -142,6 +142,16 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_12855_outdated_rewrite.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
+
+    # #8694: the MCP leg of the revocation-cascade file drives a REAL SDK registry
+    # on a temp embedded DB (`TORTOISE_DB_PATH`) and must strip an ambient URI so
+    # the SDK takes the embedded lane rather than resolving a server graph — a
+    # redirect would let the mint/revoke assertions write to whichever graph
+    # `TORTOISE_DB_URI` names. DELIBERATE_EMBEDDED_LANE intent, `monkeypatch`-scoped
+    # so no lane state leaks.
+    "test_key_revocation_cascade_8694.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #12186: the capstone-measurement file is declared HERMETIC (no DB, no graph,
     # no docker, no network, no model call) in `config/ci-surfaces.yml`, and its
     # three sites exist to pin WHICH `run()` arm answers — not to reach a database.

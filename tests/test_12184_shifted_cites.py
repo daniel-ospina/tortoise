@@ -121,22 +121,33 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `3508`→`3512` (the `:Document` line) and `3506`→`3510` (the block opener). Re-derived by
     # CONTENT at this head, not by arithmetic: each fragment was grepped in the file and the
     # pin re-anchored on the line that carries it.
-    (_SUBSTRATE, "tortoise/search_engine.py:3512", _SE, 3512, "``:Source``/``:Document`` row must not contribute"),
-    (_SUBSTRATE, "`:3510`", _SE, 3510, "# #11682: the corpus join is PER FAMILY"),
+    # ⛔ …AND +22 AGAIN AT #14796 (review round 8): `SearchResult` gained the two POSITION
+    # fields (`is_closed`/`pipeline_slot`) and `to_dict()` their additive emit, all above this
+    # block — `3512`→`3534` and `3510`→`3532`. Every `search_engine.py` row below `:2100` rotates
+    # with it (`2791`→`2813`, `2949`→`2971`, `3142`→`3164`, `4997`→`5019`, `5078`→`5100`), because
+    # an insert above a pin moves every pin under it. Re-derived by CONTENT (each fragment
+    # grepped, the pin re-anchored on the line that carries it), never by adding a constant.
+    # ⛔ AND +7 MORE IN THE SAME ROUND, when the round-8 comment corrections were written into the
+    # two `SearchResult` blocks above — EVERY row rotates a further +7 (`3534`→`3541`,
+    # `3532`→`3539`, `2813`→`2820`, `2971`→`2978`, `3164`→`3171`, `5019`→`5026`, `5100`→`5107`), so
+    # the total over `5fc92e3` is **+29** and the two paragraphs above are the record of the
+    # intermediate trees, not a description of this one. Re-grepped per row at this tree.
+    (_SUBSTRATE, "tortoise/search_engine.py:3541", _SE, 3541, "``:Source``/``:Document`` row must not contribute"),
+    (_SUBSTRATE, "`:3539`", _SE, 3539, "# #11682: the corpus join is PER FAMILY"),
     # ⛔ The two `:Document` addresses §5's #12915 move names had NO pin, and that is how BOTH shipped
     # one line high — `:37143`/`:37185` are the `:Source` lines of those two docstrings, so the cites
     # pointed a reader just OUTSIDE the set §5 censuses (§5 counts `git grep -n` lines carrying
     # `:Document`; `grep -nF 'D10: a document is a ``:Source``, not a'` returns the line ABOVE the
     # `:Document` one, which is how the +35-instead-of-+36 arithmetic was introduced and never caught).
     # Pinned by CONTENT on the line that carries `:Document`, so the next re-measure by that phrase reds.
-    (_SUBSTRATE, 'tortoise/sdk.py:37983', _SDK, 37983, "``:Document`` node)."),
-    (_SUBSTRATE, '`:38025` in `_file_human_approval`', _SDK, 38025, "``:Document`` node)."),
+    (_SUBSTRATE, 'tortoise/sdk.py:38022', _SDK, 38022, "``:Document`` node)."),
+    (_SUBSTRATE, '`:38064` in `_file_human_approval`', _SDK, 38064, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
     # to `:38025`) was the `:Source` line above the second `:Document` line, so the pair was one high on
     # one side while every neighbouring row stayed green — the file's own "green pins over a wrong
     # sentence" shape. The row below grades the pair AS A PAIR (its token spans both the owner and the
     # number), because two unpinned mentions in one sentence is how the first one survived review.
-    (_SUBSTRATE, "`_file_human_approval`'s `:38025`", _SDK, 38025, "``:Document`` node)."),
+    (_SUBSTRATE, "`_file_human_approval`'s `:38064`", _SDK, 38064, "``:Document`` node)."),
     # ⛔ And §5's #11928 move names `tortoise/live.py` with NO row at all, which is how the cites drifted
     # +58 past a re-point that was correct when it was written (`:1313,1323` -> `:1371,1381`).
     (_SUBSTRATE, 'tortoise/live.py:1371', _LIVE, 1371, "``epistemic_disjunction``. A ``:Document``/``:Source`` kind read through"),
@@ -149,27 +160,30 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
     # "re-measured at this head" (`:37126` -> `:37483`, `:37366` -> `:37514`). A negative claim is not
     # weaker than a positive one: a reader sent to the wrong line cannot check it at all.
-    (_SUBSTRATE, '`sdk.py:37483` is a', _SDK, 37483, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
-    (_SUBSTRATE, '`:37514`', _SDK, 37514, 'conds.append("o.label IS NULL")'),
+    (_SUBSTRATE, '`sdk.py:37522` is a', _SDK, 37522, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
+    (_SUBSTRATE, '`:37553`', _SDK, 37553, 'conds.append("o.label IS NULL")'),
     # ⛔ Review cycle 2 (P1): these were RE-POINTED and left with no content pin, so a one-line
     # regression shipped green — MEASURED by mutating each destination by one line and watching the
     # whole suite stay at `31 passed`. A re-point nobody grades is the `#13854` class this file exists for.
-    (_INDEX, 'sdk.py:22203', _SDK, 22203, '"stats": _capture_stats_with_step_witness('),
-    (_SUBSTRATE, 'opening `:37963`', _SDK, 37963, "def record_decision(self, approver_id: str, artifact_id: str,"),
+    (_INDEX, 'sdk.py:22235', _SDK, 22235, '"stats": _capture_stats_with_step_witness('),
+    (_SUBSTRATE, 'opening `:38002`', _SDK, 38002, "def record_decision(self, approver_id: str, artifact_id: str,"),
     # ⛔ ADOPTED at the `origin/main` rebase (`#14416`'s fold): `main` added this row for the `:Source`
     # line BETWEEN the two `opening` defs, after a merge resurrected the `+21`-era siblings
     # (`(opening :37548` = a kwarg line) while the two graded headlines stayed right — green pins over
     # a wrong sentence (`#14038` review, cycle 2). It grades a SURVIVING document, so this cut keeps
     # it: only the `_AUDIT` rows go. Re-verified by content at the rebased head, not carried.
-    (_SUBSTRATE, '`:37982` is the `:Source` line', _SDK, 37982, "D10: a document is a ``:Source``, not a"),
-    (_SUBSTRATE, 'opening `:38003`', _SDK, 38003, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
+    (_SUBSTRATE, '`:38021` is the `:Source` line', _SDK, 38021, "D10: a document is a ``:Source``, not a"),
+    (_SUBSTRATE, 'opening `:38042`', _SDK, 38042, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
-    (_M3_BRIEF, "tortoise/search_engine.py:2949", _SE, 2949, "def run_fts_query"),
-    (_M3_BRIEF, "search_engine.py:2791", _SE, 2791, "def recency_tie_clause"),
-    (_M3_BRIEF, "tortoise/search_engine.py:5078", _SE, 5078, "for rank, (pid, _score) in enumerate(ranked)"),
-    (_M3_BRIEF, "`search_engine.py:4997`", _SE, 4997, "def rrf_fusion("),
+    # ⛔ THEN +29 AT #14796 ROUND 8: +22 for F1's two `SearchResult` fields and their `to_dict()`
+    # emit, then +7 for that round's comment corrections in the same two blocks — this table and
+    # §1 of the brief must move TOGETHER, and both name `2978`/`2820`/`5107`/`5026` here.
+    (_M3_BRIEF, "tortoise/search_engine.py:2978", _SE, 2978, "def run_fts_query"),
+    (_M3_BRIEF, "search_engine.py:2820", _SE, 2820, "def recency_tie_clause"),
+    (_M3_BRIEF, "tortoise/search_engine.py:5107", _SE, 5107, "for rank, (pid, _score) in enumerate(ranked)"),
+    (_M3_BRIEF, "`search_engine.py:5026`", _SE, 5026, "def rrf_fusion("),
     # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point EARLIER, into §3 (which spans
     # `:222`-`:271`: the `jsonb` cost bullet, then a walk-seeds bullet's §1.5 headroom tail; §6.1
     # opens at `:294`, §6.2 at `:306`) — while the
@@ -189,7 +203,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `build_or_query` byte-identity comment block, not the filter. The pin below is anchored on the line
     # that IS the filter, so the next offset-only edit reds instead of shipping.
     # ⛔ AND +4 AGAIN AT #14721, for the same single cause as the four `_M3_BRIEF` rows above.
-    (_EVIDENCE, "search_engine.py:3142-3157", _SE, 3142, "if label in _STATUS_FILTERED_LABELS"),
+    (_EVIDENCE, "search_engine.py:3171-3186", _SE, 3171, "if label in _STATUS_FILTERED_LABELS"),
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address
@@ -202,9 +216,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # tokens and still hold. They are the SAME `sdk.py` pair `00_index.md` and
     # `ENTITY-VERDICT-BANDS.md` each cite, plus the merge call below it; re-resolved at this head
     # before being restored, not assumed.
-    ("docs/00_index.md", '`sdk.py:28711` at this head', _SDK, 28711, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
-    ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28711`), so any non-NULL', _SDK, 28711, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
-    ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29075`', _SDK, 29075, "result = apply_entity_merge("),
+    ("docs/00_index.md", '`sdk.py:28750` at this head', _SDK, 28750, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28750`), so any non-NULL', _SDK, 28750, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29114`', _SDK, 29114, "result = apply_entity_merge("),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
     # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
@@ -271,14 +285,14 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
     the note — the do-nothing control then failed for the wrong reason (the note check, not the
     content arm).
     """
-    loop_line = 5078
+    loop_line = 5107
     note_line = next(
         i + 1
         for i, line in enumerate((REPO / _SE).read_text(encoding="utf-8").splitlines())
         if "#7704 (MEASURED MECHANISM" in line
     )
     assert note_line > loop_line, "the `#7704` note must sit BELOW the loop it annotates"
-    row = (_M3_BRIEF, "tortoise/search_engine.py:5078", _SE, loop_line,
+    row = (_M3_BRIEF, "tortoise/search_engine.py:5107", _SE, loop_line,
            "for rank, (pid, _score) in enumerate(ranked)")
     doubled = (row[0], row[1], row[2], note_line, row[4])
     errors = _resolve((doubled,))
@@ -289,7 +303,7 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
 
 def test_the_resolver_reds_when_the_document_no_longer_carries_the_cite() -> None:
     """Negative control for the other arm: a dropped/re-pointed cite cannot pass by being absent."""
-    row = (_M3_BRIEF, "search_engine.py:99999", _SE, 5078,
+    row = (_M3_BRIEF, "search_engine.py:99999", _SE, 5107,
            "for rank, (pid, _score) in enumerate(ranked)")
     errors = _resolve((row,))
     assert errors, "a cite the document does not carry must red the resolver"
@@ -604,11 +618,11 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
     demonstrated, and why a separate arm was needed instead of a stricter `_resolve`.
 
     Built from REAL surviving artifacts rather than a synthetic token: `SUBSTRATE-REBUILD-MAP.md`
-    carries both `:3510` and `search_engine.py:3512`, and line 3512 is the line that carries the
+    carries both `:3539` and `search_engine.py:3541`, and line 3541 is the line that carries the
     fragment, so this row is exactly the shape — content arm silent, token arm red.
     """
     correct_line_wrong_token = (
-        _SUBSTRATE, "`:3510`", _SE, 3512, "``:Source``/``:Document`` row must not contribute",
+        _SUBSTRATE, "`:3539`", _SE, 3541, "``:Source``/``:Document`` row must not contribute",
     )
     assert _resolve((correct_line_wrong_token,)) == [], (
         "the content arm must stay silent here — that silence is why the token arm exists"

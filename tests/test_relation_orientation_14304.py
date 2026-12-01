@@ -295,9 +295,12 @@ def test_the_corpus_pair_is_written_owned_first():
 
     Stated: `Dana --ownedBy--> NordicFreight account` (word order — the sentence
     is "Dana owns the NordicFreight account"). Written: the declared orientation,
-    `account --ownedBy--> Dana`, because every declared `ownedBy` row puts its
-    `:Subject` on the target side and `SDK._get_owned_entities` reads
-    `(s:Subject)<-[:ownedBy]-(e)`.
+    `account --ownedBy--> Dana`, because `ownedBy`'s DECLARED direction is
+    `x --ownedBy--> y` = *y owns x* (`docs/ONTOLOGY.md` §3.6), so the owner belongs
+    on the target side. ⛔ The READ is not the reason: since #14852
+    `SDK._get_owned_entities` reads BOTH orientations and reports a
+    subject-as-source row as `direction:"out"` instead of answering `[]` — the
+    declared direction of the predicate is.
 
     ON THE PRE-FIX CODE THIS IS `src_id == DANA` — the inversion.
     """
