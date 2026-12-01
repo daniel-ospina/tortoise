@@ -3998,6 +3998,7 @@
    "unscored_by_tier": {},
    "fully_unscored": [],
    "missing_rows": [],
+   "unmeasured_rows": [],
    "value_dispatch_contradictions": 50,
    "read_back_shortfall": 6,
    "read_back_shortfall_rows": [
@@ -4420,6 +4421,7 @@
    "T-same-name-different-parent/product-strategy"
   ],
   "missing_rows": [],
+  "unmeasured_rows": [],
   "dispatch_contradictions": 50,
   "dispatch_contradictions_unmeasured_tiers": 0,
   "by_class": {

@@ -3435,6 +3435,7 @@
     "T-cross-document/product-strategy"
    ],
    "missing_rows": [],
+   "unmeasured_rows": [],
    "value_dispatch_contradictions": null,
    "read_back_shortfall": 0,
    "read_back_shortfall_rows": [],
@@ -3847,6 +3848,7 @@
   "read_back_shortfall": 0,
   "read_back_shortfall_rows": [],
   "missing_rows": [],
+  "unmeasured_rows": [],
   "dispatch_contradictions": null,
   "dispatch_contradictions_unmeasured_tiers": 26,
   "by_class": {

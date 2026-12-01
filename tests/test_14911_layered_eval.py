@@ -1649,6 +1649,57 @@ def test_row_24_is_unmeasured_when_a_declared_tier_profile_wrote_no_artifact(tmp
     assert row["value"] is None and row["verdict"] == "UNMEASURED", row
 
 
+def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(tmp_path):
+    """⛔ THE ARTIFACT EXISTS AND GRADED NOTHING — the same rule as `missing_rows`, one step
+    further in (review of e521762, P2).
+
+    `run_tiers.py` writes `ok: False` with a `refused` reason (staleness) or an `error` (any
+    exception). The scorer used to record only the REFUSED arm as unmeasured; the CRASHED arm fell
+    through to `score_tier`, produced an empty measurement, and then counted as PRESENT — outside
+    `missing_rows` and outside `fully_unscored`, i.e. graded by nothing and named by nothing.
+
+    Reproduced on a copy of `after-run1/` with 25 of its 26 artifacts replaced by `ok: False`
+    stubs (one clean row kept): row 24 read `value 1.0 / PASS / population_ok true /
+    missing_rows [] / fully_unscored []` over ONE operator. Both arms (refused and crashed) did.
+
+    Mutation that reds it: stop naming non-`ok` artifacts in `unmeasured_rows`, let a non-`ok`
+    artifact count as PRESENT, or drop `and not unmeasured` from `_nand_population_guard`.
+    """
+    import json as _json
+    import shutil
+
+    runs = REPO / "docs" / "evidence" / "14911-rerun-stages14" / "after-run1"
+    copy = tmp_path / "after-run1"
+    shutil.copytree(runs, copy)
+    kept = None
+    for path in sorted(copy.glob("tier-*.json")):
+        payload = _json.loads(path.read_text())
+        if kept is None and payload.get("ok"):
+            kept = path
+            continue
+        # both unmeasured arms, so neither can regress behind the other
+        payload = {"tier": payload["tier"], "profile": payload["profile"], "ok": False}
+        if path.name.endswith("t_mitigation.json"):
+            payload["refused"] = "artifact is stale (test stub)"
+        else:
+            payload["error"] = "RuntimeError: test stub"
+        path.write_text(_json.dumps(payload))
+    assert kept is not None, "the fixture must keep at least one ok artifact"
+
+    out = tmp_path / "scores.json"
+    done = _run_bundle_script(BUNDLE / "score_tiers.py", "--artifacts", str(copy), "--out", str(out))
+    assert done.returncode == 0, done.stderr
+    row = next(r for r in _json.loads(out.read_text())["thresholds"] if r["ref"] == "24")
+    assert row["unmeasured_rows"], (
+        "a declared (tier, profile) whose artifact is not ok graded NOTHING and must be named: "
+        f"{row}")
+    assert "T-mitigation/core" in row["unmeasured_rows"], row["unmeasured_rows"]
+    assert row["population_ok"] is False, (
+        "a refused/crashed artifact graded as a smaller population instead of an unmeasured one: "
+        f"{row}")
+    assert row["value"] is None and row["verdict"] == "UNMEASURED", row
+
+
 def test_row_24_denominator_equals_the_read_backs_distinct_operator_count():
     """The drift pin for the P1 above, at the bundle level: row 24's `value_written` must equal the
     number of DISTINCT NAND operator ids the scored artifacts' read-backs hold (63 / 52 for the two

@@ -3810,6 +3810,7 @@
    "unscored_by_tier": {},
    "fully_unscored": [],
    "missing_rows": [],
+   "unmeasured_rows": [],
    "value_dispatch_contradictions": 44,
    "read_back_shortfall": 4,
    "read_back_shortfall_rows": [
@@ -4229,6 +4230,7 @@
    "T-easy/product-strategy"
   ],
   "missing_rows": [],
+  "unmeasured_rows": [],
   "dispatch_contradictions": 44,
   "dispatch_contradictions_unmeasured_tiers": 0,
   "by_class": {

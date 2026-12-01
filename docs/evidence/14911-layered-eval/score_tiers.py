@@ -1308,15 +1308,30 @@ def main(argv: list[str]) -> int:
         return 2
 
     scores = []
+    # ⛔ AN ARTIFACT THAT IS NOT `ok` GRADED NOTHING, so the row it stands for is UNMEASURED —
+    # never a row that wrote zero operators (review of e521762, P2). The `and artifact["refused"]`
+    # this replaces only caught the REFUSED arm, so the CRASHED arm (`ok: False, error: …`, which
+    # `run_tiers.py` writes for every exception) fell through to `score_tier`, produced an empty
+    # measurement, and then counted as PRESENT — outside `missing_rows` and outside
+    # `fully_unscored`, i.e. graded by nothing and named by nothing. Measured on a copy of
+    # `after-run1/` with 25 of 26 artifacts replaced by refusals (one clean row kept): row 24 read
+    # `{"value": 1.0, "verdict": "PASS", "population_ok": true, "missing_rows": [],
+    # "fully_unscored": []}` over ONE operator. A false PASS is the failure mode this whole
+    # guard family exists to prevent, so every non-`ok` artifact is now named in
+    # `unmeasured_rows`, which makes `population_ok` False exactly as `missing_rows` does.
+    unmeasured_rows: list[str] = []
     for artifact in artifacts:
         tier = tiers.get(artifact.get("tier"))
         profile = profiles.get(artifact.get("profile"))
         if not (tier and profile):
             continue
-        if not artifact.get("ok") and artifact.get("refused"):
+        if not artifact.get("ok"):
+            refused = artifact.get("refused")
             scores.append({"tier": artifact["tier"], "profile": artifact["profile"],
-                           "measured": {}, "unmeasured": ["refused"],
-                           "refused": artifact["refused"], "artifact_ok": False})
+                           "measured": {}, "unmeasured": ["refused" if refused else "failed"],
+                           "refused": refused,
+                           "error": artifact.get("error"), "artifact_ok": False})
+            unmeasured_rows.append(f"{artifact['tier']}/{artifact['profile']}")
             continue
         scores.append(score_tier(tier, artifact, profile))
 
@@ -1329,7 +1344,10 @@ def main(argv: list[str]) -> int:
     # `population_ok: true`, `fully_unscored: []` over 53 operators, silently. The cross-product
     # is the corpus's own (every tier × every pack profile), so nothing is inferred from what
     # happens to be on disk.
-    present = {(s.get("tier"), s.get("profile")) for s in scores}
+    # only a row that actually GRADED something may count as present; a non-`ok` artifact is
+    # named in `unmeasured_rows` above and must not mask its slot in the cross-product.
+    present = {(s.get("tier"), s.get("profile")) for s in scores
+               if s.get("artifact_ok") is not False}
     missing_rows = sorted(f"{tier_id}/{profile_id}"
                           for tier_id in tiers for profile_id in profiles
                           if (tier_id, profile_id) not in present)
@@ -1347,7 +1365,7 @@ def main(argv: list[str]) -> int:
 
     jev = jev_reliability(_run_index())
     thresholds = apply_thresholds(scores)
-    aggregates_nand = _aggregate_nand(scores, missing_rows)
+    aggregates_nand = _aggregate_nand(scores, missing_rows, unmeasured_rows)
     thresholds += global_thresholds(usage, _aggregate_edges(scores), aggregates_nand)
     thresholds += jev_threshold_rows(jev)
     report = {
@@ -1556,6 +1574,9 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
          "fully_unscored": guard["fully_unscored"],
          # ⛔ a declared (tier, profile) with NO artifact at all — unmeasured, never a zero
          "missing_rows": guard["missing_rows"],
+         # ⛔ and a declared (tier, profile) whose artifact is NOT `ok` (refused or crashed) —
+         # the same rule one step further in: the file exists and graded nothing.
+         "unmeasured_rows": guard["unmeasured_rows"],
          "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
          # ⛔ REPORTED, never graded: the counter is a second witness over a population the
          # read-back can lose, so a (tier, profile) row whose counter exceeds its read-back is
@@ -1639,24 +1660,33 @@ def _nand_population_guard(nand: dict) -> dict:
     share = round(unscored / written, 4) if written else None
     invisible = list(nand.get("fully_unscored") or [])
     missing = list(nand.get("missing_rows") or [])
+    # ⛔ the second way a declared row can grade nothing: its artifact EXISTS but is not `ok`
+    # (refused, or crashed). Same verdict as `missing` — unmeasured, never a smaller population.
+    unmeasured = list(nand.get("unmeasured_rows") or [])
     return {"unscored_share": share,
             "unscored_share_max": NAND_UNSCORED_SHARE_MAX,
             "fully_unscored": invisible,
             "missing_rows": missing,
+            "unmeasured_rows": unmeasured,
             # ⛔ ABSOLUTELY, like `invisible`: a declared row with no artifact was graded by
             # nothing, so the population is unmeasured — not merely smaller (a526e1fa P2).
             "population_ok": (bool(written) and share is not None
                               and share <= NAND_UNSCORED_SHARE_MAX
-                              and not invisible and not missing)}
+                              and not invisible and not missing and not unmeasured)}
 
 
-def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None) -> dict:
+def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None,
+                    unmeasured_rows: list[str] | None = None) -> dict:
     """The corpus-wide NAND population: every operator every tier wrote, scored against
     each tier's declared adjudication. Row 24's denominator.
 
     `missing_rows` names the declared `(tier, profile)` rows that produced NO artifact. They
     are not zero-write rows: nothing graded them at all, so they make the population
     unmeasured rather than smaller (see `main`, review of a526e1fa P2).
+
+    `unmeasured_rows` names the rows whose artifact exists but is NOT `ok` — refused, or
+    crashed before it could write. Same rule, same verdict: graded by nothing, so the
+    population is unmeasured (see `main`, review of e521762 P2).
     """
     written = scored = correct = unscored = 0
     dispatch_total = 0
@@ -1727,6 +1757,7 @@ def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None) -
             "read_back_shortfall": read_back_shortfall,
             "read_back_shortfall_rows": sorted(read_back_shortfall_rows),
             "missing_rows": sorted(missing_rows or []),
+            "unmeasured_rows": sorted(unmeasured_rows or []),
             "dispatch_contradictions": dispatch,
             "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
             "by_class": by_class, "spurious_by_subtype": by_subtype,
