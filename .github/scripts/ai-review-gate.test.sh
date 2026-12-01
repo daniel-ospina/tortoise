@@ -2717,9 +2717,13 @@ assert_not_contains "(t32c2) …and does NOT name silent arms, because the READ 
 # comment claimed this was not constructible and left the term unpinned. It is constructible with
 # the stock switches, via the stub's own ROUTING: the branch-side arm answers any compare whose URL
 # matches `compare/${STUB_BASE_SHA}\.\.\.` (`test.sh:453`), so a stale marker whose `@ sha` IS
-# `$BASE_SHA` has ITS reviewed→head request answered by the BRANCH-side arm — a THREE-field row
-# where the gate reads four. `p_rel` becomes the total, the allowlist (`wf:1147`) refuses, and that
-# probe alone sets `patch_ancestry_unreadable=1`.
+# `$BASE_SHA` has ITS reviewed→head request routed there — and that arm's expression-shape guard
+# (`test.sh:477`) does not recognise the REVIEWED-side `--jq`, so it serves the SHORT-ROW emulation:
+# the literal `0`, ONE field. The status allowlist (`wf:1147`) then refuses `0`, and that probe alone
+# sets `patch_ancestry_unreadable=1`. ⛔ CONSEQUENCE FOR THIS FIXTURE, measured: the refusal depends on
+# `STUB_BRANCH_TOTAL` keeping its `0` default — set it and probe 1 stops refusing, so this row would
+# quietly stop constructing the pair while staying green on its other assertions. It is `0`, not a
+# three-field page and not the total, which is what an earlier version of this comment claimed.
 #   · probe 1 (the `$BASE_SHA` marker — it is the LAST body line, and the loop is newest-first):
 #     routes to the branch arm → allowlist → `patch_ancestry_unreadable=1`.
 #   · probe 2 (`$STALE`, `DH2`): the graph reads CLEAN (`ffffffffffff:1`, one parent), the commit is

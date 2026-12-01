@@ -1458,8 +1458,13 @@ jobs:
               # ⛔ PINNED BY `(t32c3)` — AND AN EARLIER VERSION OF THIS VERY PARAGRAPH CLAIMED A PIN WAS
               # IMPOSSIBLE. It is not: the stub's branch-side arm answers any compare whose URL matches
               # `compare/${STUB_BASE_SHA}...` (`ai-review-gate.test.sh:453`), so a stale marker whose
-              # `@ sha` IS the base sha has ITS reviewed→head request answered by the branch-side arm
-              # (three fields where four are read) and its allowlist refuses — setting
+              # `@ sha` IS the base sha has ITS reviewed→head request ROUTED to the branch-side arm, and
+              # that arm's FIRST act is its expression-shape guard (`test.sh:477`): the REVIEWED-side
+              # `--jq` expression is not the pinned branch-side one, so it serves the SHORT-ROW
+              # emulation — the literal `0`, ONE field — and the status allowlist refuses `0`.
+              # (Measured: the row is `0`, NOT "three fields" and NOT the page total; the fixture leans
+              # on that sentinel, so `STUB_BRANCH_TOTAL` must keep its `0` default to stay exercised.)
+              # So that probe alone sets
               # `patch_ancestry_unreadable=1` on that probe alone. Pair it with a marker that reaches
               # the `for p_tok` loop and then fails the ANCHOR silently, and the cross-probe state
               # below is constructed with no stub change at all. Measured: `(t32c3)` is green here and
