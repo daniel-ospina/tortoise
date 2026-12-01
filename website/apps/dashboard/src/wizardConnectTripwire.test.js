@@ -188,19 +188,32 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // `harnessKey` gate stands between the reader and the prompt, and that the
   // prompt is rendered with the KEYLESS variant until a key is in hand.
   //
-  // #14918 review (measured, not argued): the first spelling of this pin was
-  // `doesNotMatch(/\{harnessKey && \(\s*<>\s*<WizardBlock/)` — keyed on ONE
-  // syntactic shape. Re-gating as `{harnessKey && <WizardBlock step={…}>` passed
-  // it AND still satisfied the positive body pin below (whose regex matches
-  // INSIDE a gate), so the exact defect this PR removes could have returned
-  // green. COUNTED instead, which is shape-blind and this file's own idiom: the
-  // owner connect branch carries NO `harnessKey` gate at all, so any spelling of
-  // a re-gate changes the count. (The legitimate key-gated SDK block sits OUTSIDE
-  // this slice, which is why zero is the correct constant rather than one.)
-  assert.equal((owner.match(/\{harnessKey &&/g) || []).length, 0,
-    'no `harnessKey` gate may stand in the owner connect branch (#14907: the ' +
-    'instructions are never key-gated) in ANY spelling — a shape-keyed ' +
-    'doesNotMatch was defeated by `{harnessKey && <WizardBlock …>`')
+  // #14918 review, second round (measured, not argued): the pin below is not a
+  // text match on one spelling, because every text match on one spelling has
+  // been defeated in turn. The history is the reason it is shaped this way —
+  //   • `doesNotMatch(/\{harnessKey && \(\s*<>\s*<WizardBlock/)` matched ONE
+  //     shape; re-gating as `{harnessKey && <WizardBlock step={…}>` passed it.
+  //   • `count(/\{harnessKey &&/) === 0` then matched only `&&`; this branch's
+  //     own idiom for a key gate is the TERNARY (`main.jsx` `{harnessKey ? (`),
+  //     so wrapping the procedure block as `{harnessKey ? ( … ) : null}` kept
+  //     the count at 0 and stayed green.
+  // Both bypasses were measured on review, and both satisfied the positive body
+  // pin below (its regex matches INSIDE a gate). So this counts `harnessKey` in
+  // ANY expression position — `&&`, `?`, a comparison, `Boolean(...)` — via a
+  // negative lookahead that excludes the bare `{harnessKey}` value render.
+  //
+  // The three that legitimately exist in the owner connect branch are the two
+  // `codexDesktop` gates and one title ternary; any FOURTH is a new gate, in
+  // whatever spelling, and that is what reds this. A NEGATED gate is counted
+  // separately because it hides the instructions from the user who HAS a key.
+  assert.equal((owner.match(/\{harnessKey\s*(?![}])/g) || []).length, 3,
+    'exactly three `{harnessKey <expr>` sites may exist in the owner connect branch ' +
+    '(two codexDesktop gates + one title ternary) — a fourth is a new gate, and #14907 ' +
+    'requires the instructions never be key-gated. Keyed on `&&` only, this pin was ' +
+    'defeated by a TERNARY re-gate; keyed on one shape it was defeated by `&&`.')
+  assert.equal((owner.match(/\{!harnessKey\s*(?![}])/g) || []).length, 0,
+    'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
+    'the setup instructions from exactly the user who HAS a key')
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
     'the procedure body renders unconditionally inside its block')
   assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
