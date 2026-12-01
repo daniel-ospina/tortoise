@@ -420,11 +420,12 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   }
   const REGION_NAMING_SELECTOR = /(?:div)?\[\s*role\s*=\s*["']?status["']?/i
   const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]\s*:\s*empty(?:\s*:\s*[\w-]+(?:\([^)]*\))?)*$/i
+  const unwrapShape = (sel) => sel.replace(/^:(?:is|where)\(\s*([^()]*?)\s*\)$/i, '$1')
   const regionRules = [] // { body, empty } — every rule that NAMES the element, any state
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
     const parts = selectors.split(',').map((one) => one.trim())
     if (!parts.some((one) => REGION_NAMING_SELECTOR.test(one))) continue
-    regionRules.push({ body, empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(one)) })
+    regionRules.push({ body, empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(unwrapShape(one))) })
   }
   const emptyRegionMargins = [] // { prop, value, top, bottom } — one per declaration, all rules
   const resettingRegionDecls = [] // `all:` — resets the block axis without naming it
@@ -463,20 +464,29 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   }
   const disagreeing = emptyRegionMargins.filter((d) => (d.top !== undefined && d.top !== -0.8)
     || (d.bottom !== undefined && d.bottom !== -0.8)).concat(resettingRegionDecls)
+  // A NON-MARGIN block-axis declaration on the region restores the same dead space, so it is held to
+  // ZERO the same way: `padding-block: 0.8rem` and `min-height: 1.6rem` on the empty region both
+  // measured 12/0 against an arm that only read margins.
+  const spacingOffenders = []
+  for (const { body } of regionRules) {
+    for (const decl of body.split(';')) {
+      const colon = decl.indexOf(':')
+      if (colon === -1) continue
+      const prop = decl.slice(0, colon).trim().toLowerCase()
+      const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
+      if (!/^(?:padding|padding-block|padding-top|padding-bottom|min-height|height)$/.test(prop)) continue
+      const first = value.split(/\s+/)[0]
+      const zero = remValue(first) === 0
+        || (/^(?:min-height|height)$/.test(prop) && /^(?:auto|none)$/i.test(value))
+      if (!zero) spacingOffenders.push({ prop, value })
+    }
+  }
   assert.ok(emptyRegionFinal.some((r) => r.top === -0.8 && r.bottom === -0.8),
-    'no `.harness-connect > div[role="status"]:empty` rule cancels the gap any more — re-derive '
-    + 'this pin: the rule must stay mounted and EMPTY (a region mounted with its child is announced '
-    + 'by nothing) and its one 1.6rem gap must be cancelled with `-0.8rem` on BOTH sides. rules '
-    + 'matched: ' + JSON.stringify(emptyRegionFinal))
-  // ⛔ The premise is pinned too: `-0.8rem` on each side cancels exactly ONE 1.6rem gap, so a
-  // changed gap makes the cancellation wrong while the margin is still `-0.8rem` (measured: `gap: 0`
-  // kept this arm GREEN before this assert existed).
-  assert.match(indexCssNoComments, /\.harness-connect\s*\{[^}]*\bgap\s*:\s*1\.6rem/,
-    'the `.harness-connect` flex gap must stay 1.6rem — the empty region\'s `-0.8rem` top and bottom '
-    + 'cancel exactly ONE such gap (1.6 − 0.8 + 0 − 0.8 + 1.6 = 1.6rem, the same rhythm the gated '
-    + 'layout had), so a different gap makes the cancellation arithmetically wrong even though it '
-    + 'still reads `-0.8rem`. observed rule: '
-    + JSON.stringify((indexCssNoComments.match(/\.harness-connect\s*\{[^}]*\}/) || [''])[0]))
+    'no rule in the literal `.harness-connect > div[role="status"]:empty` shape cancels the gap '
+    + 'any more — re-derive this pin, or re-spell the rule: the region must stay mounted and EMPTY '
+    + '(a region mounted with its child is announced by nothing) and its one 1.6rem gap must be '
+    + 'cancelled with `-0.8rem` on BOTH sides. A single-argument `:is()`/`:where()` wrapper IS read; '
+    + 'anything further out is not. rules matched: ' + JSON.stringify(emptyRegionFinal))
   assert.deepEqual(disagreeing, [],
     'every block-axis margin declaration in a rule that NAMES the live region (any state) must '
     + 'cancel the same single 1.6rem rhythm — `-0.8rem` on top AND bottom — and nothing may reset '
@@ -484,31 +494,86 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'nav on the state every user sees first, an over-cancel pulls the nav up, and `margin: 0 '
     + '!important` on the SAME element without `:empty` beat the shipped declaration by importance '
     + 'while a `:empty`-only scan stayed green (12/0). Because NO declaration may disagree, '
-    + 'position, order and `!important` need no cascade model. ⛔ KNOWN OVER-BLOCK: a tangled but '
+    + 'position, order and `!important` need no cascade model. ⛔ KNOWN OVER-BLOCKS: a tangled but '
     + 'CORRECT spelling such as `margin: 0; margin-top: -0.8rem; margin-bottom: -0.8rem` reds — '
-    + 'spell the value once. Only `rem` literals and unitless zero are read: `calc()`, `%`, `em`, '
-    + 'and a misspelled unit (`-0.8re`) count as a disagreement, which is the safe direction because '
-    + 'a bad unit DROPS the declaration in a browser. observed disagreements: '
+    + 'spell the value once; `:not(:empty) { margin: 0 }` cannot reach the empty state yet reds; '
+    + '`calc()`/`%`/`em` values and a bare `margin: auto` red. Only `rem` literals and unitless zero '
+    + 'are read: a misspelled unit (`-0.8re`) counts as a disagreement, which is the safe direction '
+    + 'because a browser DROPS such a declaration. observed disagreements: '
     + JSON.stringify(disagreeing))
+  assert.deepEqual(spacingOffenders, [],
+    'the empty live region may not carry block-axis spacing of its own — its 25.6px gap is cancelled '
+    + 'by MARGIN, so `padding-block` / `padding-top` / `padding-bottom` / `min-height` / `height` on '
+    + 'it must be zero (or `auto`/`none` for the height pair). A non-zero padding or a min-height puts '
+    + 'the dead space straight back while the margin still reads `-0.8rem`; both measured 12/0. '
+    + 'observed: ' + JSON.stringify(spacingOffenders))
+  // ⛔ THE PREMISES the `-0.8rem` arithmetic depends on, pinned the same way. `-0.8rem` on each side
+  // cancels exactly ONE 1.6rem gap, and only because the nav's own `margin-top` is zeroed. Both were
+  // FIRST-MATCH reads (or absent), and each certified a real spacing regression at 12/0 when changed:
+  // a LATER `.harness-connect { gap: 0 }` (same specificity, later wins), `row-gap: 0`,
+  // `gap: 1.6rem; gap: 0` inside the shipped rule, a `gap: 0 !important`, and deleting or changing
+  // `.harness-connect > .wizard-nav { margin-top: 0 }` while `.wizard-nav` carries `margin-top:
+  // 1.25rem` of its own.
+  const premiseOffenders = []
+  let gapDeclarations = 0
+  let navTopDeclarations = 0
+  for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
+    const parts = selectors.split(',').map((one) => unwrapShape(one.trim()))
+    const namesContainer = parts.some((one) => /\.harness-connect\b/.test(one))
+    const namesNav = parts.some((one) => /\.harness-connect\s*>\s*\.wizard-nav\b/.test(one))
+    if (!namesContainer && !namesNav) continue
+    for (const decl of body.split(';')) {
+      const colon = decl.indexOf(':')
+      if (colon === -1) continue
+      const prop = decl.slice(0, colon).trim().toLowerCase()
+      const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
+      if (namesContainer && /^(?:gap|row-gap|grid-row-gap)$/.test(prop)) {
+        gapDeclarations += 1
+        if (remValue(value.split(/\s+/)[0]) !== 1.6) {
+          premiseOffenders.push({ prop, value, rule: selectors.trim() })
+        }
+      }
+      if (namesNav && prop === 'margin-top') {
+        navTopDeclarations += 1
+        if (remValue(value) !== 0) premiseOffenders.push({ prop, value, rule: selectors.trim() })
+      }
+    }
+  }
+  assert.ok(gapDeclarations > 0,
+    'the `.harness-connect` flex gap declaration is gone — the empty region\'s `-0.8rem` top and '
+    + 'bottom exist to cancel exactly ONE 1.6rem gap, so this premise has to be stated somewhere')
+  assert.ok(navTopDeclarations > 0,
+    'the `.harness-connect > .wizard-nav { margin-top: 0 }` premise rule is gone — the gap owns the '
+    + 'spacing above the nav, and `.wizard-nav` carries a `margin-top` of its own, so dropping this '
+    + 'rule adds a second rhythm to the same step (the arithmetic `1.6 − 0.8 + 0 − 0.8 + 1.6 = 1.6rem` '
+    + 'stops holding while the margin still reads `-0.8rem`)')
+  assert.deepEqual(premiseOffenders, [],
+    'the `.harness-connect` gap must be 1.6rem everywhere it is declared and the nav\'s '
+    + '`margin-top` must be 0 — these are the premises the `-0.8rem` cancellation is arithmetic on, '
+    + 'so a different value makes the fix WRONG while the margin still reads `-0.8rem`. A LATER '
+    + '`.harness-connect { gap: 0 }`, `row-gap: 0`, an in-rule `gap: 1.6rem; gap: 0`, a `!important` '
+    + 'override, and changing/deleting the nav rule all measured 12/0 against first-match and absent '
+    + 'reads. Only `rem` literals and unitless zero are read. observed: '
+    + JSON.stringify(premiseOffenders))
   // ⛔ DECLARED RESIDUALS for this arm (each MEASURED, not chased):
-  //   · AT-RULE SCOPING, in both directions. The parse reads `@media`/`@supports`/`@layer` wrappers as
-  //     one block, so an override written inside one can be MISSED (`@layer o { <the rule> { margin:
-  //     0 !important } }` measured 12/0, because the inner selector never reaches a rule of its own),
-  //     while one that does get read REDS whether or not its query applies (no query context in a
-  //     text pin: a print-only or breakpoint-tuning override is an over-block the author must
-  //     re-derive). This is the single residual that a jsdom `matches()` read would settle (#14941);
+  //   · AT-RULE SCOPING. The parse reads `@media`/`@supports`/`@layer` wrappers as one block, so an
+  //     override written inside one can be MISSED — measured 12/0 for
+  //     `@media (min-width: 1px) { <the rule> { margin: 0 } }`, the `@supports` twin,
+  //     `@layer o { <the rule> { margin: 0 !important } }`, and the same for the gap premise. This is
+  //     the residual a cascade-aware matcher (jsdom `matches()`) would settle: #14941;
   //   · CSS NESTING inside a matched rule (`& { margin: 0 }`): the inner property arrives prefixed,
   //     measured 12/0. `index.css` uses no nesting today;
   //   · only `index.css` is read — the dashboard has one stylesheet today, and this scans that one
   //     WHOLE; a second file imported after it would be invisible;
-  //   · a `calc()` / `%` / `em` value, and a bare `margin: auto`, RED (only `rem` literals and
-  //     unitless zero are read) — over-blocking on an exotic-but-correct spelling.
+  //   · an escaped property name (`m\61 rgin: 0`) is not decoded, so a later same-specificity rule
+  //     spelled that way can override at 12/0. Not an authoring shape; listed so it is not a surprise.
   // ⛔ NOT residuals, because they ARE read: an ancestor or descendant anchor
-  // (`.wrap .harness-connect > div[role=status]:empty`), `:is(...)`/`:where(...)`, `:not(...)`, a
-  // trailing pseudo-class, a selector list, and a `@media` rule whose OWN body is the region rule —
-  // all of those match the naming fragment and are measured RED. The previous revision's literal
+  // (`.wrap .harness-connect > div[role=status]:empty`), `:is(...)`/`:where(...)` (unwrapped for the
+  // shape test too), `:not(...)`, a trailing pseudo-class, and a selector list — all of those match
+  // the naming fragment and are measured red; a `:not(:empty)` override is a declared over-block
+  // instead (it cannot reach the `:empty` state, and it reds). The previous revision's literal
   // selector missed most of them (022f720 caught the ancestor anchor, 68c4dca lost it again); this
-  // arm reads the NAMING fragment instead, which is why they are now covered.
+  // arm reads the NAMING fragment instead, which is why they are covered.
   // ⛔ SELECTOR SPELLINGS AND CASE (review P2 at f25ef6a): CSS property names, keywords and
   // attribute values are case-INSENSITIVE, and `[role = "status"]` is a legal stylelint spelling,
   // so `display: NONE`, `visibility: HIDDEN`, `DISPLAY: none`, `[role = "status"]` and
