@@ -293,6 +293,18 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     'the live connection region must render OUTSIDE the picker gate — inside it, it mounts '
     + 'in the same frame as its child when the pick is already known, so the status '
     + 'announcement never fires (#14918 cycle 22 / the cycle-6 rule)')
+  // ⛔ POSITION IS NOT ENOUGH. A region wrapped in a gate of its OWN —
+  // `{wizardHarness && (<div role="status">…</div>)}` — closes on `)}`, not on
+  // `</>)}`, so `gateClose` still names the fragment's close and `statusAt > gateClose`
+  // stays TRUE while the region is pick-gated again: the c16 bug, with every assert
+  // green (measured at this head: 12 pass / 0 fail with that wrapper applied). The
+  // property this pin is named for is that the region is a DIRECT SIBLING of the
+  // picker gate, so assert the absence of anything between them.
+  assert.match(mainJsx.slice(gateClose + '</>)}'.length, statusAt), /^\s*$/,
+    'nothing may sit between the picker gate and the live connection region — a wrapper '
+    + 'of its own (e.g. `{wizardHarness && (<div role="status">`) gates the region on the '
+    + 'pick while `statusAt > gateClose` still holds, so the position assert alone does '
+    + 'not catch the announcement regression it is named for')
   const region = mainJsx.slice(statusAt, navAt)
   assert.match(region, /\{wizardHarness && serverHarnessConnected && \(/,
     'the caption inside the always-mounted region must itself require a picked harness AND '

@@ -10687,9 +10687,9 @@ function claimIntentInFlight() {
                               (the case this fix exists for); edge landed while
                               the user was away → region and child commit in one
                               frame, not announced, and nothing was waiting to
-                              be; no harness picked (resume, or "Skip for now" —
-                              note (b) above records that same Back path) → no
-                              child renders at all. */}
+                              be; no harness picked (resume, or a Back that lands
+                              with an unpicked fork — note (b) above records that
+                              same Back path) → no child renders at all. */}
                           </>)}
                           <div role="status">
                             {wizardHarness && serverHarnessConnected && (
