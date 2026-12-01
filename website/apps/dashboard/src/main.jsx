@@ -10645,9 +10645,12 @@ function claimIntentInFlight() {
                               frame and is NOT announced — the a11y reason the
                               done step mounts its region empty up front (see the
                               #3428/#2937 note above). The REGION is therefore
-                              mounted UNCONDITIONALLY, before any child can exist;
-                              only its CHILD arrives when the edge lands, which is
-                              what makes the announcement fire.
+                              never gated on the pick, so on the path this rule
+                              protects (the edge landing while the user is on this
+                              page) it is already in the tree and only its CHILD
+                              arrives when the edge lands — which is what makes the
+                              announcement fire. (A RE-ENTRY path is the exception
+                              and commits both together; see below.)
                               ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
                               corrections, both measured:
                               (a) "just called" asserted RECENCY this input cannot
