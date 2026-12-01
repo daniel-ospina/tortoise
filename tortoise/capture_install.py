@@ -3833,6 +3833,14 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
     The legacy/second-producer artifacts the installer retired are likewise left
     retired — re-enabling a producer the user turned off (or that #14342 exists
     to keep as ONE) would change behaviour this verb was not asked to change.
+
+    ⛔ "LEFT RETIRED" IS CHECKED, NOT ASSUMED (#14907 stage 5 review, P2). A box
+    whose install failed at the retire step can be carrying a LEGACY producer
+    that Pi still LOADS — a dot-prefixed directory is not retired by its name
+    (``_pi_entry_is_loadable``'s own rule), only by its entry point being
+    renamed. Deleting our extension there and printing a clean "no longer
+    records" would be a stop that did not stop, so the other producers are
+    probed and the run reports what it found instead.
     """
     harness = "pi"
     ext_dir = pi_home(home)
@@ -3841,6 +3849,28 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
     payload = src.read_bytes() if src.is_file() else None
     actions: list[str] = []
     changed = _remove_artifact(dst, payload, dry_run=dry_run, actions=actions)
+    # Every producer Pi can still load once ours is gone. `LEGACY_PI_DIRNAME` is
+    # the agent-infra extension the installer retires; the DISABLED name is the
+    # directory it renames it to (still loaded unless its entry point was
+    # renamed inside), and the second producer is the reflect-hook pair. Probing
+    # all of them, rather than trusting the install that retired them, is what
+    # makes this sentence true.
+    still_loading: list[str] = []
+    for candidate in (
+            ext_dir / LEGACY_PI_DIRNAME,
+            ext_dir / PI_DISABLED_DIRNAME,
+            ext_dir / PI_SECOND_PRODUCER_NAME,
+            ext_dir / PI_SECOND_PRODUCER_DISABLED_NAME,
+            *(ext_dir / name for name in PI_SECOND_PRODUCER_OTHER_NAMES)):
+        if not (candidate.exists() or candidate.is_symlink()):
+            continue
+        if _pi_entry_is_loadable(candidate):
+            still_loading.append(str(candidate))
+    for path in still_loading:
+        actions.append(
+            f"⚠️ {path} still loads and may capture — it is not part of the "
+            "recorder this verb removes; inspect it before reporting that this "
+            "machine stopped recording")
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
@@ -3867,15 +3897,23 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
     copied sentence promises exactly that.
     """
     if harness not in RECORD_SEAMS:
+        # Each refusal NAMES the real stop path. `codexDesktop` is a wizard LEAF
+        # that installs the `codex` recorder (HARNESS_RECORDER), so telling it
+        # "nothing records from this harness" would be false on exactly the
+        # machines that do record through it (#14907 stage 5 review, P2).
+        if harness == "openclaw":
+            hint = ("Stop OpenClaw's plugin with `openclaw plugins uninstall "
+                    "tortoise` — its enablement lives in openclaw.json, which "
+                    "this verb does not edit.")
+        elif harness in ("codexDesktop", "codex-desktop"):
+            hint = ("Codex Desktop records through the `codex` seam — run "
+                    "`tortoise record off --harness codex`.")
+        else:
+            hint = ("Tortoise files no sessions from this harness, so there "
+                    "is nothing to stop.")
         return InstallResult(harness, error=(
             f"{harness} has no recorder `tortoise record` can stop on this "
-            f"machine (recordable: {', '.join(sorted(RECORD_SEAMS))}). "
-            + ("Stop OpenClaw's plugin with `openclaw plugins uninstall "
-               "tortoise` — its enablement lives in openclaw.json, which "
-               "this verb does not edit."
-               if harness == "openclaw" else
-               "Tortoise files no sessions from this harness, so there is "
-               "nothing to stop.")))
+            f"machine (recordable: {', '.join(sorted(RECORD_SEAMS))}). " + hint))
     try:
         if harness == "pi":
             return _remove_pi(

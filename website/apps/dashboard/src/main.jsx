@@ -6538,12 +6538,14 @@ function claimIntentInFlight() {
     } catch (e) {
       if (e?.status === 409) {
         // #14907 stage 6: the fork is no longer set-once — a 409 now means the
-        // Organization's setup is already COMPLETE (`write_fork`'s
-        // CHANGEABLE_WHILE_OPEN gate) or an 'unsure' deferral arrived with an
-        // answer already recorded (#2407). Refresh so the card renders the
-        // server truth (`forkChangeable` then locks the options) and say the
-        // real reason instead of the retired "already chose" claim.
-        setWizardForkError('Setup is finished, so this answer can no longer change.')
+        // answer is FINAL, for one of TWO reasons: the Organization's setup is
+        // complete, or it is compact and inherited its fork at creation
+        // (`write_fork`'s CHANGEABLE_WHILE_OPEN gate refuses both). The sentence
+        // must not pick one blind — the first cut said "Setup is finished" over
+        // a compact org whose setup was not (review P1). Refresh so the card
+        // renders the server truth; `forkAnswerChangeable` then locks the
+        // options on the same facts.
+        setWizardForkError("This Organization's answer is fixed, so it can no longer change.")
         refreshOnboarding().catch(() => {})
         setWizardStep(1)
       } else if (e?.status === 503) {

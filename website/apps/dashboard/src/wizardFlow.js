@@ -358,6 +358,13 @@ export function forkStepState(fork) {
 export function forkAnswerChangeable(onboarding) {
   if (!onboarding) return true
   if (onboarding.status === 'complete') return false
+  // ⛔ A COMPACT Organization is NOT changeable, whatever its status (#14907
+  // stage 6 review, P1): it INHERITED its fork at creation and is never asked the
+  // card (#2005 ind.4), and `write_fork` refuses a change for it
+  // (`AND NOT coalesce(n.compact, false)`). Without this line the card offered a
+  // change the server would refuse, and the 409 sentence then explained it as
+  // "setup is finished" over an Organization whose setup was not.
+  if (onboarding.compact === true) return false
   return onboarding.onboarding_complete !== true
 }
 
