@@ -41,7 +41,6 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
-import fnmatch
 import json
 import os
 import re
@@ -462,170 +461,62 @@ def _pi_extension_entries(project_dir: Path | None) -> list[str]:
     return entries
 
 
-def _pi_extension_forms(name: str) -> tuple[str, ...]:
-    """The path forms an extension of this `name` can have, RELATIVE where possible.
-
-    An auto-discovered extension is `<agentDir>/extensions/<name>/index.ts`; a
-    hand-listed one may be `<name>.ts` or the bare directory. `builtin:<x>` names have
-    no path form at all.
-    """
-    if ":" in name:
-        return (name,)
-    return (
-        f"extensions/{name}/index.ts",
-        f"extensions/{name}.ts",
-        f"extensions/{name}",
-        f"{name}/index.ts",
-        f"{name}.ts",
-        name,
-    )
+#: pi's resource-override prefixes (`docs/settings.md`: "glob exclusions with
+#: `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`").
+_PI_OVERRIDE_PREFIXES = ("!", "+", "-")
 
 
-def _expand_braces(pattern: str) -> tuple[str, ...]:
-    """`a/{x,y}.ts` -> (`a/x.ts`, `a/y.ts`). pi's matcher is `minimatch`, which has braces."""
-    start = pattern.find("{")
-    end = pattern.find("}", start + 1) if start != -1 else -1
-    if start == -1 or end == -1:
-        return (pattern,)
-    out: list[str] = []
-    for option in pattern[start + 1:end].split(","):
-        for expanded in _expand_braces(pattern[:start] + option.strip() + pattern[end + 1:]):
-            if expanded not in out:
-                out.append(expanded)
-    return tuple(out)
-
-
-def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
-    """Does pi's resource-override machinery DISABLE `name`?
-
-    ⛔ THREE PREFIXES, IN PI'S ORDER (`isEnabledByOverrides`,
-    `dist/core/package-manager.js`): a `!pattern` GLOB exclusion turns it off, a `+path`
-    EXACT inclusion turns it back on, and a `-path` EXACT exclusion wins last. Reading
-    only `-` credited a loader pi had turned off — with an exclusion in force
-    `tortoise onboard` wrote that loader's `.mcp.json` and greened it while pi loaded
-    none of its servers (#14904's own chain; `docs/settings.md` names all three).
-
-    ⛔ THE TWO DIRECTIONS ARE DELIBERATELY ASYMMETRIC. A DISABLE match (`!`/`-`) is
-    PERMISSIVE: it accepts any path form that names this extension — absolute, `~`-rooted,
-    a basename, a file-form install — because over-matching a disable can only produce a
-    false `loader-ignores-file` DOWN, which an operator can see, whereas under-matching
-    it greens a file nothing reads. An ENABLE match (`+`) is STRICT: it must name the
-    extension exactly, because over-matching THERE would credit a loader pi has off.
-
-    ⛔ PATHS ARE RELATIVIZED, NOT COMPARED AS CANDIDATE STRINGS. The previous cut held a
-    fixed tuple of bare-relative forms, and pi compares the resolved ABSOLUTE path and
-    the basename as well — so `-~/.pi/agent/extensions/mcp-client/index.ts`,
-    `-/home/<u>/…/index.ts` and `-extensions/mcp-client.ts` were all credited. That was
-    a regression against the head before it, which matched on path COMPONENTS.
-
-    ⛔ SCOPE: a PATH-form extension lives at USER scope, and pi evaluates it against the
-    GLOBAL `extensions` list only (`package-manager.js`, the user settings are what feed
-    the user extension's override list). A project entry naming that path does not
-    disable the user extension, so only the global file is consulted here. `builtin:<x>`
-    names are different — pi documents `+builtin:<name>` in PROJECT settings overriding
-    the user setting — so those keep the merged list.
-    """
-    sources = (
-        [Path.home() / ".pi" / "agent" / "settings.json"]
-        if ":" not in name else [*_pi_settings_files(project_dir)]
-    )
-    entries: list[str] = []
-    for path in sources:
+def _pi_extension_override_tokens(project_dir: Path | None) -> list[str]:
+    """Every resource-override token pi would see for this box."""
+    # ⛔ GLOBAL FIRST, PROJECT LAST: pi documents a PROJECT `+builtin:<name>` overriding
+    # the user setting, and the built-in evaluation below takes the LAST matching token.
+    tokens: list[str] = []
+    for path in reversed(_pi_settings_files(project_dir)):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         listed = data.get("extensions") if isinstance(data, dict) else None
         if isinstance(listed, list):
-            entries.extend(str(item).strip() for item in listed)
-    overrides = [e for e in entries if e[:1] in ("!", "+", "-")]
-    if not overrides:
-        return False
+            tokens.extend(str(item).strip() for item in listed
+                          if str(item).strip()[:1] in _PI_OVERRIDE_PREFIXES)
+    return tokens
 
-    forms = _pi_extension_forms(name)
 
-    def _components(form: str) -> list[str]:
-        return [part for part in form.replace("\\", "/").split("/") if part and part != "."]
+def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
+    """Is this extension NOT loaded by pi — so nothing written for it is read?
 
-    def _relative_forms(pattern: str) -> list[str]:
-        """Every form of `pattern` worth comparing: as written, and relativized."""
-        candidate = pattern
-        if candidate.startswith("~"):
-            candidate = str(Path.home()) + candidate[1:]
-        out = [candidate.replace("\\", "/").lstrip("./")]
-        path = Path(candidate)
-        if path.is_absolute():
-            bases = (
-                Path.home() / ".pi" / "agent",
-                Path.home() / ".pi",
-                Path.cwd(),
-                Path.cwd() / ".pi",
-            )
-            for base in bases:
-                with contextlib.suppress(ValueError, OSError):
-                    out.append(path.relative_to(base).as_posix())
-            parts = path.parts
-            for size in (1, 2, 3):
-                if len(parts) >= size:
-                    out.append("/".join(parts[-size:]))
-        return out
+    ⛔ WE DO NOT RE-IMPLEMENT pi's RESOURCE MATCHER, AND THAT IS THE DESIGN. pi resolves
+    `!`/`+`/`-` tokens with `minimatch` against the RESOLVED FILE PATH, its BASENAME and
+    the absolute path under a per-root `baseDir` (`dist/core/package-manager.js`:
+    `isEnabledByOverrides`, `matchesAnyPattern`, `matchesAnyExactPattern`), with project
+    and user roots evaluated separately. Five review rounds tried to reproduce that from
+    the outside; each attempt was right about the shapes it modelled and wrong about the
+    next (`!**`, `!extensions/**`, `+extensions/<name>` with no `/index.ts`, the project
+    root's own list, …), and every miss in the CREDIT direction is #14904 itself: the
+    installer writes a file the running loader never opens and then greens it.
 
-    def _names_extension(pattern: str) -> bool:
-        """Does this disable-pattern name THIS extension, in any of the forms pi checks?"""
-        for form in _relative_forms(pattern):
-            parts = _components(form)
-            if not parts:
+    So the rule is the safe one instead of the clever one:
+
+      * `builtin:<name>` — read the token EXACTLY (`-builtin:mcp`), which is the spelling
+        pi's own docs pin, project over user, and evaluate it last;
+      * PATH-FORM extensions — ANY override token present means the extension's
+        enabled-ness is NOT reproducible here, so it is not credited. `tortoise onboard`
+        then targets the BUILT-IN loader, whose file pi reads unless ITS token says
+        otherwise: the install still works, through a loader we can prove, and no file is
+        ever written for a loader we only guessed at.
+    """
+    tokens = _pi_extension_override_tokens(project_dir)
+    if ":" in name:
+        # Built-ins: pi documents `-builtin:<name>` / `+builtin:<name>`, with a PROJECT
+        # entry overriding the user setting. Only those two exact forms are modelled.
+        state = True
+        for token in tokens:
+            if token[1:].strip() != name:
                 continue
-            if name in parts:
-                return True
-            if parts[-1] in (name, f"{name}.ts"):
-                return True
-            # pi's basename arm: `!index.ts` matches the extension's entry file.
-            if len(parts) == 1 and parts[-1] == "index.ts" and len(forms) > 1:
-                return True
-        return False
-
-    def _glob_matches(pattern: str) -> bool:
-        for form in _expand_braces(pattern):
-            if not _names_extension(form):
-                continue
-            form_parts = [p for p in form.replace("\\", "/").split("/") if p]
-            if not any(ch in form for ch in "*?["):
-                return True
-            for target in forms:
-                target_parts = _components(target)
-                if not target_parts:
-                    continue
-                if "/" in form:
-                    if len(form_parts) != len(target_parts):
-                        continue
-                    if all(fnmatch.fnmatchcase(t, p)
-                           for p, t in zip(form_parts, target_parts, strict=True)):
-                        return True
-                elif fnmatch.fnmatchcase(target_parts[-1], form_parts[-1]):
-                    return True
-        return False
-
-    def _strict_names(pattern: str) -> bool:
-        """STRICT form for `+`: pi compares exact paths there, so no globs, no suffixes."""
-        if any(ch in pattern for ch in "*?["):
-            return False
-        return any(
-            form in forms or form.rstrip("/") + "/index.ts" in forms
-            for form in _relative_forms(pattern))
-
-    excludes = [e[1:] for e in overrides if e.startswith("!")]
-    force_includes = [e[1:] for e in overrides if e.startswith("+")]
-    force_excludes = [e[1:] for e in overrides if e.startswith("-")]
-    enabled = True
-    if excludes and any(_glob_matches(p) for p in excludes):
-        enabled = False
-    if force_includes and any(_strict_names(p) for p in force_includes):
-        enabled = True
-    if force_excludes and any(
-            _names_extension(p) or _glob_matches(p) for p in force_excludes):
-        enabled = False
-    return not enabled
+            state = token.startswith("+")
+        return not state
+    return any(token[1:].strip() for token in tokens)
 
 
 def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:

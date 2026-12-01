@@ -158,7 +158,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 48 tests (29 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 47 tests (28 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -167,9 +167,9 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `48 passed`.
+At the fix's head: `47 passed`.
 
-⛔ THE 29 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
+⛔ THE 28 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
 `_entry_validation_error`), so the base run would red on an `AttributeError` rather than on an
 assertion. The honest statement is that they pin the CURRENT behaviour and discriminate against the
@@ -206,3 +206,24 @@ and `project_scope_writes_the_instructions_once_the_project_is_trusted`.
   the extension's shape for pi. They are a copy-paste surface, not the installer; same root, different
   surface, named here as OPEN rather than half-fixed.
 * **No MCP tool or public SDK surface change.**
+
+---
+
+## 6 · The loader-DETECTION limits, stated so they are not re-litigated
+
+**OVERRIDES:** the industry practice of mirroring a vendor's resource-matching rules (glob
+`!`/`+`/`-` resolution against a base dir) — **not done here**. pi resolves those tokens with
+`minimatch` over the resolved file path, its basename and the absolute path, per root; five review
+rounds tried to reproduce that from the outside and each was right about the shapes it modelled and
+wrong about the next one. Every miss in the CREDIT direction is #14904 itself.
+
+So detection is deliberately coarse, in the ONE direction that cannot green:
+
+* `builtin:<name>` tokens are read EXACTLY (`-builtin:mcp`, `+builtin:mcp`), project overriding user —
+  the spelling pi's own docs pin.
+* a PATH-FORM extension (`mcp-client`) is credited only when there is **no override token at all** in
+  the settings. One `!`/`+`/`-` token anywhere and `tortoise onboard` targets the BUILT-IN loader
+  instead — whose file pi reads unless its own token says otherwise. The install still works, through
+  a loader this verifier can prove, and no file is ever written for a loader it only guessed at.
+  The cost is a false `loader-ignores-file` DOWN when an unrelated extension is switched off: visible,
+  actionable, and incapable of producing a green.

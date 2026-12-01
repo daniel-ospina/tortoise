@@ -874,67 +874,78 @@ def test_an_override_does_not_re_attribute_the_base_fields(project, tmp_path, mo
         f"remedy inert: {verdict.fix}")
 
 
-def test_every_disable_spelling_pi_honours_is_recognised(project, tmp_path, monkeypatch):
-    """pi's resource overrides have THREE prefixes, and only `-` was read.
+def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path, monkeypatch):
+    """We do not reproduce pi's resource matcher — an override token means "not creditable".
 
-    ⛔ THE FALSE PASS THIS CLOSES, measured with pi's own resolver: a `!pattern` GLOB
-    exclusion writes `enabled: false` (`isEnabledByOverrides`,
-    `dist/core/package-manager.js`; documented in `docs/settings.md`: "glob exclusions
-    with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`").
-    With one in force, `tortoise onboard --harness pi` wrote the extension's
-    `.mcp.json` and reported `OK … N tools registered` while pi loaded none of its
-    servers.
+    ⛔ FIVE REVIEW ROUNDS TRIED TO REPRODUCE IT AND EACH WAS WRONG ABOUT THE NEXT SHAPE
+    (`!**`, `!extensions/**`, `+extensions/<name>` with no `/index.ts`, the project
+    root's own list, absolute and `~` forms, minimatch's `/`-crossing). pi resolves
+    `!`/`+`/`-` with `minimatch` against the resolved file path, its basename and the
+    absolute path under a per-root `baseDir`; every miss in the CREDIT direction is
+    #14904 itself — write a file the running loader never opens, then green it.
 
-    ⛔ AND THE EXACT PATH FORM MATTERS. pi matches `-`/`+` against the resolved
-    `<agentDir>/extensions/<name>/index.ts`, so `-extensions/mcp-client/index.ts` is
-    what disables it — a bare `-mcp-client/index.ts` does NOT (measured: the extension
-    stays enabled). The bare forms are still treated as disabling HERE, deliberately:
-    the over-match can only produce a false `loader-ignores-file` DOWN, never a green.
+    So the contract is the safe one, not the clever one: ONE override token anywhere in
+    the settings and this extension is not credited, so `tortoise onboard` targets the
+    BUILT-IN loader — whose file pi reads unless ITS token says otherwise. The install
+    still works, through a loader we can prove, and nothing is ever written for a loader
+    we merely guessed at. The cost is a false `loader-ignores-file` DOWN in the honest
+    direction when an UNRELATED extension is switched off, which is visible and cannot
+    produce a green.
     """
     home = _home_with_extension(tmp_path, monkeypatch)   # extension ON DISK
-
-    # pi's own spellings: the resolved path form, the glob exclusion, an ABSOLUTE and a
-    # `~`-rooted entry (pi compares the resolved path, not only a bare relative one), the
-    # file-form install, and the basename arm. ⛔ The previous cut held a fixed tuple of
-    # bare-relative forms, so every absolute/`~`/file-form disable was CREDITED — a
-    # regression that reproduced #14904 end-to-end.
-    agent = home / ".pi" / "agent"
-    for spelling in ("-extensions/mcp-client/index.ts",
-                     "!extensions/mcp-client/index.ts",
-                     "!extensions/mcp-client/*.ts",
-                     "!extensions/mcp-client/{index.ts,index.js}",
-                     f"-{agent}/extensions/mcp-client/index.ts",
-                     f"!{agent}/extensions/mcp-client/index.ts",
-                     "-extensions/mcp-client.ts",
-                     "!index.ts"):
+    for tokens in (["-extensions/mcp-client/index.ts"],
+                   ["!extensions/mcp-client/index.ts"],
+                   ["!**"],
+                   ["!*.ts"],
+                   ["+extensions/mcp-client"],
+                   ["!*/index.ts"],
+                   ["-mcp-client"],
+                   ["-mcp/other/index.ts"],          # unrelated: still delegated (fail-closed)
+                   ["-skills/legacy"]):              # ... and so is a non-extension token
         (home / ".pi" / "agent" / "settings.json").write_text(
-            json.dumps({"extensions": [spelling]}), encoding="utf-8")
+            json.dumps({"extensions": tokens}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
-            f"`{spelling}` turns the extension OFF for pi, so it must not be credited")
+            f"`{tokens}` cannot be resolved here, so the extension must not be credited")
         assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
-            "pi-builtin"], spelling
+            "pi-builtin"], tokens
 
-    # Fail-closed over-match: the bare forms pi does not resolve to the extension.
-    for spelling in ("-mcp-client/index.ts", "-mcp-client", "-mcp-client.ts"):
-        (home / ".pi" / "agent" / "settings.json").write_text(
-            json.dumps({"extensions": [spelling]}), encoding="utf-8")
-        assert mcp_selfcheck.pi_mcp_client_installed(project) is False, spelling
-
-    # A `+path` FORCE-INCLUDE beats an exclusion — measured against pi's resolver.
-    (home / ".pi" / "agent" / "settings.json").write_text(json.dumps(
-        {"extensions": ["!extensions/mcp-client/index.ts",
-                        "+extensions/mcp-client/index.ts"]}), encoding="utf-8")
-    assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
-        "`+path` is pi's exact inclusion and outranks the glob exclusion")
-
-    # A DIFFERENT extension's path must not disable it; re-enabling must be seen.
+    # The INSTALLER therefore writes the layer the BUILT-IN reads, never the extension's.
     (home / ".pi" / "agent" / "settings.json").write_text(
-        json.dumps({"extensions": ["-mcp/other/index.ts", "!mcp/other/*.ts"]}),
-        encoding="utf-8")
-    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+        json.dumps({"extensions": ["!**"]}), encoding="utf-8")
+    result = harness_onboard.write_config("pi", project, scope="auto")
+    wrote = " ".join(result.wrote)
+    assert ".mcp.json" not in wrote.replace(".pi/mcp.json", ""), (
+        f"no file may be written for a loader we cannot prove runs: {result.wrote}")
+
+    # No token at all: the extension IS credited (the ordinary fleet box).
     (home / ".pi" / "agent" / "settings.json").write_text(
         json.dumps({"extensions": []}), encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_BUILTIN_tokens_are_read_exactly_and_project_overrides_user(
+        project, tmp_path, monkeypatch):
+    """`-builtin:mcp` is pi's own documented spelling, so it alone IS modelled."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
+    assert mcp_selfcheck.active_loaders("pi", project) == ()
+
+    # A DIFFERENT builtin's token must not touch it.
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["-builtin:codemode"]}), encoding="utf-8")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"]
+
+    # pi documents `+builtin:<name>` in PROJECT settings overriding the user setting.
+    _trust_store(home, {str(project.resolve()): True})
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "settings.json").write_text(
+        json.dumps({"extensions": ["+builtin:mcp"]}), encoding="utf-8")
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"], "a project `+builtin:mcp` overrides the user-level `-builtin:mcp`"
 
 
 def test_the_TRUST_answer_outranks_loader_ignores_file(project, tmp_path, monkeypatch):
@@ -956,24 +967,6 @@ def test_the_TRUST_answer_outranks_loader_ignores_file(project, tmp_path, monkey
         f"the actionable answer is the trust abstention, not a re-run loop: {verdict.line()}")
 
 
-def test_a_PROJECT_settings_file_cannot_disable_the_USER_scope_extension(
-        project, tmp_path, monkeypatch):
-    """pi feeds the user extension's override list from the GLOBAL settings only.
-
-    ⛔ Measured: a project-only `-extensions/mcp-client/index.ts` leaves the user-level
-    extension ENABLED in pi, while a detector that merges both layers disables it — the
-    wrong write lane, or a spurious `no-loader`.
-    """
-    home = _home_with_extension(tmp_path, monkeypatch)
-    _trust_store(home, {str(project.resolve()): True})
-    (project / ".pi").mkdir(exist_ok=True)
-    (project / ".pi" / "settings.json").write_text(
-        json.dumps({"extensions": ["-extensions/mcp-client/index.ts"]}),
-        encoding="utf-8")
-    assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
-        "a project entry must not switch off the user-scope extension")
-
-
 def test_an_extension_left_ON_keeps_the_BASE_RULE_for_builtin_names(
         project, tmp_path, monkeypatch):
     """`-builtin:mcp` still disables the built-in — the rewrite must not lose it."""
@@ -983,14 +976,3 @@ def test_an_extension_left_ON_keeps_the_BASE_RULE_for_builtin_names(
     assert mcp_selfcheck.active_loaders("pi", project) == ()
 
 
-def test_a_bare_GLOB_that_does_not_span_separators_leaves_the_extension_ON(
-        project, tmp_path, monkeypatch):
-    """`!*/index.ts` does NOT match `extensions/mcp-client/index.ts` — `*` spans no `/`.
-
-    pi's matcher is `minimatch`; a detector that let a single-component glob match a
-    multi-component path produced a false block on a working extension.
-    """
-    home = _home_with_extension(tmp_path, monkeypatch)
-    (home / ".pi" / "agent" / "settings.json").write_text(
-        json.dumps({"extensions": ["!*/index.ts"]}), encoding="utf-8")
-    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
