@@ -414,7 +414,9 @@ def test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_is_broken(m
         "fault — the leg is passing on the host's failure, not on the injection")
     assert len(er.deficits()) == 1 and er.deficits()[0]["lost"] == 3, (
         "every refused mirror row is counted, so the hole is visible")
-    assert er.deficits()[0]["stage"] == "insert"
+    # The injected fault raises at CONNECT, so that is the stage the deficit must
+    # name (review round 9, P3-4: a connect failure is not an insert failure).
+    assert er.deficits()[0]["stage"] == "connect"
     assert event_store.degraded(_proj()) is None, (
         "the FEED is healthy: the graph holds all three rows")
 
@@ -641,6 +643,50 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
 
 
 MAX_PAGE_BEYOND = er.MAX_PAGE + 1
+
+
+def test_the_default_page_size_is_the_door_it_mirrors_default():
+    """P3-2: an un-argumented `record_rows` must mean `read_after`'s page.
+
+    Two doors whose defaults differ by an order of magnitude make an
+    un-argumented call mean two different pages — the same class as two different
+    `MAX_PAGE`s, one level down. Read off `read_after`'s own signature rather than
+    restated, so a change there reds here.
+    """
+    import inspect
+
+    read_after_default = inspect.signature(
+        event_store.read_after).parameters["limit"].default
+    assert read_after_default == er.DEFAULT_PAGE
+    assert er.DEFAULT_PAGE < er.MAX_PAGE, (
+        "the default page IS the door's default, never its maximum")
+    sig = inspect.signature(er.record_rows)
+    assert sig.parameters["limit"].default == er.DEFAULT_PAGE
+
+
+def test_a_connect_failure_is_named_apart_from_an_insert_failure(monkeypatch):
+    """P3-4: "the record is unreachable" and "the statement was refused" differ.
+
+    They were recorded under one stage, so the deficit map — the only place either
+    is visible — could not tell an operator which one to fix.
+    """
+    def unreachable(_dsn):
+        raise RuntimeError("connection refused")
+
+    with _arm(monkeypatch):
+        outcome = er.mirror_event(1, "PointAdded", "ev-connect", {},
+                                  ts="2026-12-01T00:00:00+00:00", connect=unreachable)
+    assert outcome.status == er.REFUSED and outcome.refusal == "connect"
+    assert er.deficits()[0]["stage"] == "connect"
+    er.clear_deficits()
+    record = _FakeRecord(fail_with=RuntimeError("policy"))
+    with _arm(monkeypatch):
+        outcome = er.mirror_event(1, "PointAdded", "ev-insert", {},
+                                  ts="2026-12-01T00:00:00+00:00",
+                                  connect=lambda _dsn: record)
+    assert outcome.refusal == "insert"
+    assert er.deficits()[0]["stage"] == "insert", (
+        "a refused statement must not be filed under the connect stage")
 
 
 def test_a_fully_mirrored_population_is_covered():

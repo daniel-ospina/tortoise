@@ -152,6 +152,13 @@ def _event_store_page_bound() -> int:
 # scope, so there is no cycle.
 MAX_PAGE = _event_store_page_bound()
 
+#: The DEFAULT page size, which is `event_store.read_after`'s own default and NOT
+#: its maximum (review round 9, P3-2): a door that defaulted to 1000 while the door
+#: it mirrors defaults to 100 would make an un-argumented call mean two different
+#: pages, which is the same class as two different `MAX_PAGE`s. Pinned against
+#: `read_after`'s signature rather than restated.
+DEFAULT_PAGE = 100
+
 
 class MirrorOutcome:
     """The result of one mirror attempt. A NAMED value, never a bare bool.
@@ -299,8 +306,16 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
                         "the mirror needs the record's own DSN")
     opener = connect or _default_connect
     conn = None
+    # ⛔ A CONNECT FAILURE IS NOT AN INSERT FAILURE (review round 9, P3-4). The two
+    # were recorded under the same stage, so a report could not tell "the record is
+    # unreachable" from "the statement was refused" — different operators, different
+    # fixes, and the deficit map is the only place either is visible.
     try:
         conn = opener(dsn)
+    except Exception as exc:
+        return _refused(graph, "connect", type_, event_id,
+                        f"{type(exc).__name__}: {exc}")
+    try:
         # ⛔ THE TENANT GUC IS NOT DECORATION — the RLS policy on this table reads
         # it, and a missing GUC is a WRITE REFUSAL (`WITH CHECK` treats NULL as a
         # violation), not a silently-empty read. Measured on a real Postgres: the
@@ -364,7 +379,7 @@ def _refused(graph: str, stage: str, type_: str, event_id: str,
 
 # ── The record READ door ────────────────────────────────────────────────────
 def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
-                types: Sequence[str] | None = None, limit: int = MAX_PAGE,
+                types: Sequence[str] | None = None, limit: int = DEFAULT_PAGE,
                 columns: Iterable[str] = MIRRORED_COLUMNS) -> list[dict[str, Any]]:
     """Read one page of the record's feed, ordered by `seq`, mirroring
     `event_store.read_after`'s shape field for field.
