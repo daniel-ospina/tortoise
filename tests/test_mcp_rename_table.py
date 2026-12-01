@@ -116,13 +116,23 @@ RETIRED_LITERAL: dict[str, str] = {
     "tortoise_overview": 'tortoise_graph_overview(section=...)',
     "tortoise_summarize_structure": 'tortoise_graph_overview(section="structure")',
     "tortoise_validate_domain": 'tortoise_graph_overview(section="validate_domain", domain=...)',
-    "tortoise_paginated_query": "tortoise_query(offset=..., limit=...)",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` (owner ruling 2026-11-12: outside the
+    # approved 27 is removed, not forwarded). The pointer had to move with it — a hint
+    # naming an archived name resolves in ZERO hops — and it moved onto the container arm
+    # that runs the SAME `_paginated_query` accessor, with the discriminator that selects
+    # it, so the walk the #11057 F3 note below asks for survives the archive.
+    "tortoise_paginated_query":
+        'tortoise_search_knowledge(mode="full_text", offset=..., limit=...)',
     # #11057 review F3: the RETIREMENT POINTER is part of the served contract, and the
-    # bare `tortoise_query(tag=...)` is the read this PR bounded at 100 rows with a plain
-    # list and no `hasMore`/`total` — pointing a retired caller at it lands them on a
-    # truncated answer they cannot distinguish from a complete one. The literal oracle
-    # carries the WALK for that reason, not the shortest spelling.
-    "tortoise_query_points_by_tag": "tortoise_query(tag=..., offset=..., limit=...)",
+    # bare tag read is the one this PR bounded at 100 rows with a plain list and no
+    # `hasMore`/`total` — pointing a retired caller at it lands them on a truncated answer
+    # they cannot distinguish from a complete one. The literal oracle carries the WALK for
+    # that reason, not the shortest spelling. ⛔ #11609 lane P12: `mode="tag"` is not a
+    # convenience — it is the arm that returns the page (`{results,total,hasMore}`) AND
+    # reaches `_query_points_by_tag`, the accessor the tag door ran, so both halves of the
+    # walk survive the archive.
+    "tortoise_query_points_by_tag":
+        'tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)',
     "tortoise_stale": 'tortoise_graph_overview(section="stale", days=..., limit=...)',
     "tortoise_status": 'tortoise_graph_overview(section="status")',
     "tortoise_taxonomy": 'tortoise_graph_overview(section="taxonomy")',

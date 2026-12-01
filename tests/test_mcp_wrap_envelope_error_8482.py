@@ -424,9 +424,27 @@ async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
         f"registry tools ({repaired} wrap + {delivered} object) — a skipped row "
         "is a row this guard would pass without measuring")
     # …and both arms stay LIVE, or half this file is dead code.
-    assert repaired >= 1 and delivered >= 1, (
-        f"sweep saw {repaired} wrap + {delivered} object tools — one arm of "
-        "this sweep is dead")
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — the LAST ADVERTISED tool with a typed
+    # (`x-fastmcp-wrap-result`) return — so the advertised sweep now measures 0 wrap + 28
+    # object, and `repaired >= 1` would red on a RECORDED REMOVAL rather than on a defect
+    # (the direction this file's own doctrine says is not a defect: an owner-approved
+    # shrink toward the 27-tool target). The BRANCH above must still be live or it is dead
+    # code, so liveness is asserted over the population that still carries an envelope: a
+    # RETIRED name is served through the warning shim (#3883) and keeps the door's own
+    # envelope, which is the same population the sibling
+    # `test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload` measures its typed
+    # floor over. Both halves are asserted, so neither arm can go quietly dead.
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
+
+    wrap_carriers = []
+    for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
+        schema = await _registered_schema(entry.name)
+        if isinstance(schema, dict) and schema.get("x-fastmcp-wrap-result"):
+            wrap_carriers.append(entry.name)
+    assert delivered >= 1 and wrap_carriers, (
+        f"sweep saw {repaired} wrap + {delivered} object ADVERTISED tools and "
+        f"{len(wrap_carriers)} wrap-envelope carriers across BOTH registries — an arm "
+        "of this guard measures nothing")
     # The WRAP population is where #8482 lives, so it never shrinks below the
     # baseline it was measured at.
     #
@@ -459,14 +477,19 @@ async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
     # left in the advertised registry is `tortoise_query` (the `anyOf` union). What they
     # were held for did not leave with them — the ARRAY envelope moved to the CONTAINERS,
     # which now build it by hand (`_row_section_envelope`) and are measured on the wire by
-    # `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`. This floor
-    # therefore measures a population #11609 deliberately emptied: the number is the
-    # sweep's own output at this head (1), not a target, and a floor left at 10 would red
-    # on the recorded decision that retired those doors.
-    assert repaired >= 1, (
-        f"sweep saw {repaired} wrap-envelope tools; 1 is the measured population after "
-        "#11609 lane P11 retired the nine array-wrapped doors — and `delivered >= 1` "
-        "below keeps the object arm live, so neither half of this sweep is dead code")
+    # `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`.
+    # ⛔ 1 -> 0 on 2026-12-01 (#11609 lane P12): `tortoise_query` itself was **ARCHIVED**,
+    # and an archive is the one removal that leaves NO shim — it is in neither registry —
+    # so the ADVERTISED wrap population is empty at this head by measurement, not by
+    # defect. A floor written as `repaired >= 0` would be inert (the class this file
+    # exists to catch), so the liveness of the wrap arm moved DOWN to the population that
+    # still carries an envelope: a RETIRED name keeps its own schema and is served through
+    # the #3883 shim, and the assertion below measures that population beside the object
+    # arm. The object arm is what keeps this loop's per-tool coverage real here.
+    assert delivered >= 1, (
+        f"sweep saw {repaired} wrap + {delivered} object tools — the OBJECT arm (the one "
+        "this advertised sweep can still measure) is empty, so the per-tool loop above "
+        "proves nothing")
 
 
 def test_the_sweep_helper_can_reject_a_non_wrap_payload():
@@ -670,9 +693,15 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # `tortoise_list_graphs` from the ADVERTISED registry) and 9 -> 0 when P11 retired the
     # remaining nine array-wrapped doors. At that point the advertised half of the sweep
     # measured nothing — which is why the population, not the number, was the defect. On
-    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` the same sweep measures 16 typed + 2 unions
-    # at this head, and those are the floors.
-    floor_typed, floor_unions = 16, 2
+    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` the same sweep measured 16 typed + 2 unions
+    # at that head, and those were the floors.
+    # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
+    # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
+    # message below names, so the floor moves in the same change and the reason is here
+    # rather than inferred from a smaller number. The typed floor is UNMOVED at 16: the
+    # archive removed a union carrier, not a typed one, and a floor that drifts down with
+    # the population it guards stops being a floor.
+    floor_typed, floor_unions = 16, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "
         f"{floor_typed} + {floor_unions}, each sitting ON its measured value over "
