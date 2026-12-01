@@ -2868,21 +2868,26 @@ def _walk(pw, args, obs, td, out_dir, shots, email, password) -> Observation:
         # PRE-SELECTS a harness, and its forward control is the ADVANCE, whose
         # label names the destination — "Done — continue to data sources" for a
         # keyed leaf, `HARNESS_CONTINUE_LABEL` ("I've connected it — Continue →")
-        # for a key-less OAuth leaf. Neither was in this list, so the walk
-        # stalled on the harness step and step 5 recorded it as "no connection
-        # surface reached" — the instrument stopped measuring what it ships to
-        # measure. Mirrors `tests/e2e/test_dashboard_onboarding.py::
-        # _advance_connect_to_data_sources` (the sibling helper #14918 updated)
-        # — which matches BOTH literals. ⛔ #14918 review cycle 11: this list
-        # matched only the KEYED one, so the "mirrors" claim was false: a walk
-        # that landed on a key-less OAuth leaf (Claude Desktop/Web, ChatGPT)
-        # clicked nothing, `clicked` stayed False, and step 5 reported the
-        # unmeasured INCOMPLETE_NO_SURFACE the paragraph above says it fixed.
-        # It was latent only because the picker block above force-clicks
-        # `fam.first`/`surf.first` (Claude → Claude Code), and the pin in
-        # `tests/test_ship_test_onboarding.py` asserted only the two strings
-        # that WERE present — so nothing reddened. Both literals are here now,
-        # and that test pins this one too.
+        # for a key-less OAuth leaf. Mirrors
+        # `tests/e2e/test_dashboard_onboarding.py::_advance_connect_to_data_sources`
+        # (the sibling helper #14918 updated).
+        #
+        # ⛔ #14918 review cycle 13 — CORRECTING CYCLE 11, WHICH CORRECTED AN
+        # ALREADY-TRUE COMMENT INTO A FALSE ONE. The clause that used to sit here
+        # ("Neither was in this list, so the walk stalled") was FALSE: the tuple
+        # already carried the keyed literal verbatim, and it matched the key-less
+        # one through `"Continue →"` — Playwright's `:has-text()` is a
+        # case-insensitive SUBSTRING match (docs: "Matching is case-insensitive,
+        # trims whitespace and searches for a substring"), so
+        # `button:has-text("Continue →")` matches a button reading
+        # "I've connected it — Continue →". No key-less leaf was ever
+        # unclickable, and no walk stalled on that account.
+        #
+        # The explicit literal below is therefore REDUNDANT, kept only so the
+        # exact `HARNESS_CONTINUE_LABEL` text is visible in the tuple that has to
+        # survive a copy change. Do not read its presence as a fix for a stall:
+        # the pin in `tests/test_ship_test_onboarding.py` asserts it exists, and
+        # asserts nothing about why.
         labels = ("Continue setup", "Continue →", "For my internal setup",
                   "I've set it up — Continue →",
                   "Done — continue to data sources",

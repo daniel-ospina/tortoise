@@ -2179,11 +2179,16 @@ function claimIntentInFlight() {
   // ⛔ #14918 review cycle 11: this sentence has now been wrong TWICE, both
   // times overstating the count ("2 when it was 4", then "THREE" when it is
   // two), and both times by counting a call site that no longer exists. The
-  // census is two, and it is `grep -c 'setWizardPaused(true)'` minus the one
-  // hit that IS this comment: `main.jsx:10074` (build fork) and
-  // `main.jsx:10662` (mint cap). A prose census that no test can fail is the
-  // exact class this PR kept re-introducing — so the number is stated here and
-  // nothing downstream depends on it.
+  // census is two, and `grep -n 'setWizardPaused(true)'` is the check: it
+  // returns the two Skip buttons (the build-fork nav and the mint-cap nav)
+  // plus this comment. ⛔ Review cycle 13: cycle 11 stated the count correctly
+  // but cited LINE NUMBERS for the two buttons — and those numbers were already
+  // wrong when written, because the same edit added lines above them. Line
+  // numbers in a comment are invalidated by the edit that writes them; the
+  // count and the grep are the durable form, so no numbers appear here. A prose
+  // census that no test can fail is the exact class this PR kept
+  // re-introducing — so the number is stated here and nothing downstream
+  // depends on it.
   //
   // ⛔ #14918 review cycle 5: state plainly what this now does, because the
   // rationale above used to claim more than the code delivers. `wizardPaused`
@@ -2193,7 +2198,7 @@ function claimIntentInFlight() {
   // nothing (`wizardFlow.js` returns the same string either way, and
   // `wizardFlow.test.js` pins that both readings agree). `effectivelyPaused`
   // therefore survives as a real value with no string consumer: it is kept
-  // because the three Skip call sites still write it and the announcement
+  // because the two Skip call sites still write it and the announcement
   // effect's dep array names it, not because anything reads it. If a future
   // change gives `paused` a consumer again, this is the paragraph to update;
   // until then do not cite it as load-bearing.
@@ -9361,8 +9366,15 @@ function claimIntentInFlight() {
   // harness name there would be one the branch never offered — the same defect
   // class the build fork was fixed for ("names a harness the branch never
   // offered") — and `harnessPickEstablished` is the gate that keeps the done
-  // step from naming anything. A pick is ESTABLISHED only when a self fork was
-  // chosen or persisted AND no cap remedy is standing in for the chooser.
+  // step from naming anything. A pick is ESTABLISHED when a harness was
+  // actually picked and neither arm that replaces the chooser is rendering —
+  // the derivation is `!isBuildFork && !capNotice && !!wizardHarness` (above).
+  // ⛔ #14918 review cycle 13: this used to read "only when a self fork was
+  // chosen or persisted", which is the rule #14907 DELETED — the `'unsure'`
+  // fork lands on the done step with `wizardFork === ''` and reaches the picker
+  // through "← Go back to the setup steps", so a fork-choice term rejects a
+  // real pick. The prose taught the deleted rule while the pin asserted the
+  // corrected one.
   // #14907: `harnessPickEstablished` and `doneHarnessName` are derived ABOVE the
   // step-announcement effect (they decide the done step's <h1>). Both done-step
   // claims key on that gate: the name falls back to the neutral 'your agent',
@@ -9639,17 +9651,24 @@ function claimIntentInFlight() {
   // ship order) — the component must not rely on the inventory array literal's
   // incidental order.
   //
-  // `wizardHarness: null` is the SETTINGS default: Settings never knows the
-  // user's harness, so no row is marked "current" there. The wizard mount
-  // OVERRIDES it with the connect-step pick (`harnessPickEstablished ?
-  // wizardHarness : null`) — the wizard is the one mount that knows it, and
-  // only when a pick was actually established (a skipped connect step is never
-  // presented as a user choice, and since #14907 there is no pre-selected
-  // default to present either).
+  // `wizardHarness: null` is the SETTINGS default, and since #14907 it is the
+  // value EVERY live mount resolves: Settings never knows the user's harness,
+  // and the wizard mount still passes `harnessPickEstablished ? wizardHarness
+  // : null` but no longer DISPLAYS it — the seven harness rows left the wizard
+  // for the harness page, so `HarnessStatusCard` (the prop's only reader) now
+  // renders Settings-only, behind `surface !== DEMAND_SURFACE_WIZARD`.
+  //
+  // ⛔ #14918 review cycle 13: this paragraph used to say "the wizard is the one
+  // mount that knows it", which is true of the VALUE and false of the READ —
+  // the value is computed and nothing on that mount consumes it. It is kept
+  // (rather than deleted) because the archived legacy wizard block still passes
+  // a real value, and deleting the prop would move the world-projection census
+  // and its generated snapshot for no behavioural gain. Stated here so the next
+  // reader does not re-derive the wiring and mistake it for live.
   const memorySourcesProps = {
     state: onboarding,
     loading: onboardingLoading,
-    wizardHarness: null,  // Settings default; the wizard mount overrides it
+    wizardHarness: null,  // Settings default; no live mount passes a non-null value (#14918 c13)
     github: wizardGithub,
     issuesWantOn,
     docsWantOn,
@@ -10643,7 +10662,7 @@ function claimIntentInFlight() {
                                   in hand it is the only forward control in
                                   their nav row: the build fork's advance lives
                                   INSIDE its `{harnessKey && (…)}` block, and
-                                  the cap arm renders `Continue to dashboard`
+                                  the cap arm renders `Continue to data sources`
                                   only once `wizardDurableKey` exists. Deleting
                                   the skip would leave a keyless build-fork user
                                   and a capped owner/admin who cannot mint a key
