@@ -11,8 +11,8 @@ import {
   overviewDigest,
   overviewNextAction,
 } from './overview.js'
-import { NO_CONNECTION_OBSERVED, SETUP_PAUSED_NO_CONNECTION_OBSERVED, harnessConnectionObserved } from './connectionObservation.js'
-import { wizardStageLabel } from './wizardFlow.js'
+import { FINISH_SETUP, NOT_YET_CONFIRMED, harnessConnectionObserved } from './connectionObservation.js'
+import { FINISH_CONNECTING, FINISH_CONNECTING_IN_APP, wizardStageLabel } from './wizardFlow.js'
 import { setupGuide } from './setupGuide.js'
 import { stripComments } from './testSupport.js'
 // #4880/#4365: the live wizard prompt bodies moved from main.jsx into this
@@ -209,7 +209,7 @@ test('connection: grandfathered wire-complete (no node steps) → NOT connected'
   // so it is re-pointed to the observed fact the wizard already states.
   const c = overviewConnection({ status: 'active', completed_steps: [], onboarding_complete: true })
   assert.equal(c.kind, 'disconnected')
-  assert.equal(c.value, NO_CONNECTION_OBSERVED)
+  assert.equal(c.value, FINISH_SETUP)
 })
 
 // ── #4646: ONE derivation of the observed connection, consumed by both ──────
@@ -226,8 +226,13 @@ test('#4646 (A): card and wizard step-3 state the SAME fact for the grandfathere
   const card = overviewConnection(GRANDFATHERED)
   assert.equal(card.kind, 'disconnected',
     'the card must not claim Connected ✓ without the server-observed edge')
-  assert.equal(card.value, wizardStageLabel(4, { connected }),
-    'the card and the done-step heading must state the SAME observed fact')
+  // #14907: the two surfaces still share the PREDICATE (one derivation of the
+  // observed edge), but no longer share a SENTENCE — each names its own next
+  // action. Pin the shared part: the negative arm, on both surfaces.
+  assert.equal(card.value, FINISH_SETUP)
+  assert.equal(wizardStageLabel(4, { connected }), FINISH_CONNECTING)
+  assert.doesNotMatch(card.value, /connected/i,
+    'the card must not claim a connection it did not observe')
 })
 
 test('#4646 (B): main.jsx derives serverHarnessConnected from the ONE shared helper', async () => {
@@ -331,7 +336,7 @@ test('#4646 (C2): the INJECTED derivation decides — an inline duplicate cannot
   const card = overviewConnection(observed, () => false)
   assert.notEqual(card.kind, 'connected',
     'the injected derivation must decide — an inline re-implementation must not be able to override it')
-  assert.equal(card.value, NO_CONNECTION_OBSERVED)
+  assert.equal(card.value, FINISH_SETUP)
   const hidden = overviewConnection({ status: 'active', completed_steps: [] }, () => true)
   assert.equal(hidden.kind, 'connected',
     'conversely, an injected yes must be honoured when no step edge is present')
@@ -496,7 +501,7 @@ test('#4646 (D): the card agrees with the shared predicate across the projection
                    { status: 'complete', completed_steps: ['team-named'], onboarding_complete: true }]) {
     assert.equal(overviewConnection(s).kind, 'disconnected',
       `completion is not an observed connection: ${JSON.stringify(s)}`)
-    assert.equal(overviewConnection(s).value, NO_CONNECTION_OBSERVED)
+    assert.equal(overviewConnection(s).value, FINISH_SETUP)
   }
 })
 
@@ -521,7 +526,9 @@ test('#4646 (E): a graph-down read never reads as connected on EITHER surface', 
   // The card is stricter still — it names the outage outright:
   assert.equal(overviewConnection(outage).value, 'Unavailable')
   // and the wizard's heading is the honest understatement, not a connected claim:
-  assert.equal(wizardStageLabel(4, { connected: false }), NO_CONNECTION_OBSERVED)
+  // #14907: the wizard's negative arm names the outstanding ACTION, never the
+  // absent observation.
+  assert.equal(wizardStageLabel(4, { connected: false }), FINISH_CONNECTING)
 })
 
 test('#4646 (E2): a non-array `completed_steps` carrying the marker never reads as connected', async () => {
@@ -544,7 +551,7 @@ test('#4646 (E2): a non-array `completed_steps` carrying the marker never reads 
     assert.equal(runHarnessConnectedDerivation(s, mod.harnessConnectionObserved), false,
       `main.jsx's derivation must be false on a malformed step set: ${JSON.stringify(s)}`)
     assert.equal(overviewConnection(s).kind, 'disconnected')
-    assert.equal(overviewConnection(s).value, NO_CONNECTION_OBSERVED)
+    assert.equal(overviewConnection(s).value, FINISH_SETUP)
   }
   // ... while the ARRAY form of each still reads correctly:
   assert.equal(mod.harnessConnectionObserved({ completed_steps: ['harness-connected'] }), true)
@@ -583,45 +590,38 @@ test('connection: active org without harness-connected → not connected', () =>
   assert.equal(c.kind, 'disconnected')
 })
 
-// #3724: the disconnected card reports the OBSERVATION, never the categorical
-// absence. "Not connected" asserted what the server did not observe and was
-// false for a captured-session user (capture files only `capture-disclosed`,
-// never `harness-connected`), whose memories are visible on the same screen.
-test('#3724: the disconnected card states the observation, never a categorical absence', () => {
+// #14907: the observation phrases are DELETED. The card reports the outstanding
+// action; it never asserts the categorical absence (a captured-session user has
+// memories while `harness-connected` is absent) and never mentions the words the
+// owner banned.
+test('#14907: the disconnected card names the outstanding action, not the observation', () => {
   const c = overviewConnection({ status: 'active', completed_steps: ['team-named'] })
   assert.equal(c.kind, 'disconnected', 'the arm is unchanged — kind drives the styling')
-  assert.equal(c.value, NO_CONNECTION_OBSERVED)
-  assert.equal(c.value, 'No connection observed yet', 'the shipped phrase is observational')
+  assert.equal(c.value, FINISH_SETUP)
+  assert.doesNotMatch(c.value, /observ/i, 'the banned observation wording is gone')
 })
 
-// #3724: the paused heading is the SAME observation with a wizard-only prefix.
-// It is DERIVED from NO_CONNECTION_OBSERVED (not re-typed) so a change to the
-// base cannot leave the paused arm stale. The literal below fails if the
-// derivation is replaced by a differently-worded independent literal.
-test('#3724: the paused wizard heading is derived from the shared observation phrase', () => {
-  assert.equal(SETUP_PAUSED_NO_CONNECTION_OBSERVED, 'Setup paused — no connection observed yet')
-})
-
-// #3724: one condition must not be stated two ways. The card and the wizard's
-// step-3 heading share the phrase by construction (connectionObservation.js);
-// this ratchet catches a future edit that re-divides them into two DIFFERENT
-// words. Both sides are pinned to the literal, so neither can drift silently.
-//
-// SCOPED to the NEGATIVE (not-connected) arm: the two surfaces render
-// DIFFERENT positive STRINGS (the card says "Connected ✓", the wizard's step-3
-// heading is the step label), so they do not state one universal string.
-// #4646 (this lane) DID unify the positive PREDICATE — both surfaces now derive
-// connected from ONE shared `harnessConnectionObserved` (connectionObservation.js),
-// which is why the wizard's statement is run over the same projection matrix
-// (tests B2) and the card's parity is asserted per member (test D). Do not
-// re-divide the predicate: this note used to say the unification was out of
-// scope.
-test('#3724: the Overview card and the wizard step state the SAME observation phrase in the NEGATIVE arm', () => {
-  const c = overviewConnection({ status: 'active', completed_steps: ['team-named'] })
-  assert.equal(c.value, 'No connection observed yet',
-    'the card states the observation phrase')
-  assert.equal(wizardStageLabel(4), 'No connection observed yet',
-    'the wizard done-step heading states the SAME phrase — pinned literally, not via the shared constant')
+// #14907: one condition must not be stated two ways AND must not be stated in the
+// banned words. The predicate stays shared (connectionObservation.js) — what
+// changed is that the NEGATIVE arm no longer shares a sentence: each surface
+// names its own next action, and neither may reintroduce the deleted phrase.
+test('#14907: the banned observation phrases are gone from BOTH surfaces', () => {
+  const card = overviewConnection({ status: 'active', completed_steps: ['team-named'] })
+  assert.equal(card.value, FINISH_SETUP)
+  // The wizard's last page, per harness state.
+  assert.equal(wizardStageLabel(4), FINISH_CONNECTING)
+  assert.equal(wizardStageLabel(4, { paused: true }), FINISH_CONNECTING)
+  assert.equal(wizardStageLabel(4, { harnessName: 'Claude Code' }), 'Finish connecting in Claude Code')
+  assert.equal(wizardStageLabel(4, { buildFork: true }), FINISH_CONNECTING_IN_APP)
+  // …and the words themselves are unreachable. `connectionObservation.js` no
+  // longer exports them, so this is a source-level ban rather than a string
+  // comparison — the phrase cannot come back through those modules at all.
+  const banned = /no connection observed|setup paused/i
+  const files = ['connectionObservation.js', 'overview.js', 'wizardFlow.js']
+  for (const f of files) {
+    assert.doesNotMatch(stripComments(readFileSync(join(__dirname, f), 'utf8')), banned,
+      `${f} must not carry the deleted observation phrase (comments may QUOTE it as history)`)
+  }
 })
 
 test('connection: graph-down markers → unavailable, NEVER connected', () => {
@@ -744,7 +744,7 @@ test('#5352 (A): a grandfathered wire-complete org with zero filed memories is N
   assert.doesNotMatch(a.detail, /connected/i, 'nor a connection claim')
   // ... and it states the MISSING OBSERVATION instead, in the shared phrase, so
   // element 3 and element 1 state ONE fact (see test C):
-  assert.match(a.detail, new RegExp(NO_CONNECTION_OBSERVED, 'i'))
+  assert.match(a.detail, new RegExp(NOT_YET_CONFIRMED, 'i'))
 })
 
 test('#5352 (B): a genuinely-filing org keeps the filing claim', () => {
@@ -836,7 +836,7 @@ test('#5352 (E): a populated digest is never co-rendered above a filing claim th
   // renderable (never described here as a co-rendered card):
   assert.equal(overviewDigest(0).kind, 'empty')
   assert.match(overviewNextAction(setupGuide(GRANDFATHERED_ZERO_POINTS)).detail,
-    new RegExp(NO_CONNECTION_OBSERVED, 'i'))
+    new RegExp(NOT_YET_CONFIRMED, 'i'))
   // ... and the positive grid pair — the claim beside a populated digest, where
   // the observed edge licenses it:
   assert.match(overviewNextAction(setupGuide(FILING)).detail, /filing to this Organization/)

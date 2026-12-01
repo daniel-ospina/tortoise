@@ -140,21 +140,28 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // branch of the key block (so it disappears once a key exists), and no
   // branch may keep a placeholder key.
   const owner = ownerBranch()
-  assert.match(owner, /<WizardBlock step=\{1\} title="Get your API key">/,
+  // #14907: block ordinals are DERIVED (`nextBlockStep()` draws the next number
+  // at render time), so the pins below select blocks by TITLE, not by literal.
+  const KEY_BLOCK = '<WizardBlock step={nextBlockStep()} title="Get your API key">'
+  const PROC_BLOCK = '<WizardBlock step={nextBlockStep()} title={procedureTitle}>'
+  assert.match(owner, new RegExp(KEY_BLOCK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
     'step 1 is the key block (key-first order)')
   assert.match(owner, /\{keyDisplayRow\}/,
     'the derived key row must actually RENDER (a dropped render used to stay green)')
   // #2710: the key-first ORDER, actually pinned. The old assertion only proved
   // the step-1 title existed — swapping the two blocks (the headline #2912
   // behaviour reverted) left the suite green (test-review mutation, 2026-09-10).
-  const keyBlock = owner.indexOf('<WizardBlock step={1} title="Get your API key">')
-  const procBlock = owner.indexOf('<WizardBlock step={2} title={procedureTitle}>')
+  // #14907: the KEYLESS branch also renders a `title={procedureTitle}` block
+  // (it comes first in the source), so the keyed procedure block is the LAST
+  // occurrence — compare against that one or the order pin watches the wrong arm.
+  const keyBlock = owner.indexOf(KEY_BLOCK)
+  const procBlock = owner.lastIndexOf(PROC_BLOCK)
   assert.ok(keyBlock > -1 && procBlock > -1, 'both numbered blocks exist')
   assert.ok(keyBlock < procBlock,
-    'the key block (step 1) must render BEFORE the procedure block (step 2)')
+    'the key block must render BEFORE the procedure block')
   // PR-gate (test-review P1): the CONDITION, not just the branch text —
   // `{true ? (` made the mint CTA unreachable and the suite stayed green.
-  assert.match(owner, /<WizardBlock step=\{1\} title="Get your API key">\s*\{harnessKey \? \(/,
+  assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title="Get your API key">\s*\{harnessKey \? \(/,
     'the key block condition is harnessKey (else the no-key branch is dead code)')
   // #2865: the no-key branch is now role-aware. Only an owner/admin can mint
   // (POST /v1/team/keys is `_require_owner_admin`), so a member on a keyed leaf
@@ -171,18 +178,20 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   assert.doesNotMatch(owner, /YOUR_API_KEY/, 'no placeholder key may remain')
   assert.doesNotMatch(owner, /wizardKeyCodeStyle\}>\{harnessKey \|\| '…'\}/,
     'no fake key row may render before a key exists')
-  // PR-gate UX (P2): with no key there is NO procedure block at all. A numbered
-  // "2 Copy the setup prompt" heading promised a prompt that does not exist —
-  // the residue of reported defect 2.
-  assert.match(owner, /\{harnessKey && \(\s*<>\s*<WizardBlock step=\{2\} title=\{procedureTitle\}>/,
-    'the procedure block renders only once a key exists')
+  // ⛔ #14907 REVERSES this: the procedure block used to render only once a key
+  // existed (`{harnessKey && (<>…`), which hid the setup instructions from every
+  // user who did not already have a key in the browser. The spec requires the
+  // OPPOSITE — the instructions are never gated — so the pin now asserts that no
+  // `harnessKey` gate stands between the reader and the prompt, and that the
+  // prompt is rendered with the KEYLESS variant until a key is in hand.
+  assert.doesNotMatch(owner, /\{harnessKey && \(\s*<>\s*<WizardBlock/,
+    'the procedure block must NOT be gated on a key (#14907: instructions are never key-gated)')
+  assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
+    'the procedure body renders unconditionally inside its block')
+  assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
+    'with no key the prompt uses the existing KEYLESS variant ("I\'ll give you the API key when you need it")')
   assert.doesNotMatch(owner, /'Copy the setup prompt'/,
     'no heading may promise a setup prompt that has not been minted yet')
-  // and the step-2 BODY must be gated on the same key as its title (the old
-  // assertion pinned only the title ternary; swapping the body for
-  // `{procedure ? …}` handed a keyless user a prompt card with an empty key)
-  assert.match(owner, /<WizardBlock step=\{2\} title=\{procedureTitle\}>\s*\{procedure\}/,
-    'the step-2 body is the procedure, rendered only inside the harnessKey gate')
 })
 
 test('#2710: a non-402 mint failure is VISIBLE next to the mint CTA', () => {
@@ -391,21 +400,25 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   const owner = ownerBranch()
   assert.match(connect, /HARNESS_FAMILIES\.map\(/, 'families come from the shared vocabulary')
   assert.match(connect, /aria-label="Harness"/, 'the family row is a labelled group')
-  assert.match(connect, /className=\{'harness-family' \+ \(activeFamily\.id === f\.id \? ' active' : ''\)\}/,
-    'families render as the top level')
+  assert.match(connect, /className=\{'harness-family' \+ \(activeFamily && activeFamily\.id === f\.id \? ' active' : ''\)\}/,
+    'families render as the top level (and NONE is active before a pick)')
   // level 2 only when the family HAS surfaces (Cursor/Pi stay single-choice)
-  assert.match(connect, /\{surfaces\.length > 0 && \(/, 'the surface row is conditional')
+  assert.match(connect, /\{activeFamily && surfaces\.length > 0 && \(/, 'the surface row is conditional')
   assert.match(connect, /aria-label=\{`\$\{activeFamily\.name\} surface`\}/,
     'the surface row is labelled per family')
-  assert.match(connect, /setWizardHarness\(\(cur\) => preferredSurface\(f, cur\)\)/,
-    'a family click non-destructively resolves its surface')
-  assert.match(connect, /onClick=\{\(\) => \{ setWizardHarness\(s\.id\)/, 'a surface click sets the leaf')
-  assert.match(connect, /const activeFamily = harnessFamilyOf\(wizardHarness\) \|\| HARNESS_FAMILIES\[0\]/,
-    'the selected family is derived from the leaf')
+  assert.match(connect, /setWizardFamilyOpen\(f\.id\)[\s\S]{0,700}?return f\.surfaces\.length === 0 \? f\.id : null/,
+    'a family click REVEALS its surfaces and selects nothing on a multi-surface family (#14907)')
+  assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); setWizardHarness\(s\.id\)/, 'a surface click sets the leaf')
+  // #14907: NOTHING is selected on load — the old `|| HARNESS_FAMILIES[0]`
+  // fallback is what visually selected Claude before the user clicked anything.
+  assert.match(connect, /const activeFamily = familyById\(wizardFamilyOpen\) \|\| harnessFamilyOf\(wizardHarness\)/,
+    'the open family wins, falling back to the family of an existing pick (the resume path)')
+  assert.doesNotMatch(connect, /\|\| HARNESS_FAMILIES\[0\]/,
+    'no default family may be assumed before a click')
   // test-review P2: the surface row's premise is the DERIVATION — asserting only
   // `surfaces.length > 0` passed even when `surfaces` fell back to the Claude
   // list for Cursor/Pi (highlighting Cursor while setting a Claude leaf).
-  assert.match(connect, /const surfaces = activeFamily\.surfaces\n/,
+  assert.match(connect, /const surfaces = activeFamily \? activeFamily\.surfaces : \[\]/,
     'surfaces come from the active family (no fallback list)')
   // test-review P2: scope the heading assertion to the WizardBlock DEFINITION —
   // matching the whole file was satisfied by the definition itself even if
@@ -415,7 +428,7 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // PR-gate UX: the Codex Desktop leaf is a SINGLE numbered block — its key
   // lives inside the config block, so an empty "1 Get your API key" promised an
   // action that does not exist on that surface.
-  assert.match(connect, /\) : wizardConnectHarness === 'codexDesktop' \? \(\s*<WizardBlock step=\{1\} title=\{harnessKey \? procedureTitle : 'Get your API key'\}>/,
+  assert.match(connect, /\) : wizardConnectHarness === 'codexDesktop' \? \(\s*<WizardBlock step=\{nextBlockStep\(\)\} title=\{harnessKey \? procedureTitle : 'Get your API key'\}>/,
     'the key-embedding Desktop surface renders ONE block, not an empty step 1')
   // #3232: the four config-writing leaves (Claude Code, Codex, Cursor, Pi) all
   // render the two-block handshake; Codex Desktop is the ONE leaf that keeps the
@@ -1350,22 +1363,26 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
     'the config-writing leaves title their step 3 after the restart')
   assert.match(owner, /procedureTailTitle = 'Give Claude the Tortoise workflows'/,
     'Claude Desktop/Web title their step 3 after the prompt hand-off')
-  assert.match(owner, /<WizardBlock step=\{3\} title=\{procedureTailTitle\}>\s*\{procedureTail\}/,
-    'the tail renders as the numbered step-3 block')
+  assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTailTitle\}>\s*\{procedureTail\}/,
+    'the tail renders as its own derived-ordinal block (the third part is never a bare caption)')
   // gated exactly like step 2 — a numbered heading with nothing under it is the
   // #2912 defect this file already pins for step 2
-  assert.match(owner, /\{procedureTail && \(\s*<WizardBlock step=\{3\}/,
-    'the step-3 block renders only when a tail exists')
-  assert.match(owner, /\{harnessKey && \(\s*<>\s*<WizardBlock step=\{2\} title=\{procedureTitle\}>[\s\S]{0,200}?\{procedureTail && \(/,
-    'both procedure blocks sit inside the harnessKey gate (no key → no procedure)')
+  assert.match(owner, /\{procedureTail && \(\s*<WizardBlock step=\{nextBlockStep\(\)\}/,
+    'the tail block renders only when a tail exists')
+  // #14907 REVERSES the old "no key → no procedure" pin: both procedure blocks
+  // are now rendered unconditionally, because gating them hid the instructions
+  // from every user without a key in the browser.
+  assert.doesNotMatch(owner, /\{harnessKey && \(\s*<>\s*<WizardBlock/,
+    'the procedure blocks are NOT key-gated (#14907)')
   // #3232 review (P2): the continue label's group must be the SAME derivation as
   // the procedure split. It was a second literal list — `['pi','cursor']` — so
   // when Claude Code / Codex gained the restart/verify block they kept the
   // single-prompt "I've set it up" label while rendering three blocks.
   // MUTATION: re-introducing a literal list here fails the second assertion.
-  assert.match(owner,
-    /agentDriven2Step\.includes\(wizardHarness\) \? 'Done — Continue to dashboard' : "I've set it up — Continue →"/,
-    'the Done label keys on agentDriven2Step (one source for the two-block leaves)')
+  // #14907: the advance label names the DESTINATION the wizard actually goes to
+  // (the data-sources step), not the dashboard.
+  assert.match(owner, /: 'Done — continue to data sources'\)\}/,
+    'the advance button names the next step in the wizard, not the dashboard')
   assert.doesNotMatch(owner, /\['pi', 'cursor'\]\.includes\(wizardHarness\)/,
     'no second literal leaf list may re-appear for the continue label')
 })
@@ -1567,9 +1584,9 @@ test('#2865: the live connect step makes the two Claude leaves key-less OAuth', 
   // a key-less leaf opens on the CONNECTOR block — no "1 Get your API key"
   // step. #3218's numbered prompt block still follows it, so the arm is a
   // fragment wrapping (connector → prompt), never a key block.
-  assert.match(connect, /: wizardKeyless \? \(\s*(?:<>\s*)?<WizardBlock step=\{1\} title=\{procedureTitle\}>/,
+  assert.match(connect, /: wizardKeyless \? \(\s*(?:<>\s*)?<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>/,
     'a key-less OAuth leaf opens on the connector block, never a key block')
-  assert.match(connect, /\{procedureTail && \(\s*<WizardBlock step=\{2\} title=\{procedureTailTitle\}>/,
+  assert.match(connect, /\{procedureTail && \(\s*<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTailTitle\}>/,
     '#3218: the prompt hand-off keeps its own numbered block on the key-less leaf too')
   // the recipe: connector name + canonical URL + sign-in → Organization choice →
   // Authorize. PRESENCE only — the order of those last two acts is pinned by

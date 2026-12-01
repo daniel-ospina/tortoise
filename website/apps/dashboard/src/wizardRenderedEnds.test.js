@@ -43,11 +43,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { evalExpressions, importsFromMain } from './jsxSourceProbe.js'
-import {
-  NO_CONNECTION_OBSERVED,
-  SETUP_PAUSED_NO_CONNECTION_OBSERVED,
-  harnessConnectionObserved,
-} from './connectionObservation.js'
+import { harnessConnectionObserved } from './connectionObservation.js'
 import { WIZARD_STEPS } from './wizardFlow.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -238,6 +234,9 @@ async function renderWizardEnds(source, cases) {
     `const effectivelyPaused = ${c.effectivelyPaused}`,
     `const serverHarnessConnected = ${c.connected}`,
     `const isBuildFork = ${c.buildFork}`,
+    // #14907: the done step's heading names the harness the connect step offered.
+    // Bound here so the rendered-end probe evaluates it exactly as the app does.
+    `const doneHarnessHeadingName = ${JSON.stringify(c.harnessName ?? null)}`,
     'const welcomeMode = true',
     'const authed = true',
     'const LEGACY_WIZARD_ARCHIVED = false',
@@ -303,6 +302,9 @@ for (const p of PROJECTIONS) {
         CASES.push({
           step, hasOrg, effectivelyPaused, connected,
           buildFork: p.onboarding?.fork === 'build',
+          // #14907: a self-fork onboarding that reached the picker names the
+          // harness on the not-connected arm; every other case drops the suffix.
+          harnessName: (p.name !== 'no picker offered' ? 'Claude Code' : null),
           onboarding: p.onboarding,
           source: p.name,
         })
@@ -319,7 +321,9 @@ test('#5820: the announcement and the <h1> render the SAME stage across the #464
   // Non-vacuity: the matrix must actually cross the arms that can disagree. If a
   // refactor collapsed the labels, the equality above would hold trivially.
   const rendered = new Set(ends.map((e) => e.h1))
-  for (const phrase of [SETUP_PAUSED_NO_CONNECTION_OBSERVED, NO_CONNECTION_OBSERVED, "You're all set", 'Your Organization']) {
+  // #14907: the two observation phrases are deleted; the not-connected arm now
+  // renders "Finish connecting in <harness>" (and the build fork its own arm).
+  for (const phrase of ['Finish connecting in Claude Code', "You're all set", 'Your Organization']) {
     assert.ok(rendered.has(phrase), `the matrix must render the discriminating arm ${JSON.stringify(phrase)}`)
   }
   assert.ok(rendered.size >= 5, `the matrix must span distinct stages (got ${rendered.size})`)
@@ -331,7 +335,7 @@ test('#5820: the announcement and the <h1> render the SAME stage across the #464
 // grandfathered shape that a widened expression reads as "all set".
 const DISCRIMINATING = {
   step: 4, hasOrg: false, effectivelyPaused: true, connected: false,
-  buildFork: false, onboarding: { status: 'complete' },
+  buildFork: false, harnessName: 'Claude Code', onboarding: { status: 'complete' },
 }
 
 function patch(source, oldText, newText, label) {
@@ -340,8 +344,8 @@ function patch(source, oldText, newText, label) {
   return source.replace(oldText, newText)
 }
 
-const ANNOUNCE_CALL = 'setWizardStepAnnounce(wizardStepAnnouncement(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork }))'
-const H1_CHILD = '                    {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork })}'
+const ANNOUNCE_CALL = 'setWizardStepAnnounce(wizardStepAnnouncement(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork, harnessName: doneHarnessHeadingName }))'
+const H1_CHILD = '                    {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork, harnessName: doneHarnessHeadingName })}'
 
 test('#5820 falsifiability: a widened announcement fails without touching the helper', async () => {
   // Shape 1: the announcement's argument is an expression that widens the
@@ -352,7 +356,7 @@ test('#5820 falsifiability: a widened announcement fails without touching the he
     'widened announcement')
   const bad = divergences(await renderWizardEnds(mutated, [DISCRIMINATING]))
   assert.equal(bad.length, 1, 'the rendered-end pin must catch a widened announcement')
-  assert.equal(bad[0].h1, SETUP_PAUSED_NO_CONNECTION_OBSERVED)
+  assert.equal(bad[0].h1, 'Finish connecting in Claude Code')
   assert.equal(bad[0].announcement, "Step 5 of 5: You're all set")
 })
 
@@ -365,19 +369,22 @@ test('#5820 falsifiability: an <h1> widened AROUND its call fails', async () => 
   const bad = divergences(await renderWizardEnds(mutated, [DISCRIMINATING]))
   assert.equal(bad.length, 1, 'the rendered-end pin must catch a widened <h1>')
   assert.equal(bad[0].h1, "You're all set")
-  assert.equal(bad[0].announcement, `Step 5 of 5: ${SETUP_PAUSED_NO_CONNECTION_OBSERVED}`)
+  assert.equal(bad[0].announcement, 'Step 5 of 5: Finish connecting in Claude Code')
 })
 
 test('#5820 falsifiability: a DIFFERENT option set between the two ends fails', async () => {
-  // Shape 3: both sites still pass the bare `connected`, but the announcement
-  // passes `paused: false` while the <h1> passes `paused: effectivelyPaused`.
+  // Shape 3: both sites still pass the guarded `connected`, but the announcement
+  // drops an option the <h1> passes. #14907: `paused` no longer SELECTS a string
+  // (the observation phrases are deleted), so the discriminating option is the
+  // harness name — the announcement renders the bare prefix while the <h1> names
+  // the harness.
   const mutated = patch(mainJsxSrc, ANNOUNCE_CALL,
-    ANNOUNCE_CALL.replace('paused: effectivelyPaused', 'paused: false'),
+    ANNOUNCE_CALL.replace(', harnessName: doneHarnessHeadingName', ''),
     'divergent option set')
   const bad = divergences(await renderWizardEnds(mutated, [DISCRIMINATING]))
   assert.equal(bad.length, 1, 'the rendered-end pin must catch a divergent option set')
-  assert.equal(bad[0].h1, SETUP_PAUSED_NO_CONNECTION_OBSERVED)
-  assert.equal(bad[0].announcement, `Step 5 of 5: ${NO_CONNECTION_OBSERVED}`)
+  assert.equal(bad[0].h1, 'Finish connecting in Claude Code')
+  assert.equal(bad[0].announcement, 'Step 5 of 5: Finish connecting')
 })
 
 // ── #3728: the deps pin, with its own falsifiability ────────────────────────
@@ -422,7 +429,7 @@ test('#3728: the real file lists every announcement input as a dep', () => {
     `every input of the announced label must be a dep (inputs=${inputs}, deps=${deps})`)
   // Non-vacuity: the probe must be reading the REAL label call — the five
   // identifiers below are exactly the ones the live call passes.
-  for (const name of ['wizardStep', 'welcomeHasOrg', 'effectivelyPaused', 'serverHarnessConnected', 'isBuildFork']) {
+  for (const name of ['wizardStep', 'welcomeHasOrg', 'effectivelyPaused', 'serverHarnessConnected', 'isBuildFork', 'doneHarnessHeadingName']) {
     assert.ok(inputs.includes(name), `${name} must be extracted as an announcement input (got ${inputs})`)
   }
   assert.ok(deps.includes('welcomeMode') && deps.includes('authed'),
@@ -432,7 +439,7 @@ test('#3728: the real file lists every announcement input as a dep', () => {
 test('#3728 falsifiability: dropping welcomeHasOrg from the real deps goes red', () => {
   // The shipped-before regression shape, applied to the real source: the dep is
   // removed while the label call still reads the flag.
-  const reverted = patch(mainJsxSrc, ', isBuildFork, welcomeHasOrg])', ', isBuildFork])', 'revert the #3728 dep')
+  const reverted = patch(mainJsxSrc, ', isBuildFork, welcomeHasOrg, doneHarnessHeadingName])', ', isBuildFork, doneHarnessHeadingName])', 'revert the #3728 dep')
   assert.equal(announcementInputsAndDeps(reverted).inputs.includes('welcomeHasOrg'), true,
     'the reverted source must still read welcomeHasOrg in the label call')
   assert.deepEqual(missingAnnouncementDeps(reverted), ['welcomeHasOrg'],
@@ -484,6 +491,7 @@ async function focusCallsOverRuns(source) {
     const effectivelyPaused = false
     const serverHarnessConnected = false
     const isBuildFork = false
+    const doneHarnessHeadingName = null
     let wizardStep = 0
     let welcomeHasOrg = false
     const run = () => {${body}}

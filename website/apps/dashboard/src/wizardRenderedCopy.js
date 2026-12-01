@@ -83,6 +83,10 @@ export const WORLD = Object.freeze({
   // 'claude', not 'pi').
   h: HARNESS_ORDER.map(jsSource),
   wizardHarness: HARNESS_ORDER.map(jsSource),
+  // #14907: the harness page's live connection line names the harness
+  // (`Success. <harness> just called Tortoise.`). Both a named harness and the
+  // neutral fallback are live values of the derivation.
+  doneHarnessName: [jsSource('Claude Code'), jsSource('your agent')],
   harnessKey: [jsSource('tk_snapshot')],
   welcomeKey: [jsSource('tk_snapshot')],
   snippetKey: [jsSource('tk_snapshot')],

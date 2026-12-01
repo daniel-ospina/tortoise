@@ -174,11 +174,14 @@ test('#2325 (review P2): labels never exceed the server\'s 64-char clamp, and th
 // here instead of pinned by a source grep.
 test('#3513: the sr-only announcement derives its count from WIZARD_STEPS — "of 5", never a literal', () => {
   assert.equal(wizardStepAnnouncement(0, { hasOrg: false }), 'Step 1 of 5: Create your Organization')
-  assert.equal(wizardStepAnnouncement(3, {}), 'Step 4 of 5: Choose your memory sources')
+  assert.equal(wizardStepAnnouncement(3, {}), 'Step 4 of 5: Additional data sources')
   assert.equal(wizardStepAnnouncement(4, { connected: true }), "Step 5 of 5: You're all set")
   // the announcement and the visible <h1> share one derivation, so they cannot
   // drift (the #2912 rule); the done-step overrides still apply here.
-  assert.equal(wizardStepAnnouncement(4, { paused: true }), 'Step 5 of 5: Setup paused — no connection observed yet')
+  // #14907: the not-connected arm names the ACTION and the harness it happens in.
+  assert.equal(wizardStepAnnouncement(4, { paused: true }), 'Step 5 of 5: Finish connecting')
+  assert.equal(wizardStepAnnouncement(4, { harnessName: 'Claude Code' }),
+    'Step 5 of 5: Finish connecting in Claude Code')
 })
 
 test('#2912 + #3428: wizardStageLabel names the stage, with org-holding, paused and not-connected overrides', () => {
@@ -198,43 +201,28 @@ test('#2912 + #3428: wizardStageLabel names the stage, with org-holding, paused 
   // other steps are unaffected by hasOrg (the header used to leak the receipt
   // "Your Organization" above every later step)
   assert.equal(wizardStageLabel(2, { hasOrg: true }), WIZARD_STEPS[2].label)
-  // the paused reconnect: "You're all set" would contradict the step. review
-  // cycle 6 (item 2): the observation phrasing — the categorical "your agent is
-  // not connected yet" is false for a captured session, and the body beneath it
-  // refuses to assert the absence.
-  assert.equal(wizardStageLabel(4, { paused: true }),
-    'Setup paused — no connection observed yet')
-  // #3428/#2937 (lane B3): "You're all set" is a harness-connected CLAIM, and
-  // the DELETED human writer used to manufacture it from a click. Step 3 may
-  // only say it on a server-observed connection. The default is the honest
-  // understatement (fail-honest), so a caller that forgets `connected` can
-  // never claim a connection we did not observe.
-  //
-  // MUTATION (cycle 6 item 2): reverting either self-fork arm to the categorical
-  // wording ("Not connected yet" / "Setup paused — your agent is not connected
-  // yet") fails here — pinning one arm while the other over-claims is exactly
-  // how the self-fork contradiction survived cycle 5.
-  assert.equal(wizardStageLabel(4), 'No connection observed yet')
-  assert.equal(wizardStageLabel(4, { connected: false }), 'No connection observed yet')
+  // ⛔ #14907 (owner direction): the observation phrases are DELETED. The
+  // not-connected <h1> names the outstanding ACTION (and, when the connect step
+  // really offered one, the harness it happens in) instead of reporting an
+  // internal fact in internal words. `paused` no longer selects a string — it
+  // stays in the signature because both call sites pass it — so the paused,
+  // unpaused and fork arms all read the same heading.
+  assert.equal(wizardStageLabel(4, { paused: true }), 'Finish connecting')
+  assert.equal(wizardStageLabel(4), 'Finish connecting')
+  assert.equal(wizardStageLabel(4, { connected: false }), 'Finish connecting')
   assert.equal(wizardStageLabel(4, { connected: true }), "You're all set")
-  // review cycle 4 (item 13) + cycle 6 (item 2): BOTH forks state what was
-  // OBSERVED, so the `buildFork` input no longer changes the outcome — it stays
-  // in the signature because both call sites pass it (wizardArchived.test.js
-  // pins that call shape). MUTATION: reintroducing a fork-specific label in
-  // either direction fails the matching assertion below.
-  assert.equal(wizardStageLabel(4, { buildFork: true }), 'No connection observed yet')
-  assert.equal(wizardStageLabel(4, { buildFork: false }), 'No connection observed yet')
+  // the harness name is the caller's `harnessPickEstablished`-gated value, so a
+  // branch that never offered the picker passes null and the suffix is dropped
+  // rather than naming a harness the user never saw.
+  assert.equal(wizardStageLabel(4, { harnessName: 'Claude Code' }), 'Finish connecting in Claude Code')
+  assert.equal(wizardStageLabel(4, { harnessName: null }), 'Finish connecting')
+  // the build fork never offers a harness (its step 2 is the SDK call), so it
+  // gets its own suffix instead of naming an agent it does not have.
+  assert.equal(wizardStageLabel(4, { buildFork: true }), 'Finish connecting in your app')
+  assert.equal(wizardStageLabel(4, { buildFork: true, harnessName: 'Claude Code' }),
+    'Finish connecting in your app')
   // `connected` outranks every fork/paused arm.
   assert.equal(wizardStageLabel(4, { buildFork: true, connected: true }), "You're all set")
-  assert.equal(wizardStageLabel(4, { buildFork: true, paused: true }),
-    'Setup paused — no connection observed yet')
-  // the paused arm is fork-INDEPENDENT now (cycle 6 item 2): a self-fork skip
-  // reads the same observation, never the categorical sentence.
-  assert.equal(wizardStageLabel(4, { buildFork: false, paused: true }),
-    'Setup paused — no connection observed yet')
-  // a server connection OUTRANKS a local skip (#2361 r3): a connected org that
-  // pressed Skip must read as connected, never as paused. The two flags must
-  // not compose into the false reading.
   assert.equal(wizardStageLabel(4, { connected: true, paused: true }), "You're all set")
   // paused only applies to the done step
   assert.equal(wizardStageLabel(2, { paused: true }), WIZARD_STEPS[2].label)

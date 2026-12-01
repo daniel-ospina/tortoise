@@ -38,6 +38,10 @@
       "\"pi\"",
       "\"chatgpt\""
     ],
+    "doneHarnessName": [
+      "\"Claude Code\"",
+      "\"your agent\""
+    ],
     "harnessKey": [
       "\"tk_snapshot\""
     ],
@@ -206,17 +210,6 @@
       ]
     },
     {
-      "family": "wizard-caption",
-      "kind": "inline",
-      "renders": [
-        {
-          "label": "",
-          "text": "Two minutes, all inside ChatGPT — no API key and nothing to install on this machine.",
-          "tags": []
-        }
-      ]
-    },
-    {
       "family": "wizard-note",
       "kind": "inline",
       "renders": [
@@ -359,6 +352,22 @@
         {
           "label": "",
           "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-caption",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "doneHarnessName=\"Claude Code\"",
+          "text": "Success. Claude Code just called Tortoise.",
+          "tags": []
+        },
+        {
+          "label": "doneHarnessName=\"your agent\"",
+          "text": "Success. your agent just called Tortoise.",
           "tags": []
         }
       ]

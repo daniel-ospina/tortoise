@@ -666,7 +666,10 @@ test('live wizard renders WIZARD_STEPS (the 5 human steps), not legacy labels', 
     paused: 'effectivelyPaused',
     connected: 'serverHarnessConnected',
     buildFork: 'isBuildFork',
-  }, 'the org-holding, paused, #3428 not-connected and cycle-4 build-fork overrides are all passed to wizardStageLabel')
+    // #14907: the done step's "Finish connecting in <harness>" arm names the
+    // harness, and the name is a HOISTED derivation so it can legally be a dep.
+    harnessName: 'doneHarnessHeadingName',
+  }, 'the org-holding, paused, #3428 not-connected, cycle-4 build-fork and #14907 harness-name overrides are all passed to wizardStageLabel')
   // The NEGATIVE pin's region: the live welcome card, from the card element to the
   // archived block that legitimately keeps the in-card label. The bounds are derived
   // ONCE, by a helper that asserts both ends, and shared with the ready-copy pin
@@ -1481,6 +1484,11 @@ const COPY_READ_CENSUS = Object.freeze({
   HARNESS_OAUTH: [3, 1],
   HARNESS_ORDER: [1, 1],
   HARNESS_PERSIST: [0, 2],
+  // #14907: the harness page renders block 4 ("Extract agent sessions into
+  // memory") only where a REAL recorder exists — HARNESS_SELF_INSTALL is that
+  // set, so the constant is read live again (it was imported-but-unread until
+  // #3802 dropped the import; this is a deliberate live read site).
+  HARNESS_SELF_INSTALL: [1, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1496,8 +1504,9 @@ const COPY_READ_CENSUS = Object.freeze({
   analyticsHarnessOf: [1, 0],
   harnessDisplayName: [1, 0],
   harnessFamilyOf: [1, 0],
-  knownHarnessName: [1, 0],
-  preferredSurface: [1, 0],
+  // #14907: +1 live read — the hoisted `doneHarnessHeadingName` derivation
+  // (the done step's "Finish connecting in <harness>" heading arm).
+  knownHarnessName: [2, 0],
   wizardPromptText: [3, 0],
   wizardWorkflowsText: [1, 0],
 })
