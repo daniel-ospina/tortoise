@@ -158,7 +158,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 55 tests (36 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 56 tests (37 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -167,9 +167,9 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `55 passed`.
+At the fix's head: `56 passed`.
 
-⛔ THE 36 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
+⛔ THE 37 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
 `_entry_validation_error`), so the base run would red on an `AttributeError` rather than on an
 assertion. The honest statement is that they pin the CURRENT behaviour and discriminate against the
@@ -231,7 +231,9 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   `.gitignore`/`.ignore`/`.fdignore` rule at all (pi's `ignore` semantics exclude `**/mcp-client`, which
   `fnmatch` does not), an auto-scanned FILE that is not a `.ts`/`.js` module, a `pi.extensions` value that
   is not an ARRAY of strings, and a settings entry that is not absolute or `~`-rooted (pi resolves it
-  against its own `baseDir`). And: a directory needs an entry file
+  against its own `baseDir`), a `+`/`-` builtin token whose subject is not byte-identical to
+  `builtin:<name>` (pi normalises a leading `./`, and any other spelling of the same resource is
+  undecided — `-./builtin:mcp` disabled it there and credited it here). And: a directory needs an entry file
   (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
   ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
   `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry

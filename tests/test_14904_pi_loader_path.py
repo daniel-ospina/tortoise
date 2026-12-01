@@ -1221,3 +1221,31 @@ def test_a_RELATIVE_settings_entry_is_not_credited(project, tmp_path, monkeypatc
 
     settings.write_text(json.dumps({"extensions": [str(named)]}), encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_a_DOT_SLASH_builtin_token_is_read_the_way_pi_normalises_it(
+        project, tmp_path, monkeypatch):
+    """`-./builtin:mcp` disables the builtin in pi (`normalizeExactPattern`).
+
+    ⛔ THE FALSE GREEN THIS CLOSES: the strict string compare missed the leading `./`, so
+    the builtin was credited, `~/.pi/agent/mcp.json` was written and greened, and pi —
+    which normalises the prefix away and disabled the builtin — had NO MCP loader at all.
+    An unrecognised spelling that mentions the resource is UNDECIDED, which is not
+    credited either.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    settings = home / ".pi" / "agent" / "settings.json"
+    for token in ("-./builtin:mcp", "-.\\builtin:mcp"):
+        settings.write_text(json.dumps({"extensions": [token]}), encoding="utf-8")
+        assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False, token
+        assert mcp_selfcheck.active_loaders("pi", project) == (), token
+
+    # A form we do not model, that still names the resource, is undecided — not credited.
+    settings.write_text(
+        json.dumps({"extensions": ["-builtin:mcp/v2"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False
+
+    # An unrelated builtin's token changes nothing.
+    settings.write_text(
+        json.dumps({"extensions": ["-builtin:codemode"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is True

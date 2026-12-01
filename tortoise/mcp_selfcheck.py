@@ -498,8 +498,25 @@ def _pi_builtin_state(tokens: list[str], name: str) -> bool | None:
         return None
     enabled: bool | None = None
     for token in tokens:
-        if token[:1] in ("+", "-") and token[1:].strip() == name:
+        if token[:1] not in ("+", "-"):
+            continue
+        subject = token[1:].strip()
+        # ⛔ pi NORMALISES A LEADING `./`/`.\` BEFORE THE EXACT COMPARE
+        # (`normalizeExactPattern`), so `-./builtin:mcp` disables the builtin there.
+        # Comparing the raw string credited it, and the installer then wrote and greened
+        # `~/.pi/agent/mcp.json` on a box where pi had NO MCP loader at all.
+        for prefix in ("./", ".\\"):
+            if subject.startswith(prefix):
+                subject = subject[len(prefix):]
+                break
+        if subject == name:
             enabled = token.startswith("+")
+            continue
+        # ⛔ AND ANY OTHER SPELLING THAT MENTIONS IT IS UNDECIDED, NOT "NOT IT". A form
+        # this module does not model may still be pi's way of naming the same resource.
+        stem = name.split(":", 1)[-1]
+        if name in subject or (stem and stem in subject):
+            return None
     return enabled
 
 
@@ -552,10 +569,30 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
                       _pi_builtin_state(global_tokens, name)):
             if state is not None:
                 return not state
-        # ⛔ UNDECIDED IS NOT CREDITED. A `!` token we cannot evaluate leaves the
-        # builtin's state unknown; treating unknown as "enabled" is how `!**/*` wrote and
-        # greened `~/.pi/agent/mcp.json` on a box where pi had no MCP loader at all.
-        return any(t.startswith("!") and t[1:].strip() for t in tokens)
+        # ⛔ UNDECIDED IS NOT CREDITED, for ANY token spelling this module does not
+        # model — a `!` glob, or a `+`/`-` form that names the resource in a shape pi may
+        # resolve and this module does not. Treating unknown as "enabled" is how `!**/*`
+        # and `-./builtin:mcp` each wrote and greened `~/.pi/agent/mcp.json` on a box
+        # where pi had NO MCP loader at all.
+        stem = name.split(":", 1)[-1]
+        for token in tokens:
+            subject = token[1:].strip()
+            if token.startswith("!"):
+                if subject:
+                    return True
+                continue
+            if token[:1] not in ("+", "-"):
+                continue
+            for prefix in ("./", ".\\"):
+                if subject.startswith(prefix):
+                    subject = subject[len(prefix):]
+                    break
+            # Only a token that NAMES THIS BUILTIN in a spelling this module does not
+            # model can make it undecided: `builtin:mcp/v2` is that; `builtin:codemode`
+            # is a different resource and `-mcp-client` is a path.
+            if subject != name and subject.startswith(name):
+                return True
+        return False
     return any(token[1:].strip() for token in tokens)
 
 
