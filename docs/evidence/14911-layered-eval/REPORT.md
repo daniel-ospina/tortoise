@@ -254,35 +254,36 @@ Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dep
 `related` bucket is the #14691 T6 collapse at tier granularity — it is never credited to a family,
 and its 11 occurrences are why global precision and `hasPart` precision differ so sharply.
 
-Of the 20 unplanted edges, **9 name at least one endpoint that does not occur in that tier's own
-source text** — the invention axis the issue's T5 asked about. The table names the absent endpoint,
-because an edge can carry one phrase the text does contain and one it does not, and calling the
-whole edge "invented" would be the wrong claim.
+⛔ **ALL 20 UNPLANTED EDGES NAME AN ENDPOINT THE TIER'S GROUND TRUTH DOES NOT DECLARE**, so
+that is not the discriminating rule and an earlier spelling of this paragraph used it as one (#14913
+round 4, P2 — re-measured from `scores.json` → `relation_edges.unplanted_rows`). The axis that
+separates them is whether the endpoint's TEXT exists in the tier at all. Of the 20 unplanted
+edges, **9 name at least one endpoint that does not occur in that tier's own source text**.
 
-⛔ **BOTH THE COUNT AND THE CRITERION HAVE BEEN WRONG ONCE, so this version is a measurement
-rather than a restatement.** Re-read from `corpus/corpus.json`, per tier:
+- **11 rows name endpoints the tier's text contains** (e.g. `the nightly job` → `hot-region
+  compaction`, `Kimmy` → `12 March design review`, `Tortoise` → `the graph`) — a real phrase
+  connected to something the ground truth does not plant;
+- **9 rows name an endpoint whose text does not occur in the tier** — the invention axis the issue's
+  T5 asked about, and the population in the table below. An earlier cut listed SIX; the count is
+  **NINE** — the three `T-nand` rows were missing.
 
-- the criterion that is STATED and TRUE is textual — an unplanted edge naming at least one endpoint
-  whose string does not occur in that tier's own turns. It selects **9** edges, which is the table
-  below; the earlier "6" was short by the three `T-nand` rows;
-- the round-2 restatement — "an endpoint that is not a DECLARED entity of that tier" — selects
-  **all 20** unplanted edges, every one of them, so it discriminates nothing and cannot support any
-  count attached to it. That is why it is withdrawn rather than defended;
-- and "absent verbatim" is NOT "fabricated", because the corpus holds the sentences the extractor
-  rendered: `private deployment in Acme's own region` renders *"Acme asked for a private deployment
-  in their own region…"*, `one-year schema freeze` renders *"…and they want the schema frozen for a
-  year"*, `blue` / `red dashboard palette` build on `dashboard palette`, and `customer churn` on
-  *"Customers churn because onboarding is slow."* Two of the nine edges therefore also contain an
-  endpoint the tier's text DOES have (`the launch`, `slow onboarding`) — which is why the table names
-  the ABSENT endpoint instead of calling the edge invented.
+⛔ **NOT ALL NINE ARE INVENTED TOKENS**, and this paragraph has been wrong twice: a first cut
+implied all six were invented, and a correction quoted "verbatim" spans whose quotations do not
+appear in the text. Re-measured by substring search against `corpus/corpus.json` per tier (#14913
+rounds 2–4, P2): two of the nine rows ALSO carry an endpoint the tier does contain (`the launch` in
+*"Who is the launch customer …"*, `slow onboarding` in *"so slow onboarding causes …"*), so those
+rows qualify on their **other** endpoint — which is why the table names the ABSENT endpoint instead
+of calling the edge invented.
 
-The nine rows carry **8 distinct absent strings**, and the split is what keeps this honest: five
-are near-misses of something the tier DOES contain (the two `T-alias` paraphrases, the two
-`… dashboard palette` compounds, and `customer churn` ← *"Customers churn…"*), and **three appear
-nowhere in the tier's text in any form** — `platform teams running agents in production`,
-`durable memory across redeploys`, `agent-memory for production agents`, all three in the two
-`T-cross-document` rows. Those two rows are the actual invention signal. The extractor also
-RENARRATES (§6, G6), so absence from the text is not on its own proof of fabrication.
+The nine rows carry **8 distinct absent strings**, and the degree matters. Five are near-misses of
+something the tier contains: two paraphrases (`private deployment in Acme's own region` ← *"a private
+deployment in their own region"*; `one-year schema freeze` ← *"the schema frozen for a year"*), two
+compounds of a present head (`blue` / `red dashboard palette` ← `dashboard palette`), and one
+inflection (`customer churn` ← *"Customers churn because onboarding is slow."*). **Three appear
+nowhere in the tier in any form** — `platform teams running agents in production`,
+`durable memory across redeploys`, `agent-memory for production agents` — all three in the two
+`T-cross-document` rows, and those are the actual invention signal. The extractor also RENARRATES
+(§6, G6), so absence from the text is not by itself proof of fabrication.
 
 | tier | profile | predicate | endpoints | absent from the tier's text |
 |---|---|---|---|---|
@@ -296,13 +297,10 @@ RENARRATES (§6, G6), so absence from the text is not on its own proof of fabric
 | T-nand | core | related | `red dashboard palette` → `dashboard palette` | `red dashboard palette` |
 | T-nand | product-strategy | related | `blue dashboard palette` → `the dashboard` | `blue dashboard palette` |
 
-The other **11** carry both endpoints verbatim in the tier's text — they are *stated but
-unplanted*: real phrases that connect entities the tier's ground truth does not plant (`Kimmy → 12
-March design review`, `hot-region compaction → the read path`). **The 0.200 is therefore a floor, not
-a verdict on invention**: the precision rule is deliberately conservative (it credits only the
-tier's planted pair). Five of the eight absent strings are near-misses rather than fabrications
-(two paraphrases, two present-head compounds, one inflection), so the report does not upgrade
-"absent" to "invented" anywhere.
+The other **11** carry both endpoints verbatim in the tier's text and are *stated but unplanted*.
+**The 0.200 is therefore a floor, not a verdict on invention**: the precision rule is deliberately
+conservative (it credits only the tier's planted pair), and the report does not upgrade "absent" to
+"invented" anywhere.
 
 ## 5. The two baselines, and what they can and cannot support
 

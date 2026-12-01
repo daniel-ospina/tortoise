@@ -62,8 +62,11 @@ RULE_OVERMERGE = ("over-merge count = must_stay_distinct pairs whose two sides r
                   "count is still reported, and the gate's verdict is UNMEASURED because a "
                   "guard that never ran is not a guard that held.")
 RULE_NOOP = ("NOOP correctness for one item = the second document's ingestion adds 0 Points "
-             "AND 0 Objects/Subjects. Event growth is not counted (a re-ingestion is an "
-             "occurrence).")
+             "AND 0 Objects — the bar §3 row 15 fixes (`ΔPoint == 0` and `ΔObject == 0`). "
+             "`ΔSubject` and `ΔEvent` are REPORTED beside it and are not gated: §2.4 names "
+             "them in the population, row 15 does not put them in the bar, and widening the "
+             "bar after the results were seen is what a pre-registration forbids. Event growth "
+             "is not noise either way (a re-ingestion IS an occurrence).")
 RULE_ENRICH = ("ENRICH correctness for one item = 0 Objects/Subjects added, the fact carried "
                "by exactly ONE point, and at least one new Source registered.")
 RULE_NAND = ("A declared NAND pair is FOUND iff a NAND operator connects the two points the "
@@ -1090,8 +1093,7 @@ def apply_thresholds(scores: list[dict]) -> list[dict]:
                     and not measured.get("nand_negatives_undisputed")):
                 unexercised = "no resolved, undisputed negative was tested"
             if value is not None and not unexercised:
-                ok = (value >= bar) if op == ">=" else (value <= bar) if op == "<=" else (value == bar)
-                verdict = "PASS" if ok else "FAIL"
+                verdict = _grade(op, float(bar), value)
             note = None
             if unexercised:
                 note = (unexercised if isinstance(unexercised, str)
@@ -1293,6 +1295,34 @@ def relation_prf(scores: list[dict], profiles: dict) -> dict:
     return out
 
 
+def _grade(op: str, bar: float, value) -> str:
+    """The ONE place a bar becomes a verdict.
+
+    ⛔ WHY THIS EXISTS (#14913 round 4, P1): the global rows carried the bar TWICE — once in
+    the `bar` field the pre-registration arm compares, and again as a hand-copied literal in
+    the verdict expression. Retuning ONLY the deciding literal (`precision >= 0.60` ->
+    `>= 0.15`), re-scoring and updating the report's tally left the whole suite GREEN while
+    row 19 read `bar 0.6, value 0.2, verdict PASS`. Two copies of one figure is the defect;
+    the fix is one comparison the displayed bar and the verdict both come from.
+    """
+    if value is None:
+        return "UNMEASURED"
+    ok = (value >= bar) if op == ">=" else (value <= bar) if op == "<=" else (value == bar)
+    return "PASS" if ok else "FAIL"
+
+
+def _bar_row(ref: str, metric: str, op: str, bar: float, value, note: str) -> dict:
+    """One global row, with the bar stated ONCE.
+
+    ⛔ The `bar` field and the comparison are the same datum here by construction, because the
+    verdict is computed from the argument the field is set from. Building the row any other way
+    is how the two copies diverged (#14913 round 4, P1).
+    """
+    return {"ref": ref, "tier": "(all tiers)", "profile": "(all)", "metric": metric,
+            "op": op, "bar": bar, "value": value, "verdict": _grade(op, bar, value),
+            "note": note}
+
+
 def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
     """The two pre-registered rows that are not per-tier: precision over ALL written
     edges (row 19) and the cost ceiling (row 23).
@@ -1311,31 +1341,28 @@ def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
     tokens = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
     precision = aggregate.get("precision")
     prereg = aggregate.get("precision_preregistered")
-    def _grade(value):
-        return ("UNMEASURED" if value is None else
-                "PASS" if value >= 0.60 else "FAIL")
+    cost = round(usage.get("cost_usd") or 0.0, 6)
     return [
+        # Row 19 carries TWO reported ratios (see the docstring): the implemented rule
+        # sets the verdict, and the pre-registration's own wording is reported beside it
+        # with its own verdict, so the deviation is visible instead of assumed harmless.
         {"ref": "19", "tier": "(all tiers)", "profile": "(all)",
          "metric": "relation_precision", "op": ">=", "bar": 0.60,
          "value": precision,
-         "verdict": _grade(precision),
+         "verdict": _grade(">=", 0.60, precision),
          "value_preregistered": prereg,
-         "verdict_preregistered": _grade(prereg),
+         "verdict_preregistered": _grade(">=", 0.60, prereg),
          "note": ("planted edge pairs / every persisted entity edge, endpoints both "
-                  f"declared (the implemented rule) — {aggregate.get('planted')} / "
-                  f"{aggregate.get('written')}. PREREGISTRATION §3 words the quantity as "
+                  f"declared (the implemented rule) \u2014 {aggregate.get('planted')} / "
+                  f"{aggregate.get('written')}. PREREGISTRATION \u00a73 words the quantity as "
                   "found / written-and-tested, which is "
                   f"{aggregate.get('found')} / {aggregate.get('written')} = {prereg}; the "
                   "same bar, the same verdict, and both numbers are reported rather "
                   "than one standing in for the other")},
-        {"ref": "23a", "tier": "(all tiers)", "profile": "(all)", "metric": "cost_usd",
-         "op": "<=", "bar": 2.00, "value": round(usage.get("cost_usd") or 0.0, 6),
-         "verdict": ("PASS" if (usage.get("cost_usd") or 0.0) <= 2.00 else "FAIL"),
-         "note": "the product's own per-call cost, summed"},
-        {"ref": "23b", "tier": "(all tiers)", "profile": "(all)", "metric": "tokens",
-         "op": "<=", "bar": 2000000, "value": tokens,
-         "verdict": "PASS" if tokens <= 2_000_000 else "FAIL",
-         "note": "prompt+completion over every write receipt"},
+        _bar_row("23a", "cost_usd", "<=", 2.00, cost,
+                 "the product's own per-call cost, summed"),
+        _bar_row("23b", "tokens", "<=", 2000000, tokens,
+                 "prompt+completion over every write receipt"),
     ]
 
 
