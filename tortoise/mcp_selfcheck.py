@@ -529,9 +529,7 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
         return None
     if minus:
         return False
-    if plus:
-        return True
-    return False
+    return bool(plus)
 
 
 def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
