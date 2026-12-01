@@ -259,6 +259,10 @@ def test_disagreeing_choice_never_invents_a_merge():
     plan = decide_existing_id(cluster, candidates, decider=unusable)
     assert plan["decision"] == "held", plan
     assert plan["id"] is None
+    # ⛔ The RUNG is named `held` too (review finding). `record["rung"]` started
+    # at `band` and only the arms that RETURNED set it, so a held cluster read as
+    # band-decided — against this PR's "every rung is named on the record".
+    assert plan["rung"] == "held", plan
     # …and an agreeing decider DOES decide, so the hold is not a blanket refusal.
     assert decide_existing_id(cluster, candidates,
                               decider=decider)["decision"] == "reuse"

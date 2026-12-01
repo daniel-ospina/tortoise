@@ -483,18 +483,41 @@ def _raw_tokens(text: object) -> frozenset[str]:
     return frozenset(_TOKEN_RE.findall(str(text or "").casefold()))
 
 
-def _reuse_item_text(embed_list: Mapping, reuse_items: set[int]) -> str:
-    """The batch's reuse-stating text, points first then events — the same order
-    :func:`batch_entities` numbers its items in, so an index means one thing."""
-    parts: list[str] = []
+def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
+    """The batch's document items in ONE index space — points first, then events.
+
+    ⛔ The index MUST be batch-global. A bare ``enumerate`` per section restarts at
+    ``0`` for ``events``, so an item index of ``0`` meant "point 0" AND "event 0",
+    and every reader that intersects two entities' ``items`` then reads a
+    point/event COLLISION as shared document context. Three consumers read that
+    intersection as evidence — ``part_of_candidates``' ``shared_items`` (the band
+    ranking), its reuse arm (``band_reuse`` binds, it does not choose) and
+    ``_dispatch_declared``'s "both named in one batch item" candidate gate — so a
+    collision fabricates a parent the document never identified, a "stated as
+    shared" it never stated, and a relation between entities never stated
+    together (finding 1 of the code review; #14910).
+
+    ``events`` starts at ``len(points)`` — the numbering
+    :func:`_reuse_item_text` already assumed, and the one :func:`_item_at`
+    resolves back to an item, so there is exactly one convention in this module.
+    """
+    rows: list[tuple[int, Mapping]] = []
+    base = 0
     for section in ("points", "events"):
-        for i, item in enumerate(embed_list.get(section) or ()):
-            base = 0 if section == "points" else len(
-                [p for p in (embed_list.get("points") or ())
-                 if isinstance(p, Mapping)])
-            if i + base in reuse_items and isinstance(item, Mapping):
-                parts.append(str(item.get("content") or ""))
-    return " ".join(parts)
+        items = [item for item in (embed_list.get(section) or ())
+                 if isinstance(item, Mapping)]
+        rows.extend((base + i, item) for i, item in enumerate(items))
+        base += len(items)
+    return rows
+
+
+def _reuse_item_text(embed_list: Mapping, reuse_items: set[int]) -> str:
+    """The batch's reuse-stating text, in :func:`_batch_items`' own index space."""
+    return " ".join(
+        str(item.get("content") or "")
+        for index, item in _batch_items(embed_list)
+        if index in reuse_items
+    )
 
 
 def cosine(a: frozenset[str], b: frozenset[str]) -> float:
@@ -516,7 +539,9 @@ def batch_entities(embed_list: Mapping) -> list[dict]:
 
     ``items`` is the list of indices of the batch's points/events that mention
     the entity — the *document context* the parent identification reads. It is
-    NOT a weight: nothing here ranks by popularity.
+    NOT a weight: nothing here ranks by popularity. The indices are
+    :func:`_batch_items`' BATCH-GLOBAL space (points first, then events), so an
+    index never means a point and an event at the same time.
     """
     rows: list[dict] = []
     index: dict[str, dict] = {}
@@ -538,14 +563,11 @@ def batch_entities(embed_list: Mapping) -> list[dict]:
             # (``#11235``). A second row of the same name adds no identity.
             rec["kind"] = str(entity.get("kind")).strip()
     mentioning: dict[str, set[int]] = {}
-    for section in ("points", "events"):
-        for i, item in enumerate(embed_list.get(section) or ()):
-            if not isinstance(item, Mapping):
-                continue
-            for raw in _iter_names(item.get("about_entities")):
-                fold = _fold(raw)
-                if fold in index:
-                    mentioning.setdefault(fold, set()).add(i)
+    for item_index, item in _batch_items(embed_list):
+        for raw in _iter_names(item.get("about_entities")):
+            fold = _fold(raw)
+            if fold in index:
+                mentioning.setdefault(fold, set()).add(item_index)
     for fold, items in mentioning.items():
         index[fold]["items"] = sorted(items)
     return rows
@@ -748,11 +770,12 @@ def _dispatch_part_of(
     # never contain them — and they are exactly the two that name this shape
     # ("both X and Y", "the same Z"). Measured before the fix:
     # ``sorted(REUSE_CUES & _STOPWORDS) == ['both', 'same']``.
+    # ⛔ The same batch-global index space `batch_entities` numbers `items` in —
+    # a per-section `enumerate` here restarts at 0, so a point carrying the cue
+    # word read as "event 0 shares it too" and the arm bound every candidate.
     reuse_items = {
-        i for section in ("points", "events")
-        for i, item in enumerate(embed_list.get(section) or ())
-        if isinstance(item, Mapping)
-        and set(_raw_tokens(item.get("content"))) & REUSE_CUES
+        index for index, item in _batch_items(embed_list)
+        if set(_raw_tokens(item.get("content"))) & REUSE_CUES
     }
     out: list[Connection] = []
     emitted = _existing_edges(embed_list)
@@ -1092,10 +1115,15 @@ def _item_subject(embed_list: Mapping, item_index: int) -> str:
 
 
 def _item_at(embed_list: Mapping, item_index: int) -> Mapping:
-    points = [p for p in (embed_list.get("points") or ())
-              if isinstance(p, Mapping)]
-    if 0 <= item_index < len(points):
-        return points[item_index]
+    """The item an index names, in :func:`_batch_items`' batch-global space.
+
+    ⛔ Resolved through the SAME helper the indices are produced by, not a
+    second convention: an index minted as points-then-events but read as
+    points-only would silently answer "" for every event.
+    """
+    for index, item in _batch_items(embed_list):
+        if index == item_index:
+            return item
     return {}
 
 

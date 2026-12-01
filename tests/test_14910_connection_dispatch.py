@@ -549,6 +549,122 @@ class TestTheReuseArmIsNotASingleCue:
         assert _raw_tokens("both products use the same module") & REUSE_CUES
 
 
+class TestTheItemIndexSpaceIsBatchGlobal:
+    """⛔ BLOCKING review finding 1 — ``points`` and ``events`` are ONE index space.
+
+    Both sections restarted their enumeration at ``0``, and ``batch_entities``
+    merged the two into one ``set[int]`` on ``rec["items"]``, so the integer ``0``
+    meant "point 0" AND "event 0". Every consumer that intersects two entities'
+    ``items`` then read that collision as a shared batch item — i.e. as document
+    context the document does not have. Each row below pins ONE consumer, and
+    each is built so the collision is what produces the wrong edge: with the
+    shared space the arms fire, with typed indices they cannot.
+
+    Measured before the fix (each of these three tests fails on the pre-fix
+    module): the band BINDS a parent the document never identified, the reuse arm
+    binds EVERY candidate, and a declared relation is written between two entities
+    no sentence states together.
+    """
+
+    def test_part_of_does_not_bind_a_parent_from_a_colliding_event(
+            self) -> None:
+        """The part is mentioned only in an EVENT; the two candidate containers
+        only in two different POINTS. Nothing in the batch names a container next
+        to the part, so the parent is a genuine tie and must be HELD — a
+        colliding ``0`` made the first container "strictly lead" on one shared
+        item and bound it at `band`."""
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "audit-log", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Alpha went to market first.",
+                 "about_entities": ["Alpha"]},
+                {"content": "Beta followed a year later.",
+                 "about_entities": ["Beta"]},
+            ],
+            "events": [
+                {"content": "A release shipped in March.",
+                 "about_entities": ["audit-log"]},
+            ],
+            "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        part_of = [d for d in out["decisions"] if d["family"] == "part_of"]
+        assert part_of, out["decisions"]
+        assert {d["band"] for d in part_of} == {"held"}, part_of
+        assert not {e for e in _edges(out)
+                    if e[1] == "audit-log" or e[0] == "audit-log"}, out
+
+    def test_the_reuse_arm_does_not_fire_on_a_colliding_event(self) -> None:
+        """The reuse CUE word is in a point; the part is mentioned only in an
+        EVENT. The document states no sharing between the part and those
+        containers, so the arm must not fire — a colliding ``0`` made the part
+        "share" the cue item and ``band_reuse`` bound BOTH containers."""
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "audit-log", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Both Alpha and Beta use the same billing module.",
+                 "about_entities": ["Alpha", "Beta"]},
+            ],
+            "events": [
+                {"content": "An audit-log review was scheduled.",
+                 "about_entities": ["audit-log"]},
+            ],
+            "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        bands = {d["band"] for d in out["decisions"]
+                 if d["family"] == "part_of"}
+        assert "band_reuse" not in bands, out["decisions"]
+        assert not {e for e in _edges(out) if "audit-log" in e}, out["relations"]
+
+    def test_a_declared_relation_needs_one_SHARED_item_not_a_collision(
+            self) -> None:
+        """One entity is mentioned only in an EVENT, the other only in a POINT,
+        and exactly one predicate is admissible — so with the shared index space
+        the pair read as "named in one batch item" and the edge was written at
+        `band`, with no model call and no `held`."""
+        batch = {
+            "entities": [
+                {"name": "billing api", "kind": "dev:api"},
+                {"name": "orders db", "kind": "dev:database"},
+            ],
+            "points": [
+                {"content": "The orders db is the system of record.",
+                 "about_entities": ["orders db"]},
+            ],
+            "events": [
+                {"content": "billing api shipped on Tuesday.",
+                 "about_entities": ["billing api"]},
+            ],
+            "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert out["relations"] == [], out["relations"]
+        assert out["stats"]["bands"]["declared"]["band"] == 0, out["stats"]
+
+    def test_a_point_and_an_event_never_share_an_item_index(self) -> None:
+        """The primitive itself: the two sections are numbered in ONE space, so
+        the entities' `items` sets cannot collide."""
+        from tortoise.connection_dispatch import batch_entities
+
+        batch = {
+            "entities": [{"name": "shared topic", "kind": "core:decision"}],
+            "points": [{"content": "p0", "about_entities": ["shared topic"]}],
+            "events": [{"content": "e0", "about_entities": ["shared topic"]}],
+            "operators": [], "relations": [],
+        }
+        row = batch_entities(batch)[0]
+        assert row["items"] == [0, 1], row
+
+
 class TestTheRefutationCues:
     def test_a_temporal_adverb_is_not_a_refutation(self) -> None:
         """⛔ `already` was a declared refutation cue, and the deterministic arm's

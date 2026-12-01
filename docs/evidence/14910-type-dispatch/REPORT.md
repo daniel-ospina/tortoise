@@ -243,3 +243,45 @@ NAND cannot mint an IMPL twin; D3 rewrites the dispatch's relation names before
 `plan_relation_edges` resolves them; every containment row plans to a writable
 edge; and the wiring order (normalise → admit → dispatch → D3 → S5) matches the
 code.
+
+## 9. The second review round: ONE index space for points and events
+
+The next reviewer round found a defect the first round had not reported, and it
+is the same *class* the question-id fix in §8 addressed in a different place:
+
+**`batch_entities` numbered `points` and `events` in two index spaces.** Both
+sections restarted `enumerate` at `0`, and the two sets were merged into one
+`set[int]` on `rec["items"]`, so the integer `0` meant "point 0" AND "event 0".
+Three consumers read that intersection as *document context*:
+
+| consumer | what a collision fabricated |
+|---|---|
+| `part_of_candidates`' `shared_items` | a shared batch item between a part and a container that share none — the evidence the band ranks on, so the band BOUND a parent the document never identified |
+| `_dispatch_part_of`'s reuse arm (`shared_items & reuse_items`) | a "stated as shared" the document never stated, so `band_reuse` bound EVERY candidate |
+| `_dispatch_declared`'s "both named in one batch item" gate | a declared relation between two entities no sentence puts together; with one admissible predicate it bound at `band`, no model call and no `held` |
+
+Fix: `_batch_items` is now the module's single numbering (points first, then
+events, `events` starting at `len(points)`), and `batch_entities`, the reuse cue
+set and `_item_at` all go through it — one convention, not three. `_reuse_item_text`
+already assumed this numbering, so it is now consistent with its producers.
+
+Non-vacuity: four new rows in `tests/test_14910_connection_dispatch.py`
+(`TestTheItemIndexSpaceIsBatchGlobal`) — one per consumer plus the primitive —
+all four FAIL on the pre-fix module and pass after (measured).
+
+One more item from the same round:
+
+* `decide_existing_id`'s fall-through HELD record left `rung` at `band`, so a
+  held cluster read as band-decided against this branch's own "every rung is
+  named on the record". It now says `rung: "held"` (asserted in
+  `test_disagreeing_choice_never_invents_a_merge`).
+
+⛔ Not fixed here, on purpose: the E4 union guard
+(`tests/test_extractor_v4_s4_stage_claims.py`) also red on this head, because
+stage 3/4 REBOUND the merged list as `{**complete_list, ...}`. The guard is
+right — a rebinding is the shape that has silently dropped the union before —
+so the repair is on the PRODUCTION side and landed in `6906cc2291` (the KEY is
+assigned instead, behind a `dict(complete_list)` copy-on-write seam, so the
+merged list itself stays the object `result["embed_list"]` reads). Widening the
+checker to accept a spread would have weakened a working guard to accommodate
+code that did not need to be written that way; this round did not do it.

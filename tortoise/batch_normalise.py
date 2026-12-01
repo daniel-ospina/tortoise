@@ -684,8 +684,11 @@ def decide_existing_id(
             record |= {"decision": "held", "id": None, "rung": "escalated",
                        "band": "held"}
             return record
-    # No rung answered: HELD, never a guess.
-    record |= {"decision": "held", "id": None, "band": "held"}
+    # No rung answered: HELD, never a guess. ⛔ The RUNG is `held` too — leaving
+    # it at the initial `band` made a held cluster read as band-DECIDED, against
+    # this PR's own rule that every rung is named on the record (review finding).
+    record |= {"decision": "held", "id": None, "rung": "held",
+               "band": "held"}
     return record
 
 
