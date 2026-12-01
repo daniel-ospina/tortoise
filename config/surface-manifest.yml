@@ -240,6 +240,20 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
+# ⛔ RECORD, NOT DROP — THIS HEADER HAS NOW FOLDED TWICE, AND BOTH FOLDS ARE STATED (#14854,
+# #11609 lane P12), because the paragraph above promises exactly that and a re-cut that quietly
+# removed the record would be the failure it warns about.
+# (1) #14854's fold: `origin/main`'s `#14846` carried
+# `ee0c7d7cd382ecccf6169769f6de97e30e4c6b58` while that branch re-stamped to
+# `1d950e84ec4dff568b3ea9d5f01fc6bc4b14427c` (an ancestor of `main`, newer). Both satisfy the
+# ancestry rule above; the value kept there was the BASE's, because the rendered artifact states
+# it (`docs/product/mcp-sdk-surface.md`: "Cut against `ee0c7d7cd`") and a provenance record must
+# be one value that the artifact agrees with.
+# (2) #11609 LANE P12's re-cut (this branch): the key is re-stamped to
+# `5aa5ea49506e643e94d7f07e47aae005bfab4b24` — an ancestor of `main` and 15 commits NEWER than
+# the `ee0c7d7cd` above — and the artifact was RE-RENDERED with it, so the value and the
+# artifact still agree (`docs/product/mcp-sdk-surface.md`: "Cut against `5aa5ea495`"). One value,
+# and the artifact states it.
 cut_at_commit: 5aa5ea49506e643e94d7f07e47aae005bfab4b24
 allowed_transforms:
 - _HTTPToolFilter
