@@ -1139,8 +1139,50 @@ test('#3428/#2937: the done step names a harness ONLY when the connect step offe
   const unsureReturn = forkFn.indexOf('return', unsureStart)
   assert.ok(unsureStart > -1 && unsureReturn > unsureStart,
     "the 'unsure' branch body was located for the negative assertion")
-  assert.doesNotMatch(forkFn.slice(unsureStart, unsureReturn), /setWizardForkChosen/,
-    "the 'unsure' answer never sets wizardForkChosen")
+  // #14907 stage 6 (final review): a deferral now SUPERSEDES a previous answer —
+  // the server CLEARS `fork` (`write_fork_unsure_at`) — so the branch clears the
+  // local echo with `setWizardForkChosen('')`. The pin's intent is unchanged and
+  // is now stated exactly: no fork VALUE may be set here. The lookahead keeps the
+  // assertion discriminating (a `setWizardForkChosen(forkId)` inserted in the
+  // branch still reds it) while permitting the clear.
+  assert.doesNotMatch(forkFn.slice(unsureStart, unsureReturn),
+    /setWizardForkChosen\(\s*(?!''\s*\))/,
+    "the 'unsure' answer never sets a fork VALUE (clearing the echo with '' is allowed)")
+})
+
+test('#14907 stage 6: the fork card answers, locks and defers on the REAL answer only', () => {
+  // Three arms that three review rounds had to correct, all invisible to a
+  // render test because the card is inline JSX in main.jsx (which no test can
+  // import). Each is a source pin on the shipped expression, with the failure it
+  // prevents named.
+  const src = stripBlockAndWholeLineComments(mainJsx)
+
+  // (1) A REAL answer, never the graph-down sentinel. `flow_unavailable()`
+  // serves every FLOW key as the string 'unavailable' — truthy, and not 'build'
+  // — so `wizardFork ?` narrated "You chose internal setup." over an
+  // Organization the server could not read.
+  assert.match(src, /const forkAnswered = wizardFork === 'self' \|\| wizardFork === 'build'/,
+    'the card must test for a REAL fork value')
+  const summary = src.slice(src.indexOf('{forkAnswered ? ('),
+                            src.indexOf('{onboarding && !onboarding.fork'))
+  assert.ok(summary.length > 0, 'the summary paragraph is gated on forkAnswered')
+  assert.match(summary, /You chose <strong>/,
+    'the summary still states the choice')
+
+  // (2) The completion lock applies to a CHANGE, not to a FIRST answer:
+  // `write_fork`'s 'set' arm accepts the first answer even on a grandfathered
+  // COMPLETE org, so disabling all three there contradicted the card's own
+  // footer.
+  assert.match(src, /const disabled = wizardForkBusy\n\s*\|\| \(forkAnswered && lockedByCompletion\)/,
+    'the completion lock requires an answer to change')
+
+  // (3) The deferral is NEVER disabled while setup is open — the spec says
+  // "'Not sure yet — decide later' stays clickable", and a deferral after an
+  // answer now clears it server-side.
+  assert.doesNotMatch(src, /opt\.id === 'unsure' &&/,
+    "the deferral must not be disabled by an existing answer")
+  assert.match(src, /if \(forkId === 'unsure'\)[\s\S]{0,900}?setWizardForkChosen\(''\)/,
+    'a deferral clears the local echo of the answer it supersedes')
 })
 
 test('#3428/#2937: the not-connected remedy is derived per role, leaf and cap state', () => {

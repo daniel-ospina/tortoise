@@ -7527,14 +7527,14 @@ def _cmd_record(args) -> int:
         seam_has_injection = (injection_artifacts.get(harness)
                               in result.changed_artifacts)
         print("The MCP connection was not touched."
-              # ⛔ AND DO NOT CLAIM A CONNECTION FROM AN ABSENCE (#14907 stage 5
-              # review round 4, P2): on a no-op run this verb inspected no MCP
-              # config at all, so "{harness} still reaches Tortoise memory" was
-              # asserted about a machine where `.mcp.json` may not exist. The
-              # "not touched" half is true either way; the reachability half is
-              # only known after a seam was actually removed.
-              + (f" {harness} still reaches Tortoise memory through Tortoise's "
-                 "own tools." if result.changed else "")
+              # ⛔ AND NO CONNECTION CLAIM AT ALL (#14907 stage 5 final review,
+              # P2): earlier cuts printed "{harness} still reaches Tortoise
+              # memory" gated on `result.changed`, but `changed` only proves a
+              # RECORDER ARTIFACT was removed — this module never reads or writes
+              # an MCP config, so the reachability was asserted from a fact that
+              # does not establish it (a box can record without ever configuring
+              # MCP). "Not touched" is the only thing this verb knows, and it is
+              # true on every path.
               + (" The seam's session-start memory INJECTION went with the "
                  "recorder (they ship as one install); `tortoise install "
                  f"{harness}` puts both back." if seam_has_injection else "")

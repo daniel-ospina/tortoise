@@ -2434,6 +2434,12 @@ function claimIntentInFlight() {
   // must share the one derivation; declaring the consts here makes the dep legal.
   const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — the LOCAL echo of the pick (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
   const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
+  // A REAL answer — never the graph-down sentinel. `flow_unavailable()` serves
+  // every FLOW key as the string 'unavailable', which is truthy and not 'build',
+  // so a bare truthiness test on `wizardFork` would narrate a choice nobody made
+  // (#14907 stage 6 final review, P2). Both the summary paragraph and the
+  // completion lock key on THIS.
+  const forkAnswered = wizardFork === 'self' || wizardFork === 'build'
   const isBuildFork = wizardFork === 'build'
   // #14907 stage 6: the fork answer is changeable while setup is unfinished.
   // The predicate is pure and fail-closed (`wizardFlow.js::forkAnswerChangeable`)
@@ -6515,6 +6521,13 @@ function claimIntentInFlight() {
         // 3) — a deferral sets up nothing, so it skips the connect step AND the
         // new Data-sources step (there is no catalog to show and no pick to
         // make).
+        //
+        // ⛔ AND THE LOCAL ECHO IS CLEARED (#14907 stage 6 final review, P2):
+        // `write_fork_unsure_at` now supersedes an answer — the server clears
+        // `fork` — so keeping `wizardForkChosen` would leave `wizardFork`
+        // reading the answer the user just deferred, and the card would narrate
+        // a choice that no longer exists.
+        setWizardForkChosen('')
         refreshOnboarding().catch(() => {})
         setWizardStep(4)
         return
@@ -10013,7 +10026,13 @@ function claimIntentInFlight() {
                       {wizardForkError && (
                         <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardForkError}</p>
                       )}
-                      {wizardFork ? (
+                      {/* ⛔ A REAL ANSWER, NOT ANY TRUTHY VALUE (#14907 stage 6
+                          final review, P2): a graph-down projection serves every
+                          FLOW key as the string 'unavailable'
+                          (`state.py::flow_unavailable`), which is truthy and not
+                          'build' — so `wizardFork ?` rendered "You chose internal
+                          setup." over an Organization the server could not read. */}
+                      {forkAnswered ? (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
                           {/* ⛔ "You chose" is only true of a value the USER
                               picked (#14907 stage 6 review, P2). A COMPACT
@@ -10066,10 +10085,28 @@ function claimIntentInFlight() {
                           // harmless, occasionally useful no-op. Disabling it
                           // would also make the `aria-pressed` answer unclickable
                           // for no gain.
+                          //
+                          // ⛔ AND `forkAnswerChangeable` GATES A CHANGE, NOT A
+                          // FIRST ANSWER (#14907 stage 6 final review, P2):
+                          // `write_fork`'s `'set'` arm ignores status and compact,
+                          // so a grandfathered COMPLETE Organization with `fork`
+                          // still NULL really can answer for the first time —
+                          // disabling all three there contradicted the footer's
+                          // own sentence two lines below.
+                          //
+                          // ⛔ AND THE DEFERRAL IS NEVER DISABLED WHILE SETUP IS
+                          // OPEN (final review, P2): the spec says "'Not sure yet
+                          // — decide later' stays clickable (it is designed to be
+                          // re-answerable; today it locks)", and a deferral after
+                          // an answer now CLEARS it server-side
+                          // (`write_fork_unsure_at`). The old
+                          // `opt.id === 'unsure' && !!wizardFork` arm rebuilt the
+                          // exact lock the spec deletes, and contradicted the
+                          // option's own sentence ("nothing is locked in").
                           const isCurrent = wizardFork === opt.id
                           const lockedByCompletion = !forkChangeable
-                          const disabled = wizardForkBusy || lockedByCompletion
-                            || (opt.id === 'unsure' && !!wizardFork)
+                          const disabled = wizardForkBusy
+                            || (forkAnswered && lockedByCompletion)
                           return (
                           <button
                             key={opt.id}
@@ -10100,7 +10137,7 @@ function claimIntentInFlight() {
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(0)}>← Back</button>
                         <div className="wizard-nav-actions">
-                          {wizardForkChosen || (onboarding && onboarding.fork) ? (
+                          {forkAnswered ? (
                             <button type="button" className="btn-primary" onClick={() => setWizardStep(2)}>Continue →</button>
                           ) : (
                             <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise — you can change it until setup is finished.</p>
