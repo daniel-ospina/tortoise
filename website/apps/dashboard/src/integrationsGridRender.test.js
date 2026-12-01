@@ -123,8 +123,24 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
     'Settings + wizard + the dead archived block')
 })
 
+// #14907: the grid's END anchor is resolved FROM the grid's start — the moved
+// "Captured sessions are filed…" disclosure now renders on the harness step,
+// ABOVE the grid, so a bare `indexOf('integration-disclosure')` would slice
+// backwards into an empty window and every assertion below would pass over
+// nothing.
+function gridSlice(source) {
+  const start = source.indexOf('<ul className="integrations-grid"')
+  assert.ok(start > -1, 'the integrations grid must render')
+  // The panel that follows the grid bounds it. (#14907 moved the old
+  // `integration-disclosure` anchor out of this component and onto the harness
+  // step, above the grid, so it can no longer terminate the slice.)
+  const end = source.indexOf('id="integration-panel-issues"', start)
+  assert.ok(end > start, 'the issues panel must follow the grid — refusing a backwards slice')
+  return source.slice(start, end)
+}
+
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
-  const grid = src.slice(src.indexOf('<ul className="integrations-grid"'), src.indexOf('integration-disclosure'))
+  const grid = gridSlice(src)
   assert.match(grid, /<button/, 'a tile is a real interactive control')
   assert.match(grid, /aria-label=\{tileAriaLabel\(t, tileStatusInputs\)\}/,
     'the label names the integration AND its state')
@@ -133,7 +149,7 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
 })
 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
-  const grid = src.slice(src.indexOf('<ul className="integrations-grid"'), src.indexOf('integration-disclosure'))
+  const grid = gridSlice(src)
   assert.match(grid, /Coming soon/, 'the badge is the state signal')
   assert.match(grid, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')

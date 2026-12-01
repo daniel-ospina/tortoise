@@ -50,11 +50,21 @@ export const DATA_SOURCES_ORDER = Object.freeze([
 // enforced by `visibleComingSoon`, never by trimming the inventory).
 export const COMING_SOON_VISIBLE_LIMIT = 6
 
-// The single inventory declaration. `mark` is the monogram fallback: no
-// integration logo assets exist in this repo (verified, and deliberate — a
-// third-party mark is the risky form of nominative fair use, so marks are
-// requested from the partner's brand kit before use; see #3513's research
-// comment). A tile with no `logo` renders `mark`, never a broken image.
+// The single inventory declaration. `logo` is the tile's brand mark, vendored
+// as a local file under `public/marks/` (sourced from simple-icons, which ships
+// the marks as monochrome 24×24 SVGs) — never a hotlinked CDN URL, so the tile
+// cannot break on someone else's outage and no user's browser is sent to a
+// third party by opening Settings.
+//
+// ⛔ #14907 OVERRIDES the monogram-only rationale that used to sit here
+// ("third-party marks … requested from the partner's brand kit before use").
+// The owner directed real marks: a grid of single letters is indistinguishable
+// from a placeholder, and every one of these integrations is named in text
+// beside its mark anyway (nominative use).
+//
+// `mark` stays as the FALLBACK: a tile with no `logo` renders it, never a broken
+// image. `agent_sessions` has no third-party brand (it is Tortoise's own
+// recorder), so it keeps its letter — reported rather than invented.
 //
 // `source` links a shipped tile to its MemorySources row body (the sibling
 // detail panel). Coming-soon tiles have no source and open no panel — their
@@ -67,6 +77,8 @@ export const INTEGRATION_TILES = Object.freeze([
     state: INTEGRATION_STATE.SHIPPED,
     source: 'sessions',
     mark: 'S',
+    // No brand mark: this is Tortoise's own recorder, not a third-party
+    // integration. A vendor mark would be a lie; the letter is honest.
   },
   {
     key: 'github_issues',
@@ -74,6 +86,7 @@ export const INTEGRATION_TILES = Object.freeze([
     description: 'Issues become work items with a lifecycle record.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'issues',
+    logo: '/marks/github.svg',
     mark: 'Gi',
   },
   {
@@ -82,6 +95,7 @@ export const INTEGRATION_TILES = Object.freeze([
     description: "Your repos' docs/ folders are indexed as Sources.",
     state: INTEGRATION_STATE.SHIPPED,
     source: 'docs',
+    logo: '/marks/github.svg',
     mark: 'Gd',
   },
   // Coming-soon: every remaining key of the demand inventory that has no
@@ -94,6 +108,7 @@ export const INTEGRATION_TILES = Object.freeze([
     name: 'Supabase',
     description: 'Bring Supabase org data in as a memory source.',
     state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/supabase.svg',
     mark: 'S',
   },
   {
@@ -101,6 +116,7 @@ export const INTEGRATION_TILES = Object.freeze([
     name: 'Slack',
     description: 'Messages and threads become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/slack.svg',
     mark: 'Sl',
   },
   {
@@ -108,7 +124,37 @@ export const INTEGRATION_TILES = Object.freeze([
     name: 'Linear',
     description: 'Issues and cycles become memory sources.',
     state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/linear.svg',
     mark: 'Li',
+  },
+  // #14907: three keys the grid was missing. Each is registered in
+  // config/connector_manifest.yaml as an INACTIVE connector, which is what makes
+  // "Register interest" record instead of being silently dropped
+  // (tortoise/demand.py's inventory) — the manifest entry is the declaration,
+  // the tile is the presentation.
+  {
+    key: 'asana',
+    name: 'Asana',
+    description: 'Tasks and projects become memory sources.',
+    state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/asana.svg',
+    mark: 'A',
+  },
+  {
+    key: 'google_drive',
+    name: 'Google Drive',
+    description: 'Documents in your Drive become memory sources.',
+    state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/googledrive.svg',
+    mark: 'Gd',
+  },
+  {
+    key: 'notion',
+    name: 'Notion',
+    description: 'Pages and databases become memory sources.',
+    state: INTEGRATION_STATE.COMING_SOON,
+    logo: '/marks/notion.svg',
+    mark: 'N',
   },
 ])
 
@@ -141,9 +187,20 @@ export function comingSoonTiles() {
 // an incomplete `order` degrades to a superset, never to a hidden tile. The
 // coming-soon group always follows the shipped group (pinned: lower in the
 // SAME grid).
-export function orderedTiles(order = []) {
+//
+// ⛔ #14907 OVERRIDES the "never hide a shipped tile" contract FOR THE WIZARD
+// MOUNT ONLY (`exclude`): the onboarding wizard's Additional-data-sources step
+// must not show `agent_sessions` any more, because recording is decided one page
+// earlier, on the harness step — showing it in both places is the second, dead
+// harness list this issue exists to delete. The tile STAYS for the Settings
+// mount (where it is the only way to change recording) and for the
+// cross-surface demand-inventory assertion, which reads the declaration, not a
+// render. `exclude` is a per-call argument rather than a second tile list
+// precisely so there is still ONE declaration.
+export function orderedTiles(order = [], { exclude = [] } = {}) {
   const wanted = Array.isArray(order) ? order : []
-  const shipped = shippedTiles()
+  const skip = new Set(Array.isArray(exclude) ? exclude : [])
+  const shipped = shippedTiles().filter((t) => !skip.has(t.key))
   const head = []
   for (const key of wanted) {
     const tile = shipped.find((t) => t.key === key)

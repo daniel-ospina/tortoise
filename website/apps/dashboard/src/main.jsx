@@ -10456,7 +10456,7 @@ function claimIntentInFlight() {
                                           It used to sit on the data-sources
                                           page, above sources this switch has
                                           nothing to do with. */}
-                                      <p className="dim small">
+                                      <p className="dim small integration-disclosure">
                                         Captured sessions are filed to your Organization's graph. View or delete them any time in
                                         Settings → Captured sessions.
                                       </p>
@@ -13420,7 +13420,10 @@ function MemorySources(props) {
   // the Sessions control is reachable without a click. A shipped tile opens ONE
   // panel at a time; a coming-soon tile opens the demand dialog instead (its
   // activation is the demand signal, #3514) and no panel.
-  const [openTile, setOpenTile] = React.useState('sessions')
+  // #14907: the wizard mount no longer carries the recording panel, so it must
+  // not open on it either (an `openTile` naming a panel that is not rendered is
+  // a permanent no-op that would also keep the first tile from expanding).
+  const [openTile, setOpenTile] = React.useState(surface === DEMAND_SURFACE_WIZARD ? null : 'sessions')
   const [comingSoonKey, setComingSoonKey] = React.useState(null)
   const [comingSoonExpanded, setComingSoonExpanded] = React.useState(false)
   // #2392: restore focus to the tile that opened the dialog (dialogFocus.js),
@@ -13588,7 +13591,12 @@ function MemorySources(props) {
   // values the switches below render, so a tile's state and its panel cannot
   // disagree.
   const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected }
-  const shippedGridTiles = orderedTiles(order).filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
+  // #14907: the wizard mount does not show the recording tile — recording is
+  // decided on the harness step (block 4). Settings keeps it: that page is the
+  // only place the choice can be changed later.
+  const shippedGridTiles = orderedTiles(order, {
+    exclude: surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : [],
+  }).filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
   const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded })
   const gridTiles = [...shippedGridTiles, ...comingSoon.shown]
   const comingSoonTile = comingSoonKey ? tileByKey(comingSoonKey) : null
@@ -13631,7 +13639,12 @@ function MemorySources(props) {
                   : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
                 <span className="integration-tile-body">
                   <span className="integration-name">{t.name}</span>
-                  <span className="integration-desc">{t.description}</span>
+                  {/* #14907: the tile SUBTITLE (one-line description) is removed.
+                      It restated the name in a sentence, made every tile two
+                      lines tall, and the state badge below carries the only
+                      thing the user acts on. The `description` field stays on
+                      the tile because the coming-soon dialog and the demand
+                      record read it. */}
                   {/* the state badge: "Coming soon" on an unbuilt tile, the
                       state-derived action label on a shipped one. NEVER an
                       opacity-muted or disabled tile — a faded tile reads as
@@ -13659,14 +13672,12 @@ function MemorySources(props) {
           {comingSoonShowMoreLabel({ expanded: comingSoonExpanded, hidden: comingSoon.hidden })}
         </button>
       )}
-      {/* GAP-7: the disclosure is product transparency, not a consent gate — it
-          states what is recorded and where to view/delete it. The delete path
-          EXISTS: Settings → Captured sessions (SettingsTab home 4). Always
-          visible, on both surfaces, so neither mount can drop the promise. */}
-      <p className="dim small integration-disclosure">
-        Captured sessions are filed to your Organization's graph. View or delete them any time in
-        Settings → Captured sessions.
-      </p>
+      {/* #14907: the Organization-wide disclosure MOVED to the harness step,
+          under the recording switch — that is where recording is decided now,
+          and a sentence about captured sessions above a list of issue/document
+          sources described none of them. It is NOT deleted (the promise that you
+          can view and delete captured sessions has to be kept somewhere), so it
+          renders exactly once, on the page that records. */}
 
       {/* ── Issues toggle ── */}
       <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={openTile !== 'issues'}>
@@ -13884,7 +13895,13 @@ function MemorySources(props) {
         </div>
       </div>
 
-      {/* ── Sessions toggle (off-switch; default ON per ToS — per-harness status) ── */}
+      {/* ── Sessions toggle (off-switch; default ON per ToS — per-harness status) ──
+          #14907: SETTINGS ONLY. The wizard's data-sources step no longer renders
+          it — recording is decided on the harness step (block 4) — and the seven
+          per-harness rows were a DEAD list there (plain <div>s with no handler)
+          sitting under a page about issue/document sources. One presentation of
+          recording, on the page that owns it. */}
+      {surface !== DEMAND_SURFACE_WIZARD && (<>
       <div className="toggle-row integration-panel" id="integration-panel-sessions" hidden={openTile !== 'sessions'}>
         <button
           type="button"
@@ -13954,6 +13971,7 @@ function MemorySources(props) {
       </div>
       )}
       {/* ── End extraction toggle (#4258) ── */}
+      </>)}
 
       {/* #3513: the coming-soon dialog SHELL + a11y contract. The modal contract
           is pinned by the issue: role=dialog, aria-modal, aria-labelledby on the

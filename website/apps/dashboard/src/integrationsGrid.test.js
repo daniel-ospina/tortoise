@@ -132,16 +132,52 @@ test('#3513: the aria-label names the integration AND its state', () => {
   assert.equal(tileAriaLabel(tileByKey('agent_sessions'), { sessionsOn: true }), 'Agent session recording — on')
 })
 
-test('#3513: a missing logo asset falls back to a monogram — never a broken image', () => {
-  const mark = tileMark(tileByKey('slack'))
-  assert.equal(mark.kind, 'monogram')
-  assert.equal(mark.text, 'S')
-  // every shipped tile has a monogram, so no tile can render an <img> today
+// #14907: the real brand marks landed (the monogram-only rationale is
+// OVERRIDDEN — the owner directed real marks). Every tile that HAS a mark
+// renders it; the one tile with no third-party brand (`agent_sessions` is
+// Tortoise's own recorder) keeps its letter, and a tile with no `logo` can still
+// never produce a broken <img>.
+test('#14907: tiles render their vendored brand mark, and a logo-less tile falls back to its letter', () => {
+  const slack = tileMark(tileByKey('slack'))
+  assert.deepEqual(slack, { kind: 'logo', src: '/marks/slack.svg' })
   for (const tile of INTEGRATION_TILES) {
     const m = tileMark(tile)
-    assert.equal(m.kind, 'monogram', `${tile.key} has no logo asset; it must render a monogram`)
-    assert.ok(m.text.length >= 1)
+    if (tile.logo) {
+      assert.equal(m.kind, 'logo', `${tile.key} declares a logo and must render it`)
+      assert.equal(m.src, tile.logo)
+    } else {
+      assert.equal(m.kind, 'monogram', `${tile.key} has no logo asset; it must render a monogram`)
+      assert.ok(m.text.length >= 1)
+    }
   }
+  // The marks are LOCAL files (vendored under public/marks/), never a hotlinked
+  // CDN URL: a tile must not break on someone else's outage, nor send the user's
+  // browser to a third party for opening Settings.
+  for (const tile of INTEGRATION_TILES) {
+    if (tile.logo) assert.match(tile.logo, /^\/marks\/[a-z]+\.svg$/, `${tile.key}: vendored mark expected`)
+  }
+  // Only the recorder is logo-less — a new logo-less tile is a deliberate choice,
+  // so it must be added here rather than appearing silently.
+  assert.deepEqual(INTEGRATION_TILES.filter((t) => !t.logo).map((t) => t.key), ['agent_sessions'])
+})
+
+test('#14907: the three added integrations are present as coming-soon tiles', () => {
+  for (const key of ['asana', 'google_drive', 'notion']) {
+    const tile = tileByKey(key)
+    assert.ok(tile, `${key} must be a declared tile`)
+    assert.equal(tile.state, INTEGRATION_STATE.COMING_SOON)
+    assert.equal(tileActionLabel(tile, {}), 'Register interest')
+    assert.ok(tile.logo, `${key} must carry a vendored brand mark`)
+  }
+})
+
+test('#14907: the wizard mount excludes the recording tile; Settings keeps it', () => {
+  const all = orderedTiles(DATA_SOURCES_ORDER).map((t) => t.key)
+  assert.ok(all.includes('agent_sessions'), 'the declaration still carries the recording tile')
+  const wizard = orderedTiles(DATA_SOURCES_ORDER, { exclude: ['agent_sessions'] }).map((t) => t.key)
+  assert.ok(!wizard.includes('agent_sessions'), 'the wizard mount must not show it')
+  // it is an EXCLUSION, not a removal: every other tile survives on both mounts
+  assert.deepEqual(wizard, all.filter((k) => k !== 'agent_sessions'))
 })
 
 test('#3513: tileMark prefers a real logo once a brand kit is added', () => {
