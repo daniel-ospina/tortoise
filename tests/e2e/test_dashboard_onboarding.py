@@ -643,8 +643,13 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # 401 so the walk still exercises the step-0 read-only org summary shape.
     expect(page.locator(".welcome-title")).to_have_text(
         "Additional data sources", timeout=10_000)
-    # Skip does NOT block on an incomplete connection and advances to done.
-    page.get_by_role("button", name="Skip", exact=True).click()
+    # #14918 review cycle 6: the data-sources step now carries ONE forward
+    # control. Its old `Skip` set `wizardPaused` and advanced to the SAME index
+    # as `Continue`, and `wizardStageLabel` no longer selects on `paused`, so the
+    # two were identical in outcome. Continue does NOT block on an incomplete
+    # connection (blocking an opt-in wizard is worse than a partial state), so
+    # it is the control that advances here.
+    page.get_by_role("button", name="Continue →", exact=True).click()
     # STEP 4: done — the wizard REPORTS what the server observed; NO
     # `harness-connected` write and NO onboarding_complete PATCH (the node's
     # gate owns completion; accept-and-drop).
@@ -812,8 +817,9 @@ def test_coming_soon_modal_dialog_contract_and_skip_reaches_done(page: Page) -> 
         "() => document.activeElement && document.activeElement.dataset.integrationKey") is not None,
         page=page,
         message="focus returned to the tile that opened the dialog, never <body>")
-    # Skip reaches done
-    page.get_by_role("button", name="Skip", exact=True).click()
+    # The single forward control reaches done (#14918 review cycle 6: the
+    # redundant same-destination Skip is gone).
+    page.get_by_role("button", name="Continue →", exact=True).click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
 
 

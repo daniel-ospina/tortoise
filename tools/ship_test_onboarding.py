@@ -2864,15 +2864,48 @@ def _walk(pw, args, obs, td, out_dir, shots, email, password) -> Observation:
             page.wait_for_timeout(4000)
         # Wait for the product shell to settle before clicking: a "walk"
         # that checks for buttons before React mounts records nothing.
+        # ⛔ #14907/#14918 review cycle 6: the harness step no longer
+        # PRE-SELECTS a harness, and its forward control is the ADVANCE, whose
+        # label names the destination — "Done — continue to data sources" for a
+        # keyed leaf, `HARNESS_CONTINUE_LABEL` ("I've connected it — Continue →")
+        # for a key-less OAuth leaf. Neither was in this list, so the walk
+        # stalled on the harness step and step 5 recorded it as "no connection
+        # surface reached" — the instrument stopped measuring what it ships to
+        # measure. Mirrors `tests/e2e/test_dashboard_onboarding.py::
+        # _advance_connect_to_data_sources` (the sibling helper #14918 updated).
         labels = ("Continue setup", "Continue →", "For my internal setup",
-                  "I've set it up — Continue →", "Skip for now")
+                  "I've set it up — Continue →",
+                  "Done — continue to data sources", "Skip for now")
         for _ in range(20):
             if (any(page.locator(f'button:has-text("{lbl}")').count() for lbl in labels)
-                    or page.locator("button.setup-header").count()):
+                    or page.locator("button.setup-header").count()
+                    or page.locator("button.harness-family").count()):
                 break
             page.wait_for_timeout(1000)
         for _ in range(10):
             clicked = False
+            # ⛔ #14907: the advance stays `disabled` until a harness is picked,
+            # and a multi-surface family needs TWO clicks (the family reveals its
+            # surfaces; the SURFACE click is the selection). A label loop cannot
+            # express that, so the pick is made on the picker's own affordances
+            # first. Idempotent: a family click never re-seats an existing pick.
+            if not page.locator(".harness-surface.active").count():
+                fam = page.locator("button.harness-family")
+                if fam.count() and fam.first.is_visible():
+                    try:
+                        fam.first.click(timeout=4000)
+                        clicked = True
+                        page.wait_for_timeout(700)
+                    except Exception:
+                        pass
+                surf = page.locator("button.harness-surface")
+                if surf.count() and surf.first.is_visible():
+                    try:
+                        surf.first.click(timeout=4000)
+                        clicked = True
+                        page.wait_for_timeout(700)
+                    except Exception:
+                        pass
             for label in labels:
                 btn = page.locator(f'button:has-text("{label}")')
                 if btn.count() and btn.first.is_visible():
