@@ -735,14 +735,14 @@ def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
                 f"carry {derived} of refs {list(refs)} with that verdict — the global rows "
                 "(precision / cost / tokens) are the ones a report is most tempted to flatter")
 
-    for tier, line in table:
+    for tier, _line in table:
         derived_pairs = {(r["verdict"], r["value"]) for r in rows
                          if r["tier"] == tier and r["value"] is not None}
         # A tier can own SEVERAL rows (`T-cross-document` states a reuse verdict and a
         # relation-recall verdict), each on its own line, so the figures are checked against
         # the tier's rows JOINED rather than against whichever line the pair happened to
         # enumerate first — the first cut asserted per line and red a correct table.
-        tier_text = " ".join(l for t, l in table if t == tier)
+        tier_text = " ".join(text for t, text in table if t == tier)
         for verdict, value in derived_pairs:
             if verdict == "UNMEASURED":
                 continue
@@ -756,8 +756,8 @@ def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
             # admitted — `0` for a count and `0.000` for a rate — because the value does not
             # carry which population it came from.
             forms = {rendered, f"{value:.3f}"}
-            patterns = [r"\*\*[^*]*?(?<![\d.]){f}(?![\d.])[^*]*?{v}\*\*".format(
-                f=re.escape(form), v=verdict) for form in forms]
+            patterns = [rf"\*\*[^*]*?(?<![\d.]){re.escape(form)}(?![\d.])[^*]*?{verdict}\*\*"
+                        for form in forms]
             assert any(re.search(p, tier_text) for p in patterns), (
                 f"the report's {tier} rows state no bold `{rendered} {verdict}` cell — the "
                 f"artifacts carry value {rendered} with verdict {verdict} for that tier, so "
@@ -1049,7 +1049,7 @@ def test_the_negative_bar_cannot_pass_without_a_resolved_undisputed_negative():
         score = {"tier": "T-nand", "profile": "core",
                  "measured": {"nand_false_positives": fp,
                               "nand_negatives_undisputed": undisputed}}
-        return [r for r in module.apply_thresholds([score]) if r["ref"] == "13"][0]
+        return next(r for r in module.apply_thresholds([score]) if r["ref"] == "13")
 
     empty = row(0, 0)
     assert empty["verdict"] == "UNMEASURED", (
