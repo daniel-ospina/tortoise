@@ -721,11 +721,15 @@ jobs:
           # DECLARED residual, and it is NOT bounded by the anchor (the anchor proves
           # the reviewed side's provenance and says nothing about the live one; a flat
           # force-push that relocated a reviewed line carried with the anchor
-          # reproducing perfectly). It is bounded by the TWO shape checks in
-          # `patch_arm_ok` — the reviewed sha must be reachable, and everything the
-          # branch gained after the review must be a merge commit — so what is left is
-          # a MERGE (or a conflict resolution) that moves the author's own lines to a
-          # position whose enclosing heading string matches — and NOTE that a relocation
+          # reproducing perfectly). ⛔ #14926 REMOVED BOTH BOUNDS THAT SENTENCE USED TO
+          # CLAIM, so this paragraph is the one that must not restate them:
+          # `patch_arm_ok` no longer requires the reviewed sha to be reachable, and no
+          # longer requires everything the branch gained after the review to be a merge
+          # commit. The residual therefore WIDENS and is DECLARED rather than bounded:
+          # what is left is a REBASE, a later PUSH, or a MERGE (or a conflict
+          # resolution) that moves the author's own lines to a position whose enclosing
+          # heading string matches (see the workflow header's "THE RESIDUAL WIDENS" and
+          # `docs/ai-review-gate.md`'s residual list). NOTE that a relocation
           # whose ONLY movement is the hunk's line NUMBERS never reaches this arm at all:
           # the binding digest drops them too, so rule (b) carries it and no rule-(c)
           # precondition applies (pre-existing #1362 behaviour, documented in the docs
@@ -1241,8 +1245,13 @@ jobs:
                 # the note below names it when nothing carried. What accepts or refuses
                 # is the PATCH projection: a later commit that changed an authored line
                 # moves it and still demands a fresh review (harness `(t22)`/(t23),
-                # `(u4)`/`(u5)`), and one that changed nothing the reviewer approved — a
-                # rebase, a merge-forward, a comment-only commit — carries.
+                # `(u4)`/`(u5)`), and one that changed NOTHING the reviewer approved — a
+                # ZERO-NET-DIFF change: a rebase, a force-push, a merge-forward, an empty
+                # commit, a commit-message edit — carries. ⛔ A "comment-only commit" or a
+                # "reformat outside the reviewed hunk" is NOT one of those: the projection
+                # keeps every `+`/`-` line BYTE-EXACT across the whole PR diff, so either
+                # one ADDS an authored line and REFUSES (review of #14930, P1 — the
+                # notice below used to name both of them as carrying).
                 # ⛔ The READ above still fails CLOSED: an unreadable or truncated
                 # branch-side page refuses, because a graph that cannot be read is not a
                 # graph that showed nothing (harness `(t30)`, `(t23)`).
@@ -1408,7 +1417,25 @@ jobs:
                 echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, and this run refused because the projection DIFFERS (see the diff/anchor lines above), not because of the history shape. If the only thing that moved is the branch's history, re-run the job — a review recorded at an earlier head now carries."
               fi
               if [ "$patch_newcommit" -eq 1 ]; then
-                echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed no authored line (a comment-only commit, a reformat outside the reviewed hunk) carries, and one that DID change an authored line is refused by the PATCH projection — which is what refused this run (see the diff/anchor lines above). Re-record only if you changed the change."
+                # ⛔ WHICH SHAPES CARRY, stated correctly (review of #14930, P1). Only a
+                # ZERO-NET-DIFF change carries: a rebase, a force-push, a merge-forward,
+                # an empty commit, a commit-message edit. The text here used to name "a
+                # comment-only commit" and "a reformat outside the reviewed hunk" as
+                # examples — but the projection keeps every `+`/`-` line BYTE-EXACT, so
+                # each of those ADDS an authored line and REFUSES. An operator whose
+                # refusal WAS their comment-only commit therefore read this as "the carry
+                # covers me", re-ran the job, and got the same red forever, while the
+                # action that works (re-record) is the one the text argued against.
+                # ⛔ AND THE CAUSE IS NOT ALWAYS "the diff/anchor lines above": the ANCHOR
+                # mismatch and the emptied-projection arms `return 1` with NO flag and NO
+                # diagnostic, so on those paths nothing was printed above and
+                # `patch_diff_rejected` is 0. Pointing at absent lines sends the operator
+                # hunting a warning the gate never emitted.
+                if [ "$patch_diff_rejected" -eq 1 ]; then
+                  echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed NOTHING the reviewer approved (a zero-net-diff change — a rebase, a force-push, a merge-forward, an empty commit, a commit-message edit) carries, and one that DID change an authored line is refused by the PATCH projection — which is what refused this run (see the diff/anchor lines above). Re-record only if you changed the change."
+                else
+                  echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed NOTHING the reviewer approved (a zero-net-diff change — a rebase, a force-push, a merge-forward, an empty commit, a commit-message edit) carries, and one that DID change an authored line is refused by the PATCH projection. ⛔ No diff/anchor warning was printed above because this run refused in one of the SILENT fail-closed arms — the ANCHOR did not reproduce the marker's signed bytes, or a projection came back empty. Re-record only if you changed the change; if you did not, re-run this job once and report the refusal as a gate-side read."
+                fi
               fi
               if [ "$patch_ancestry_unreadable" -eq 1 ]; then
                 echo "::warning::AI review rule (c): could not READ this PR's commit graph (the compare API answered nothing usable, or truncated it), so the branch's history could not be checked and rule (c) refused. This is a FAIL-CLOSED refusal, not evidence that the review is stale: re-run this job before re-recording."

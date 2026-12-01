@@ -1237,7 +1237,8 @@ echo "── (t) acceptance rule (c): the PATCH projection survives a base advan
 # claim the harness did not back. They are also checked to move AWAY from the
 # reviewed digest, so neither pin can pass vacuously.
 #   RELOCATED into another scope  patch a DIFFERENT digest  ← a fresh review IS owed (t20)
-#   REWRITTEN branch             refused on ANCESTRY      ← a fresh review IS owed (t22)
+#   REWRITTEN branch             CARRIES on the PATCH      ← the change, not the commit (t22)
+#                                …but ONE EDITED authored byte still REFUSES (t22 (b))
 #
 # ⛔ THE PATCH LITERALS MOVED ONCE, DELIBERATELY (fresh review of #4255, P1). The
 # projection used to drop the `@@ … @@` frame ENTIRELY, which made it position-blind:
