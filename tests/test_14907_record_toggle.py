@@ -1324,40 +1324,53 @@ def test_the_refusal_prescribes_no_command_at_all(cli, root):
     assert mine.read_text(encoding="utf-8").endswith("my-tool\n")
 
 
-def test_openclaw_off_refuses_a_locally_edited_data_file(home):
-    """The OpenClaw plugin dir holds files a version MARKER CANNOT LIVE IN.
+@pytest.mark.parametrize("name", ["openclaw.plugin.json", "README.md"])
+def test_openclaw_off_refuses_a_locally_edited_data_file(home, name):
+    """The OpenClaw plugin dir holds files the version MARKER DOES NOT LIVE IN.
 
-    `_removal_refusal` runs over every file in the directory, and the marker is
-    a column-0 `//`/`#` line — which `openclaw.plugin.json` / `package.json`
-    cannot carry. So for those, authorship IS byte-equality: a local edit is
-    refused, not absorbed, and the refusal must not imply the file is from an
-    older generation. Refusing is the fail-closed direction and the message
-    offers the way out; this pins BOTH, because the alternative — deleting a
-    JSON the user edited because its bytes differ — is the P0 this gate exists
-    to prevent.
+    `_removal_refusal` runs over every file in the directory. Two shipped
+    payloads — `openclaw.plugin.json` and `README.md` — carry NO marker in the
+    bytes we ship (measured: `read_hook_version` is None for both), so for them
+    authorship IS byte-equality: a local edit is refused, not absorbed. The
+    refusal may then not imply the file is from an older generation, because no
+    pre-marker generation of those payloads exists — the cause is the edit.
+    Refusing is the fail-closed direction and the message offers the way out;
+    this pins BOTH, because the alternative — deleting a file the user edited
+    because its bytes differ — is the P0 this gate exists to prevent.
+
+    Parametrised over BOTH payloads because the clause's discriminator is the
+    shipped BYTES, not a suffix: a `.md` passes any "is it JSON?" test and would
+    still be told a pre-marker generation exists (#14935 review, P3).
 
     Mutation: let a byte-different data file through `_removal_refusal` (or key
-    authorship on the directory) — the user's edit is deleted and this REDs."""
+    authorship on the directory) — the user's edit is deleted and this REDs;
+    decide the clause on the SUFFIX instead of the shipped bytes — the README
+    case REDs the absence assert."""
     assert install_capture("openclaw", home=home).ok
     plugin_dir = home / ".openclaw" / "extensions" / "tortoise"
-    data_file = plugin_dir / "openclaw.plugin.json"
-    mine = json.loads(data_file.read_text(encoding="utf-8"))
-    mine["userNote"] = "my own note"
-    data_file.write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
+    data_file = plugin_dir / name
+    assert data_file.is_file(), f"precondition: {name} is a shipped payload"
+    if name.endswith(".json"):
+        mine = json.loads(data_file.read_text(encoding="utf-8"))
+        mine["userNote"] = "my own note"
+        data_file.write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
+    else:
+        data_file.write_text(
+            data_file.read_text(encoding="utf-8") + "\nmy own note\n",
+            encoding="utf-8")
     edited = data_file.read_text(encoding="utf-8")
 
     result = remove_capture("openclaw", home=home)
 
     assert not result.ok, "an edited data file is not provably ours"
     assert "Refusing" in result.error and str(data_file) in result.error
-    assert "Refusing" in result.error and str(data_file) in result.error
     assert "BEFORE the marker generation" not in result.error, (
-        "a JSON data file cannot carry the column-0 `#`/`//` marker at all, so "
-        "there is no pre-marker generation OF IT to blame — the cause is the "
-        "local edit. Claiming otherwise invents a provenance the file type "
-        "cannot have, and this test's own contract says the refusal must not "
-        "imply the file is from an older generation. Mutation: restore the "
-        f"unconditional pre-marker clause; got:\n{result.error}")
+        f"this shipped payload ({name}) carries NO marker, so there is no "
+        "pre-marker generation of it to blame — the cause is the local edit. "
+        "Claiming otherwise invents a provenance the artifact cannot have, and "
+        "this test's own contract says the refusal must not imply the file is "
+        "from an older generation. Mutation: restore the unconditional "
+        f"pre-marker clause; got:\n{result.error}")
     for banned in ("record on", "hooks status", "hooks upgrade", "install"):
         assert banned not in result.error, (
             f"the message may not prescribe `{banned}` — `hooks status` grades "

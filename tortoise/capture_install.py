@@ -3694,20 +3694,28 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
-def _can_carry_author_marker(dst: Path) -> bool:
-    """Whether this artifact is the KIND a marker can live in at all.
+def _shipped_declares_author_marker(shipped: bytes) -> bool:
+    """Whether the SHIPPED bytes of this artifact declare the author marker.
 
-    The marker is a column-0 ``# tortoise-hook-version: N`` (shell) or
-    ``// tortoise-hook-version: N`` (TypeScript) line, so
-    :func:`hook_install.read_hook_version` is structurally always ``None`` for
-    JSON: ``//`` is not a comment in JSON and a column-0 ``#`` makes the
-    document invalid. A JSON artifact therefore has NO pre-marker generation to
-    blame — every copy of it that ever shipped was markerless by construction —
-    so :func:`_removal_refusal` must not tell the user it is "from BEFORE the
-    marker generation" (#14935 review, P3): the true cause there is a LOCAL
-    EDIT, and the escape is the same either way.
+    :func:`_removal_refusal` may tell the user WHY a genuine Tortoise artifact
+    reaches its refusal: an artifact from BEFORE the marker generation looks
+    exactly like a foreign one. That sentence is true only where a marker
+    generation EXISTS for the artifact, and the discriminator is not the file's
+    suffix — it is the artifact's own shipped bytes. Measured against the
+    payloads this package ships: ``openclaw.plugin.json`` and ``package.json``
+    can never carry a column-0 ``#``/``//`` line, ``README.md`` could (a
+    column-0 ``#`` is a heading there) but the one we ship carries none, and
+    ``volunteer-turn.sh`` ships without one too — while every other hook script
+    and the Pi/OpenClaw ``.mjs`` entries do carry it. A suffix list is therefore
+    a proxy that has to be kept in sync with every shipped payload (#14935
+    review, P3); the bytes are the fact.
+
+    The grammar is ``hook_install``'s own compiled reader, not a second copy of
+    it — this module delegates to the ONE reader everywhere else, which is what
+    keeps "is this ours" answerable in a single place.
     """
-    return dst.suffix.lower() != ".json"
+    return bool(hook_install._HOOK_VERSION_RE.search(
+        shipped.decode("utf-8", errors="replace")))
 
 
 def _removal_refusal(dst: Path, shipped: bytes) -> str:
@@ -3803,14 +3811,14 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
     # provably ours — and `_backup_before_remove` then preserves it.
     if hook_install.read_hook_version(dst) is not None:
         return ""
-    # ⛔ The pre-marker clause is TRUE only for the artifacts a marker can live
-    # in. For a JSON data file, "this is also how an artifact from BEFORE the
-    # marker generation looks" invents a generation that cannot exist (see
-    # :func:`_can_carry_author_marker`), so the sentence names the real reason
-    # instead — a delete on a guess has no undo.
+    # ⛔ The pre-marker clause is TRUE only for artifacts whose SHIPPED bytes
+    # declare a marker. For a payload that never carried one, "this is also how
+    # an artifact from BEFORE the marker generation looks" invents a generation
+    # that cannot exist (see :func:`_shipped_declares_author_marker`), so the
+    # sentence names the real reason instead — a delete on a guess has no undo.
     why = ("That is also exactly how a Tortoise artifact from BEFORE the marker "
            "generation looks, which is why this is a refusal and not a delete: "
-           if _can_carry_author_marker(dst) else
+           if _shipped_declares_author_marker(shipped) else
            "A delete on a guess has no undo, which is why this is a refusal "
            "and not a delete: ")
     return (f"Refusing: {dst} exists but carries neither the shipped bytes "
