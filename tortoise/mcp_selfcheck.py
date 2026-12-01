@@ -123,6 +123,12 @@ LOADER_IGNORES_FILE = "loader-ignores-file"
 #: unobservable printed a remedy that could never clear it, and the module's own
 #: doctrine says a class with no fix is a dead end.
 PROJECT_NOT_TRUSTED = "project-not-trusted"
+#: The entry is well-formed, its loader IS enabled, the file IS read — and the entry
+#: itself says `enabled: false`, which pi's built-in loader honours by keeping the
+#: entry WITHOUT connecting to it (`docs/mcp.md` §"Configure servers"; it is exactly
+#: what `/mcp` writes when a user turns a server off). A DOWN, not an abstention: the
+#: tools are definitively absent, and the fix is one field.
+ENTRY_DISABLED = "entry-disabled"
 #: No loader for this harness is enabled at all (e.g. pi with its built-in MCP
 #: support disabled and no extension installed). Nothing can read anything.
 NO_LOADER = "no-loader"
@@ -130,7 +136,7 @@ NO_LOADER = "no-loader"
 CLASSES = (
     OK, RESOLVES_UNPROBED, ENTRY_ABSENT, ENV_UNSET, COMMAND_MISSING, CWD_MISSING,
     PYTHON_LACKS_TORTOISE, NO_CREDENTIAL,
-    LOADER_IGNORES_FILE, PROJECT_NOT_TRUSTED, NO_LOADER,
+    LOADER_IGNORES_FILE, PROJECT_NOT_TRUSTED, NO_LOADER, ENTRY_DISABLED,
     UNREACHABLE, AUTH_REJECTED, SERVER_ERROR, PROBE_UNKNOWN,
 )
 
@@ -182,6 +188,22 @@ class Loader:
     #: no lazy concept and reads `exposure`. A tier reported about a file the
     #: built-in reads would be a fact about the other loader (#14904).
     tier_field: str | None = None
+    #: Does this loader WALK UP from the cwd to find its project layer? `True` — the
+    #: repo layer is resolved by walking to the git top-level (`mcp-client`'s
+    #: `resolveMcpConfigPaths`). `False` — the project layer is `<cwd>/<rel>` and
+    #: NOTHING ELSE: pi's BUILT-IN loader joins `cwd` directly
+    #: (`dist/extensions/mcp/config.js`), so a cwd below the repo root reads a DIFFERENT
+    #: file, and walking up greened a file the running loader never opens.
+    #: `None` — not established for this loader: keep the walk-up that was measured
+    #: for the harness whose behaviour this table started from, rather than invent
+    #: a resolution nobody verified.
+    walkup_project: bool | None = None
+    #: The entry field that DISABLES a server the loader would otherwise connect, or
+    #: `None` when the loader honours no such key. pi's built-in reads `enabled`
+    #: (`docs/mcp.md`: "`enabled: false`: keep the entry without connecting to it",
+    #: which is exactly what `/mcp` writes when a user turns a server off);
+    #: `mcp-client` honours no `enabled` key at all.
+    disable_field: str | None = None
 
 
 #: Every loader each harness can have. `pi` has TWO, and both can be enabled on
@@ -216,6 +238,8 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
             user=("~/.pi/agent/mcp.json",),
             trust_gated_project=True,
             runs_when="pi's built-in MCP support is enabled (the default)",
+            walkup_project=False,
+            disable_field="enabled",
         ),
     ),
     # Claude Code: project `.mcp.json`; user scope lives in `~/.claude.json`
@@ -290,11 +314,19 @@ _PI_BUILTIN_MCP = "builtin:mcp"
 
 
 def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
-    """pi's settings files, project first — where `extensions` enable/disable."""
+    """pi's settings files, project first — where `extensions` enable/disable.
+
+    ⛔ THE PROJECT FILE IS READ ONLY WHEN PI WOULD READ IT. pi gates `.pi/settings.json`
+    on PROJECT TRUST (`docs/security.md` §"Resources protected by project trust"), so
+    counting an UNTRUSTED repo's `extensions` list let a vendored `-builtin:mcp`
+    produce `no-loader` and a refused install on a box where the built-in runs.
+    """
     files = [Path.home() / ".pi" / "agent" / "settings.json"]
     if project_dir is not None:
-        root = _repo_root(Path(project_dir).resolve()) or Path(project_dir).resolve()
-        files.insert(0, root / ".pi" / "settings.json")
+        base = Path(project_dir).resolve()
+        if pi_project_trust(base) is True:
+            root = _repo_root(base) or base
+            files.insert(0, root / ".pi" / "settings.json")
     return tuple(files)
 
 
@@ -432,7 +464,15 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     roots = [Path.home() / ".pi" / "agent" / "extensions"]
     if project_dir is not None:
         base = Path(project_dir).resolve()
-        roots.append((_repo_root(base) or base) / ".pi" / "extensions")
+        # ⛔ A PROJECT-VENDORED EXTENSION IS CREDITED ONLY WHEN PI WOULD LOAD IT. pi
+        # gates `.pi/extensions` on project trust, so crediting an untrusted repo's
+        # copy made `--scope auto` write `<repo>/.mcp.json` for a loader pi skips —
+        # the #14904 shape exactly: the installer writes a file nothing reads and the
+        # verifier reads its own write back. Measured before this guard: a repo
+        # vendoring `.pi/extensions/mcp-client` with no trust decision resolved
+        # through `mcp-client` and greened on `--live`.
+        if pi_project_trust(base) is True:
+            roots.append((_repo_root(base) or base) / ".pi" / "extensions")
     for root in roots:
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
             if candidate.exists():
@@ -812,7 +852,8 @@ def _js_falsy(value: object) -> bool:
 
 
 def _read_entry_for_layers(harness: str, project_dir: Path,
-                           rels: tuple[str, ...],
+                           rels: tuple[str, ...], *,
+                           walkup: bool = True,
                            ) -> tuple[str | None, dict | None, list[str], str]:
     """Find the `tortoise` entry within ONE loader's layers, MERGED across them.
 
@@ -848,7 +889,7 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
         if rel.startswith("~"):
             path = Path(rel.replace("~", str(Path.home())))
         else:
-            path = _project_layer(project_dir, rel)
+            path = _project_layer(project_dir, rel, walkup=walkup)
             if path is None:
                 continue
         if not path.exists():
@@ -1110,8 +1151,24 @@ def read_entry_ex(harness: str, *, project_dir: Path | None = None
     read: list[str] = []
     miss = ENTRY_ABSENT
     for loader in loaders:
+        # ⛔ A LAYER THE LOADER WILL DROP IS NOT A LAYER IT READS. When the project
+        # layer is trust-gated and trust is not PROVED, pi skips that layer WHOLESALE
+        # and still reads its user layer — so grading the pair as one config made an
+        # entry that ALSO exists in `~/.pi/agent/mcp.json` report `project-not-trusted`
+        # ("the ONLY `tortoise` entry is in <project layer> … the tools are NOT
+        # present": two false statements about a working install), and handed back a
+        # `--scope user` remedy that wrote nothing because the user file was already
+        # correct. The gated layer is dropped here exactly as the loader drops it; the
+        # ABSTENTION still fires when the entry exists ONLY there — `_project_trust_gate`
+        # is what answers that, from the same files.
+        drops_project = (
+            loader.trust_gated_project is True
+            and pi_project_trust(base) is not True
+        )
+        rels = loader.user if drops_project else _union_layers((loader,))
         source, entry, files, status = _read_entry_for_layers(
-            harness, base, _union_layers((loader,)))
+            harness, base, rels,
+            walkup=loader.walkup_project is not False)
         for path in files:
             if path not in read:
                 read.append(path)
@@ -1146,7 +1203,8 @@ def _repo_root(project_dir: Path) -> Path | None:
     return None
 
 
-def write_layer(project_dir: Path, rel: str) -> Path | None:
+def write_layer(project_dir: Path, rel: str, *,
+                walkup: bool = True) -> Path | None:
     """The layer a WRITE may target — never a file outside the project it edits.
 
     ⛔ THE READ WALK IS NOT THE WRITE WALK. `_project_layer` mirrors the harness and
@@ -1161,13 +1219,20 @@ def write_layer(project_dir: Path, rel: str) -> Path | None:
     walk (bounded by the top level); outside one, only `<project_dir>/<rel>`.
     """
     project_dir = Path(project_dir).resolve()
+    if not walkup:
+        # ⛔ A LOADER THAT DOES NOT WALK UP (pi's built-in joins the cwd directly) must
+        # not have its file written at an ancestor: that entry is one the cwd it was
+        # installed from never reads. The write is `<project_dir>/<rel>`, existing or
+        # not — the caller creates it.
+        return project_dir / rel
     if _repo_root(project_dir) is None:
         candidate = project_dir / rel
         return candidate if candidate.exists() else None
     return _project_layer(project_dir, rel)
 
 
-def _project_layer(project_dir: Path, rel: str) -> Path | None:
+def _project_layer(project_dir: Path, rel: str, *,
+                   walkup: bool = True) -> Path | None:
     """The first `rel` found WALKING UP from `project_dir` to the git top-level.
 
     ⛔ A harness does not read only `<cwd>/<rel>`. `pi`'s `mcp-client` extension
@@ -1178,7 +1243,16 @@ def _project_layer(project_dir: Path, rel: str) -> Path | None:
     named `~/.pi/agent/.mcp.json` (http) while the harness loads the worktree
     root's `.mcp.json` (stdio bridge, which WINS) — and a `--live` probe would then
     grade an endpoint the harness never contacts.
+
+    ⛔ BUT THE WALK IS NOT UNIVERSAL. `walkup=False` means this loader joins the cwd
+    DIRECTLY — pi's built-in does (`dist/extensions/mcp/config.js`,
+    `join(options.cwd, CONFIG_DIR_NAME, "mcp.json")`, no ancestor search). Walking up
+    for it named `<repo>/.pi/mcp.json` from a session started in `<repo>/tortoise`
+    and greened a file that session never opens.
     """
+    if not walkup:
+        candidate = project_dir / rel
+        return candidate if candidate.exists() else None
     stop = _repo_root(project_dir)
     for candidate in (project_dir, *project_dir.parents):
         path = candidate / rel
@@ -1476,33 +1550,71 @@ def _entry_in_inactive_layer(harness: str, project_dir: Path | None
 
 
 def _project_trust_gate(harness: str, project_dir: Path | None,
-                        source: str | None) -> tuple[Loader, str, bool | None] | None:
-    """The loader + layer + DECISION when `source` sits behind PROJECT TRUST.
+                        source: str | None = None
+                        ) -> tuple[Loader, str, bool | None] | None:
+    """The loader + layer + DECISION when the entry sits behind PROJECT TRUST.
 
     Only a layer the loader itself gates is reported (`trust_gated_project is
     True`). An UNKNOWN gate is not treated as a gate — inventing one would refuse
     installs that work — and is left to `HARNESS_LOADER_NOTES` to say plainly.
 
-    ⛔ `None` covers TWO different facts and that is deliberate: there is no gate, or
-    pi's own records PROVE the project trusted (`pi_project_trust`), in which case the
-    layer IS read and abstaining over it would be a false non-answer on a working
-    install. The third element is the decision only in the case that reaches the
-    verdict: `False` (a saved denial) or `None` (nothing to read — pi would ask).
+    ⛔ THIS ASKS THE FILES, NOT JUST THE RESOLVED `source`. `read_entry_ex` DROPS a
+    trust-gated project layer when trust is not proved (that is what the loader
+    does), so the abstention can no longer be recognised by "the source IS the gated
+    file" — it would never fire, and an entry that exists ONLY in that layer would be
+    reported `entry-absent`, whose remedy ("register it") rewrites a file that is
+    already right. So the gated layer is read here directly.
+
+    ⛔ `None` covers TWO different facts on purpose: there is no gate here, or pi's
+    own records PROVE the project trusted, in which case the layer IS read and
+    abstaining over it would be a false non-answer on a working install.
     """
-    if not source:
-        return None
     base = Path(project_dir or Path.cwd()).resolve()
-    target = Path(source).resolve()
+    target = Path(source).resolve() if source else None
     for loader in active_loaders(harness, base):
         if loader.trust_gated_project is not True:
             continue
+        decision = pi_project_trust(base)
+        if decision is True:
+            return None
         for rel in loader.project:
-            layer = _project_layer(base, rel)
-            if layer is not None and layer.resolve() == target:
-                decision = pi_project_trust(base)
-                if decision is True:
-                    return None
+            layer = _project_layer(base, rel,
+                                   walkup=loader.walkup_project is not False)
+            if layer is None:
+                continue
+            if target is not None and layer.resolve() != target:
+                continue
+            _src, entry, _read, _status = _read_entry_for_layers(
+                harness, base, (rel,), walkup=loader.walkup_project is not False)
+            if entry is not None:
                 return loader, str(layer), decision
+    return None
+
+
+def _entry_disabled_by_its_loader(harness: str, project_dir: Path | None,
+                                  entry: dict | None) -> tuple[str, str] | None:
+    """`(loader, path)` when the OWNING loader reads `enabled: false` as "do not connect".
+
+    ⛔ THE KEY IS LOADER-SPECIFIC, which is why it is read from the loader's own model
+    rather than asked of every harness: pi's built-in honours it (`docs/mcp.md`:
+    "`enabled: false`: keep the entry without connecting to it", which `/mcp` writes
+    when a user disables a server), `mcp-client` honours no `enabled` key. Reporting
+    DOWN for a key a loader ignores would be a false block.
+    """
+    if not entry:
+        return None
+    source, _entry, _read, _status, loader_name = read_entry_ex(
+        harness, project_dir=project_dir)
+    if not source or not loader_name:
+        return None
+    for loader in HARNESS_LOADERS.get(harness, ()):
+        if loader.name != loader_name or not loader.disable_field:
+            continue
+        value = entry.get(loader.disable_field)
+        # Only an EXPLICIT false disables. Absent means "connect" to pi, and a
+        # non-boolean there is a malformed value the config gate reports, not this.
+        if value is False:
+            return loader.name, source
     return None
 
 
@@ -1585,48 +1697,64 @@ def _classify(harness: str, *, project_dir: Path | None = None
                      f"loader, or enable {loader.name}"),
                 source=str(path),
                 configs_read=read)
+        gated = _project_trust_gate(harness, project_dir, source)
+        if gated is not None:
+            # ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN — for the ONE case pi's own
+            # records cannot settle. A saved decision (or `defaultProjectTrust`) IS read
+            # by `pi_project_trust`, so a project pi has been told to trust greens through
+            # the normal path and never reaches this branch; and a saved DENIAL is stated
+            # as a denial rather than as an unobservable, because the remedy differs. The
+            # pre-fix text asserted "the tools are NOT present" unconditionally and
+            # prescribed a trust step that a trusted project had already taken: a false
+            # fact plus a dead-end fix, on a box where `pi mcp list` was green.
+            loader, layer, decision = gated
+            denied = decision is False
+            return Verdict(
+                status=PROJECT_NOT_TRUSTED,
+                detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
+                        f"that {harness}'s {loader.name} loader reads only after PROJECT "
+                        f"TRUST — "
+                        + ("pi's saved decision DENIES trust for this directory, so the "
+                           "entry is ignored and the tools are NOT present"
+                           if denied else
+                           "no saved decision covers this directory and pi's "
+                           "`defaultProjectTrust` is not `always`, so a non-interactive "
+                           "start would skip the layer — whether THIS session read it "
+                           "cannot be established from here")
+                        + f" (trust store: {_pi_trust_path()})"),
+                fix=("clear the denial once (a `/trust` decision in a "
+                     f"{harness} session started here, or `{harness} --approve`), then "
+                     f"re-run; or install into the layer that is read unconditionally: "
+                     f"`tortoise onboard --harness {harness} --scope user`"
+                     if denied else
+                     f"trust this project once (start {harness} in it and approve the "
+                     f"project), or install into the layer that is read unconditionally: "
+                     f"`tortoise onboard --harness {harness} --scope user` — `{harness} "
+                     f"mcp list` started here is the confirmation this verifier cannot "
+                     f"observe"),
+                source=layer, loader=loader.name, configs_read=read)
         return Verdict(
             status=ENTRY_ABSENT,
             detail=(f"no `{SERVER_NAME}` server declared in any config this "
                     f"harness reads (read: {', '.join(read) or 'none present'})"),
             fix=(f"register it: `tortoise onboard --harness {harness}`"),
             configs_read=read)
-    gated = _project_trust_gate(harness, project_dir, source)
-    if gated is not None:
-        # ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN — for the ONE case pi's own
-        # records cannot settle. A saved decision (or `defaultProjectTrust`) IS read
-        # by `pi_project_trust`, so a project pi has been told to trust greens through
-        # the normal path and never reaches this branch; and a saved DENIAL is stated
-        # as a denial rather than as an unobservable, because the remedy differs. The
-        # pre-fix text asserted "the tools are NOT present" unconditionally and
-        # prescribed a trust step that a trusted project had already taken: a false
-        # fact plus a dead-end fix, on a box where `pi mcp list` was green.
-        loader, layer, decision = gated
-        denied = decision is False
+    disabled = _entry_disabled_by_its_loader(harness, project_dir, entry)
+    if disabled is not None:
+        # ⛔ A FILE THAT READS AND AN ENTRY THAT DOES NOT CONNECT. `enabled: false` is
+        # how pi's built-in records "keep this server, do not connect it" — and `/mcp`
+        # writes exactly that when a user turns a server off — while `mcp-client`
+        # honours no such key. Greening it (the pre-fix behaviour) reports tools the
+        # agent never gets.
+        loader_name, path = disabled
         return Verdict(
-            status=PROJECT_NOT_TRUSTED,
-            detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
-                    f"that {harness}'s {loader.name} loader reads only after PROJECT "
-                    f"TRUST — "
-                    + ("pi's saved decision DENIES trust for this directory, so the "
-                       "entry is ignored and the tools are NOT present"
-                       if denied else
-                       "no saved decision covers this directory and pi's "
-                       "`defaultProjectTrust` is not `always`, so a non-interactive "
-                       "start would skip the layer — whether THIS session read it "
-                       "cannot be established from here")
-                    + f" (trust store: {_pi_trust_path()})"),
-            fix=("clear the denial once (a `/trust` decision in a "
-                 f"{harness} session started here, or `{harness} --approve`), then "
-                 f"re-run; or install into the layer that is read unconditionally: "
-                 f"`tortoise onboard --harness {harness} --scope user`"
-                 if denied else
-                 f"trust this project once (start {harness} in it and approve the "
-                 f"project), or install into the layer that is read unconditionally: "
-                 f"`tortoise onboard --harness {harness} --scope user` — `{harness} "
-                 f"mcp list` started here is the confirmation this verifier cannot "
-                 f"observe"),
-            source=layer, loader=loader.name, configs_read=read)
+            status=ENTRY_DISABLED,
+            detail=(f"the `{SERVER_NAME}` entry in {path} sets `enabled: false`, and "
+                    f"`{loader_name}` honours that key by keeping the entry WITHOUT "
+                    f"connecting to it — the tools are NOT present"),
+            fix=(f"drop the `enabled: false` field (or set it to `true`) in {path}, "
+                 f"or re-register it: `tortoise onboard --harness {harness}`"),
+            source=path, loader=loader_name, configs_read=read)
     if status == ENTRY_ABSENT and entry:
         # ⛔ THE ENTRY WAS **DROPPED**, NOT MERGED. `read_entry` hands back the
         # definition the harness's own predicate threw away (`typeof … !== "string"

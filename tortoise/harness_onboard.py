@@ -528,6 +528,12 @@ def _config_path(harness: str, project_dir: Path, *,
         scope = "user" if primary.trust_gated_project is True else "project"
     project_rels = list(primary.project)
     user_rels = list(primary.user)
+    # ⛔ THE WRITE WALK IS THE LOADER'S WALK. `primary.walkup_project is False` means
+    # the loader joins the cwd and searches no ancestor (pi's built-in), so writing
+    # the repo-root file from `<repo>/sub` puts the entry where a session started in
+    # `<repo>/sub` — the cwd the install was run from — never looks. Measured from
+    # `<repo>/sub`: the installer wrote `<repo>/.pi/mcp.json` and the verdict then
+    # reported that path as read.
     if scope == "user":
         for rel in user_rels:
             path = Path(rel.replace("~", str(Path.home())))
@@ -551,10 +557,12 @@ def _config_path(harness: str, project_dir: Path, *,
         # and the verification agreed because it read back the file the installer
         # had just made. Measured from `<repo>/tortoise`: wrote
         # `<repo>/tortoise/.mcp.json` while the root one already existed.
-        found = mcp_selfcheck.write_layer(project_dir, rel)
+        found = mcp_selfcheck.write_layer(
+            project_dir, rel, walkup=primary.walkup_project is not False)
         if found is not None and found.exists():
             return found
-    root = mcp_selfcheck._repo_root(project_dir) or project_dir
+    root = project_dir if primary.walkup_project is False else (
+        mcp_selfcheck._repo_root(project_dir) or project_dir)
     return root / (project_rels[0] if project_rels else ".mcp.json")
 
 

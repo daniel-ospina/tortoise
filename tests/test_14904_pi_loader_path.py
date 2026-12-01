@@ -337,25 +337,128 @@ def test_a_SAVED_trust_decision_greens_the_project_layer(
         f"resolve through it rather than abstain: {verdict.line()}")
 
 
-def test_a_saved_trust_decision_on_a_PARENT_covers_the_repo(
+def test_the_saved_trust_decision_is_resolved_by_NEAREST_ANCESTOR(
         project, tmp_path, monkeypatch):
-    """Nearest-ancestor, as pi resolves it — a decision on the parent is a decision.
+    """Nearest ancestor wins, as pi resolves it — asked of the LOOKUP, not of classify.
 
-    ⛔ THE CHILD DELIBERATELY HAS NO `.git` OF ITS OWN. With one, `_project_layer`
-    stops there, the entry under `project/.pi` is never resolved and the trust gate
-    never runs — the first cut of this test did exactly that and passed on pre-fix
-    code, i.e. it pinned nothing.
+    ⛔ THE FIRST TWO CUTS OF THIS TEST PINNED NOTHING. The first put its child under
+    its own `.git` (so the layer never resolved and the trust gate never ran); the
+    second relied on `classify` resolving the repo-root layer from a subdirectory,
+    which is TRUE FOR `mcp-client` AND FALSE FOR pi's built-in — the built-in joins
+    the cwd with no walk-up, so from `<repo>/nested` it reads `<repo>/nested/.pi/mcp.json`
+    and a `True` on the ancestor changes nothing it loads. The ancestor rule is a
+    property of the STORE LOOKUP, so that is what this asserts.
     """
     home = _home_without_extension(tmp_path, monkeypatch)
     child = project / "nested" / "deeper"
     child.mkdir(parents=True)
+    _trust_store(home, {str(project.resolve()): True})
+    assert mcp_selfcheck.pi_saved_project_trust(child) is True, (
+        "a decision saved on a parent folder covers the repo beneath it")
+
+    # A NEARER decision overrides the ancestor — in both directions.
+    _trust_store(home, {str(project.resolve()): True,
+                        str((project / "nested").resolve()): False})
+    assert mcp_selfcheck.pi_saved_project_trust(child) is False
+
+
+def test_the_BUILTIN_project_layer_does_NOT_walk_up(project, tmp_path, monkeypatch):
+    """pi joins the cwd directly, so a subdirectory session reads a DIFFERENT file.
+
+    ⛔ THE FALSE GREEN THIS CLOSES: the entry sat at `<repo>/.pi/mcp.json`, the project
+    was trusted, and `classify(project_dir=<repo>/sub)` resolved THAT file and could go
+    `ok` on `--live` — while pi started in `<repo>/sub` reads `<repo>/sub/.pi/mcp.json`
+    (absent) and connects nothing. `mcp-client` DOES walk up; the two loaders are
+    modelled separately for exactly this reason.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    sub = project / "sub"
+    sub.mkdir()
     _write_project_layer(project)
     _trust_store(home, {str(project.resolve()): True})
-    verdict = mcp_selfcheck.classify("pi", project_dir=child)
+    verdict = mcp_selfcheck.classify("pi", project_dir=sub)
+    assert verdict.status != mcp_selfcheck.OK, (
+        f"the built-in does not walk up, so this entry is NOT read from `sub`: {verdict.line()}")
+    assert str((project / ".pi" / "mcp.json").resolve()) not in [
+        str(Path(p).resolve()) for p in verdict.configs_read], (
+        f"the repo-root layer must not even be READ from a subdirectory: {verdict.configs_read}")
+
+
+def test_an_UNTRUSTED_project_layer_does_not_HIDE_the_user_layer(
+        project, tmp_path, monkeypatch):
+    """pi drops the gated PROJECT layer wholesale and still reads its USER layer.
+
+    ⛔ The pre-fix verdict said "the ONLY `tortoise` entry is in <project layer> … the
+    tools are NOT present" — two false statements when the same entry also sits in
+    `~/.pi/agent/mcp.json`, which pi reads unconditionally — and prescribed
+    `--scope user`, which wrote nothing because that file was already correct.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _write_project_layer(project)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": harness_onboard.bridge_entry(
+            harness="pi", loader="pi-builtin")}}), encoding="utf-8")
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, verdict.line()
-    assert verdict.loader == "pi-builtin", (
-        "the entry must be RESOLVED (through the repo-root layer this loader reads) "
-        f"for this test to exercise the ancestor lookup at all: {verdict.line()}")
+    assert "~/.pi/agent/mcp.json" in verdict.source or "agent/mcp.json" in verdict.source, (
+        f"the USER layer is what pi reads here: {verdict.line()}")
+
+
+def test_a_PROJECT_VENDORED_extension_is_credited_only_when_trusted(
+        project, tmp_path, monkeypatch):
+    """pi gates `.pi/extensions` on project trust — crediting it writes an unread file.
+
+    ⛔ Without this, a repo vendoring `.pi/extensions/mcp-client` made `--scope auto`
+    write `<repo>/.mcp.json` for a loader pi skips in an untrusted project, and the
+    verifier then read its own write back — the #14904 shape itself.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    ext = project / ".pi" / "extensions" / "mcp-client"
+    ext.mkdir(parents=True)
+    (ext / "index.ts").write_text("// vendored\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
+        "an untrusted project's extension is not loaded by pi")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == ["pi-builtin"]
+
+    _trust_store(home, {str(project.resolve()): True})
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
+        "a TRUSTED project's extension IS loaded — the gate must not block it")
+
+
+def test_enabled_false_is_a_DOWN_class_not_a_green(project, tmp_path, monkeypatch):
+    """`enabled: false` is how pi records "keep this server, do not connect it".
+
+    ⛔ Harmless while the verifier only read `mcp-client`'s files (which honour no
+    `enabled` key); not harmless once it is steered at `~/.pi/agent/mcp.json`, where
+    the key is authoritative and `/mcp` writes exactly this when a user disables a
+    server.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
+    entry["enabled"] = False
+    (home / ".pi" / "agent" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
+    assert verdict.exit_code == 1 and not verdict.ok, (
+        f"a disabled server is a DOWN, not an abstention: {verdict.line()}")
+    assert "enabled" in verdict.detail
+
+    # THE OTHER LOADER IGNORES THE KEY, so the same field must not red there.
+    assert mcp_selfcheck._entry_disabled_by_its_loader(
+        "pi", project, {"enabled": False}) is not None, (
+        "the built-in honours it — this is the arm the test above pins")
+    home2 = _home_with_extension(tmp_path, monkeypatch)
+    (home2 / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    (home2 / ".pi" / "agent" / ".mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"url": "https://example.invalid/mcp",
+                                     "enabled": False}}}), encoding="utf-8")
+    ext_verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert ext_verdict.status != mcp_selfcheck.ENTRY_DISABLED, (
+        "`mcp-client` honours no `enabled` key — reporting DOWN there is a false block: "
+        f"{ext_verdict.line()}")
 
 
 def test_a_DENIED_trust_decision_says_DENIED_and_names_the_remedy_that_clears_it(
@@ -475,3 +578,24 @@ def test_a_NULL_entry_is_skipped_not_treated_as_a_decision(
     assert mcp_selfcheck.pi_saved_project_trust(project) is True, (
         "a `null` child entry defers to its ancestor, as pi's nearest-ancestor walk "
         "skips a value that is not a decision")
+
+
+def test_a_SUBDIRECTORY_install_writes_where_that_session_READS(
+        project, tmp_path, monkeypatch):
+    """The write walk is the LOADER's walk, not the repo's.
+
+    ⛔ pi's built-in joins the cwd, so an install run from `<repo>/sub` must write
+    `<repo>/sub/.pi/mcp.json` — writing the repo-root file leaves the entry unread by
+    the very session the install was run from, and the verdict then reports that file
+    as read.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    sub = project / "sub"
+    sub.mkdir()
+    _trust_store(home, {str(project.resolve()): True})
+    result = harness_onboard.write_config("pi", sub, scope="project")
+    wrote = " ".join(result.wrote)
+    assert str((project / ".pi" / "mcp.json")) not in wrote, (
+        f"the repo-root layer is NOT read from `sub` by this loader: {result.wrote}")
+    assert (sub / ".pi" / "mcp.json").exists(), (
+        f"the install must write the cwd's own layer: wrote={result.wrote}")
