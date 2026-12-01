@@ -1,0 +1,44 @@
+{
+  "_about": "#14911 — the TWO pack profiles the one corpus is run under. The corpus text is identical in both runs; what changes is which kinds a pack declares and which predicate a relation family is allowed to be spelled as. That is the variable the issue asks about — 'where a pack's declarations make a connection easy or impossible' — and holding the text fixed is what makes the two runs comparable.",
+  "_pinning": "Profiles are pinned THROUGH THE PRODUCT'S OWN API (`tortoise.pack_state.set_graph_packs`), not by an env var and not by writing graph state directly. `packs: []` is the explicit EMPTY set, which that API preserves (an intentional empty set is distinguishable from an unconfigured graph — ResolvedPackSet.configured). The resolved set is READ BACK and recorded, never assumed.",
+  "profiles": [
+    {
+      "id": "core",
+      "label": "core vocabulary only — no business pack installed",
+      "packs": [],
+      "role_kinds": {
+        "product": "core:Project",
+        "feature": "core:WorkItem",
+        "module": "core:WorkItem",
+        "org": "core:organization",
+        "person": "core:naturalPerson"
+      },
+      "families": {
+        "hasPart": {"declared": null,
+                    "accept": ["hasPart", "IMPL"],
+                    "note": "core declares `hasPart` as an operator label; it declares NO product->feature relation, so this family can only appear as a mechanism edge. That asymmetry against the business pack is the measurement, not an accident."},
+        "opposes": {"declared": null, "accept": ["NAND"]},
+        "supports": {"declared": null, "accept": ["IMPL", "supports"]}
+      }
+    },
+    {
+      "id": "product-strategy",
+      "label": "core + the product-strategy business pack",
+      "packs": [{"namespace": "product-strategy", "status": "active"}],
+      "role_kinds": {
+        "product": "product-strategy:product",
+        "feature": "product-strategy:feature",
+        "module": "product-strategy:feature",
+        "org": "core:organization",
+        "person": "core:naturalPerson"
+      },
+      "families": {
+        "hasPart": {"declared": "contains",
+                    "accept": ["contains", "hasPart", "IMPL"],
+                    "note": "the pack declares product --contains(IMPL/hasPart)--> feature with cardinality one_to_many (`packs/product-strategy/manifest.yaml`)."},
+        "opposes": {"declared": null, "accept": ["NAND"]},
+        "supports": {"declared": null, "accept": ["IMPL", "supports"]}
+      }
+    }
+  ]
+}

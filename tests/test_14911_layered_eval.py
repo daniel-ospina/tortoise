@@ -1,0 +1,1100 @@
+"""#14911 — the layered eval's own claims, pinned to its own artifacts.
+
+WHY THIS FILE EXISTS. `docs/evidence/14911-layered-eval/REPORT.md` reports 36
+threshold verdicts, a NAND recall against a baseline, two alias numbers and a cost,
+and every one of them is a claim about a committed artifact. Prose has no compiler:
+nothing would redden if a scorer rule drifted from the pre-registration, if a
+"1.0" became a vacuous pass over an empty population, or if the report quoted a
+number the artifacts no longer contain.
+
+Each test names the mutation that reds it. Every one settles from committed files
+only — no DB, no docker, no model, no network — and the bundle root is resolved from
+this file, so a moved bundle reds loudly instead of pinning nothing.
+
+⛔ Several tests pin a FAILING measurement. That is deliberate: #14911's most
+valuable output is the tiers that fail, and a fix that flips one should red here and
+force the report and the numbers to move together.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BUNDLE = REPO / "docs" / "evidence" / "14911-layered-eval"
+
+
+def _module(name: str = "score_tiers"):
+    path = BUNDLE / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"e14911_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _corpus() -> dict:
+    return json.loads((BUNDLE / "corpus" / "corpus.json").read_text())
+
+
+def _packs() -> dict:
+    return json.loads((BUNDLE / "corpus" / "packs.json").read_text())
+
+
+def _score() -> dict:
+    return json.loads((BUNDLE / "out" / "scores.json").read_text())
+
+
+def _report() -> str:
+    return (BUNDLE / "REPORT.md").read_text()
+
+
+# ── synthetic artifacts (the shape `run_tiers.py` commits) ──────────────────
+
+def artifact(entities=(), links=(), points=(), tax=None, tax_series=None,
+             probes=None, expanded=None) -> dict:
+    """A minimal tier artifact: entities, entity→entity links, points, counts.
+
+    `links` are (predicate, src_id, dst_id); every link is emitted from BOTH
+    endpoints' walks, which is what the real door does, so a test that passes here
+    is not passing on a one-sided fixture.
+    """
+    index = {e["id"]: e for e in entities}
+    neighbours: dict = {}
+    for eid in index:
+        neighbours[eid] = {"walk": {"ok": True, "reply": {
+            "entity": {"id": eid, "name": index[eid]["name"],
+                       "type": index[eid].get("layer", "Object").capitalize(),
+                       "objectKind": index[eid].get("kind", "")},
+            "connected": {"objects": [], "subjects": [], "points": []}}}}
+    for pred, src, dst in links:
+        for me, other in ((src, dst), (dst, src)):
+            row = {"id": other, "name": index.get(other, {}).get("name", ""),
+                   "_relationship": pred, "_from": src, "_to": dst}
+            layer = "subjects" if index.get(other, {}).get("layer") == "subject" else "objects"
+            neighbours[me]["walk"]["reply"]["connected"][layer].append(row)
+    tax = tax or {}
+    return {
+        "graph": "t14911_test_x",
+        "ok": True,
+        "entities": [{"id": e["id"], "name": e["name"],
+                      "kind": e.get("kind", ""), "layer": e.get("layer", "object")}
+                     for e in entities],
+        "neighbours": neighbours,
+        "receipts": [{"ok": True, "result": {"points": [
+            {"id": p["id"], "text": p["text"], "kind": "statement"} for p in points]}}],
+        "expanded": expanded or {},
+        "probes": probes or {},
+        "taxonomy_final": tax,
+        "taxonomy_series": tax_series or [tax],
+        "overview_sections": {"taxonomy": tax},
+    }
+
+
+PROFILE = {"id": "test", "families": {
+    "hasPart": {"declared": None, "accept": ["hasPart", "IMPL"]},
+    "opposes": {"declared": None, "accept": ["NAND"]}}}
+
+
+def tier(expect: dict, name: str = "T-x") -> dict:
+    return {"tier": name, "expect": expect,
+            "docs": [{"doc_id": "d1", "turns": [{"role": "user",
+                                                 "content": "the corpus text"}]}]}
+
+
+# ── the two guards that decide where a write can land ──────────────────────
+
+def test_live_v5_is_refused_by_name():
+    """Reddens if someone relaxes the URI guard: a lane default URI is `live-v5`."""
+    module = _module("run_tiers")
+    assert module.refusable_uri("docker://:@127.0.0.1:6379/live-v5")
+    assert module.refusable_uri("bolt://host:6379/live_v5")
+
+
+def test_a_private_lane_uri_is_not_refused():
+    """The FALSE BLOCK. A lane's URI ends in `tortoise_test_matrix`; the per-tier
+    graph is passed as `graph_name=`. A prefix rule applied to the URI would refuse
+    every correct lane, which is why the prefix lives on `graph_name()` only."""
+    module = _module("run_tiers")
+    assert module.refusable_uri(
+        "docker://:@127.0.0.1:16416/tortoise_test_matrix") is None
+
+
+def test_per_tier_graph_name_carries_the_prefix():
+    """Reddens if the isolation prefix is dropped from the graph this runner mints."""
+    module = _module("run_tiers")
+    name = module.graph_name("Product Strategy", "T-same-name-different-parent")
+    assert name.startswith("t14911_")
+    assert re.fullmatch(r"t14911_[a-z0-9_]+", name)
+
+
+def test_freshness_refusal_raises_on_content_and_on_an_unmeasured_section():
+    """Reddens if the guard stops refusing a populated graph, or if an ABSENT
+    taxonomy section starts counting as 'measured empty'."""
+    module = _module("run_tiers")
+    empty = {"taxonomy": {"Point": 0, "Object": 0, "Subject": 0, "Event": 0, "Source": 0},
+             "structure": {"total": 0}, "status": {"connected": True}}
+    module.refuse_if_not_fresh(empty, "t14911_x")
+
+    populated = json.loads(json.dumps(empty))
+    populated["taxonomy"]["Point"] = 3
+    try:
+        module.refuse_if_not_fresh(populated, "t14911_x")
+    except SystemExit as exc:
+        assert "NOT FRESH" in str(exc)
+    else:                                              # pragma: no cover
+        raise AssertionError("a populated graph was accepted as fresh")
+
+    unmeasured = {"taxonomy": {}, "structure": {}, "status": {"connected": True}}
+    try:
+        module.refuse_if_not_fresh(unmeasured, "t14911_x")
+    except SystemExit as exc:
+        assert "no measurement" in str(exc)
+    else:                                              # pragma: no cover
+        raise AssertionError("an unmeasured graph was accepted as fresh")
+
+
+# ── the matching rules the pre-registration fixed ─────────────────────────
+
+def test_entity_match_is_exact_after_normalisation_with_no_fuzzy_band():
+    """Reddens if a fuzzy band is reintroduced (it would score a near-miss as a hit,
+    which is how a precision number gets manufactured)."""
+    module = _module()
+    assert module.names_match("The Tortoise", "tortoise.")
+    assert module.names_match("memory re-injection", "memory re injection")
+    assert not module.names_match("login", "login feature")
+    assert not module.names_match("Tortoise", "Tortoise Cloud")
+
+
+def test_the_hyphen_fold_only_joins_spellings_of_one_string():
+    module = _module()
+    assert module.norm_hyphen("hot-region compaction") == module.norm_hyphen(
+        "hot region compaction")
+    assert module.norm_hyphen("red") != module.norm_hyphen("blue")
+
+
+def test_a_statement_needle_ignores_function_words_but_not_content():
+    """Reddens if the scorer goes back to substring matching, which paired the
+    mitigation needle with nothing and reported a landed mitigation as absent."""
+    module = _module()
+    point = "Slow onboarding causes customer churn: every account that reached value renewed"
+    assert module.says(point, "slow onboarding causes the churn")
+    assert not module.says(point, "slow onboarding causes price rises")
+
+
+def test_a_raw_transcript_turn_is_not_a_claim_point():
+    """Reddens if episodic turns are allowed to satisfy a statement needle: the turn
+    carries no operator, so resolving to it reported a NAND that exists as absent."""
+    module = _module()
+    assert module.is_episodic_turn("nand-01_t1", "[assistant] We will use red.")
+    assert module.is_episodic_turn("x", "  [user] hello")
+    assert not module.is_episodic_turn(
+        "pt_1", "Red was believed to be the right dashboard palette")
+
+
+def test_an_episodic_turn_never_satisfies_a_declared_pair():
+    """The end-to-end form of the two tests above, through `score_tier`."""
+    module = _module()
+    art = artifact(
+        points=[{"id": "nand-01_t1", "text": "[assistant] We will use red for the palette."},
+                {"id": "nand-01_t2", "text": "[assistant] On reflection, blue is the right palette."}])
+    score = module.score_tier(
+        tier({"nand_pairs": [{"a_contains": "we will use red for the palette",
+                              "a_any": [["red", "palette"]],
+                              "b_contains": "blue is the right palette",
+                              "b_any": [["blue", "palette"]]}]}),
+        art, PROFILE)
+    assert score["measured"]["nand_recall"] == 0.0
+    assert score["measured"]["nand_unresolved"] == 1
+    assert score["nand_pairs"][0]["a_turn_only"] is True
+
+
+# ── the cosine baseline, and what it is allowed to claim ──────────────────
+
+def test_token_cosine_is_high_on_both_a_paraphrase_and_a_negation():
+    """Pins the baseline's OWN claim: similarity does not separate 'X is' from
+    'X is not'. If a future change makes this test fail, the comparison the issue
+    asks for has changed shape and the report must say so."""
+    module = _module()
+    paraphrase = module.token_cosine("the dashboard palette is red",
+                                     "the dashboard palette is red and blue")
+    negation = module.token_cosine("the dashboard palette is red",
+                                   "the dashboard palette is not red")
+    assert paraphrase > 0.6 and negation > 0.6
+    # …and the reversal in the corpus, which a threshold at 0.80 misses entirely
+    assert module.token_cosine("we will use red for the dashboard palette",
+                               "on reflection blue is the right palette for the dashboard") < 0.8
+
+
+def test_best_threshold_is_the_baselines_upper_bound_not_a_pre_registered_number():
+    module = _module()
+    pairs = [{"similarity": 0.9, "positive": True},
+             {"similarity": 0.85, "positive": False},
+             {"similarity": 0.2, "positive": False}]
+    best = module.best_threshold_accuracy(pairs)
+    # The sweep reports the best achievable recall subject to ZERO false positives —
+    # here recall 1.0 at tau 0.90, the point that separates the positive from the
+    # nearer negative. It is an upper bound, and this test pins that it is found.
+    assert best["recall"] == 1.0 and best["false_positives"] == 0
+    assert 0.85 < best["tau"] <= 0.90
+
+    # …and when no tau catches the positive without flagging a negative, the same
+    # sweep must report the ZERO-FP arm with recall 0.0 — never a threshold that
+    # buys recall by mis-flagging a paraphrase
+    unseparable = [{"similarity": 0.70, "positive": True},
+                   {"similarity": 0.85, "positive": False},
+                   {"similarity": 0.90, "positive": False}]
+    worst = module.best_threshold_accuracy(unseparable)
+    assert worst["recall"] == 0.0 and worst["false_positives"] == 0
+    assert 0.90 < worst["tau"] <= 0.95   # ties break to the MOST conservative tau
+
+
+# ── the metrics that were vacuous in earlier cuts, and must never be again ──
+
+def test_a_related_edge_does_not_satisfy_hasPart():
+    """The #14691 T6 collapse: `team -> role` landed as `related`. Crediting it would
+    score the failure as a success."""
+    module = _module()
+    art = artifact(
+        entities=[{"id": "a", "name": "Tortoise", "kind": "product"},
+                  {"id": "b", "name": "memory re-injection", "kind": "feature"}],
+        links=[("related", "a", "b")])
+    score = module.score_tier(
+        tier({"entities": [{"role": "product", "names": ["Tortoise"]},
+                           {"role": "feature", "names": ["memory re-injection"]}],
+              "relations": [{"subject": "Tortoise", "object": "memory re-injection",
+                             "family": "hasPart"}]}), art, PROFILE)
+    assert score["measured"]["relation_recall"] == 0.0
+    assert score["relations"][0]["found"] is False
+
+
+def test_a_reversed_edge_is_reported_reversed_not_as_a_plain_miss():
+    """Pins the orientation axis the real run turned up (a `hasPart` written
+    feature->product). The pre-registered number stays the directional one; the
+    orientation-agnostic number exists so a miss can be read correctly."""
+    module = _module()
+    art = artifact(
+        entities=[{"id": "a", "name": "Tortoise", "kind": "product"},
+                  {"id": "b", "name": "the graph", "kind": "architecture"}],
+        links=[("hasPart", "b", "a")])
+    score = module.score_tier(
+        tier({"entities": [{"role": "product", "names": ["Tortoise"]},
+                           {"role": "feature", "names": ["the graph"]}],
+              "relations": [{"subject": "Tortoise", "object": "the graph",
+                             "family": "hasPart"}]}), art, PROFILE)
+    assert score["measured"]["relation_recall"] == 0.0
+    assert score["measured"]["relation_recall_orientation_agnostic"] == 1.0
+    assert score["measured"]["relation_reversed"] == 1
+
+
+def test_reuse_requires_the_entity_to_exist():
+    """Reddens on the vacuous pass: `len(ids)=0 <= max_entities` reported 'reused,
+    not re-created' about an entity the graph never had."""
+    module = _module()
+    art = artifact()
+    score = module.score_tier(
+        tier({"reuse": [{"role": "product", "names": ["Tortoise"], "max_entities": 1}]}),
+        art, PROFILE)
+    assert score["measured"]["reuse_ok"] == 0.0
+
+
+def test_alias_merge_requires_every_surface_form_to_resolve():
+    """Reddens if one entity plus an unaddressable second spelling starts scoring as
+    a merge — the lossy merge the real run produced."""
+    module = _module()
+    art = artifact(entities=[{"id": "a", "name": "Acme", "kind": "customer"}])
+    score = module.score_tier(
+        tier({"alias_groups": [{"role": "org", "names": ["Acme", "Acme Corp"]}]}),
+        art, PROFILE)
+    assert score["measured"]["alias_merge_accuracy"] == 0.0
+    assert score["measured"]["alias_surface_form_coverage"] == 0.5
+    assert score["alias_groups"][0]["distinct_entities"] == 1
+
+
+def test_over_merge_gate_is_unmeasured_when_it_was_never_exercised():
+    """The hard gate. A 0 with an unresolved side is the absence of a test."""
+    module = _module()
+    art = artifact(entities=[{"id": "a", "name": "Alpha", "kind": "product"},
+                             {"id": "b", "name": "Beta", "kind": "product"}])
+    score = module.score_tier(
+        tier({"must_stay_distinct": [{"name": "login", "parent_a": "Alpha",
+                                      "parent_b": "Beta"}]},
+             "T-same-name-different-parent"), art, PROFILE)
+    assert score["measured"]["over_merge_unresolved"] == 1
+    rows = module.apply_thresholds([score])
+    gate = [r for r in rows if r["metric"] == "over_merge_count"]
+    assert gate and gate[0]["verdict"] == "UNMEASURED"
+
+
+def test_over_merge_gate_passes_when_two_parent_scoped_features_are_distinct():
+    module = _module()
+    art = artifact(
+        entities=[{"id": "a", "name": "Alpha", "kind": "product"},
+                  {"id": "b", "name": "Beta", "kind": "product"},
+                  {"id": "la", "name": "Alpha's magic-link login", "kind": "feature"},
+                  {"id": "lb", "name": "Beta's SSO-only login", "kind": "feature"}],
+        links=[("hasPart", "a", "la"), ("hasPart", "b", "lb")])
+    score = module.score_tier(
+        tier({"must_stay_distinct": [{"name": "login", "parent_a": "Alpha",
+                                      "parent_b": "Beta"}]},
+             "T-same-name-different-parent"), art, PROFILE)
+    assert score["measured"]["over_merge_count"] == 0
+    assert score["measured"]["over_merge_unresolved"] == 0
+    gate = [r for r in module.apply_thresholds([score]) if r["metric"] == "over_merge_count"]
+    assert gate[0]["verdict"] == "PASS"
+
+
+def test_minutiae_is_unmeasured_when_the_tier_created_no_entities():
+    """0/0 read as 0.0 was a PASS about a test that never ran."""
+    module = _module()
+    score = module.score_tier(tier({"non_entities": ["build #812", "TICKET-4471"]}),
+                              artifact(), PROFILE)
+    assert "minutiae_as_node_rate" not in score["measured"]
+    assert any("minutiae_as_node_rate" in row for row in score["unmeasured"])
+
+
+def test_noop_invariance_reads_the_taxonomy_series_not_a_self_report():
+    module = _module()
+    art = artifact(tax={"Point": 5, "Object": 1, "Subject": 0, "Event": 2, "Source": 2},
+                   tax_series=[{"Point": 3, "Object": 1, "Subject": 0, "Event": 1, "Source": 1},
+                               {"Point": 5, "Object": 1, "Subject": 0, "Event": 2, "Source": 2}])
+    score = module.score_tier(
+        tier({"noop": {"kind": "invariance", "restated_doc": "d2"}}), art, PROFILE)
+    assert score["noop"]["delta"]["Point"] == 2
+    assert score["measured"]["noop_correct"] == 0.0
+
+
+# ── the corpus and the packs ──────────────────────────────────────────────
+
+ISSUE_TIERS = {
+    "T-easy", "T-cross-sentence", "T-cross-paragraph", "T-cross-document", "T-alias",
+    "T-same-name-different-parent", "T-portfolio-reuse", "T-nand", "T-mitigation",
+    "T-noop", "T-enrich", "T-evidence-ordering", "T-minutiae",
+}
+
+
+def test_corpus_carries_every_tier_the_issue_names_with_ground_truth():
+    corpus = _corpus()
+    tiers = {t["tier"]: t for t in corpus["tiers"]}
+    assert set(tiers) == ISSUE_TIERS
+    for name, spec in tiers.items():
+        assert spec.get("expect"), f"{name} has no declared ground truth"
+        assert spec.get("docs"), f"{name} has no document"
+        for doc in spec["docs"]:
+            assert doc.get("turns"), f"{name}/{doc.get('doc_id')} has no turns"
+
+
+def test_the_negative_tiers_are_present_as_negatives():
+    """A set that only rewards recall measures nothing. These four are the ones that
+    can PASS while the mechanism is wrong, so they must carry real declarations."""
+    tiers = {t["tier"]: t for t in _corpus()["tiers"]}
+    assert tiers["T-same-name-different-parent"]["expect"]["must_stay_distinct"]
+    assert tiers["T-minutiae"]["expect"]["non_entities"]
+    assert tiers["T-noop"]["expect"]["noop"]
+    assert tiers["T-enrich"]["expect"]["enrich"]
+
+
+def test_two_pack_profiles_and_one_is_an_explicit_empty_set():
+    profiles = {p["id"]: p for p in _packs()["profiles"]}
+    assert len(profiles) >= 2
+    assert profiles["core"]["packs"] == []
+    assert profiles["product-strategy"]["packs"][0]["namespace"] == "product-strategy"
+    assert profiles["product-strategy"]["families"]["hasPart"]["declared"] == "contains"
+
+
+def test_no_fixture_names_live_v5_and_no_script_bakes_a_credential():
+    """Reddens if a fixture starts pointing at the production graph, or if a
+    credential literal is committed. The refusal itself is pinned BEHAVIOURALLY by
+    `test_live_v5_is_refused_by_name` — scanning prose for a keyword would red on a
+    docstring that merely explains the guard, which is not a defect."""
+    for path in (BUNDLE / "corpus").glob("*.json"):
+        for line in path.read_text().splitlines():
+            if "live-v5" in line or "live_v5" in line:
+                assert re.search(r"never|refus|forbid", line, re.I), \
+                    f"{path.name} names the production graph without refusing it: {line.strip()[:80]}"
+    for path in (BUNDLE / "run_tiers.py", BUNDLE / "score_tiers.py",
+                 BUNDLE / "run.sh", *((BUNDLE / "corpus").glob("*.json"))):
+        text = path.read_text()
+        assert not re.search(r"(sk-[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{20,})", text), \
+            f"{path.name} appears to carry a credential literal"
+
+
+# ── the recorded run, and the report that quotes it ──────────────────────
+
+def test_every_artifact_was_written_to_its_own_prefixed_graph():
+    for path in (BUNDLE / "out").glob("tier-*.json"):
+        art = json.loads(path.read_text())
+        assert art["graph"].startswith("t14911_"), path.name
+        assert art["graph"] == f"t14911_{art['profile'].replace('-', '_')}_" \
+                               f"{art['tier'].lower().replace('-', '_')}", path.name
+
+
+def test_the_run_covers_thirteen_tiers_on_two_profiles():
+    artifacts = [json.loads(p.read_text()) for p in (BUNDLE / "out").glob("tier-*.json")]
+    pairs = {(a["profile"], a["tier"]) for a in artifacts}
+    assert len({p for p, _ in pairs}) == 2
+    assert len({t for _, t in pairs}) == len(ISSUE_TIERS)
+    assert len(pairs) == 2 * len(ISSUE_TIERS)
+
+
+def test_verdicts_are_a_closed_set_and_an_unmeasured_metric_never_reads_as_a_pass():
+    for row in _score()["thresholds"]:
+        assert row["verdict"] in {"PASS", "FAIL", "UNMEASURED"}
+        if row["value"] is None:
+            assert row["verdict"] == "UNMEASURED", row
+
+
+def test_the_bars_are_the_ones_the_preregistration_fixed():
+    """⛔ A PRE-REGISTRATION IS ONLY ONE IF A BAR CANNOT MOVE AFTER THE RESULTS.
+
+    `score_tiers.THRESHOLDS` is a hand transcription of `PREREGISTRATION.md` §3, and it
+    was graded by NOTHING: the purity arm pins `out/scores.json`, which is regenerable
+    from the same commit — so a bar retuned after seeing the numbers, with the artifact
+    regenerated beside it, passed every other arm in this file. This reds on that, in
+    either direction: a bar moved in `score_tiers.py` and a bar moved in the written
+    pre-registration both land here.
+
+    Only the NUMBER, the TIER and the OPERATOR are compared. The metric is spelled in
+    prose in §3 (`mechanism recall − cosine best-τ recall`) and as a key in THRESHOLDS
+    (`nand_minus_cosine_best`); a comparison of those two spellings would grade a
+    naming convention, not the pre-registered bar.
+    """
+    module = _module()
+    prereg = (BUNDLE / "PREREGISTRATION.md").read_text()
+    section = prereg.split("## 3. Pre-registered thresholds", 1)
+    assert len(section) == 2, (
+        "PREREGISTRATION.md no longer carries the `## 3. Pre-registered thresholds` "
+        "heading this arm reads — the table it grades has moved, so fix the anchor rather "
+        "than letting the arm grade an empty population")
+    table = section[1].split("### 3.1", 1)[0]
+
+    fixed: dict[int, tuple[str, str, float]] = {}
+    for line in table.splitlines():
+        m = re.match(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|[^|]*\|\s*([^|]+?)\s*\|\s*$", line)
+        if not m:
+            continue
+        ref = int(m.group(1))
+        if ref > 18:
+            # 19 is the all-tier precision row and 20–23 are the conditional JEV rows and
+            # the cost ceiling: none of them is a per-tier numeric bar, so none is
+            # transcribed into THRESHOLDS. They are graded where they are applied.
+            continue
+        flat = m.group(3).replace("*", "").replace("`", "").strip()
+        for glyph, op in (("\u2265", ">="), ("\u2264", "<="), ("==", "==")):
+            if glyph in flat:
+                number = re.search(r"[-+]?\d+(?:\.\d+)?", flat[flat.index(glyph):])
+                assert number is not None, f"§3 row {ref} states no figure: {m.group(3)!r}"
+                fixed[ref] = (m.group(2), op, float(number.group(0)))
+                break
+        else:
+            raise AssertionError(
+                f"§3 row {ref} states no operator this arm can read: {m.group(3)!r}")
+
+    assert set(fixed) == set(range(1, 19)), (
+        f"§3 rows parsed as {sorted(fixed)}, not 1–18 — the table's shape moved and this "
+        "arm would be grading a subset of the pre-registration. Fix the reader.")
+    committed = {int(ref): (tier, op, float(bar))
+                 for tier, _metric, op, bar, ref in module.THRESHOLDS}
+    assert set(committed) == set(fixed), (
+        f"THRESHOLDS carries refs {sorted(committed)}, the pre-registration states "
+        f"{sorted(fixed)} — a bar is present on one side only")
+    drift = {ref: (committed[ref], fixed[ref])
+             for ref in fixed if committed[ref] != fixed[ref]}
+    assert not drift, (
+        "score_tiers.THRESHOLDS is not the pre-registration — (committed, preregistered) "
+        f"per ref: {drift}. A bar that moved after the results were seen is the one thing "
+        "a pre-registration exists to prevent, so this reds rather than reporting the "
+        "verdicts against a moved bar.")
+
+    # ⛔ ROWS 19–23 ARE GRADED TOO, and skipping them was a measured hole (#14913 round 3,
+    # P1): the reader used to `continue` on `ref > 18` with the note "graded where they are
+    # applied" — but nothing compared their figures to §3, so retuning row 19's bar from
+    # `≥ 0.60` to `≥ 0.15`, regenerating `scores.json` and updating the report left the
+    # whole file GREEN. They are the ALL-TIER rows, which is exactly where a retune pays.
+    # The live rows are read from the functions that build them, so this compares the code
+    # that runs rather than a transcript of it.
+    live_global = {r["ref"]: r for r in module.global_thresholds(
+        {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0},
+        {"precision": 0.5})}
+    live_jev = {r["ref"]: r for r in module.jev_threshold_rows({"status": "unmeasured"})}
+    live = {**live_global, **live_jev}
+    assert set(live) == {"19", "20", "21", "22", "23a", "23b"}, (
+        f"the global/JEV rows are now {sorted(live)} — re-point this arm at their refs")
+    pre = {}
+    for line in table.splitlines():
+        m = re.match(r"^\|\s*(19|2[0-3])\s*\|\s*([^|]+?)\s*\|[^|]*\|\s*([^|]+?)\s*\|\s*$", line)
+        if not m:
+            continue
+        flat = m.group(3).replace("*", "").replace("`", "").replace(",", "")
+        figures = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", flat)]
+        bars = [1e9 if "000000" in f else float(f) for f in re.findall(r"[\d.]+", flat)]
+        pre[int(m.group(1))] = (m.group(2).strip(), figures, bars)
+    assert set(pre) == {19, 20, 21, 22, 23}, (
+        f"§3 rows 19–23 parsed as {sorted(pre)} — the global rows' table shape moved")
+    # Row 23 states TWO ceilings in one sentence, so it owns refs 23a and 23b.
+    stated_bars = {"19": [pre[19][1][0]],
+                   "20": [pre[20][1][0]], "21": [pre[21][1][0]], "22": [pre[22][1][0]],
+                   "23a": [pre[23][1][0]], "23b": [pre[23][1][1]]}
+    for ref, bars in stated_bars.items():
+        assert live[ref]["bar"] == bars[0], (
+            f"ref {ref}'s bar is {live[ref]['bar']} in the scorer but {bars[0]} in "
+            "PREREGISTRATION.md §3 — a global-JEV/cost bar retuned after the results were "
+            "seen is the same defect as a per-tier one, and this row has no other guard")
+
+
+def test_jev_is_reported_unmeasured_with_the_order_it_tried():
+    """Reddens if a credential-less box starts reporting a JEV number, or if the
+    metric is quietly dropped from the artifact instead of named.
+
+    ⛔ THIS ARM USED TO BE A NO-OP IN ONE DIRECTION. It read the status, and `if
+    jev["status"] == "unmeasured":` with NO `else` — so flipping the committed status to
+    a measured number left the whole file GREEN, which is exactly the falsification the
+    docstring claims to catch. The assertion is now unconditional: this run was taken on
+    a box where §3.1 MEASURED no key, so a measured status in THIS artifact is an edit
+    after the run, not a measurement. If a key is provisioned and the run re-taken, the
+    artifact changes and this message is the instruction to update it with it.
+    """
+    jev = _score()["jev"]
+    assert jev["status"] == "unmeasured", (
+        f"out/scores.json records JEV status {jev['status']!r}, but this run was taken on a box "
+        "with no `$TYPESAFE_API_KEY` / `$JEV_API_KEY` / `~/.pi/agent/jev-config.json` / repo "
+        "`.env` (PREREGISTRATION.md §3.1) — rows 20–22 would then report an agreement rate this "
+        "box cannot have measured. Re-run with a key and update this arm with the artifact.")
+    assert jev["tried"], "an unmeasured metric must name what it tried"
+    assert "no credential" in jev["reason"] or "unimportable" in jev["reason"]
+
+
+def test_deterministic_agreement_is_never_labelled_as_jev():
+    """Reddens if the deterministic proxy starts being reported as a JEV number —
+    the substitution this lane refused to make."""
+    blurb = _module().deterministic_decisions([])
+    assert set(blurb) == {"entity_match", "predicate_selection", "nli_triage"}
+    report = _report()
+    assert "deterministic decision agreement" in report
+    assert "None of those three numbers is a JEV reliability figure" in report
+
+
+def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
+    """⛔ The purity gate, and it was a real defect: the JEV probe used to be taken
+    from the SCORER, so `out/scores.json` flipped status on a reviewer's box that
+    merely held a key — an evidence file describing the machine instead of the run.
+    The probe is now recorded by the run (`run-index.json`). This test patches every
+    socket and process-creation path shut and requires the artifact to come out
+    byte-identical."""
+    import socket
+    import subprocess
+
+    module = _module()
+    scores_path = BUNDLE / "out" / "scores.json"
+    before = scores_path.read_bytes()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("the scorer reached outside the committed files")
+
+    monkeypatch.setattr(socket.socket, "connect", boom)
+    monkeypatch.setattr(socket.socket, "connect_ex", boom)
+    monkeypatch.setattr(socket, "create_connection", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+
+    assert module.main([]) == 0
+    capsys.readouterr()
+    assert scores_path.read_bytes() == before, \
+        "re-scoring changed out/scores.json — it is not a pure function of the artifacts"
+
+    # …and with a credential in the environment the answer must NOT move: the probe
+    # belongs to the run, not to whoever re-scores it.
+    monkeypatch.setenv("TYPESAFE_API_KEY", "dummy-for-the-purity-test")
+    assert module.main([]) == 0
+    capsys.readouterr()
+    assert scores_path.read_bytes() == before
+
+
+def _report_threshold_rows() -> list[tuple[str, str]]:
+    """The report's verdict TABLE: `(tier, line)` for every `| T-… |`, `| (all) |`, `| (JEV) |` row.
+
+    Bounded to the table's own rows so a tier name mentioned in prose cannot stand in for a
+    verdict, which is how the previous version of the drift guard passed over a rewritten tally.
+    ⛔ THE GLOBAL ROWS ARE INCLUDED, and excluding them was measured as a hole (#14913 round 3,
+    P1): with the filter reading `| T-` only, rewriting the `| (all) | relation precision |` row
+    to `**0.800 PASS**` left the suite green, because precision / cost / tokens are exactly the
+    rows a report is most tempted to flatter.
+    """
+    return [
+        (line.split("|")[1].strip(), line)
+        for line in _report().splitlines()
+        if (line.startswith("| T-") or line.startswith("| (all)") or line.startswith("| (JEV)"))
+        and line.count("|") >= 5
+    ]
+
+
+#: Which report row group states which refs' verdicts. `(all)` carries ref 19 and the two
+#: cost rows (23a/23b); `(JEV)` carries 20–22 as ONE sentence, which is why that group is
+#: graded by PRESENCE rather than by a token count (three UNMEASURED rows are one word here).
+_REPORT_GROUP_REFS = {"(all)": ("19", "23a", "23b"), "(JEV)": ("20", "21", "22")}
+
+
+def test_the_report_quotes_the_numbers_the_artifacts_hold():
+    """The drift guard. Reddens when a number moves in the artifacts and the report
+    still quotes the old one — the failure mode a prose report cannot avoid alone.
+
+    ⛔ A REVIEWER MEASURED THIS ARM PASSING WHILE THE REPORT WAS WRONG (#14913 round 2,
+    P1): rewriting a precision row to `0.800 PASS` and the tally to `40/1/1` left
+    `30 passed`, because the only prose checked was three aggregate numbers and the
+    NAMES of FAIL rows — `where in report` is satisfied by the tier's name appearing
+    anywhere, including in a sentence that now contradicts the row. The arms below grade
+    the COUNT and the VERDICT TOKENS, so a row that flips verdict or a tally that drifts
+    reds here rather than reading as verified.
+    """
+    score = _score()
+    report = _report()
+    usage = score["usage"]
+    tokens = usage["prompt_tokens"] + usage["completion_tokens"]
+    assert f"{tokens:,}" in report or str(tokens) in report, \
+        f"report does not quote the run's {tokens} tokens"
+    agg = score["aggregate_edges"]
+    # ⛔ ADJACENCY, not a bare substring. `f"{agg['written']}" in report` was the first
+    # cut and it discriminated NOTHING: measured, mutating `written` to 24, 26, 27 or 30
+    # and `planted` to 7 all stayed GREEN, because a one- or two-digit string occurs
+    # somewhere in a 300-line report ("26 tier runs", "3 of 16", …). The guard has to
+    # read the figure WHERE THE REPORT ASSERTS IT, so the three counts must appear, in
+    # order, inside one sentence.
+    triple = re.compile(
+        rf"\b{agg['written']}\b written\b.{{0,40}}?\b{agg['planted']}\b planted\b"
+        rf".{{0,40}}?\b{agg['unplanted']}\b unplanted",
+        re.DOTALL)
+    assert triple.search(report) is not None, (
+        "the report does not state the written/planted/unplanted counts as ONE sentence "
+        f"({agg['written']} written, {agg['planted']} planted, {agg['unplanted']} unplanted) — "
+        "a bare number elsewhere in the prose cannot pin them, which is how the counts drift "
+        "while this arm stays green. Restate the sentence from `out/scores.json`.")
+    for row in score["thresholds"]:
+        if row["verdict"] == "FAIL" and row["value"] is not None:
+            where = row["tier"] if row["tier"] != "(all tiers)" else row["metric"].replace("_", " ")
+            assert where in report, f"failed row {where} absent from report"
+
+
+def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
+    """The tally, and the verdict of EVERY row, must come from `scores.json`.
+
+    WHY THIS IS SEPARATE from the arm above: that one asserts presence of NAMES, which a
+    report can satisfy while stating the opposite verdict. This one derives the tally
+    from the artifacts and requires the report to state exactly that triple, and it
+    counts the verdict TOKENS on each tier's table rows against the derived ones — so a
+    single flipped verdict, or a tally edited by hand, reds. Non-vacuity: the counts are
+    asserted non-zero below, because a table whose verdicts are all UNMEASURED would
+    satisfy an equality between two empty PASS/FAIL multisets.
+    """
+    rows = _score()["thresholds"]
+    tally = {v: sum(1 for r in rows if r["verdict"] == v)
+             for v in ("PASS", "FAIL", "UNMEASURED")}
+    assert tally["PASS"] and tally["FAIL"], (
+        f"the artifacts carry no PASS/FAIL split ({tally}) — every arm below compares "
+        "verdict tokens, so an all-UNMEASURED run would make them vacuous")
+    expected = (f"{tally['PASS']} PASS, {tally['FAIL']} FAIL, "
+                f"{tally['UNMEASURED']} UNMEASURED")
+    assert expected in _report(), (
+        f"the report does not state the tally derived from the artifacts ({expected}) — "
+        "a hand-edited tally is the drift this test exists to catch")
+
+    table = _report_threshold_rows()
+    assert table, "the report has no `| T-… |` verdict rows — re-point this guard"
+    for verdict in ("PASS", "FAIL", "UNMEASURED"):
+        derived = sum(1 for r in rows if r["verdict"] == verdict
+                      and r["tier"] != "(all tiers)")
+        stated = sum(line.count(verdict) for tier, line in table if tier.startswith("T-"))
+        assert stated == derived, (
+            f"the report's verdict table states {verdict} {stated} times but the artifacts "
+            f"carry {derived} per-tier rows with that verdict — a row was flipped, added or "
+            "dropped, and the table is the report's only per-row claim")
+
+    # ⛔ THE GLOBAL ROWS, graded per GROUP. `(all)` states each of its three rows on its own
+    # line, so the verdict TOKENS are counted against the artifacts exactly as for the
+    # per-tier rows. `(JEV)` states three UNMEASURED rows in ONE word, so it is graded by
+    # presence — a count there would demand the report repeat itself.
+    by_ref = {r["ref"]: r for r in rows}
+    for group, refs in _REPORT_GROUP_REFS.items():
+        lines = [line for tier, line in table if tier.startswith(group)]
+        assert lines, f"the report has no {group} verdict row — re-point this arm"
+        text = " ".join(lines)
+        derived_verdicts = {by_ref[ref]["verdict"] for ref in refs if ref in by_ref}
+        if group == "(JEV)":
+            for verdict in derived_verdicts:
+                assert verdict in text, (
+                    f"the report's {group} row does not state {verdict}, which the artifacts "
+                    f"carry for refs {list(refs)} — the row is the only claim those refs have")
+            continue
+        for verdict in ("PASS", "FAIL", "UNMEASURED"):
+            derived = sum(1 for ref in refs if by_ref.get(ref, {}).get("verdict") == verdict)
+            stated = text.count(verdict)
+            assert stated == derived, (
+                f"the report's {group} rows state {verdict} {stated} times but the artifacts "
+                f"carry {derived} of refs {list(refs)} with that verdict — the global rows "
+                "(precision / cost / tokens) are the ones a report is most tempted to flatter")
+
+    for tier, _line in table:
+        derived_pairs = {(r["verdict"], r["value"]) for r in rows
+                         if r["tier"] == tier and r["value"] is not None}
+        # A tier can own SEVERAL rows (`T-cross-document` states a reuse verdict and a
+        # relation-recall verdict), each on its own line, so the figures are checked against
+        # the tier's rows JOINED rather than against whichever line the pair happened to
+        # enumerate first — the first cut asserted per line and red a correct table.
+        tier_text = " ".join(text for t, text in table if t == tier)
+        for verdict, value in derived_pairs:
+            if verdict == "UNMEASURED":
+                continue
+            rendered = f"{value:g}"
+            # ⛔ THE FIGURE AND ITS VERDICT MUST SIT IN THE SAME BOLD CELL, and a bare
+            # substring test did not grade that (#14913 round 4, P2): `f"{1.0:g}"` is `"1"`,
+            # which occurs in a `≥ 0.80` bar, in `T-...-01`, and in every `1` figure, so
+            # `7.777 FAIL` and `0.900 FAIL` both sailed through. Requiring `**…<figure>…
+            # <VERDICT>**` grades the row's own claim: a bar cell is never bold, so a figure
+            # borrowed from the bar cannot satisfy it. Both renderings the table uses are
+            # admitted — `0` for a count and `0.000` for a rate — because the value does not
+            # carry which population it came from.
+            forms = {rendered, f"{value:.3f}"}
+            patterns = [rf"\*\*[^*]*?(?<![\d.]){re.escape(form)}(?![\d.])[^*]*?{verdict}\*\*"
+                        for form in forms]
+            assert any(re.search(p, tier_text) for p in patterns), (
+                f"the report's {tier} rows state no bold `{rendered} {verdict}` cell — the "
+                f"artifacts carry value {rendered} with verdict {verdict} for that tier, so "
+                "either the figure or the verdict beside it is not the scorer's")
+
+
+# ── round-3 findings: the denominators, the negative population, row 19 ──────
+
+def test_an_unexercised_over_merge_guard_is_not_counted_as_agreement():
+    """PRE-FIX `entity_match` read `n=4, agreement=0.500` for 3 real decisions.
+
+    `keep-apart` is read off `not same_id`, and `same_id` is False BOTH when the two
+    parents resolved to different ids AND when neither resolved to anything — so an
+    unexercised over-merge guard (`ids_a` and `ids_b` both empty,
+    `over_merge_unresolved` 1) scored as a CORRECT decision while threshold row 8 for
+    the same guard is UNMEASURED for exactly that reason.
+    """
+    module = _module()
+    art = artifact(entities=[{"id": "a", "name": "Alpha", "kind": "product"},
+                             {"id": "b", "name": "Beta", "kind": "product"}])
+    score = module.score_tier(
+        tier({"must_stay_distinct": [{"name": "login", "parent_a": "Alpha",
+                                      "parent_b": "Beta"}]},
+             "T-same-name-different-parent"), art, PROFILE)
+    assert score["measured"]["over_merge_unresolved"] == 1
+    dd = module.deterministic_decisions([score])
+    assert dd["entity_match"]["declared"] == 1
+    assert dd["entity_match"]["n"] == 0, "a guard that never ran is not a decided row"
+    assert dd["entity_match"]["unexercised"] == 1
+    assert dd["entity_match"]["agreement"] is None
+    row = dd["entity_match"]["rows"][0]
+    assert row["exercised"] is False
+    assert row["observed"] is None and row["correct"] is None
+
+
+def test_an_unresolved_negative_is_not_counted_as_nli_agreement():
+    """The same rule on the NLI axis: `not flagged` on an unresolved pair is not a call."""
+    module = _module()
+    art = artifact(points=[{"id": "p1", "text": "The renewal is worth 40,000 pounds a year."}])
+    score = module.score_tier(
+        tier({"paraphrase_pairs": [{"a_contains": "renewal is worth 40,000 pounds a year",
+                                    "b_contains": "a statement the tier never wrote"}]},
+             "T-noop"), art, PROFILE)
+    dd = module.deterministic_decisions([score])
+    assert dd["nli_triage"]["declared"] == 1
+    assert dd["nli_triage"]["n"] == 0
+    assert dd["nli_triage"]["rows"][0]["exercised"] is False
+
+
+def test_committed_decision_agreement_is_over_the_exercised_rows():
+    """The committed artifact, not a fixture: `n` must be the exercised denominator."""
+    dd = _score()["deterministic_decisions"]
+    for key in ("entity_match", "nli_triage"):
+        block = dd[key]
+        assert block["n"] < block["declared"], (
+            f"{key}: the committed run has unexercised rows, so `n` must be smaller than "
+            f"`declared` (n={block['n']}, declared={block['declared']}) — an equal pair "
+            "means the unexercised rows are being counted again")
+        exercised = [r for r in block["rows"] if r["exercised"]]
+        assert len(exercised) == block["n"]
+        assert all(r["observed"] is not None for r in exercised)
+        assert all(r["observed"] is None for r in block["rows"] if not r["exercised"])
+    agree = dd["entity_match"]["agreement"]
+    correct = sum(1 for r in dd["entity_match"]["rows"]
+                  if r["exercised"] and r["correct"])
+    assert abs(agree - round(correct / dd["entity_match"]["n"], 4)) < 1e-9
+
+
+def test_a_noop_restatement_pair_is_scored_as_a_negative_population():
+    """PRE-FIX these counters did not exist for `T-noop` at all.
+
+    PREREGISTRATION §2.5 makes the `T-noop` restatements half the negative class. The
+    counters were emitted inside `if pair_rows:`, and `T-noop` declares no positive
+    pair, so its negative rows were computed and then DISCARDED.
+    """
+    module = _module()
+    art = artifact(points=[{"id": "p1", "text": "The renewal is worth 40,000 pounds a year."},
+                           {"id": "p2", "text": "The renewal term runs twelve months from April."}],
+                   tax={"Point": 4}, tax_series=[{"Point": 2}, {"Point": 4}])
+    score = module.score_tier(
+        tier({"noop": {"kind": "invariance", "restated_doc": "d2"},
+              "paraphrase_pairs": [{"a_contains": "renewal is worth 40,000 pounds a year",
+                                    "b_contains": "renewal term runs twelve months"}]},
+             "T-noop"), art, PROFILE)
+    assert score["nand_pairs"] == []
+    assert score["measured"]["nand_negatives_undisputed"] == 1
+    assert score["measured"]["nand_false_positives"] == 0
+
+
+def test_a_positive_only_tier_does_not_claim_zero_false_positives():
+    """PRE-FIX `T-evidence-ordering` reported `nand_false_positives: 0` — a clean zero
+    over an EMPTY negative population (it declares no paraphrase pair at all)."""
+    module = _module()
+    art = artifact(points=[{"id": "p1", "text": "Red reads as urgent."},
+                           {"id": "p2", "text": "Red was wrong for an alerting surface."}])
+    score = module.score_tier(
+        tier({"nand_pairs": [{"a_contains": "red reads as urgent",
+                              "b_contains": "red was wrong for an alerting surface"}]},
+             "T-evidence-ordering"), art, PROFILE)
+    for key in ("nand_false_positives", "nand_false_positives_label_corrected",
+                "paraphrase_unresolved", "nand_negatives_resolved",
+                "nand_negatives_undisputed"):
+        assert key not in score["measured"], (
+            f"{key} claims a measurement over a tier that declares no negative")
+
+
+def test_enrich_is_unmeasured_when_the_artifact_records_no_snapshot_pair():
+    """The same vacuous PASS as `noop`, on the other series metric: `entity_delta` is 0
+    by arithmetic over two `{}` snapshots, so `enrich_correct` was 1.0."""
+    module = _module()
+    art = artifact(tax={"Point": 0})
+    art["taxonomy_series"] = [{"Point": 0}]      # one snapshot is still not a pair
+    score = module.score_tier(
+        tier({"enrich": {"fact_contains": "nothing here"}}, "T-enrich"), art, PROFILE)
+    assert score["enrich"]["comparable"] is False
+    assert score["measured"]["enrich_correct"] is None
+    rows = [r for r in module.apply_thresholds([score]) if r["metric"] == "enrich_correct"]
+    assert rows and rows[0]["verdict"] == "UNMEASURED"
+
+
+def test_row_19_reports_the_preregistered_ratio_beside_the_implemented_one():
+    """PRE-FIX the docstring claimed BOTH the bar and the metric were verbatim, and only
+    the implemented ratio was reported.
+
+    PREREGISTRATION §3 words the quantity as `found / written-and-tested`; the scorer
+    implements `planted / written`. The bar is untouched either way, so the honest move
+    is to report both and say which one carries the verdict.
+    """
+    module = _module()
+    agg = {"written": 25, "planted": 5, "unplanted": 20, "found": 3,
+           "precision": 0.2, "precision_preregistered": 0.12}
+    rows = module.global_thresholds({"prompt_tokens": 1, "completion_tokens": 1}, agg)
+    row19 = next(r for r in rows if r["ref"] == "19")
+    assert row19["value"] == 0.2 and row19["value_preregistered"] == 0.12
+    assert row19["verdict"] == "FAIL" and row19["verdict_preregistered"] == "FAIL"
+    doc = (module.global_thresholds.__doc__ or "").lower()
+    assert "was false" in doc, "the docstring must repudiate the old 'verbatim' claim"
+    assert "found / written-and-tested" in doc and "planted / written" in doc
+
+
+def test_the_committed_row_19_carries_both_precision_ratios():
+    row19 = next(r for r in _score()["thresholds"] if r["ref"] == "19")
+    agg = _score()["aggregate_edges"]
+    assert row19["value"] == agg["precision"]
+    assert row19["value_preregistered"] == agg["precision_preregistered"]
+    assert row19["value_preregistered"] == round(agg["found"] / agg["written"], 4)
+    assert row19["verdict"] == row19["verdict_preregistered"]
+
+
+def test_the_reports_endpoint_count_matches_the_corpus_measurement():
+    """The report has stated this count wrong twice (6, then 6 under a criterion that
+    selects 20). Pin it to a measurement rather than to prose.
+
+    Criterion: an unplanted edge names at least one endpoint that does not occur in the
+    tier's own source text. Measured per row from `scores.json` + `corpus.json`.
+    """
+    corpus = {t["tier"]: t for t in _corpus()["tiers"]}
+    score = _score()
+
+    def tier_text(name):
+        docs = corpus[name].get("docs") or []
+        return "\n".join((turn.get("content") or "") for d in docs
+                         for turn in (d.get("turns") or []))
+
+    def norm(s):
+        return " ".join(s.lower().split())
+
+    measured, listed = set(), []
+    for row in score["scores"]:
+        edges = row.get("relation_edges") or {}
+        text = norm(tier_text(row["tier"]))
+        for edge in edges.get("unplanted_rows") or []:
+            absent = [e for e in (edge["src"], edge["dst"]) if norm(e) not in text]
+            if absent:
+                measured.add((row["tier"], row["profile"], edge["predicate"],
+                              edge["src"], edge["dst"], tuple(absent)))
+    assert measured, "the measurement selected nothing — the fixture or the artifact moved"
+
+    report = _report()
+    # Whitespace-tolerant: the sentence legitimately wraps across a line in the report.
+    stated = re.search(r"Of the\s+(\d+)\s+unplanted\s+edges,\s+\*\*(\d+)\s+name\s+at\s+least\s+one\s+endpoint",
+                       report)
+    assert stated, "the report states no verifiable endpoint count"
+    assert int(stated.group(1)) == score["aggregate_edges"]["unplanted"]
+    assert int(stated.group(2)) == len(measured), (
+        f"the report claims {stated.group(2)} unplanted edges name an absent endpoint; "
+        f"the corpus yields {len(measured)}")
+
+    # The distinct-string split is its own claim (8 strings: 5 near-misses, 3 invented).
+    strings = {e for row in measured for e in row[5]}
+    assert len(strings) == 8, f"expected 8 distinct absent endpoint strings, saw {sorted(strings)}"
+    assert "**8 distinct absent strings**" in report, (
+        "the report states a distinct-string count that the measurement does not support")
+
+    # The endpoint table lives in §4; parse its rows locally (no shared helper), and key
+    # on the profile column so the §2 verdict table cannot be mistaken for it.
+    # ⛔ `report.split("## 3.")` is WRONG here: `### 3.1` CONTAINS the substring `## 3.`
+    # (offset 1), so the split fragments the document at every sub-heading and yields a
+    # 45-character "section" with no table. Split on a line-start `## ` instead.
+    parts = re.split(r"^## ", report, flags=re.M)
+    # The endpoint table is in §4 ("Per-relation-type precision … and the invention axis");
+    # §3 holds the five findings and no such table.
+    section = next(p for p in parts if p.startswith("4."))
+    for line in section.splitlines():
+        if not line.strip().startswith("| T-"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 5 and cells[1] in ("core", "product-strategy"):
+            listed.append((cells[0], cells[1], cells[2]))
+    assert len(listed) == len(measured), (
+        f"the report's table lists {len(listed)} rows, the measurement found {len(measured)}")
+
+
+def test_the_reports_decision_table_quotes_the_exercised_numbers():
+    """The §5 table's `n` and agreement come from `scores.json`, not from prose.
+
+    PRE-FIX the report stated `entity match 4 / 0.500` and `NLI triage 10 / 0.700`
+    while the exercised denominators are 3 and 7 — the report was quoting the DECLARED
+    counts as if every row had been decided.
+    """
+    dd = _score()["deterministic_decisions"]
+    report = _report()
+    parts = re.split(r"^## ", report, flags=re.M)
+    section = next(p for p in parts if p.startswith("5."))
+    rows = {}
+    for line in section.splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 3:
+            rows[cells[0]] = cells
+    for label, key in (("entity match", "entity_match"),
+                       ("predicate selection", "predicate_selection"),
+                       ("NLI triage", "nli_triage")):
+        cells = next((c for k, c in rows.items() if k.startswith(label)), None)
+        assert cells, f"the report has no §5 decision row for {label}"
+        want = dd[key]
+        assert int(cells[1]) == want["n"], (
+            f"{label}: the report says n={cells[1]}, the artifact's EXERCISED n is "
+            f"{want['n']} (declared {want['declared']})")
+        quoted = re.search(r"\*\*([\d.]+)\*\*", cells[2])
+        assert quoted, f"{label}: the report quotes no agreement figure"
+        assert abs(float(quoted.group(1)) - want["agreement"]) < 0.001, (
+            f"{label}: the report says {quoted.group(1)}, the artifact holds "
+            f"{want['agreement']}")
+
+
+# ── the two vacuous-pass guards, PINNED (they were unpinned) ────────────────
+
+def test_noop_cannot_pass_over_an_empty_taxonomy_series():
+    """A mutation of the artifact must change the VERDICT, not only a private field.
+
+    ⛔ WHY THIS EXISTS: the guard that stopped `noop_correct` reading 1.0 over an empty
+    series was pinned by NOTHING (#14913 round 3, P2 — `score_tiers.py` even cited a test
+    name that did not exist, which is worse than no citation). `taxonomy_at()` answers
+    `{}` on both sides of a one-element (or empty) series, every delta is `0`, and
+    `correct` would be TRUE by arithmetic. The scorer writes the series AFTER `ingest()`,
+    so a first ingest that fails reaches exactly this state and still scores.
+    """
+    module = _module()
+    tier = {"tier": "T-noop", "expect": {"noop": {"kind": "invariance"}},
+            "docs": []}
+    profile = {"id": "core", "pack": []}
+    for series in ([], [{"Point": 3, "Object": 1, "Subject": 0, "Event": 1, "Source": 1}]):
+        artifact = {"tier": "T-noop", "taxonomy_series": series,
+                    "points": [], "point_relations": [], "entities": []}
+        score = module.score_tier(tier, artifact, profile)
+        assert score["measured"]["noop_correct"] is None, (
+            f"a taxonomy series of {len(series)} snapshot(s) produced noop_correct="
+            f"{score['measured']['noop_correct']!r} — with fewer than two snapshots there is "
+            "nothing to compare, so an invariance verdict would be arithmetic, not measurement")
+        rows = [r for r in module.apply_thresholds([score]) if r["ref"] == "15"]
+        assert rows and all(r["verdict"] == "UNMEASURED" for r in rows), (
+            f"row 15 reads {[r['verdict'] for r in rows]} over an uncomparable series — an "
+            "empty population must not clear a `>= 0.90` bar")
+
+
+def test_the_negative_bar_cannot_pass_without_a_resolved_undisputed_negative():
+    """`nand_false_positives <= 1` is only a test when a negative was actually tested.
+
+    ⛔ WHY THIS EXISTS: the committed run reaches the passing shape with ZERO undisputed
+    negatives — one paraphrase pair unresolved, the other carrying a label the corpus itself
+    concedes — so the row passed on an empty population. Both directions are pinned here,
+    because a guard that never PASSes is a differently broken gate.
+    """
+    module = _module()
+
+    def row(undisputed, fp):
+        score = {"tier": "T-nand", "profile": "core",
+                 "measured": {"nand_false_positives": fp,
+                              "nand_negatives_undisputed": undisputed}}
+        return next(r for r in module.apply_thresholds([score]) if r["ref"] == "13")
+
+    empty = row(0, 0)
+    assert empty["verdict"] == "UNMEASURED", (
+        f"row 13 reads {empty['verdict']!r} with zero resolved, undisputed negatives — a zero "
+        "that counts an unexercised population as a pass")
+    exercised = row(1, 0)
+    assert exercised["verdict"] == "PASS", (
+        f"row 13 reads {exercised['verdict']!r} with one undisputed negative and no false "
+        "positive — the guard must not refuse a real pass")
+    breached = row(1, 2)
+    assert breached["verdict"] == "FAIL", (
+        f"row 13 reads {breached['verdict']!r} with two false positives against a `<= 1` bar")
+
+
+def test_provenance_edges_are_not_counted_as_relations():
+    """`aboutObject`/`aboutSubject` are how a point names its entity, not relations.
+
+    ⛔ WHY THIS IS PINNED (#14913 round 4, P2): §7.3 says the exclusion is a fixed
+    defect, and NOTHING graded it — deleting the `provenance` tuple left the suite green.
+    The consequence is a headline number: counting them took `written` from 14 real
+    relations to 25 rows and made relation precision read four times worse, so a silent
+    regression here misreports the report's most-quoted figure.
+    """
+    module = _module()
+    # ⛔ TWO SHAPES, because the two HAVE DIFFERENT GUARDS and a test with only the first
+    # grades nothing (#14913 round 4, P2 — measured: `provenance = ()` left the suite green):
+    # the walk reports provenance edges with an EMPTY `_from`, which the `not (pred and src
+    # and dst)` check already drops, so that shape cannot tell the tuple from its absence. A
+    # provenance edge that DOES carry both endpoints is dropped by the tuple alone, and that
+    # is the case the exclusion exists for.
+    provenance_walk = {"walk": {"reply": {"connected": {"objects": [
+        {"_relationship": "aboutObject", "_from": "", "_to": "e1"},
+        {"_relationship": "aboutSubject", "_from": "", "_to": "e2"},
+        {"_relationship": "aboutObject", "_from": "e1", "_to": "e2"},
+    ]}}}}
+    real_walk = {"walk": {"reply": {"connected": {"objects": [
+        {"_relationship": "hasPart", "_from": "e1", "_to": "e2"},
+    ]}}}}
+    index = {"e1": {"id": "e1", "name": "Alpha", "kind": "product"},
+             "e2": {"id": "e2", "name": "audit-log", "kind": "module"}}
+    provenance_only = module.edges({"neighbours": {"p1": provenance_walk, "p2": provenance_walk}}, index)
+    assert provenance_only == [], (
+        f"provenance edges were counted as relations: {provenance_only!r} — the exclusion in "
+        "`edges()` is what keeps `written` at 14 real relations instead of 25 rows")
+    mixed = module.edges({"neighbours": {"p1": provenance_walk, "p2": real_walk}}, index)
+    assert [e["predicate"] for e in mixed] == ["hasPart"], (
+        f"the real relation beside a provenance edge was lost or the provenance edge survived: "
+        f"{mixed!r}")
