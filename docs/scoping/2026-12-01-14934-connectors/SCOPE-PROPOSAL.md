@@ -22,7 +22,7 @@ Plan does not start until you approve.
 
 ---
 
-## 1. What the research changed about the epic — in six lines
+## 1. What the research changed about the epic — in seven lines
 
 1. **Your recollection about supermemory is confirmed.** SDKs and plugins are MIT; the **connector runtime,
    the OAuth flows and the hosted control plane are proprietary**. The industry pattern is "open the thin
@@ -101,10 +101,13 @@ the graph cannot resolve a disagreement, and disagreement between sources is the
    **This gate's job is narrower and still decisive:** does a real meeting produce anchored, non-orphaned,
    affordable claims at all — and how many tokens does it cost?
 3. **The extractor door fix**: carry the recorder's **timestamps, speaker identity and a source title/URI**
-   through `extract_session_v2` instead of reconstructing them by quote matching; **and fix the turn cap so one
-   meeting is one `:Source`** (`MAX_SESSION_TURNS = 500` against "several hundred turns" for an hour — a split
-   meeting *manufactures* the cross-source edges §4 measures, i.e. a **false green**), with an assertion that
-   `sources-per-meeting == 1` before any linkage verdict is reported. Reuses the existing
+   through `extract_session_v2` instead of reconstructing them by quote matching; **and guarantee one meeting =
+   one `:Source` by STITCHING chunk-captures at the ingest door — NOT by raising `MAX_SESSION_TURNS`.** ⛔ That
+   cap is a **recorded security control** (`docs/plans/2026-08-07-329-security-hardening.md`: *"Turn cap ≤
+   MAX_SESSION_TURNS per request → 400 (checked FIRST)"*; `tortoise/quota.py:97`) and its refusal path is a
+   **#2335 demand indicator**, so **raising it is an owner question, not a step in this epic** (research doc §6).
+   Keep the **`sources-per-meeting == 1` assertion** before any linkage verdict — a split meeting corrupts the
+   rubric both ways (research doc §4.3). Reuses the existing
    `:Source` path (`sourceKind: agentSession` today) — **no new kind on the kind axis** (recorded decision
    #5013/§4.4).
 4. **ONE connector path to ONE CRM (Attio)**: `People`, `Companies`, `Notes`, `Meetings`, `Call recordings`

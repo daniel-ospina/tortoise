@@ -231,7 +231,7 @@ risks are elsewhere (§4.3).
 | | Urgent | Not Urgent |
 |---|---|---|
 | **Important** | **Do now** — Option A's learning-and-truth core: **steps 1–6** (connectedness instrument · one real measurement · extractor door fix · one CRM path · pack modelling · profit test) | **Schedule** — the **four remaining non-social connectors** (HubSpot, Gmail, Fireflies, Granola direct) · the ontology pack *build* · the licensing rollout |
-| **Not Important** | — | *(outside the matrix)* — LinkedIn, X and WhatsApp are **out of this epic's scope by decision (D8)**, deferred with a named path. The matrix ranks work **inside** the epic; forcing a deferred item into a quadrant is how earlier drafts kept contradicting themselves (*Delegate* requires urgency, *Eliminate* would deny the named path). |
+| **Not Important** | — | *(outside the matrix)* — LinkedIn, X and WhatsApp: **out of this epic's scope on the researched ground** (no system of record to mirror), **deferred with a named path** — agent-side capture → the ingest door, **D8, which is OPEN**, not decided. The matrix ranks work **inside** the epic; forcing a deferred item into a quadrant is how earlier drafts kept contradicting themselves (*Delegate* requires urgency; *Eliminate* would deny the path). |
 
 **Justification:** the *input surface* is important — it decides which buyer can get value at all. It is not
 urgent in the "ship seven connectors" sense; what is urgent is **the answer to "does this class of data
@@ -241,7 +241,8 @@ integrate or merely ingest?"**, because that answer changes what gets built. So 
 > **Matrix rule, stated once:** every item sits in exactly **one** quadrant by the definitions quoted above
 > (`Delegate` is *Not Important / **Urgent***, so the social pair — which has no urgency — is not Delegate on
 > urgency grounds either), and **every step the recommended option ships is routed**. Where an item is *deferred
-> with a named path* rather than dropped, the path is named here and the decision is **D8**.
+> with a named path* rather than dropped, the path is named in **D8** — which is an **open** owner question about the
+> epic's shape, not a decision already taken.
 
 ### 1.5 Profit-growth alignment — the band, with its inputs named
 
@@ -409,7 +410,7 @@ slice — see §1.4.
   for re-examination rather than assumption (§4.1).
 - **A4** `packs/marketing` extended suffices — **low**: 89 lines vs `dev`'s 286, **zero `eventKinds`** and no
   `extraction` block; a conversations/CRM domain is event-shaped (call held, stage changed, email sent).
-- **A5** per-meeting cost is acceptable — **low** ⚠️ single-source — *verify when a second independent category is read* (**derived** from the measured per-chunk S2/S4 costs, not independently measured) — and the figure is **≈20–30× amplification, not 128×**.
+- **A5** per-meeting cost is acceptable — ⚠️ **hypothesis**, matching §8: the figure is **derived** from our own single measured run's per-chunk S2/S4 costs, so no amount of *reading* resolves it. **The remedy is a measurement** (B5; Option A step 2), not a second source category — an earlier draft tagged it `low ⚠️ single-source`, which sends the reader to the wrong remedy. The figure itself is **≈20–30× amplification, not 128×**.
   128× is the *small-corpus* figure (a 1,160-token corpus measured against a fixed per-chunk overhead); this
   document's own §4.3 arithmetic yields 0.2–0.3M prompt tokens for a ~10–13k-token meeting, i.e. ≈20–30×.
   The earlier draft used 128× as though it were a per-meeting ratio, which **overstated the cost side of D1
@@ -799,8 +800,9 @@ findings were **errors of fact in this lane's own work** — which is the point 
 | 3 | 8 issues (4 P1) | 3 issues | ⛔ **solo is `$19`, not `$9`** — the cited evidence README is stale; the profit band had been built on it. `#14904` is an *onboarding bug*; the propagation lane is **#14404** |
 | 4 | 8 issues (3 P1) | 3 issues | the step-2 hard stop demanded metrics that cannot exist before steps 3–4; the instrument was anchored to a **single** LLM run |
 | 5 | 10 issues (4 P1) | 3 issues | write-op overage is **allowance-gated** (10k/50k/200k included), so "unbounded revenue" was ~$0; Option C is really *Option A minus steps 2, 5 and 6* |
-| 7 | 9 issues (2 P1) | — | the owner's DMeer input had been applied in **two** places and contradicted in **five** (the social trio was still "eliminated"); D8 recommended a shape the plan had no path for; `MAX_SESSION_TURNS` turned out to be a **recorded security control** (#329) so "fix the turn cap" was a product decision, not an implementation detail |
 | 6 | 8 issues (1 P1) | 1 issue | the repair had no **owner** to collect at the gate (→ **D9**); `MAX_SESSION_TURNS` splitting a meeting would **manufacture** the cross-source edges the rubric measures |
+| 7 | 9 issues (2 P1) | — *(no verifier this round)* | the owner's DMeer input had been applied in **two** places and contradicted in **five** (the social trio was still "eliminated"); D8 recommended a shape the plan had no path for |
+| 8 | 6 issues (1 P1) | — *(no verifier this round)* | step 3 still said "fix the turn cap" while §6 said "**stitch**, do not raise" — the correction was applied to one document and not the other; the matrix cell called an open question (D8) a decision |
 
 **Fixed-by-finding, called out because they changed conclusions and not merely wording:**
 
