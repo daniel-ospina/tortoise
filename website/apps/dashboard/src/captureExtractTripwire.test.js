@@ -18,11 +18,16 @@ import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
+const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
-// The harness page's live region, located by ROLE rather than by an exact tag.
-// `<div role="status" aria-live="polite">` is an a11y IMPROVEMENT, and an exact-tag
-// pin would report it as "the status region vanished" — a false diagnosis on correct
-// code, and one a future author would spend a cycle disproving.
+// The harness page's live region, located by ROLE *and* the `div` tag. The `div` is
+// load-bearing, not cosmetic: `main.jsx` holds several `role="status"` elements
+// (`<span class="sr-only" role="status">` at :1440/:9887/:9897, `<p … role="status">`
+// at :9624/:10984), so a tag-agnostic search would re-anchor to whichever of them came
+// first in the slice and silently stop reading the connect region at all. What IS
+// tolerated is the ATTRIBUTES on that div: `<div role="status" aria-live="polite">`
+// (or `aria-atomic`) is an a11y IMPROVEMENT and must not read as "the region vanished" —
+// a false diagnosis on correct code that a future author would spend a cycle disproving.
 const STATUS_DIV = /<div\b[^>]*\brole="status"/
 function statusRegionAt(from = 0) {
   const rel = mainJsx.slice(from).search(STATUS_DIV)
@@ -271,8 +276,9 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
 
   const gateOpen = mainJsx.indexOf("{wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (")
   assert.notEqual(gateOpen, -1, 'the picker gate moved — re-derive this pin')
-  // The region is located by ROLE, not by an exact tag: `<div role="status" aria-live="polite">`
-  // is an a11y improvement and must not read as "the region vanished".
+  // The region is located from the picker gate by ROLE: `<div role="status" aria-live="polite">`
+  // is an a11y improvement and must not read as "the region vanished". The `div` tag itself is
+  // pinned on purpose — see STATUS_DIV above (several other `role="status"` elements exist).
   const statusRel = mainJsx.slice(gateOpen).search(/<div\b[^>]*\brole="status"/)
   const statusAt = statusRel === -1 ? -1 : gateOpen + statusRel
   assert.notEqual(statusAt, -1, 'the status region vanished — re-derive this pin')
@@ -304,7 +310,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'inside the gate (it mounts in the same frame as its child when the pick is already known, '
     + 'so the status announcement never fires — #14918 cycle 22 / the cycle-6 rule), or a gate '
     + 'opened between the close and the region')
-  // ── the region's own tag must not depend on the pick ─────────────────────────────────
+  // ── the region's own tag must not depend on the pick, on the connection, or remount ──
   // `hidden={!wizardHarness}` / `aria-hidden={!wizardHarness}` / a pick-dependent style all
   // keep the region out of the a11y tree until a harness exists, so its exposure lands in the
   // same paint frame as its child (measured 12/0 before this assert).
@@ -313,11 +319,46 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // a connection-dependent `style` is the SAME same-frame regression reached through the other
   // operand — and unlike a pick-gated attribute it is NOT self-announcing, because the picker
   // still works (measured 12/0 while this assert named only `wizardHarness`).
-  assert.doesNotMatch(regionTag, /wizardHarness|serverHarnessConnected/,
-    'the live connection region TAG must not depend on the pick OR the connection — an attribute '
-    + 'gate keeps the region out of the a11y tree until one of them holds, so its exposure lands in '
-    + 'the same paint frame as its child and the announcement never fires. '
-    + 'observed tag: ' + JSON.stringify(regionTag))
+  // ⛔ `wizardConnectHarness` is `wizardHarness` under an identity alias (main.jsx:9365), so the
+  // identifier list must name the alias too or a state expression spelled through it walks
+  // through (measured 12/0).
+  // ⛔ The other axis is not the condition but the ATTRIBUTE, and naming identifiers alone does
+  // not cover it — each of these leaves the file GREEN while the announcement never fires
+  // (all measured 12/0 against a pin that named only the two state identifiers):
+  //   · `key={wizardConnectHarness}` / `key={activeFamily && activeFamily.id}` — a changed
+  //     `key` UNMOUNTS and remounts the region, so the new node mounts WITH its child: the
+  //     exact one-frame commit this pin exists to prevent;
+  //   · `aria-hidden="true"` — removes the region from the a11y tree outright;
+  //   · `aria-live="off"` — silences the region while leaving it perfectly visible.
+  // None of these can appear on a CORRECT region tag, so pinning them costs no false red;
+  // `aria-live="polite"` / `aria-atomic` stay green (that is the tolerated improvement).
+  assert.doesNotMatch(
+    regionTag,
+    /\bkey=|aria-hidden|aria-live="off"|wizardHarness|wizardConnectHarness|serverHarnessConnected/,
+    'the live connection region TAG must not depend on the pick OR the connection, must not be '
+    + 'remounted by a changing `key`, must not be `aria-hidden`, and must not silence itself with '
+    + 'aria-live="off" — a pick- or connection-dependent attribute, or a key that changes on the '
+    + 'pick, keeps the region out of the a11y tree until then (or mounts a NEW node with its child '
+    + 'already present), so its exposure lands in the same paint frame as the child and the '
+    + 'announcement never fires. observed tag: ' + JSON.stringify(regionTag))
+  // ── the empty region must stay in the a11y tree, which is a CSS promise ───────────────
+  // The fix works because the region is mounted EMPTY before its child arrives, and the only
+  // rule that touches it while empty is this `:empty` gap cancellation (index.css). Nothing
+  // else pins that rule, and the natural next edit — make the 25.6px of dead space above the
+  // nav go away completely — is `display: none`, which removes the region from the a11y tree
+  // and puts its child back in the same frame. `margin` is safe (it cannot), so the pin forbids
+  // only the declarations that can, and reds if the rule is renamed away entirely.
+  const emptyRegionRule = (indexCss.match(/\.harness-connect > div\[role="status"\]:empty \{[^}]*\}/)
+    || [''])[0]
+  assert.ok(emptyRegionRule,
+    'the `.harness-connect > div[role="status"]:empty` gap rule is gone — re-derive this pin: '
+    + 'it is the only CSS that touches the empty live region, and the region must stay mounted '
+    + 'and EMPTY (a region mounted with its child is announced by nothing)')
+  assert.doesNotMatch(emptyRegionRule, /display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden/,
+    'the EMPTY live region must stay in the accessibility tree — hiding it with display:none / '
+    + 'visibility:hidden / content-visibility:hidden makes the region and its child enter the a11y '
+    + 'tree in the same frame, so the connection is never announced (#14932). Cancel the gap with '
+    + 'margin instead. observed rule: ' + JSON.stringify(emptyRegionRule))
   // ── nothing on the pick may open between the container and the picker gate ──────────
   // A gate enclosing BOTH the picker and the region leaves the window above pristine: it
   // closes on `)}`, not `</>)}`, so `gateClose` still names the picker's own close while the
