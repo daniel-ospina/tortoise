@@ -424,7 +424,14 @@ NO_CONTAINER_YET = {
     # the same batch, pinned at the destination by
     # `tests/test_11609_p12_query_destination.py`. It sits here for one line of history
     # only — the table it left is EMPTY, see the `PROTECTED` block above.
-    "tortoise_ingest": "write_knowledge_batch is SDK-only; a live hosted caller (curation.IngestWriter) must move first",
+    # ⛔ The precondition is MEASURED, not asserted: `IngestWriter`
+    # (`tortoise/curation.py:1246`) writes through `tools/curate_graph.py:1087
+    # _live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, the approved
+    # SDK row (`write_knowledge_batch`) runs SERVER-SIDE only, and no REST route carries
+    # the structured bundle (`/v1/batches` is document capture). Recorded on #14919.
+    "tortoise_ingest": "write_knowledge_batch is SDK-only and the caller writes over the "
+                       "MCP wire from outside the server; no REST ingest route exists "
+                       "— move the caller first (#14919)",
 }
 
 
