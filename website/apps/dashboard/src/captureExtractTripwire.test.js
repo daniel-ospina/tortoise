@@ -425,7 +425,12 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
     const parts = selectors.split(',').map((one) => one.trim())
     if (!parts.some((one) => REGION_NAMING_SELECTOR.test(one))) continue
-    regionRules.push({ body, empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(unwrapShape(one))) })
+    // `:not(...)` in the tail means this is NOT the plain empty state (`:empty:not(:empty)` matches
+    // the fragment), so the spacing arm skips it — reding it was a false RED, measured 11/1.
+    regionRules.push({
+      body,
+      empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(unwrapShape(one)) && !/:not\(/i.test(one)),
+    })
   }
   const emptyRegionMargins = [] // { prop, value, top, bottom } — one per declaration, all rules
   const resettingRegionDecls = [] // `all:` — resets the block axis without naming it
@@ -467,17 +472,23 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // A NON-MARGIN block-axis declaration on the region restores the same dead space, so it is held to
   // ZERO the same way: `padding-block: 0.8rem` and `min-height: 1.6rem` on the empty region both
   // measured 12/0 against an arm that only read margins.
+  const SPACING_PROPS = /^(?:padding|padding-block|padding-block-start|padding-block-end|padding-top|padding-bottom|min-height|min-block-size|height|block-size|border-top|border-block-start|border-top-width|border-block-start-width)$/
+  const SIZE_PROPS = /^(?:min-height|min-block-size|height|block-size)$/
   const spacingOffenders = []
-  for (const { body } of regionRules) {
+  for (const { body, empty } of regionRules) {
+    // only the EMPTY state matters: a `:not(:empty)` padding cannot reach the gap this arm protects,
+    // and reding it was a false RED (measured 11/1) rather than coverage.
+    if (!empty) continue
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
       if (colon === -1) continue
       const prop = decl.slice(0, colon).trim().toLowerCase()
       const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
-      if (!/^(?:padding|padding-block|padding-top|padding-bottom|min-height|height)$/.test(prop)) continue
+      if (!SPACING_PROPS.test(prop)) continue
       const first = value.split(/\s+/)[0]
       const zero = remValue(first) === 0
-        || (/^(?:min-height|height)$/.test(prop) && /^(?:auto|none)$/i.test(value))
+        || (SIZE_PROPS.test(prop) && /^(?:auto|none)$/i.test(value))
+        || (!SIZE_PROPS.test(prop) && /^(?:none)$/i.test(value))
       if (!zero) spacingOffenders.push({ prop, value })
     }
   }
@@ -503,8 +514,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + JSON.stringify(disagreeing))
   assert.deepEqual(spacingOffenders, [],
     'the empty live region may not carry block-axis spacing of its own — its 25.6px gap is cancelled '
-    + 'by MARGIN, so `padding-block` / `padding-top` / `padding-bottom` / `min-height` / `height` on '
-    + 'it must be zero (or `auto`/`none` for the height pair). A non-zero padding or a min-height puts '
+    + 'by MARGIN, so every padding spelling (`padding`, `padding-block`, `padding-block-start|end`, '
+    + '`padding-top|bottom`), every size spelling (`height`, `block-size`, `min-height`, '
+    + '`min-block-size`) and the block-start border spellings (`border-top`, `border-block-start`, '
+    + '`border-top-width`, `border-block-start-width`) must be zero (`auto`/`none` allowed for the '
+    + 'size pair). A non-zero padding or a min-height puts '
     + 'the dead space straight back while the margin still reads `-0.8rem`; both measured 12/0. '
     + 'observed: ' + JSON.stringify(spacingOffenders))
   // ⛔ THE PREMISES the `-0.8rem` arithmetic depends on, pinned the same way. `-0.8rem` on each side
@@ -533,9 +547,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
           premiseOffenders.push({ prop, value, rule: selectors.trim() })
         }
       }
-      if (namesNav && prop === 'margin-top') {
+      if (namesNav && /^(?:margin|margin-block|margin-top|margin-block-start)$/.test(prop)) {
         navTopDeclarations += 1
-        if (remValue(value) !== 0) premiseOffenders.push({ prop, value, rule: selectors.trim() })
+        const parts = value.split(/\s+/)
+        // block-start is the FIRST value of `margin`/`margin-block`; 1 value sets both sides.
+        if (remValue(parts[0]) !== 0) premiseOffenders.push({ prop, value, rule: selectors.trim() })
       }
     }
   }
@@ -566,7 +582,15 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //   · only `index.css` is read — the dashboard has one stylesheet today, and this scans that one
   //     WHOLE; a second file imported after it would be invisible;
   //   · an escaped property name (`m\61 rgin: 0`) is not decoded, so a later same-specificity rule
-  //     spelled that way can override at 12/0. Not an authoring shape; listed so it is not a surprise.
+  //     spelled that way can override at 12/0. Not an authoring shape; listed so it is not a surprise;
+  //   · the CONTAINER's own `display: flex; flex-direction: column` is not pinned — `gap` is only a
+  //     block-axis rhythm while the container is a column flex box, so `display: block` or
+  //     `flex-direction: row` stop the cancellation from meaning anything (measured 12/0). Both
+  //     visibly collapse the step's layout, i.e. self-announcing rather than silent;
+  //   · a selector that reaches the container without the class name (an attribute match such as
+  //     `[class~="harness-connect"]`) is not read — the same class as the region's naming fragment;
+  //   · absolute offsets (`position` + `top`/`inset-block-start`) and `transform` can move the region
+  //     without adding block-axis space, so they are out of scope for this arm entirely.
   // ⛔ NOT residuals, because they ARE read: an ancestor or descendant anchor
   // (`.wrap .harness-connect > div[role=status]:empty`), `:is(...)`/`:where(...)` (unwrapped for the
   // shape test too), `:not(...)`, a trailing pseudo-class, and a selector list — all of those match
