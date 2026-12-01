@@ -508,6 +508,59 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _kill_process_group(pid: int) -> None:
+    """SIGKILL the process GROUP led by ``pid`` (POSIX), never just the shell.
+
+    ⛔ A timed-out suite is a TREE, not a process: `sh -c` → `uv run` → `pytest` →
+    xdist workers. `subprocess.run(timeout=)` kills only the first, and every one
+    below it keeps the log's file descriptor open and keeps writing — so the bytes
+    this function's caller hashes are not the bytes on disk a second later, and
+    `check` reports `suite-log-hash-mismatch` on a lane that did nothing wrong
+    (#10220 / agent-infra#2977).
+
+    `os.killpg` is used through the standard library only, and a group that is
+    already gone is success: `ProcessLookupError` means the whole tree exited
+    between the timeout and this call, which is the outcome we want.
+    """
+    import contextlib
+    import os
+    import signal
+
+    # `pid` IS the group id when the leader is already gone: `start_new_session=True`
+    # made it a session leader, so nothing else could have taken that id in between.
+    group = pid
+    with contextlib.suppress(ProcessLookupError, OSError):
+        group = os.getpgid(pid)
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(group, signal.SIGKILL)
+
+
+def _await_group_gone(pid: int, timeout_s: float = 60.0) -> bool:
+    """Wait (bounded) until no process remains in ``pid``'s group.
+
+    A SIGKILLED process in uninterruptible sleep (`D`) can outlive the signal and
+    finish its write afterwards — measured 2026-12-01, a pytest child stayed in `D`
+    for minutes after SIGKILL and kept appending to the log. The hash is taken
+    AFTER this returns, so the wait is what makes the evidence stable; the bound
+    is what keeps an unfkillable writer from hanging the lane forever (the caller
+    proceeds and the log is simply what survives).
+    """
+    import contextlib
+    import os
+    import signal
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pid, 0)
+        except (ProcessLookupError, OSError):
+            return True
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pid, signal.SIGKILL)
+        time.sleep(0.2)
+    return False
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
     state = resolve_state(wt, args.issue)
@@ -548,22 +601,43 @@ def cmd_run(args: argparse.Namespace) -> int:
         write_report(wt, state)
         started = time.monotonic()
         with log_path.open("w", encoding="utf-8") as handle:
+            # ⛔ `shell=True` on purpose: the command IS the artifact, and it is the
+            # lane's own verbatim invocation — re-parsing it into argv would
+            # stop the report from showing what the lane actually ran.
+            # ⛔ AND `start_new_session=True` IS LOAD-BEARING (#10220/#2977): a
+            # timed-out suite must be killed as a PROCESS GROUP. `subprocess.run(timeout=)`
+            # kills only the direct child — the shell — so a grandchild (`uv run` →
+            # `pytest`, or `pytest-xdist`'s workers) SURVIVES, keeps the log's file
+            # descriptor open and KEEPS WRITING after this function hashed it. The
+            # recorded `log_sha256` then no longer matches the file, and `check`
+            # reports `suite-log-hash-mismatch` — a FALSE INVALID on honest work, the
+            # exact class the comment above the suite numbering calls "a fault of the
+            # instrument, not of the lane". MEASURED 2026-12-01 in this worktree: a
+            # 90-file selection timed out at 5400 s, `uv run pytest` (pid 2161327) and
+            # its pytest child (2161492) were still alive 1 h 46 m later and still
+            # appending to the log.
+            process = subprocess.Popen(
+                command,
+                shell=True,
+                cwd=str(wt),
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
             try:
-                # `shell=True` on purpose: the command IS the artifact, and it is the
-                # lane's own verbatim invocation — re-parsing it into argv would
-                # stop the report from showing what the lane actually ran.
-                completed = subprocess.run(
-                    command,
-                    shell=True,
-                    cwd=str(wt),
-                    stdout=handle,
-                    stderr=subprocess.STDOUT,
-                    timeout=args.timeout,
-                    check=False,
-                )
-                exit_code = completed.returncode
+                process.wait(timeout=args.timeout)
+                exit_code = process.returncode
             except subprocess.TimeoutExpired:
+                # SIGKILL the GROUP (the shell is its session leader, so every
+                # descendant is in it), then wait for the group to be GONE before the
+                # log is read — an unfkillable `D`-state writer would otherwise append
+                # between the hash and the verdict. `killpg(pgid, 0)` is the
+                # existence probe and needs no library.
+                _kill_process_group(process.pid)
+                process.wait()
+                _await_group_gone(process.pid, timeout_s=60.0)
                 handle.write(f"\n[worktree_report] TIMEOUT after {args.timeout}s\n")
+                handle.flush()
                 exit_code = 124
         text = log_path.read_text(encoding="utf-8", errors="replace")
         entry.update(
