@@ -7481,14 +7481,28 @@ def _cmd_record(args) -> int:
             if harness == "claude":
                 scope = f"{Path(getattr(args, 'dir', '.')).resolve()}"
                 hint = "re-run with --dir if it was installed elsewhere"
-            elif harness == "pi":
-                scope = "~/.pi/agent/extensions"
-                hint = "HOME is what relocates it"
             else:
-                scope = ("$CODEX_HOME/hooks.json" if harness == "codex"
-                         else "~/.cursor/hooks.json")
-                hint = ("$CODEX_HOME is what relocates it"
-                        if harness == "codex" else "HOME is what relocates it")
+                # ⛔ THE SCOPE IS a RESOLVED PATH, NOT A SHELL EXPRESSION (#14907
+                # stage 5 final review, P2): `$CODEX_HOME/hooks.json` was printed
+                # as "the root that was read", and with CODEX_HOME unset (the
+                # default) it names a path the verb never inspected — the same
+                # absence-is-not-a-verdict error this branch exists to correct.
+                # Each HOME-scoped root has ONE resolver in capture_install; read
+                # it, exactly as `_codex_hook_trust_guidance` already does.
+                from tortoise.capture_install import (
+                    codex_home,
+                    cursor_home,
+                    pi_home,
+                )
+                resolver, hint = {
+                    "codex": (lambda: codex_home(Path.home()) / "hooks.json",
+                              "set $CODEX_HOME to relocate it"),
+                    "cursor": (lambda: cursor_home(Path.home()) / "hooks.json",
+                               "HOME is what relocates it"),
+                    "pi": (lambda: pi_home(Path.home()),
+                           "HOME is what relocates it"),
+                }[harness]
+                scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
                   f"here ({hint}).")
         # The copied sentence in Settings promises the MCP line, so the verb that
