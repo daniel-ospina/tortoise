@@ -788,8 +788,16 @@ def test_pi_off_says_the_read_extension_went_when_it_did(cli, home):
     result = cli("record", "off", "--harness", "pi")
     assert result.returncode == 0, result.stderr
     combined = result.stdout + result.stderr
-    assert "Also removed" in combined
-    assert "tortoise-volunteer.ts" in combined
+    # Scoped to the SENTENCE, for the reason the Cursor twin records: the action
+    # echo (`removed …/tortoise-volunteer.ts`) satisfies a match against all the
+    # output even when the sentence names a different artifact, so an unscoped
+    # assertion pins nothing about what the user is told.
+    accounting = [ln for ln in result.stdout.splitlines()
+                  if ln.startswith("Also removed")]
+    assert accounting, (
+        "the read extension was here and went — the run must say so: " + combined)
+    assert "tortoise-volunteer.ts" in accounting[0], (
+        f"the sentence must name the extension that went; got: {accounting[0]}")
     assert not read_ext.exists()
 
 
