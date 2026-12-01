@@ -66,7 +66,7 @@ expectations to show the failure rather than asserting it:
 | coupled upper-triangle sum (§7 step 6) | `coupled-identical-marginals`, `coupled-contradictory-pair` | `0.483` vs `0.5`; `0.356425` vs `0.363832` |
 
 The two `NaN`-regime rows are worth reading, because they are what convinced this lane to
-refuse rather than refine: the un-normalised recipe returns `1.3e+284` on one of them, and the
+refuse rather than refine: the un-normalised recipe returns `1.3e+294` on one of them, and the
 fixed-`n=8` recipe returns a perfectly ordinary-looking `0.954512` where the tanh-sinh reference
 is `0.954439`.
 
