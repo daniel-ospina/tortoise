@@ -747,9 +747,21 @@ def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
             if verdict == "UNMEASURED":
                 continue
             rendered = f"{value:g}"
-            assert rendered in tier_text, (
-                f"the report's {tier} rows do not quote the artifact's value {rendered} "
-                f"— the row states a number the scorer did not produce")
+            # ⛔ THE FIGURE AND ITS VERDICT MUST SIT IN THE SAME BOLD CELL, and a bare
+            # substring test did not grade that (#14913 round 4, P2): `f"{1.0:g}"` is `"1"`,
+            # which occurs in a `≥ 0.80` bar, in `T-...-01`, and in every `1` figure, so
+            # `7.777 FAIL` and `0.900 FAIL` both sailed through. Requiring `**…<figure>…
+            # <VERDICT>**` grades the row's own claim: a bar cell is never bold, so a figure
+            # borrowed from the bar cannot satisfy it. Both renderings the table uses are
+            # admitted — `0` for a count and `0.000` for a rate — because the value does not
+            # carry which population it came from.
+            forms = {rendered, f"{value:.3f}"}
+            patterns = [r"\*\*[^*]*?(?<![\d.]){f}(?![\d.])[^*]*?{v}\*\*".format(
+                f=re.escape(form), v=verdict) for form in forms]
+            assert any(re.search(p, tier_text) for p in patterns), (
+                f"the report's {tier} rows state no bold `{rendered} {verdict}` cell — the "
+                f"artifacts carry value {rendered} with verdict {verdict} for that tier, so "
+                "either the figure or the verdict beside it is not the scorer's")
 
 
 # ── the two vacuous-pass guards, PINNED (they were unpinned) ────────────────
@@ -809,3 +821,39 @@ def test_the_negative_bar_cannot_pass_without_a_resolved_undisputed_negative():
     breached = row(1, 2)
     assert breached["verdict"] == "FAIL", (
         f"row 13 reads {breached['verdict']!r} with two false positives against a `<= 1` bar")
+
+
+def test_provenance_edges_are_not_counted_as_relations():
+    """`aboutObject`/`aboutSubject` are how a point names its entity, not relations.
+
+    ⛔ WHY THIS IS PINNED (#14913 round 4, P2): §7.3 says the exclusion is a fixed
+    defect, and NOTHING graded it — deleting the `provenance` tuple left the suite green.
+    The consequence is a headline number: counting them took `written` from 14 real
+    relations to 25 rows and made relation precision read four times worse, so a silent
+    regression here misreports the report's most-quoted figure.
+    """
+    module = _module()
+    # ⛔ TWO SHAPES, because the two HAVE DIFFERENT GUARDS and a test with only the first
+    # grades nothing (#14913 round 4, P2 — measured: `provenance = ()` left the suite green):
+    # the walk reports provenance edges with an EMPTY `_from`, which the `not (pred and src
+    # and dst)` check already drops, so that shape cannot tell the tuple from its absence. A
+    # provenance edge that DOES carry both endpoints is dropped by the tuple alone, and that
+    # is the case the exclusion exists for.
+    provenance_walk = {"walk": {"reply": {"connected": {"objects": [
+        {"_relationship": "aboutObject", "_from": "", "_to": "e1"},
+        {"_relationship": "aboutSubject", "_from": "", "_to": "e2"},
+        {"_relationship": "aboutObject", "_from": "e1", "_to": "e2"},
+    ]}}}}
+    real_walk = {"walk": {"reply": {"connected": {"objects": [
+        {"_relationship": "hasPart", "_from": "e1", "_to": "e2"},
+    ]}}}}
+    index = {"e1": {"id": "e1", "name": "Alpha", "kind": "product"},
+             "e2": {"id": "e2", "name": "audit-log", "kind": "module"}}
+    provenance_only = module.edges({"neighbours": {"p1": provenance_walk, "p2": provenance_walk}}, index)
+    assert provenance_only == [], (
+        f"provenance edges were counted as relations: {provenance_only!r} — the exclusion in "
+        "`edges()` is what keeps `written` at 14 real relations instead of 25 rows")
+    mixed = module.edges({"neighbours": {"p1": provenance_walk, "p2": real_walk}}, index)
+    assert [e["predicate"] for e in mixed] == ["hasPart"], (
+        f"the real relation beside a provenance edge was lost or the provenance edge survived: "
+        f"{mixed!r}")

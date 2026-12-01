@@ -244,40 +244,52 @@ Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dep
 `related` bucket is the #14691 T6 collapse at tier granularity — it is never credited to a family,
 and its 11 occurrences are why global precision and `hasPart` precision differ so sharply.
 
-Of the 20 unplanted edges, **6 name an endpoint that is not a declared entity of that tier** — the
-invention axis the issue's T5 asked about:
+⛔ **ALL 20 UNPLANTED EDGES NAME AN ENDPOINT THE TIER'S GROUND TRUTH DOES NOT DECLARE**, so that
+is not the discriminating rule and an earlier spelling of this paragraph used it as one (#14913
+round 4, P2 — re-measured from `scores.json` → `relation_edges.unplanted_rows`). The axis that
+separates them is whether the endpoint's TEXT exists in the tier at all:
 
-⛔ **THE SIX ARE NOT ALL INVENTED TOKENS**, and the earlier spelling of this paragraph said they
-were — then repeated the error in its own correction, so this version is a substring search against
-`corpus/corpus.json` per tier (#14913 rounds 2–3, P2): exactly TWO of the six endpoints occur
-VERBATIM in their own tier's text — `the launch` (`Who is the launch customer …`) and `slow
-onboarding` (`so slow onboarding causes …`) — so those two rows are a real span PROMOTED to an
-entity, not an invented phrase. Two more are close paraphrases of their tier's own sentence
-(`private deployment in Acme's own region` ← `a private deployment in their own region`;
-`one-year schema freeze` ← `the schema frozen for a year`). The remaining four — `platform teams running
-agents in production`, `durable memory across redeploys`, `agent-memory for production agents`,
-`customer churn` — appear nowhere in their tier's text as written, and those are the invention
-signal. The population is unchanged (an edge naming no DECLARED entity of its tier), which is why
-the table below is unchanged.
+- **11 rows name endpoints the tier's text contains** (e.g. `the nightly job` → `hot-region
+  compaction`, `Kimmy` → `12 March design review`, `Tortoise` → `the graph`) — a real phrase
+  connected to something the ground truth does not plant;
+- **9 rows name an endpoint whose text does not occur in the tier** — the invention axis the issue's
+  T5 asked about, and the population below (a count-measured nine, not the six an earlier cut
+  listed):
 
 | tier | profile | predicate | endpoints |
 |---|---|---|---|
-| T-alias | product-strategy | dependsOn | `private deployment in Acme's own region` → `the launch` |
-| T-alias | product-strategy | dependsOn | `one-year schema freeze` → `the launch` |
-| T-cross-document | product-strategy | dependsOn | `platform teams running agents in production` → `durable memory across redeploys` |
-| T-cross-document | product-strategy | hasPart | `agent-memory for production agents` → `durable memory across redeploys` |
-| T-mitigation | core | IMPL | `slow onboarding` → `customer churn` |
-| T-mitigation | product-strategy | IMPL | `slow onboarding` → `customer churn` |
+| T-mitigation | core | IMPL | `slow onboarding` -> `customer churn` |
+| T-mitigation | product-strategy | IMPL | `slow onboarding` -> `customer churn` |
+| T-alias | product-strategy | dependsOn | `private deployment in Acme's own region` -> `the launch` |
+| T-alias | product-strategy | dependsOn | `one-year schema freeze` -> `the launch` |
+| T-cross-document | product-strategy | dependsOn | `platform teams running agents in production` -> `durable memory across redeploys` |
+| T-cross-document | product-strategy | hasPart | `agent-memory for production agents` -> `durable memory across redeploys` |
+| T-nand | core | related | `blue dashboard palette` -> `dashboard palette` |
+| T-nand | core | related | `red dashboard palette` -> `dashboard palette` |
+| T-nand | product-strategy | related | `blue dashboard palette` -> `the dashboard` |
 
-The remaining 14 are *stated but unplanted* — real phrases from the text that connect entities the
+⛔ **NOT ALL NINE ARE INVENTED TOKENS**, and both earlier spellings of this paragraph got this wrong
+— the first said all six were invented, the second claimed verbatim matches with quotations that do
+not contain them. Re-measured by substring search against `corpus/corpus.json` per tier (#14913
+rounds 2–4, P2): **two** of the nine name text that occurs VERBATIM in their own tier (`the launch`
+in `Who is the launch customer …`; `slow onboarding` in `so slow onboarding causes …`), so those are
+a real span PROMOTED to an entity. **Two** are close paraphrases of the tier's own sentence
+(`private deployment in Acme's own region` ← `a private deployment in their own region`;
+`one-year schema freeze` ← `the schema frozen for a year`). The remaining **five** —
+`platform teams running agents in production`, `durable memory across redeploys`,
+`agent-memory for production agents`, `customer churn`, `blue/red dashboard palette` — appear nowhere
+in their tier's text as written, and those are the invention signal.
+
+The remaining 11 are *stated but unplanted* — real phrases from the text that connect entities the
 tier's ground truth does not plant (e.g. `Kimmy → 12 March design review`, `hot-region compaction →
 the read path`). **The 0.200 is therefore a floor, not a verdict on invention**: the precision rule
-is deliberately conservative (it credits only the tier's planted pair), and four of those six
+is deliberately conservative (it credits only the tier's planted pair), and five of those nine
 endpoints name text that does not exist in the tier at all — `platform teams running agents in
 production`, `durable memory across redeploys`, `agent-memory for production agents`,
-`customer churn` — which is the honest signal that the extractor still manufactures entities. The
-other two are spans the text DOES contain, promoted to entities (§4's correction), which is a
-different defect: over-promotion rather than invention.
+`customer churn`, and the composed `blue/red dashboard palette` — which is the honest signal that
+the extractor still manufactures entities. Two more are spans the text DOES contain, promoted to
+entities, and two are paraphrases of the tier's own sentence (§4): over-promotion and rephrasing
+rather than invention, which is a different defect with a different fix.
 
 ## 5. The two baselines, and what they can and cannot support
 
