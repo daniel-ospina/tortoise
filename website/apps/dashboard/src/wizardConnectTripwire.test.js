@@ -488,7 +488,12 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
 // handlers, which behave identically with a default still in place. These four
 // assertions are the ones the mutants redden.
 test('#14907: nothing is picked on load, and nothing renders below the picker until it is', () => {
-  const owner = ownerBranch()
+  // `ownerBranch()` returns a slice run through `stripBlockAndWholeLineComments`,
+  // which (this file's header, :41-45) leaves INLINE/trailing `//` in place — so a
+  // pin read from it could be defeated by a decoy comment on the same line, or
+  // false-reddened by a comment that merely mentions the banned text. The
+  // quote-aware `stripComments` closes both, and is applied to the whole slice.
+  const owner = stripComments(ownerBranch())
   // Strip comments on BOTH assertions below. The file's own header (:41-42) records
   // this exact defect class: `stripBlockAndWholeLineComments` is not quote-aware and
   // leaves INLINE/trailing `//` in place, so a decoy comment carrying the pinned
@@ -520,7 +525,7 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
 // suite green. The grid call site and the sessions-panel guard are pinned here,
 // at the place the product reads them.
 test('#14907: the wizard mount excludes the recording tile and the sessions panel AT THE CALL SITE', () => {
-  const src = stripBlockAndWholeLineComments(mainJsx)
+  const src = stripComments(mainJsx)
   // `MemorySources` is one component mounted on both surfaces, so the exclusion
   // is the call site's argument — not a helper capability.
   assert.match(src,

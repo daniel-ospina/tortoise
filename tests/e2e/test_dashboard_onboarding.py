@@ -1252,6 +1252,11 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     # #14907: and that advance is the connect step's ONLY forward control
     # ("Skip for now" is deleted), so it names the step it actually goes to.
     page.get_by_role("button", name="Done — continue to data sources").click()
+    # #3513: the connect advance lands on the Data-sources step (index 3), so the
+    # journey must take THAT step's advance before `div.done` exists at all
+    # (`wizardStep === 4`). Dropping this line left the test red on the WALK, not
+    # only on the copy — the retargeted assertions below would never be reached.
+    _skip_data_sources_to_done(page)
     # VISIBLE final screen. review cycle 6 (item 2): the deleted observation
     # phrase was also text inside the sr-only step announcement (clipped, not
     # display:none), so an unscoped `body` assertion would still pass if only the
