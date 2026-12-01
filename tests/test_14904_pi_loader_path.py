@@ -913,7 +913,7 @@ def test_the_TRUST_answer_outranks_loader_ignores_file(project, tmp_path, monkey
     trust abstention is the answer that can actually be acted on, so it is consulted
     first.
     """
-    home = _home_without_extension(tmp_path, monkeypatch)
+    _home_without_extension(tmp_path, monkeypatch)
     (project / ".mcp.json").write_text(json.dumps(
         {"mcpServers": {"tortoise": {"url": "https://stale.invalid/mcp"}}}),
         encoding="utf-8")
