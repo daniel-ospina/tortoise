@@ -10649,8 +10649,9 @@ function claimIntentInFlight() {
                               protects (the edge landing while the user is on this
                               page) it is already in the tree and only its CHILD
                               arrives when the edge lands — which is what makes the
-                              announcement fire. On a RE-ENTRY path nothing
-                              transitions at all; see below.
+                              announcement fire. The region does not survive the
+                              step, though, so on a RE-ENTRY path it remounts
+                              rather than transitions; see below.
                               ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
                               corrections, both measured:
                               (a) "just called" asserted RECENCY this input cannot
@@ -10676,13 +10677,17 @@ function claimIntentInFlight() {
                               the user is on this page) it is already mounted and
                               only its CHILD arrives. The picker requirement moved
                               onto the CHILD condition below, so no sentence prints
-                              without a harness picked. On a RE-ENTRY path nothing
-                              transitions, so there is nothing to announce: where
-                              the pick is known (step 3 → Back after one), region
-                              and child were already committed together before the
-                              user arrived; where it is null (resume, or "Skip for
-                              now" — the same Back path note (b) above records),
-                              no child renders at all. */}
+                              without a harness picked. On a RE-ENTRY path the
+                              whole connect subtree remounts (it is scoped to
+                              `wizardStep === 2`), so region and child commit in
+                              the SAME frame there — the rule above buys that path
+                              nothing, and this fix does not claim it does: where
+                              the pick is known the success line is simply part of
+                              the page the user lands on, and where it is null
+                              (resume, or "Skip for now" — note (b) above records
+                              that same Back path) no child renders at all. What
+                              the rule protects is the case this page cannot give
+                              up: the edge landing while the user is on it. */}
                           </>)}
                           <div role="status">
                             {wizardHarness && serverHarnessConnected && (
