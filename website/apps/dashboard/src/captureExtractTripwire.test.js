@@ -37,6 +37,7 @@ function statusRegionAt(from = 0) {
 function stripComments(src) {
   return src
     .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '')  // JSX comment { /* … */ } — braces included
+    .replace(/\{\s*\/\/[^\n]*\n?\s*\}/g, '')        // the line-comment container { // … }
     .replace(/\/\*[\s\S]*?\*\//g, '')                // bare block comment
     .replace(/\/\/[^\n]*/g, '')                      // line comment
 }
@@ -354,24 +355,33 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // region is pick-gated again, in the same frame as its child (measured: 12 pass /
   // 0 fail). The container is the boundary that catches it: the FIRST pick gate inside
   // `.harness-connect` must be the picker gate itself.
-  // ⛔ THE LIMIT OF A TEXT PIN, STATED RATHER THAN OVERCLAIMED — and it is ONE class, not a
-  // growing list: this reads a CONDITION and its OPERATOR, so `{wizardHarness &&`,
-  // `{(wizardHarness) &&`, `{!!wizardHarness &&`, `{Boolean(wizardHarness) &&` and
-  // `{wizardHarness ? … : null}` are all caught (each measured red). What it cannot catch is
-  // a gate whose condition is a DIFFERENT EXPRESSION that happens to mean the same thing
-  // here — `{harnessPickEstablished && (`, the codebase's own derived flag, passes
-  // (measured 12/0). That is not a spelling of this condition, it is another condition:
-  // closing it needs an AST check of the JSX tree, which a file-text pin cannot do.
-  // Stating the class once is honest; enumerating spellings forever would not be.
+  // ⛔ WHAT THIS PIN IS: A TRIPWIRE OVER MEASURED SHAPES, NOT A PROOF THAT THE REGION IS
+  // UNGATED. Review found four successive spellings that walked through this check, each
+  // fixed, and the honest way to end that round is to state the surface instead of chasing
+  // the next spelling. Caught, each measured red (11 pass / 1 fail):
+  //   {wizardHarness && ( · {(wizardHarness) && ( · {!!wizardHarness && ( ·
+  //   {Boolean(wizardHarness) && ( · {wizardHarness ? ( … ) : null   — as a wrapper around
+  //   the picker AND the region (this assert), or around the region alone (the window
+  //   assert); `{wizardHarness &&` dropped from the child; a bare `{\s*serverHarnessConnected`
+  //   gate; an ungated element wrapper in the window; and a pick-dependent ATTRIBUTE on the
+  //   region tag (`hidden={!wizardHarness}` etc. — asserted just below).
+  // ⛔ NOT CAUGHT, and this is the measured reason rather than a shrug: a gate whose
+  // condition steps through a COMPARISON before its `&&` — `wizardHarness !== null &&`,
+  // `typeof wizardHarness !== 'undefined' &&`, `wizardHarness === null ? null : ( … )`. A
+  // text pin cannot tell that comparison from the file's own legitimate ones: add `===`/
+  // `!==` to the detector and its FIRST match moves to an earlier `wizardHarness === s.id`
+  // idiom (verified: match index 41112 vs the picker gate at 46918 in the stripped text) —
+  // i.e. the pin would red CORRECT code. Nor is a gate on a DIFFERENT EXPRESSION caught
+  // (`{harnessPickEstablished && (`, the codebase's own derived flag, 12/0 measured), nor a
+  // compound condition longer than the 64-char span the detector allows.
+  // → Closing these needs a JSX AST, not a better regex; filed as #14941 rather than papered
+  // over here. This pin stays a tripwire, and it now says so instead of implying a proof.
   const connectAt = code.lastIndexOf('<div className="harness-connect">', gateOpen)
   assert.ok(connectAt !== -1 && connectAt < gateOpen,
     'the connect container must open before the picker gate — re-derive this pin')
-  // Match the gate by CONDITION and OPERATOR, not by one spelling: `{wizardHarness &&`,
-  // `{(wizardHarness) &&`, `{!!wizardHarness &&`, `{Boolean(wizardHarness) &&` and
-  // `{wizardHarness ? ( … ) : null}` are all gates on the same condition, and a detector
-  // that only knew `&&` let the ternary and the wrapped call through at 12/0 (measured).
   // Any `{`-headed expression that reaches `wizardHarness` within a short span and then
-  // continues into `&&` or `?` counts as a gate on it.
+  // continues into `&&` or `?` counts as a gate on it. `&&`-only let a ternary and a wrapped
+  // call through at 12/0; comparisons are excluded on purpose — see the scope note above.
   const PICK_GATE = /\{\s*[^{}]{0,64}?wizardHarness\s*\)*\s*(?:&&|\?)/
   const firstGateRel = code.slice(connectAt).search(PICK_GATE)
   assert.equal(firstGateRel === -1 ? -1 : connectAt + firstGateRel, gateOpen,
@@ -386,6 +396,18 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // the shipped code needed only the connection (measured 12 pass / 0 fail with #14907 P1
   // back). The negative assert below likewise has to tolerate whitespace between `{` and the
   // identifier, or `{ serverHarnessConnected && (` escapes it by one space.
+  // ⛔ THE REGION TAG ITSELF MUST NOT DEPEND ON THE PICK. An attribute gate keeps the
+  // region out of the a11y tree until a harness exists, so picking a leaf exposes it in the
+  // same paint frame as its child — the same regression as wrapping it, reached through an
+  // attribute rather than a wrapper (measured 12/0 before this assert: `hidden={!wizardHarness}`,
+  // `aria-hidden={!wizardHarness}`, and a pick-dependent `style` all walked through).
+  const regionTag = code.slice(statusAt, code.indexOf('>', statusAt) + 1)
+  assert.doesNotMatch(regionTag, /wizardHarness/,
+    'the live connection region TAG must not depend on the pick — an attribute gate '
+    + '(`hidden={!wizardHarness}`, `aria-hidden={!wizardHarness}`, a pick-dependent style) '
+    + 'keeps the region out of the a11y tree until a harness exists, so its exposure lands '
+    + 'in the same paint frame as its child and the announcement never fires. observed tag: '
+    + JSON.stringify(regionTag))
   const region = code.slice(statusAt, navAt)
   assert.match(region, /\{\s*(?:wizardHarness\s*&&\s*serverHarnessConnected|serverHarnessConnected\s*&&\s*wizardHarness)\s*&&\s*\(/,
     'the caption inside the always-mounted region must itself require a picked harness AND '
