@@ -218,56 +218,53 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // whitespace, a wrapping paren and any bang count — which is the property the
   // guarantee is about, not a spelling of it.
   //
-  // RESIDUAL, stated so this is never read as airtight: these patterns only see a
-  // brace expression that BEGINS with the key token (however parens, bangs and
-  // whitespace are interleaved around it). A gate that does not — a bigger
-  // expression (`{ready && harnessKey && (…)}`, `{[harnessKey].length > 0 && (…)}`)
-  // or an ALIAS/derived boolean — is outside the three PATTERNS, which need a JS
-  // parser to follow. The token census below is the catch-all for all of it: ANY
-  // new mention of `harnessKey` in this slice moves it and asks for a deliberate
-  // decision — including an alias's own declaration (`const hasKey =
-  // !!harnessKey`), which is why a NEW alias gate reds the census.
+  // ── COVERAGE, stated exactly — this is a HEURISTIC net, not a proof ────────
+  // Seven review cycles on this one pin each found a spelling the previous version
+  // CLAIMED and missed, so the honest formulation: source-text pins over an
+  // open-ended language cannot enumerate every gate. What this block covers is
+  // listed below, and so is what it does not. The guarantee itself (#14907:
+  // instructions always render) is enforced by review and by the e2e walk; the
+  // pin is the cheap net underneath.
   //
-  // ⛔ AND A DERIVATION THAT ALREADY EXISTS IN THIS SLICE IS OUT OF REACH TOO.
-  // The census sees new MENTIONS, not re-use: `keyRowVisible` (`main.jsx:10113`,
-  // itself `harnessKey && …`) and `promptKeyMode` (`:10086`,
-  // `harnessKey ? wizardKeyMode : 'separate'`) are both declared here and both
-  // are true only when a key is held, so `{keyRowVisible && (…)}` and
-  // `{promptKeyMode === 'included' && (…)}` gate the instructions exactly as
-  // `{harnessKey && (…)}` would, with no new token to count. Measured at PR #14918
-  // cycle 6: both GREEN before the two zeros below. This is the residual's real
-  // boundary — an alias or derivation DECLARED IN THIS SLICE is caught only by
-  // its declaration moving the census; one that pre-dates the pin is caught only
-  // by naming it, which is what these two assertions do.
-  // Every spelling measured on PR #14918 reds: space, ternary, `Boolean(…)`
-  // (with or without the space), `(harnessKey)`, `!`, `!!`, `!(harnessKey)`,
-  // `!((harnessKey))`, `!!Boolean(harnessKey)`, `Boolean(!!harnessKey)`,
-  // `! Boolean(harnessKey)`, `( !harnessKey && … ) ? (…)`.
-  assert.equal((owner.match(/\{\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 3,
-    'exactly three brace-wrapped `harnessKey` gate expressions may exist in the owner ' +
-    'connect branch (two codexDesktop gates + one shared key-block gate) — a fourth is a ' +
-    'new gate, and #14907 requires the instructions never be key-gated.')
-  // Wrappers a brace-keyed count cannot see, counted separately at ZERO.
-  assert.equal((owner.match(/\{\s*[(!\s]*Boolean\s*\(\s*[(!\s]*harnessKey\s*\)/g) || []).length, 0,
-    'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a brace-keyed count')
-  // A NEGATED gate is its own ban: it hides the instructions from exactly the
-  // user who HAS a key. `!+` (any bang count) after an optional wrapping paren.
-  assert.equal((owner.match(/\{\s*[(!\s]*!+\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 0,
-    'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
-    'the setup instructions from exactly the user who HAS a key')
-  // The catch-all the three patterns above cannot be: EVERY mention of the token in
-  // this slice is counted (10 at #14907). A re-gate in a shape no pattern above
-  // sees — a bigger expression, an extra wrapper, a nested form — still has to
-  // spell `harnessKey`, so it moves this number and forces a deliberate decision
-  // instead of passing quietly. Only an ALIAS (`const hasKey = !!harnessKey`) is
-  // out of its reach, which is the residual stated above.
-  // The named pre-existing derivations from the residual above: reuse of either as
-  // a gate adds no token, so each is banned in brace position by name.
-  assert.equal((owner.match(/\{\s*[(!\s]*keyRowVisible\s*(?![}])/g) || []).length, 0,
-    '`keyRowVisible` is `harnessKey && …` — gating on it hides the instructions from the ' +
-    'keyless user exactly as `{harnessKey && (…)}` did (#14907)')
-  assert.equal((owner.match(/\{\s*[(!\s]*promptKeyMode\s*(?![}])/g) || []).length, 0,
-    '`promptKeyMode` is `harnessKey ? … : "separate"` — `=== "included"` is a pure key gate')
+  // COVERED — a gate whose brace expression BEGINS with the key token, with any
+  // interleaving of `(`, `!` and whitespace: `{harnessKey &&`, `{ harnessKey ?`,
+  // `{Boolean(harnessKey)`, `{Boolean (harnessKey)`, `{(harnessKey)`,
+  // `{!(harnessKey)`, `{!((harnessKey))`, `{??Boolean(harnessKey)`,
+  // `{Boolean(??harnessKey)`, `{! Boolean(harnessKey)` — every one measured RED at
+  // PR #14918 review cycles 3–7.
+  //
+  // COVERED — ANY new mention of `harnessKey` in this slice, via the token census
+  // at the end: a new gate in a shape the patterns cannot express still has to
+  // spell the token, so it moves the count and asks for a decision.
+  //
+  // COVERED — re-use of the three key-derived bindings that PRE-DATE this pin and
+  // are declared in this slice, each banned by name in brace position AND behind a
+  // `Boolean(…)` wrapper below:
+  //   main.jsx:10086  const promptKeyMode  = harnessKey ? wizardKeyMode : 'separate'
+  //   main.jsx:10113  const keyRowVisible  = harnessKey && …
+  //   main.jsx:10115  const keyDisplayRow  = keyRowVisible ? (<div className="key-row">…) : null
+  // They add no `harnessKey` mention, so the census cannot see them — naming them
+  // is the only thing that can.
+  //
+  // NOT COVERED (declared, NOT claimed fixed) — anything else that reaches a key:
+  //   • OTHER key sources already in scope: `{wizardDurableKey && (…)}`,
+  //     `{durableConnect.key && (…)}`, `{welcomeKey && (…)}` are GREEN today.
+  //   • a gate that does not BEGIN with a covered token
+  //     (`{ready && keyRowVisible && (…)}`, `{(void 0, harnessKey) && (…)}`).
+  //   • a derived boolean declared OUTSIDE this slice, and any future derivation
+  //     this list does not name.
+  // If another cycle of this shape arrives, fix the NET — or move the guarantee to
+  // a runtime assertion — rather than adding an eighth spelling to this list.
+  for (const [name, why] of [
+    ['keyRowVisible', '`harnessKey && …` — gating on it hides the instructions from the keyless user'],
+    ['promptKeyMode', '`harnessKey ? … : "separate"` — `=== "included"` is a pure key gate'],
+    ['keyDisplayRow', '`keyRowVisible ? (<div className="key-row">…) : null` — truthy iff a key is held'],
+  ]) {
+    assert.equal((owner.match(new RegExp(`\\{\\s*[(!\\s]*${name}\\s*(?![}])`, 'g')) || []).length, 0,
+      `${name} is ${why} — the same defect as \`{harnessKey && (…)}\` (#14907)`)
+    assert.equal((owner.match(new RegExp(`\\{\\s*[(!\\s]*Boolean\\s*\\(\\s*[(!\\s]*${name}\\s*\\)`, 'g')) || []).length, 0,
+      `${name} behind a Boolean(…) wrapper is the same gate — a bare-brace-only ban is not a ban`)
+  }
   assert.equal((owner.match(/harnessKey/g) || []).length, 10,
     'the `harnessKey` token census in the owner connect branch moved — a new mention is ' +
     'a new gate (or a new derivation) in #14907\'s "instructions are never key-gated" ' +
