@@ -136,6 +136,7 @@ from .validity import (  # #2350: the ONE home for the precision PROP NAMES
 )
 from .live import lifecycle_props_by_rendering, keys_rendering_as  # #9649 review 13: shape-independent presence
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
+from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
 from .live import _live_only  # #6597 dream coverage closure mirrors EP liveness
 from .live import decay_clause, _terminal_excluded  # #2490 vacuity decay + terminal predicate
 from .live import _current_status_clause  # #4058 canonical current-status allow-list
@@ -10807,11 +10808,20 @@ def _endpoint_is_terminal(info: dict) -> bool:
     guards must move with it (the cross-check is
     ``tests/test_ingest_event_endpoint.py``'s terminal-status pins).
 
-    ⛔ It reads the LIFECYCLE WORD only, matching the primitive (#13450): the
-    position axis (``isClosed`` / a ``terminal`` pipeline slot) is deliberately
-    NOT part of this prediction, because the primitive does not refuse it.
-    Adding it here without the primitive would make Phase 1 refuse bundles step
-    3 accepts; adding it to BOTH is the open decision #13450 records.
+    ⛔ It reads the LIFECYCLE WORD only, and that is now a DECISION rather than
+    an open question (#13450 round 2): the position axis (``isClosed`` / a
+    ``terminal`` pipeline slot) is deliberately NOT part of this prediction,
+    because the primitive does not refuse it — see ``create_direct_edge``'s
+    guard for the reason, which is the SAME reason. The two must move together:
+    adding the axis here alone makes Phase 1 refuse bundles step 3 accepts, and
+    adding it to the primitive alone makes Phase 1 accept a bundle that then
+    aborts MID-WRITE (the earlier items committed, the edge refused).
+
+    Pinned by
+    ``tests/test_13450_ep_position_axis_participation.py::
+    test_the_prediction_and_the_door_answer_one_question``, which drives BOTH
+    surfaces over one fixture per axis and asserts the prediction equals the
+    door's verdict — so widening either half alone reds.
     """
     status = info.get("status")
     return bool(
@@ -18710,9 +18720,24 @@ class TortoiseSDK:
         # (matches nothing → no write) into the terminal classification
         # (`terminal_ids`), which clears any stale flag and keeps the id out
         # of the in-memory mirror. `_sanitize_props` already rejects the
-        # legacy `outdated` flag prop (#2491), so `status` is the complete
-        # born-terminal surface.
-        _born_terminal = status in TERMINAL_EXCLUDED_STATUSES
+        # legacy `outdated` flag prop (#2491).
+        # ⛔ #13450: `status` is NOT the whole born-terminal surface, and this
+        # read used to claim it was. The position axis at birth arrives through
+        # the props passthrough — `live.ending_axes` documents that `isClosed`
+        # rides it VERBATIM (no reserved name, nothing coerces it) — so a caller
+        # minting a born-CLOSED point (or one parked in a `terminal` slot) had a
+        # record ended on an axis this read did not see, and the CREATE map gave
+        # it an `ep_dirty` stamp it can never shed: the #2422 ghost class THIS
+        # COMMENT says must not exist. Measured on this head: `create_point(...
+        # props={'isClosed': True})` stored `ep_dirty=true`.
+        # The axes are answered from the row IN HAND (`props`, no graph read), so
+        # the widening costs nothing. `status` was already popped OUT of `props`
+        # above (`status = props.pop("status", "live")`), so the two sources
+        # here cannot disagree about the word.
+        _born_terminal = bool(ending_axes(
+            status, False,
+            is_closed=props.get("isClosed"),
+            stage_slot=props.get("pipelineSlot")))
         # THE FIRST WRITE in this method is `_advance_ep_version`, which stamps the
         # epoch the CREATE below reuses — so an aborted write fails THERE, and
         # wrapping only the CREATE would leave this path unretried, making the
@@ -27989,17 +28014,28 @@ class TortoiseSDK:
             """
             if result.result_set:
                 return True
+            # #13450: BOTH axes ride the SAME read. The CAS statement above
+            # already treats a position-axis-ended row as terminal —
+            # ``_terminal_excluded('n.status')`` carries the ``isClosed`` /
+            # ``terminal``-slot conjuncts since #13034 — so a witness that asked
+            # only the lifecycle WORD would answer "the write never landed" for
+            # a closed Point and re-raise the graph abort instead of the
+            # documented ``ValueError``: two halves of one question disagreeing,
+            # which is the defect class this issue closes.
             rows = proj.g.query(
-                "MATCH (n:Point {id:$id}) RETURN n.status, n.outdated",
+                "MATCH (n:Point {id:$id}) "
+                "RETURN n.status, n.outdated, coalesce(n.isClosed, false), "
+                "       n.pipelineSlot",
                 params={"id": id},
             ).result_set
             if rows:
-                status, outdated = rows[0]
+                status, outdated, is_closed, pipeline_slot = rows[0]
                 # PRESENCE alone is not terminality (#8854 review round 4 P2):
                 # the rebuild's replay can land the node live between the CAS
                 # and this read, and claiming "already terminal" for a live
                 # point is the exact failure this PR closes.
-                if status in TERMINAL_EXCLUDED_STATUSES or outdated:
+                if ending_axes(status, outdated, is_closed=is_closed,
+                               stage_slot=pipeline_slot):
                     raise ValueError(
                         f"Point {id!r} is already terminal — retraction is terminal")
             return False
@@ -37223,14 +37259,34 @@ class TortoiseSDK:
           - terminal-endpoint guard: `status NOT IN {superseded, retracted}`
             (a direct edge incident to a terminal point would recreate the
             terminal-point propagation hazard).
-            ⛔ This guard reads the LIFECYCLE WORD only — knowingly (#13450): a
-            position-axis ending (``isClosed`` / a ``terminal`` pipeline slot)
-            is NOT refused here. The edge is stored and priced by nothing (EP's
-            direct-edge arm filters with the shared Cypher predicate), which is
-            the residual #13450 names; widening it means widening
-            ``_endpoint_is_terminal`` too, and that is a separate decision about
-            which ingest bundles abort. Pinned by
-            ``tests/test_13450_ep_position_axis_participation.py``.
+            ⛔ This guard reads the LIFECYCLE WORD only — a DECISION, taken here
+            rather than drifted into (#13450 round 2): a position-axis ending
+            (``isClosed`` / a ``terminal`` pipeline slot) is knowingly NOT
+            refused at this door. Three reasons, in the order they decide it:
+
+            1. The axes do not end the same KIND of thing. The word axis is the
+               CLAIM's own retirement vocabulary (retracted / superseded /
+               archived / outdated / deprecated) — a caller re-wiring a
+               WITHDRAWN claim, which is the #2422 hazard. The position axis is
+               a workflow state of an ENTITY: a closed issue or a released
+               project has a finished RECORD while the thing keeps being
+               referenced, so extraction legitimately links new claims and
+               documents to it.
+            2. The hazard this guard exists for is already closed at the READ.
+               EP's direct-edge arm and ``_affected_factors`` Batch 2 filter
+               with the shared predicate, position axis included (#13450's
+               first half), so an edge to a closed endpoint prices nothing and
+               the refusal would be defence in depth, never the load-bearing
+               gate.
+            3. Widening is not local. ``_endpoint_is_terminal`` is ingest
+               Phase-1's PREDICTION of this statement, so the axis here also
+               decides which whole ingest BUNDLES abort — a bundle referencing a
+               closed issue would be refused outright. That is an
+               ingestion-policy change, not a consistency fix.
+            The prediction must move with this statement in the SAME change,
+            either direction — pinned by
+            ``tests/test_13450_ep_position_axis_participation.py::
+            test_the_prediction_and_the_door_answer_one_question``.
         op_type ∈ {IMPL, NAND}.
 
         Promotion (CYCLE-24 promotion-on-created-only pin): `promote_source`
@@ -38580,11 +38636,20 @@ class TortoiseSDK:
             EP signals. Flags IMPL/NAND edges (operator-mediated OR direct
             per the reification rule) where:
               * stale         — edge incident to a retracted/superseded/
-                                outdated/archived/deprecated Point (or the
-                                legacy outdated=true flag). STALE_TERMINAL_STATUSES
-                                is the canonical exclusion set, so this list
-                                tracks it — the legacy `deprecated` member
-                                included (#4058). suggested_action is
+                                outdated/archived/deprecated Point, to a
+                                record the POSITION axis ended (`isClosed`, or
+                                a stage in the `terminal` pipeline slot), or to
+                                one carrying the legacy outdated=true flag.
+                                #13450: this arm reads `live.ending_axes`, so
+                                the WORD vocabulary above is reached through
+                                `live.TERMINAL_EXCLUDED_STATUSES` and this list
+                                tracks that — the legacy `deprecated` member
+                                included (#4058); `STALE_TERMINAL_STATUSES`
+                                below is the same derivation, kept as the public
+                                name, and is no longer read here. The
+                                `detail.status` report names the axis
+                                (`live(isClosed)`, `live(outdated)`) instead of
+                                the status word alone. suggested_action is
                                 "re-point" when a CORRECTS successor exists,
                                 else "prune".
               * contested     — edge incident to a claim with high posterior
@@ -39236,18 +39301,31 @@ class TortoiseSDK:
         proj = self._get_proj()
         ids = sorted({e["from"] for e in edges} | {e["to"] for e in edges})
 
-        # Endpoint statuses (terminal / legacy outdated flag).
+        # Endpoint currency — BOTH axes, from the SAME read (#13450). This row
+        # used to ask the lifecycle WORD only (terminal status / the legacy
+        # `outdated` flag), while the variance scan below already filtered with
+        # the shared `_terminal_excluded` predicate — position conjuncts
+        # included — so a CLOSED endpoint was "not stale" here and "not
+        # contested" there, i.e. two arms of one scan answering the one currency
+        # question from different sources. `isClosed` / `pipelineSlot` ride the
+        # SAME query that was already fetching `status`/`outdated`: no second
+        # round trip.
         rows = proj.g.query(
             "MATCH (n:Point) WHERE n.id IN $ids "
-            "RETURN n.id, n.status, coalesce(n.outdated, false)",
+            "RETURN n.id, n.status, coalesce(n.outdated, false), "
+            "       coalesce(n.isClosed, false), n.pipelineSlot",
             params={"ids": ids},
         ).result_set
         statuses = {r[0]: r[1] for r in rows}
-        outdated = {r[0]: bool(r[2]) for r in rows}
-        stale_endpoint = {
-            pid for pid in ids
-            if statuses.get(pid) in STALE_TERMINAL_STATUSES or outdated.get(pid)
+        # ⛔ The AXIS LIST, not a bool: the diagnostic below reports WHICH axis
+        # ended the record, and a boolean loses it — a closed endpoint printing
+        # its status word (`live`) is the same defect in the explanatory
+        # direction (#13450).
+        ending = {
+            r[0]: ending_axes(r[1], bool(r[2]), is_closed=r[3], stage_slot=r[4])
+            for r in rows
         }
+        stale_endpoint = {pid for pid in ids if ending.get(pid)}
         # CORRECTS successors for stale endpoints → re-point vs prune.
         successors: dict[str, str] = {}
         if stale_endpoint:
@@ -39337,11 +39415,19 @@ class TortoiseSDK:
         # terminal claim as contested AND stale (the variance scan above
         # already excludes it via _terminal_excluded — the flag class must
         # not slip through this leg).
+        # #13450: the flag conjunct is now the SHARED keep-direction predicate
+        # (`_terminal_excluded`), so this leg reads the POSITION axis too. That
+        # is not cosmetic: the stale set above is position-aware as of this
+        # change, so leaving this arm word-only would flag a closed endpoint
+        # CONTESTED *and* STALE — the double-flag #2490's gate-consistency note
+        # exists to forbid ("terminal claims … must surface as stale, never
+        # contested"). The live-only allow-list is unchanged and still excludes
+        # DRAFT endpoints, which the shared predicate alone would keep.
         rows = proj.g.query(
             "MATCH (op:Point {is_operator:true})-[r:NAND]->(n:Point) "
             "WHERE n.is_operator = false "
             "  AND (n.status IS NULL OR n.status = 'live') "
-            "  AND coalesce(n.outdated, false) = false "
+            f"  AND {_terminal_excluded('n.status')} "
             "RETURN DISTINCT n.id",
         ).result_set
         for (pid,) in rows:
@@ -39354,6 +39440,8 @@ class TortoiseSDK:
                 e["relation"])
         contradictory = {k for k, v in pair_rels.items()
                          if {"IMPL", "NAND"} <= v}
+
+        from .ep import _input_status_label  # #13450: ONE spelling of the axis display
 
         entries: list[dict] = []
         for e in edges:
@@ -39373,13 +39461,18 @@ class TortoiseSDK:
                 chosen = stale_pids[0]
             if chosen is not None:
                 pid = chosen
-                display_status = statuses.get(pid)
-                if display_status not in STALE_TERMINAL_STATUSES:
-                    # Legacy invalidate: status stayed 'live' but the
-                    # outdated=true flag marks it stale — report the
-                    # signal that actually made it stale.
-                    display_status = "outdated" if outdated.get(pid) \
-                        else (display_status or "unknown")
+                # #13450: report the signal that ACTUALLY made the endpoint
+                # stale, from the same `ending_axes` answer the stale set was
+                # built from. The legacy invalidate class (status stayed `live`,
+                # flag set) is one axis among four now, so the old two-way
+                # `outdated` / status-word branch printed the one word that says
+                # the record is CURRENT for the other two (`live` for a closed
+                # endpoint). `ep._input_status_label` is the ONE spelling of
+                # this display (status word, plus the axis names in parentheses);
+                # reused rather than restated. Lazy import: `ep` is the heavy
+                # module and `sdk` already resolves it lazily in this class.
+                display_status = _input_status_label(
+                    statuses.get(pid), ending.get(pid, ()))
                 entries.append({
                     "from": frm, "to": to, "relation": rel,
                     "issue": "stale",
@@ -40287,10 +40380,18 @@ class TortoiseSDK:
                 # flag, so mirroring it would only pin the mirror. Same
                 # posture as `analyze.py`'s keyless-legacy-node handling.
                 "AND n.id IS NOT NULL "
-                "AND NOT coalesce(n.status, 'live') IN $terminal "
-                "AND coalesce(n.outdated, false) = false "
+                # #13450: the SAME keep-predicate the persist statement now
+                # uses, not the re-spelled word pair it used before. This is the
+                # READ half of that pair and the two must answer one question:
+                # a position-axis-ended row that still carries `ep_dirty` (every
+                # graph written before this change holds them) passes a word-only
+                # filter, is re-adopted into `_dirty_roots` on every fresh SDK,
+                # and can never be swept — the #2422 never-clearable root, which
+                # pins `_auto_dream_mode()` to 'local' for the instance's life.
+                # `_sweep_dirty_roots`' comment relies on exactly the filtering
+                # this line performs.
+                f"AND {_terminal_excluded('n.status')} "
                 "RETURN n.id",
-                params={"terminal": sorted(TERMINAL_EXCLUDED_STATUSES)},
             ).result_set
             loaded = {r[0] for r in rows}
             self._dirty_roots |= loaded
@@ -40762,13 +40863,21 @@ class TortoiseSDK:
                 lambda: proj.g.query(
                     "UNWIND $ids AS pid "
                     "MATCH (n:Point {id: pid}) "
-                    "WHERE NOT coalesce(n.status, 'live') IN $terminal "
-                    "AND coalesce(n.outdated, false) = false "
+                    # #13450: the shared KEEP predicate, not a re-spelled
+                    # `status`/`outdated` pair. It already answers the word axis
+                    # exactly as the two conjuncts here did (#2491's flag class
+                    # included) and adds the POSITION axis, so a point that is
+                    # ended only by `isClosed` or a `terminal` pipeline slot is
+                    # no longer stamped — the never-clearable dirty root (#2422)
+                    # this very statement's comment says must not exist. The
+                    # `terminal_ids` classification below reads the SAME statement
+                    # (non-persisted ∧ existing ⇒ terminal), so the two halves
+                    # stay one answer.
+                    f"WHERE {_terminal_excluded('n.status')} "
                     "AND NOT pid IN $stamped "
                     "SET n.ep_dirty = true, n.ep_dirty_at = $ep "
                     "RETURN pid",
                     params={"ids": dirty_ids,
-                            "terminal": sorted(TERMINAL_EXCLUDED_STATUSES),
                             "ep": ep_version,
                             "stamped": sorted(_stamped)},
                 ).result_set,

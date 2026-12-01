@@ -1096,6 +1096,327 @@ class TestNoReaderRespellsThePredicate:
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# 5b. #13450 round 2 — the VOCABULARY-MEMBERSHIP census
+# ══════════════════════════════════════════════════════════════════════════
+
+#: The canonical terminal vocabularies. A membership against ONE of these is a
+#: currency answer spelled inline — the shape every `sdk.py` row #13450 measured
+#: actually used, and the shape `_currency_comparisons` could not see: its
+#: comparator is an `ast.Name`, not a literal container, so the literal-container
+#: arm (#14796) answers zero hits for it.
+_VOCABULARY_NAMES = frozenset({
+    "TERMINAL_EXCLUDED_STATUSES",
+    "TERMINAL_STATUS_VALUES",
+    "LEGACY_NON_CURRENT_STATUS_VALUES",
+    "STALE_TERMINAL_STATUSES",
+    "STATE_EXCLUDED_STATUS",
+    "_INGEST_TERMINAL_STATUSES",
+})
+
+#: The modules this arm is applied to. ONE row, and the reason the others are
+#: absent is stated rather than left to inference: `tortoise/derived_invalidation.py`
+#: still spells three such memberships (`_retirement`, `invalidate` ×2) and its
+#: conversion is #14796's — a second lane there would collide, and listing it here
+#: first would red this test on another owner's uncommitted work. MEASURED at
+#: #13450's head: the other five `_CENSUS_MODULES` report ZERO, so this set is the
+#: whole converted population; #14796 adds its row when it lands.
+#: ⛔ A module NOT in this tuple has no coverage here — that is honest and visible,
+#: which is why the staging lives in this tuple rather than in a
+#: `(module, word)` exemption INSIDE a module the census claims to cover (the
+#: fail-open shape #13450's note rejects: an exemption there would also swallow
+#: any NEW bad membership in that module).
+_MEMBERSHIP_CENSUS_MODULES = ("tortoise/sdk.py",)
+
+#: Remaining word-only rows, one entry per CALLABLE (never per module, so a NEW
+#: membership in an exempted callable still reds). Each reason has to be about
+#: the ROW the membership is given.
+_MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("tortoise/sdk.py", "_raise_update_point_status_error"): (
+        "Not a currency answer: the row is already KNOWN dead (it came out of "
+        "`first_terminal_row`), and what this membership decides is which "
+        "REFUSAL SENTENCE the caller gets — #10183's AX rule 2 requires the "
+        "route a caller can actually take, and the #432 sentence names a verb "
+        "(`retract_point`) that itself refuses a flag-only row. The position "
+        "axis cannot change that choice."),
+    ("tortoise/sdk.py", "_endpoint_is_terminal"): (
+        "DECIDED word-only with the primitive it predicts (#13450 round 2). "
+        "Ingest Phase-1's prediction must equal `create_direct_edge`'s "
+        "verdict; that door knowingly accepts a position-axis-ended endpoint "
+        "because the position axis ends an ENTITY that keeps receiving "
+        "evidence links, while EP already strips it at the read — see the "
+        "site comment. Widening this half alone makes Phase 1 refuse bundles "
+        "step 3 accepts."),
+    ("tortoise/sdk.py", "TortoiseSDK._create_direct_edge"): (
+        "DECIDED word-only (#13450 round 2), the same decision the prediction "
+        "above records: the word axis is a CLAIM's retirement vocabulary (the "
+        "#2422 hazard), the position axis is an entity's workflow state, and "
+        "widening this statement also decides which whole ingest bundles "
+        "abort. Pinned per axis by "
+        "`test_13450_ep_position_axis_participation.py`."),
+    ("tortoise/sdk.py", "TortoiseSDK._check_endpoints"): (
+        "Reads a WRITE's own declared vocabulary, never a stored record's "
+        "currency: `declared`/`mint_status` are the status VALUES a bundle item "
+        "asks to be minted with, and this arm records the mint-time terminal "
+        "prediction. The POSITION axis is deliberately outside that prediction "
+        "and that is a decision, not an oversight: an item CAN declare "
+        "`isClosed`/`pipelineSlot` through the extra-props lane (the mint is "
+        "born ended on the position axis, and `_create_point`'s born-terminal "
+        "read honours it), but the only thing this prediction exists to prevent "
+        "is a MID-WRITE abort of a rejected direct edge — and "
+        "`create_direct_edge` knowingly accepts a position-ended endpoint, so "
+        "no abort follows and predicting one would refuse bundles step 3 "
+        "accepts."),
+}
+
+
+def _vocabulary_aliases(tree: ast.AST) -> set[str]:
+    """Every name that RESOLVES to a terminal vocabulary in this module.
+
+    Module-level and class-level assignments are followed (`STALE_TERMINAL_STATUSES
+    = TERMINAL_EXCLUDED_STATUSES` in `sdk`, `_INGEST_TERMINAL_STATUSES =
+    TERMINAL_EXCLUDED_STATUSES` on the SDK class) — without that arm the census
+    would be defeated by the one-line alias the modules already use.
+    """
+    names = set(_VOCABULARY_NAMES)
+
+    def _resolve(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("set", "frozenset", "sorted")
+                and node.args):
+            return _resolve(node.args[0])
+        return ""
+
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets, value = [node.target], node.value
+            else:
+                continue
+            if _resolve(value) not in names:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in names:
+                    names.add(target.id)
+                    changed = True
+    return names
+
+
+def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
+    """``(enclosing qualname, lineno, statement)`` per direct vocabulary membership.
+
+    A `status in TERMINAL_EXCLUDED_STATUSES` (or `not in`, or against an alias,
+    or wrapped in `set(...)`) is a currency answer spelled inline. A call that
+    PASSES the vocabulary as an argument (`_is_lifecycle_word(status, VOCAB)`)
+    is deliberately not this shape — that family is the keyword census' subject,
+    not this one's.
+    """
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    names = _vocabulary_aliases(tree)
+    found: list[tuple[str, int, str]] = []
+    stack: list[str] = []
+
+    def _comparator(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("set", "frozenset", "sorted")
+                and node.args):
+            return _comparator(node.args[0])
+        # ⛔ The DERIVED shapes must not fall through to "" (which is not a hit):
+        # `status in STATE_EXCLUDED_STATUS - {'archived'}` and
+        # `status in {*TERMINAL_EXCLUDED_STATUSES}` are memberships against the
+        # vocabulary just as surely as the bare name is, and `sdk.py` already
+        # derives sets from it (`STATE_EXCLUDED_STATUS = TERMINAL_EXCLUDED_STATUSES
+        # - {...}`, `:50923`). A whitelist that answered "" for these would fail
+        # OPEN while this census advertises the opposite (review round 2, P2).
+        if isinstance(node, ast.BinOp):
+            return _comparator(node.left) or _comparator(node.right)
+        if isinstance(node, ast.Starred):
+            return _comparator(node.value)
+        if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+            for elt in node.elts:
+                named = _comparator(elt)
+                if named in names:
+                    return named
+            return ""
+        return ""
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            stack.append(node.name)
+            for child in ast.iter_child_nodes(node):
+                _visit(child)
+            stack.pop()
+            return
+        if isinstance(node, ast.Compare):
+            for op, comp in zip(node.ops, node.comparators, strict=True):
+                if isinstance(op, (ast.In, ast.NotIn)) \
+                        and _comparator(comp) in names:
+                    found.append((".".join(stack), node.lineno,
+                                  ast.unparse(node)))
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+
+    _visit(tree)
+    return found
+
+
+class TestNoModuleSpellsAVocabularyMembership:
+    """FAIL CLOSED: a direct vocabulary membership converts or is declared.
+
+    #13450 measured ten of these in `tortoise/sdk.py`, every one a currency
+    answer reading the lifecycle WORD alone — the class the issue exists for.
+    They were invisible to every census in this file, which is why the issue's
+    fix could regress one call site at a time without a single test noticing.
+    """
+
+    def test_no_undeclared_vocabulary_membership_remains(self):
+        offenders: list[str] = []
+        for module in _MEMBERSHIP_CENSUS_MODULES:
+            for qualname, lineno, statement in _vocabulary_memberships(module):
+                if (module, qualname) in _MEMBERSHIP_EXCEPTIONS:
+                    continue
+                offenders.append(f"{module}:{lineno} ({qualname}) {statement}")
+        assert not offenders, (
+            "these memberships answer the currency question from the terminal "
+            "VOCABULARY directly, so a record ended on the POSITION axis "
+            "(`isClosed`, or a stage in the `terminal` slot) reads as current. "
+            "Convert it to `live.ending_axes` / `is_terminal_status` (fetch "
+            "`isClosed`/`pipelineSlot` in the SAME query that already reads "
+            "`status`), or register the enclosing callable in "
+            "`_MEMBERSHIP_EXCEPTIONS` with the reason about THAT row:\n"
+            + "\n".join(offenders))
+
+    def test_the_register_is_per_callable_and_carries_a_reason(self):
+        """The anti-fail-open half: a module-wide key or a bare token is refused.
+
+        An entry keyed on `(module, "")` would exempt a whole module — the shape
+        #13450's note rejects — and a one-word reason is how a register becomes
+        a list of excuses nobody can audit.
+        """
+        for (module, qualname), reason in _MEMBERSHIP_EXCEPTIONS.items():
+            assert module.startswith("tortoise/") and module.endswith(".py"), (
+                f"exception key is not a module path: {module!r}")
+            assert qualname, (
+                f"{module} carries a MODULE-LEVEL exemption — the register must "
+                "name the callable whose row cannot read the position axis")
+            assert len(reason.split()) >= 15, (
+                f"the exception for {module}::{qualname} is not a reason; a "
+                "bare token here is how an exemption list becomes fail-open")
+
+    def test_the_census_sees_a_vocabulary_membership(self, tmp_path):
+        """Non-vacuity: the arm's own truth table, on scratch modules.
+
+        Without this, a refactor that stopped resolving `ast.Compare` nodes would
+        leave the test above green over a tree of word-only memberships — silence
+        reading as soundness, the shape this class exists to prevent.
+        """
+        scratch = tmp_path / "scratch_membership_vocab.py"
+        scratch.write_text(
+            "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+            "\n"
+            "def decide(status):\n"
+            "    return status in TERMINAL_EXCLUDED_STATUSES\n",
+            encoding="utf-8",
+        )
+        hits = _vocabulary_memberships(str(scratch))
+        assert [h[2] for h in hits] == ["status in TERMINAL_EXCLUDED_STATUSES"], hits
+        assert hits[0][0] == "decide", (
+            f"the enclosing qualname is what the register keys on: {hits}")
+
+        aliased = tmp_path / "scratch_membership_alias.py"
+        aliased.write_text(
+            "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+            "STALE = set(TERMINAL_EXCLUDED_STATUSES)\n"
+            "\n"
+            "def decide(status):\n"
+            "    return status not in STALE\n",
+            encoding="utf-8",
+        )
+        assert [h[2] for h in _vocabulary_memberships(str(aliased))] == [
+            "status not in STALE"], (
+            "a one-line local alias defeated the census — the arm must follow "
+            "the assignment, because `sdk.py` spells two of its rows that way")
+
+    def test_a_vocabulary_PASSED_as_an_argument_is_not_this_census(self, tmp_path):
+        """The declared boundary, asserted rather than described.
+
+        `_is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)` is a call whose
+        SECOND ARGUMENT is the vocabulary; it is not a membership. Counting it
+        here would flood the register with rows this issue does not own (and the
+        keyword census is where that family belongs).
+        """
+        scratch = tmp_path / "scratch_lifecycle_call.py"
+        scratch.write_text(
+            "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+            "from tortoise.sdk import _is_lifecycle_word\n"
+            "\n"
+            "def decide(status):\n"
+            "    return _is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)\n",
+            encoding="utf-8",
+        )
+        assert _vocabulary_memberships(str(scratch)) == []
+
+    def test_the_census_measures_the_population_it_claims(self):
+        """FAIL-CLOSED FLOOR: a scan that stopped seeing the tree would otherwise
+        report zero offenders and read as clean.
+
+        Six is the measured population of `tortoise/sdk.py`'s remaining
+        memberships at this head (all declared) — a FLOOR, not an equality, so a
+        conversion that DELETES a row is allowed while a scan that silently saw
+        nothing reds.
+        """
+        total = sum(len(_vocabulary_memberships(module))
+                    for module in _MEMBERSHIP_CENSUS_MODULES)
+        # The measured population at this head is SIX; the floor sits below it on
+        # purpose, so a conversion that DELETES a row (the good outcome) is
+        # allowed while a scan that stopped seeing the tree (the fail-open
+        # outcome) reds. An equality here would report a legitimate conversion as
+        # a broken instrument (review round 2, P2).
+        assert total >= 3, (
+            f"the membership census found only {total} vocabulary memberships "
+            f"across {_MEMBERSHIP_CENSUS_MODULES} — it is no longer looking at "
+            "the tree it is meant to guard")
+
+    def test_an_undeclared_membership_REDS(self):
+        """Live fire: the register is load-bearing, not decoration.
+
+        Drop one entry and the same walk must produce an offender — so a broken
+        register lookup (a keyed-by-module typo, an empty reason path) cannot
+        leave this class green over an unconverted row.
+        """
+        key = ("tortoise/sdk.py", "TortoiseSDK._create_direct_edge")
+        assert key in _MEMBERSHIP_EXCEPTIONS, (
+            "this pin names a register entry that moved — re-point it at the "
+            "row rather than deleting it")
+        saved = dict(_MEMBERSHIP_EXCEPTIONS)
+        try:
+            del _MEMBERSHIP_EXCEPTIONS[key]
+            offenders = [
+                f"{module}:{lineno} ({qualname})"
+                for module in _MEMBERSHIP_CENSUS_MODULES
+                for qualname, lineno, _ in _vocabulary_memberships(module)
+                if (module, qualname) not in _MEMBERSHIP_EXCEPTIONS
+            ]
+        finally:
+            _MEMBERSHIP_EXCEPTIONS.clear()
+            _MEMBERSHIP_EXCEPTIONS.update(saved)
+        assert offenders, (
+            "removing a declared exception produced NO offender — the census "
+            "is not reading the register it advertises")
+
+# ══════════════════════════════════════════════════════════════════════════
 # 6. #14796 — the STRUCTURAL census: every call hands the predicate its axes
 # ══════════════════════════════════════════════════════════════════════════
 
