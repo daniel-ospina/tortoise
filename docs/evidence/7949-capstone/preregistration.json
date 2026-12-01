@@ -374,7 +374,6 @@
         "TORTOISE_REFERENTIALITY",
         "TORTOISE_RENARRATE_KEEP_RATE",
         "TORTOISE_S2_DECISION_SEAM",
-        "TORTOISE_S3_DISPATCH_JEV",
         "TORTOISE_S4_EMBED_JSON",
         "TORTOISE_SESSION_EXTRACTOR",
         "TORTOISE_SESSION_LLM_MOCK",
@@ -453,5 +452,5 @@
       "not_a_proof_of": "nothing yet — this registration pins NO fleet-capture corpus, and one must be registered BEFORE such a number is scored"
     }
   },
-  "document_sha256": "sha256:13e0f3d5fdb1fedaef3c3bdc9750334e185116b641999812ef539cfb93d49c1c"
+  "document_sha256": "sha256:585ea3e27f6b7591a49e3374f1294c2e5dd214937e4dbf1d99dbb1b192373371"
 }

@@ -21980,6 +21980,12 @@ class TortoiseSDK:
                     # a wrong answer here licenses an attach_source against a
                     # claim the capture never touched.
                     srows = proj.g.ro_query(
+                        # ⛔ `WITH n` is LOAD-BEARING (#6976): a predicate on
+                        # `n` followed by a clause that RE-BINDS `n` without an
+                        # intervening `WITH` is dropped on the canonical 6.0.1
+                        # instance — the read then returns OTHER points'
+                        # sources, and stage 2 would attach the wrong source to
+                        # a claim. `tests/test_relationships_bounded.py` pins it.
                         "MATCH (n:Point) WHERE n.id IN $ids "
                         "WITH n "
                         "MATCH (n)-[:extractedFrom]->(s:Source) "

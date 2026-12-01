@@ -1459,7 +1459,7 @@ place a machine reads it.
   be either observed or witnessed **idle** with a basis. The conditional set is read from this record
   at the pre-registration commit; a run log may not declare it.
 - **Why it is not a relaxation**: `S2.3` structurally cannot run on a corpus whose S2 map types every
-  candidate — `_collect_classify_items` (`tortoise/extractor_v2.py:12730-12752`) collects only
+  candidate — `_collect_classify_items` (`tortoise/extractor_v2.py:13320-13342`) collects only
   kind-missing/`unclassified` candidates and both passes sit behind `if items:` (`:15149`, `:15302`).
   The old rule therefore could not be satisfied by **any** legitimate run of the registered corpus,
   so the gate could not return a verdict at all (§11.2's four ordered refusals). Every one of the
@@ -3426,25 +3426,25 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   computed from a constant stated here — the rule §10.40 had to learn twice. Measured on this tree:
   `:15235`→`:15253` (the vet flag), `:15239`→`:15257` (the early return),
   `:15270`→`:15288` (its vet surface), `:15266`→`:15284` (the classify block),
-  `:15691`→`:15709` and `:15844`→`:15862` (the two `if items:` gates),
-  `:15704`→`:15722` and `:15855`→`:15873` (the two fail-open `except` arms),
-  `:15820`→`:15838` and `:18493`→`:18674` (the union and S2 `_run_vet_pass` calls),
+  `:15691`→`:15749` and `:15844`→`:15902` (the two `if items:` gates),
+  `:15704`→`:15762` and `:15855`→`:15913` (the two fail-open `except` arms),
+  `:15820`→`:15878` and `:18493`→`:18918` (the union and S2 `_run_vet_pass` calls),
   `:18492`→`:18673` (`if vet_enabled and embed_list:`), `:15819`→`:15837`
   (`if vet_enabled and complete_list:`), `:15115`→`:15128` (the entry point),
   `:13267`→`:13280` (`_collect_classify_items`), `:11424`→`:11437` and `:11430`→`:11443`
-  (the v2 write gate), `:16153`→`:16171` (`result["classify_later"] = {`)
-  and `:16163`→`:16181` (`result["vet"] = {`).
+  (the v2 write gate), `:16153`→`:16376` (`result["classify_later"] = {`)
+  and `:16163`→`:16386` (`result["vet"] = {`).
 - **What moved: cites and nothing that is a protocol value.** No metric, denominator, threshold,
   class set, corpus pin, split or salience pin is touched — §1–§9's criterion VALUES and the E4
   denominator are the ones this record froze. The two `if items:` gates this tree carries are
-  `:15709` and `:15862`; the two fail-open `except` arms are `:15722` and `:15873`; the
-  `_run_vet_pass` calls are `:18674` (S2) and `:15838` (union).
+  `:15749` and `:15902`; the two fail-open `except` arms are `:15762` and `:15913`; the
+  `_run_vet_pass` calls are `:18918` (S2) and `:15878` (union).
 - **⛔ The cites were re-derived by CONTENT, not by a delta.** The `extractor_v2.py` diff between
   §10.42's tree and this head was turned into a line map (`difflib` over the two versions of the
   file) and every cite was re-resolved through it; a cite that landed on a line the change EDITS
   rather than merely shifts has no map entry and is caught, never silently moved. Every cite in this
   entry was also verified against the line it names at this head (`:15253` is `vet_enabled = (`,
-  `:15709`/`:15862` are the two `if items:` lines, `:16181` is `result["vet"] = {`), not by
+  `:15749`/`:15902` are the two `if items:` lines, `:16386` is `result["vet"] = {`), not by
   arithmetic.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
   Re-cutting a digest is a mechanical consequence of an edit to a *cite*; it is not the owner's
