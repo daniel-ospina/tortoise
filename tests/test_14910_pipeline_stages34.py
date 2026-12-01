@@ -1,0 +1,167 @@
+"""``#14910`` stages 3+4, end to end through the real capture path.
+
+``tests/test_14910_connection_dispatch.py`` and ``tests/test_14910_admission.py``
+measure the two mechanisms as pure planners. This file measures the WIRING: that
+a capture's relations and its entity population are what the mechanisms decided,
+through ``TortoiseSDK._capture_session`` — the door every write takes.
+
+**Red at the branch point** (``3b6177c83faf``, stages 1+2 only):
+
+* ``test_the_parent_edge_is_written_when_the_story_states_it`` — the mock emits
+  ``relations: []``, so pre-change the capture writes **no** entity→entity edge;
+* ``test_a_build_log_mention_does_not_become_a_node`` — pre-change the
+  ``Object``-typed build-log mention materialises as a node;
+* ``test_the_capture_records_what_the_two_stages_decided`` — the
+  ``connection_dispatch`` / ``admission`` result keys do not exist pre-change.
+
+Run:
+
+    TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_14910_pipeline_stages34.py -v
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+
+@pytest.fixture()
+def sdk(tmp_path):
+    """A private store on this test's own temp dir — never a shared graph."""
+    from tortoise.sdk import TortoiseSDK
+
+    return TortoiseSDK(db_path=str(tmp_path / "t.db"))
+
+
+def _fake_model(embed):
+    """A deterministic v2 stand-in (S1 story → S2 embed list → S4 nothing).
+
+    Same shape ``tests/test_14910_batch_normalisation.py`` uses: returned as a
+    CLASS because the capture path instantiates its mock.
+    """
+    class _Model:
+        route = "mock"
+
+        def complete(self, *, system, user, max_tokens=None):
+            if "STORY SUMMARIZER" in system:
+                return "Tortoise ships memory re-injection."
+            if "ENTITY RESOLUTION" in system:
+                tail = user.split("NEW ENTITY NAMES:", 1)[-1]
+                names = [ln.strip()[2:].strip() for ln in tail.splitlines()
+                         if ln.strip().startswith("- ")]
+                return json.dumps({"resolutions": [],
+                                   "new": [n for n in names
+                                           if n and n != "(none)"]})
+            return json.dumps(embed)
+
+    return _Model
+
+
+def _capture_with(sdk, monkeypatch, embed):
+    import tortoise.sdk as sdk_mod
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _fake_model(embed))
+    return sdk._capture_session(
+        [{"role": "user", "content": "Tortoise ships memory re-injection."}])
+
+
+def test_the_parent_edge_is_written_when_the_story_states_it(sdk, monkeypatch):
+    """⛔ Stage 3 end to end: the narrative states the two entities TOGETHER; the
+    model emitted **no** relation. The type-dispatched search finds the declared
+    `product ⊃ feature` containment and the edge reaches the graph, in the
+    declaration's orientation."""
+    embed = {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "memory re-injection",
+             "kind": "product-strategy:feature"},
+        ],
+        "events": [],
+        "points": [{"content": "Tortoise ships a capability called memory "
+                               "re-injection.",
+                    "pointKind": "statement",
+                    "about_entities": ["Tortoise", "memory re-injection"],
+                    "quote": "Tortoise ships memory re-injection."}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],       # ⛔ the model stated NO relation
+    }
+    res = _capture_with(sdk, monkeypatch, embed)
+    assert res.get("errors") == [], res.get("errors")
+    proj = sdk._get_proj()
+    edges = proj.g.query(
+        "MATCH (a:Object)-[r]->(b:Object) "
+        "WHERE r.hasPart IS NOT NULL OR type(r) IN ['hasPart','contains'] "
+        "RETURN type(r), a.name, b.name").result_set
+    written = {(row[1], row[2]) for row in edges}
+    assert ("Tortoise", "memory re-injection") in written, (written, res)
+    assert ("memory re-injection", "Tortoise") not in written, written
+    # …and the record says which rung decided it.
+    dispatch = res["connection_dispatch"]
+    assert dispatch["stats"]["entities"] == 2
+    assert dispatch["stats"]["families"]["part_of"] == 1
+    part_of = [d for d in dispatch["decisions"] if d["family"] == "part_of"]
+    assert part_of and part_of[0]["band"] == "band"
+
+
+def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
+    """⛔ Stage 4 end to end: a mention typed into no declared kind stays
+    EVIDENCE. The real entity beside it still lands, so the capture is not
+    lost."""
+    embed = {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "build #812", "kind": "Object"},
+            {"name": "TICKET-4471", "kind": "other"},
+        ],
+        "events": [],
+        "points": [{"content": "Tortoise's build #812 is green; TICKET-4471 "
+                               "queued.",
+                    "pointKind": "statement",
+                    "about_entities": ["Tortoise", "build #812",
+                                       "TICKET-4471"],
+                    "quote": "build #812 started 14:32:07. TICKET-4471 queued."}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    res = _capture_with(sdk, monkeypatch, embed)
+    assert res.get("errors") == [], res.get("errors")
+    proj = sdk._get_proj()
+    names = {r[0] for r in proj.g.query(
+        "MATCH (n:Object) RETURN n.name").result_set}
+    assert "Tortoise" in names, names
+    assert "build #812" not in names, names
+    assert "TICKET-4471" not in names, names
+    admission = res["admission"]
+    assert admission["applied"] is True
+    demoted = {e["name"] for e in admission["evidence"]}
+    assert demoted == {"build #812", "TICKET-4471"}, admission["evidence"]
+    evidence = next(e for e in admission["evidence"] if e["name"] == "build #812")
+    assert evidence["quote"].startswith("build #812 started 14:32:07")
+    assert evidence["source"], "an evidence record carries its source"
+    assert evidence["supports"], "an evidence record says what it supports"
+
+
+def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
+    """The record is the truth (§2.0): both stages publish their decision surface
+    on the capture result, and the run's stats carry the counts."""
+    embed = {
+        "entities": [{"name": "Tortoise", "kind": "product-strategy:product"},
+                     {"name": "210 ms", "kind": "other"}],
+        "events": [],
+        "points": [{"content": "Tortoise p99 was 210 ms.",
+                    "pointKind": "statement",
+                    "about_entities": ["Tortoise", "210 ms"],
+                    "quote": "p99 latency 210 ms."}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    res = _capture_with(sdk, monkeypatch, embed)
+    assert res.get("errors") == [], res.get("errors")
+    for key in ("admission", "connection_dispatch"):
+        assert key in res, key
+    assert res["stats"]["admission_admitted"] == 1
+    assert res["stats"]["admission_demoted"] == 1
+    assert res["stats"]["admission_applied"] is True
+    # Every decision type is reported, even the ones that found nothing.
+    assert set(res["connection_dispatch"]["stats"]["bands"]) == {
+        "part_of", "declared", "mitigation", "impl", "nand"}

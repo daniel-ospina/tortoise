@@ -1,0 +1,638 @@
+"""``#14910`` stage 3 — the type-dispatched connection, measured on the eval's tiers.
+
+Every case here is one of ``#14911``'s declared tiers (PR ``#14913``'s corpus,
+quoted in :data:`TIERS` below), and every assertion is the tier's own ground truth
+— so this file is the stage-3 acceptance, not a private idea of what good looks
+like.
+
+**Red at the branch point.** The branch point for this file is ``3b6177c83faf``
+(stage 1+2 only): ``tortoise.connection_dispatch`` does not exist there, so every
+case in :class:`TestTheTiers` errors on import — i.e. **every** connection-level
+assertion below was unsatisfiable before this change. That is deliberately a
+weaker claim than "measured red": for a stage that adds a mechanism, the honest
+before-measurement is the eval's, and it is recorded in
+``docs/evidence/14910-type-dispatch/REPORT.md`` (hasPart only same-sentence,
+arrow reversed on cross-sentence/paragraph, ``T-nand`` recall 0 against the cosine
+baseline, ``T-portfolio-reuse`` 0/1, relation precision 0.200). Run:
+
+    TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_14910_connection_dispatch.py -v
+
+Nothing here touches a graph, a model or the network: the module is a pure
+planner over an ``embed_list``, and the deciders used below are stubs.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tortoise.batch_normalise import closed_choice
+from tortoise.connection_dispatch import (
+    BASELINE_COSINE_TAU,
+    CONTAINMENT_DIRECTION,
+    DECISION_TYPES,
+    FAMILY_NAND,
+    NLI_CONTRADICTION,
+    NLI_NEUTRAL,
+    NONE,
+    admissible_predicates,
+    containment_declarations,
+    dispatch_connections,
+    part_of_candidates,
+    question_scope,
+    triage_pairs,
+)
+
+#: The eval corpus's texts, quoted from ``#14911``'s ``corpus/corpus.json``
+#: (PR ``#14913``). ⛔ Quoted rather than paraphrased: a test that rewrote the
+#: tier's own words would be measuring a different corpus.
+TIERS: dict[str, dict] = {
+    "T-easy": {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "memory re-injection", "kind": "product-strategy:feature"},
+        ],
+        "points": [{
+            "content": "Tortoise is our agent-memory product. Tortoise ships a "
+                       "capability called memory re-injection, which "
+                       "re-surfaces a past decision when a related question is "
+                       "asked later.",
+            "about_entities": ["Tortoise", "memory re-injection"],
+        }],
+        "expect": {"edges": {("Tortoise", "memory re-injection")}},
+    },
+    "T-cross-sentence": {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "salience decay", "kind": "product-strategy:feature"},
+        ],
+        "points": [
+            {"content": "Tortoise is the product we sell to agent teams. It is "
+                        "the only thing on the price list that a customer "
+                        "installs themselves.",
+             "about_entities": ["Tortoise"]},
+            {"content": "The newest capability inside it is salience decay, "
+                        "which lowers a claim's weight when nothing references "
+                        "it for a full quarter.",
+             "about_entities": ["salience decay"]},
+        ],
+        # ⛔ DIRECTIONAL: `#14911` measured `salience decay → Tortoise`, i.e. the
+        # edge stored with the arrow BACKWARDS. The tuple order is the assertion.
+        "expect": {"edges": {("Tortoise", "salience decay")}},
+    },
+    "T-cross-paragraph": {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "salience decay", "kind": "product-strategy:feature"},
+        ],
+        "points": [
+            {"content": "Product overview. Tortoise is the product we sell to "
+                        "agent teams.",
+             "about_entities": ["Tortoise"]},
+            {"content": "Roadmap. The newest capability inside it is salience "
+                        "decay.",
+             "about_entities": ["salience decay"]},
+        ],
+        "expect": {"edges": {("Tortoise", "salience decay")}},
+    },
+    "T-portfolio-reuse": {
+        "entities": [
+            {"name": "Alpha", "kind": "product-strategy:product"},
+            {"name": "Beta", "kind": "product-strategy:product"},
+            {"name": "audit-log", "kind": "product-strategy:feature"},
+        ],
+        "points": [{
+            "content": "Yes, and deliberately so. Both Alpha and Beta use the "
+                       "same audit-log module. It is built and maintained once "
+                       "by the platform team and consumed by both products, so "
+                       "a fix to it ships to both.",
+            "about_entities": ["Alpha", "Beta", "audit-log"],
+        }],
+        # ONE module entity, TWO edges — the inverse of the over-merge guard.
+        "expect": {"edges": {("Alpha", "audit-log"), ("Beta", "audit-log")},
+                   "entities_per_module": 1},
+    },
+    "T-same-name-different-parent": {
+        "entities": [
+            {"name": "Alpha", "kind": "product-strategy:product"},
+            {"name": "Beta", "kind": "product-strategy:product"},
+            {"name": "Alpha's login", "kind": "product-strategy:feature"},
+            {"name": "Beta's login", "kind": "product-strategy:feature"},
+        ],
+        "points": [
+            {"content": "Alpha's login is passwordless: it sends a magic link "
+                        "and never stores a password.",
+             "about_entities": ["Alpha", "Alpha's login"]},
+            {"content": "Beta's login is SSO-only and refuses a magic link on "
+                        "purpose.",
+             "about_entities": ["Beta", "Beta's login"]},
+        ],
+        "expect": {"edges": {("Alpha", "Alpha's login"),
+                             ("Beta", "Beta's login")}},
+    },
+}
+
+
+def _tier(name: str) -> dict:
+    """A tier's batch, in the shape ``dispatch_connections`` consumes."""
+    tier = TIERS[name]
+    return {"entities": tier["entities"], "points": tier["points"],
+            "events": [], "operators": [], "relations": []}
+
+
+def _edges(dispatched: dict) -> set[tuple[str, str]]:
+    return {(str(r["src"]), str(r["dst"])) for r in dispatched["relations"]}
+
+
+class StubDecider:
+    """A ``classify_decider``-shaped stub: answers from a scripted table.
+
+    It is the seam's ``(items) -> (assignments, stats)`` contract, so the closed
+    choice is exercised through the SAME callable shape JEV provides — a test that
+    invented a different shape would pass while the real rung failed.
+    """
+
+    def __init__(self, answers: dict[tuple[str, str], list[str]]) -> None:
+        self._answers = answers
+        self.calls: list[list[tuple[str, str, list[str]]]] = []
+
+    def __call__(self, items: list[tuple[str, str, Any]]
+                 ) -> tuple[dict[str, str], dict]:
+        self.calls.append([(i, t, list(o)) for i, t, o in items])
+        out: dict[str, str] = {}
+        for item_id, _text, _offered in items:
+            script = self._answers.get((item_id, "any"))
+            if script:
+                out[item_id] = script[0]
+            else:
+                out[item_id] = NONE
+        return out, {"calls": 1, "cost_usd": 0.0}
+
+
+# ── the declared vocabulary ───────────────────────────────────────────────
+
+
+class TestTheDeclaredVocabulary:
+    def test_every_containment_row_names_a_declared_predicate(self) -> None:
+        """⛔ No free-text predicate: each containment row's predicate is in the
+        packs' declared set or is the ONTOLOGY §2 composition word `hasPart`."""
+        from tortoise.relation_guards import declared_relation_pairs
+
+        declared = declared_relation_pairs() or {}
+        for row in containment_declarations(declared):
+            assert row.predicate in declared or row.predicate == "hasPart", (
+                f"{row.predicate!r} is not a declared relation "
+                f"({row.source})")
+            assert row.predicate in CONTAINMENT_DIRECTION
+
+    def test_one_containment_spelling_per_declared_kind_pair(self) -> None:
+        """Two packs declare `product ⊃ feature` twice (a `relations[]` row and an
+        `hierarchies[]` entry). One kind pair gets ONE spelling, or a
+        single-parent case ties against itself and holds."""
+        rows = containment_declarations()
+        pairs = [(r.container_kind.casefold(), r.part_kind.casefold())
+                 for r in rows]
+        assert len(pairs) == len(set(pairs)), pairs
+
+    def test_admissible_predicates_are_the_declaration_and_nothing_else(self) -> None:
+        forward = admissible_predicates("product-strategy:product",
+                                        "product-strategy:feature")
+        assert {"predicate": "contains", "orientation": "forward"} in forward
+        # A pair the packs declare nothing for offers NOTHING — this is the whole
+        # of "wrong-kind candidates are never offered", and it is why `related`
+        # can no longer be the fallback.
+        assert admissible_predicates("core:team", "core:role") == []
+        assert admissible_predicates("core:team", "core:project") == []
+
+    def test_the_reverse_orientation_is_reported_and_swapped(self) -> None:
+        """`venture: investment ⊃ program` is declared as `partOf` written
+        PART-first; asking it container-first must say `reversed`, so the caller
+        swaps the ends instead of storing the relation backwards."""
+        rows = admissible_predicates("venture:investment", "venture:program")
+        assert {"predicate": "partOf", "orientation": "reversed"} in rows
+
+
+# ── the tiers ─────────────────────────────────────────────────────────────
+
+
+class TestTheTiers:
+    @pytest.mark.parametrize("name", ["T-easy", "T-cross-sentence",
+                                      "T-cross-paragraph"])
+    def test_the_declared_parent_is_found_with_the_right_arrow(self, name: str,
+                                                              ) -> None:
+        """`hasPart`/`contains` found, and DIRECTIONAL recall 1.0 — the tier's
+        own ground truth is the tuple order, because `#14911` measured the reverse
+        (`salience decay → Tortoise`) and called that a different defect from
+        "missing"."""
+        out = dispatch_connections(_tier(name))
+        assert _edges(out) == TIERS[name]["expect"]["edges"], out["relations"]
+        for rel in out["relations"]:
+            assert rel["predicate"] in dict(CONTAINMENT_DIRECTION)
+
+    def test_cross_sentence_is_not_solved_by_similarity_alone(self) -> None:
+        """The parent is identified from DOCUMENT CONTEXT: the two mentions share
+        no batch item, so a same-item rule would find nothing here."""
+        batch = _tier("T-cross-sentence")
+        assert not (set(batch["points"][0]["about_entities"])
+                    & set(batch["points"][1]["about_entities"]))
+        from tortoise.connection_dispatch import batch_entities
+
+        entities = batch_entities(batch)
+        part = next(e for e in entities if e["name"] == "salience decay")
+        candidates = part_of_candidates(part, entities,
+                                        containment_declarations())
+        assert [c["name"] for c in candidates] == ["Tortoise"]
+        assert candidates[0]["shared_items"] == 0
+
+    def test_portfolio_reuse_is_one_entity_with_two_edges(self) -> None:
+        """The inverse of the over-merge guard: `#14911` measured 0/1 on both
+        profiles. A reuse statement binds BOTH declared containers to ONE
+        entity."""
+        out = dispatch_connections(_tier("T-portfolio-reuse"))
+        assert _edges(out) == TIERS["T-portfolio-reuse"]["expect"]["edges"]
+        modules = {rel["dst"] for rel in out["relations"]}
+        assert modules == {"audit-log"}, modules
+        bands = {d["band"] for d in out["decisions"]
+                 if d["family"] == "part_of"}
+        assert bands == {"band_reuse"}, bands
+
+    def test_same_name_different_parent_stays_two_edges(self) -> None:
+        out = dispatch_connections(_tier("T-same-name-different-parent"))
+        assert _edges(out) == TIERS["T-same-name-different-parent"]["expect"][
+            "edges"]
+        # No cross edges: Alpha must not own Beta's login and vice versa.
+        assert ("Alpha", "Beta's login") not in _edges(out)
+        assert ("Beta", "Alpha's login") not in _edges(out)
+
+    def test_a_pair_with_no_declared_relation_gets_no_edge(self) -> None:
+        """⛔ The `related` collapse's fix: no declaration → no edge, and no
+        similarity fallback. Two co-mentioned entities of kinds no pack relates
+        produce nothing."""
+        batch = {
+            "entities": [
+                {"name": "Platform", "kind": "core:team"},
+                {"name": "Sales Lead", "kind": "core:role"},
+            ],
+            "points": [{"content": "The Platform team and the Sales Lead met.",
+                        "about_entities": ["Platform", "Sales Lead"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert out["relations"] == []
+        assert out["operators"] == []
+
+    def test_a_declared_relation_is_chosen_from_the_declaration(self) -> None:
+        """`dev:api dependsOn dev:database` is declared; the pair is stated
+        together, and the single admissible predicate is bound at the band rung
+        without a model call."""
+        batch = {
+            "entities": [
+                {"name": "billing api", "kind": "dev:api"},
+                {"name": "orders db", "kind": "dev:database"},
+            ],
+            "points": [{"content": "The billing api dependsOn the orders db.",
+                        "about_entities": ["billing api", "orders db"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert {"src": "billing api", "dst": "orders db",
+                "predicate": "dependsOn"} in out["relations"]
+        assert out["stats"]["bands"]["declared"]["band"] == 1
+        assert out["stats"]["bands"]["declared"]["choice"] == 0
+
+    def test_an_ambiguous_pair_asks_the_closed_choice_and_never_guesses(
+            self) -> None:
+        """Two declared predicates between one pair, no decider: the decision is
+        `held` and NO edge is written. A guess here is an unrecoverable
+        mis-typing."""
+        from tortoise.connection_dispatch import _dispatch_declared
+
+        entities = [
+            {"name": "feature one", "kind": "product-strategy:feature",
+             "items": [0]},
+            {"name": "segment one", "kind": "product-strategy:customerSegment",
+             "items": [0]},
+        ]
+        declared = {
+            "addresses": (("product-strategy:feature",
+                           "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature",
+                         "product-strategy:customerSegment"),),
+        }
+        stats = {"held": 0, "truncated": 0}
+        out = _dispatch_declared({"entities": entities, "points": [],
+                                  "events": [], "operators": [],
+                                  "relations": []},
+                                 entities, declared, decider=None,
+                                 escalate=None, stats=stats)
+        assert out and out[0].band == "held"
+        assert stats["held"] == 1
+
+    def test_a_stub_decider_resolves_the_ambiguity_through_the_seam_rung(
+            self) -> None:
+        from tortoise.connection_dispatch import _dispatch_declared
+
+        entities = [
+            {"name": "feature one", "kind": "product-strategy:feature",
+             "items": [0]},
+            {"name": "segment one", "kind": "product-strategy:customerSegment",
+             "items": [0]},
+        ]
+        declared = {
+            "addresses": (("product-strategy:feature",
+                           "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature",
+                         "product-strategy:customerSegment"),),
+        }
+        decider = StubDecider({("declared:feature one->segment one", "any"):
+                               ["addresses"]})
+        stats = {"held": 0, "truncated": 0}
+        out = _dispatch_declared({"entities": entities, "points": [],
+                                  "events": [], "operators": [],
+                                  "relations": []},
+                                 entities, declared, decider=decider,
+                                 escalate=None, stats=stats)
+        assert out and out[0].predicate == "addresses" and out[0].rung == "jev"
+
+
+# ── NAND: question-scoped NLI, reported against the cosine baseline ───────
+
+
+NAND_BATCH = {
+    "entities": [{"name": "dashboard palette", "kind": "core:decision"}],
+    "points": [
+        {"content": "We will use red for the dashboard palette. Red reads as "
+                    "urgent and the dashboard is an alerting surface.",
+         "about_entities": ["dashboard palette"]},
+        {"content": "On reflection, blue is the right palette for the dashboard. "
+                    "Red was wrong for an alerting surface because it makes "
+                    "every tile look critical, so red should not ship.",
+         "about_entities": ["dashboard palette"]},
+    ],
+    "events": [], "operators": [], "relations": [],
+}
+
+
+class TestNand:
+    def test_the_scope_is_the_question_not_the_similarity(self) -> None:
+        scopes = question_scope(NAND_BATCH, [])
+        assert len(scopes) == 1
+        assert len(scopes[0]["assertions"]) == 2
+
+    def test_the_reversal_is_caught_and_the_cosine_baseline_is_not(self) -> None:
+        """⛔ THE headline: a competing answer to one question is a contradiction
+        even though its cosine is BELOW the baseline's τ — so the mechanism beats
+        the baseline on the tier's own text (``#14911``'s `T-nand`)."""
+        scopes = question_scope(NAND_BATCH, [])
+        verdicts, stats = triage_pairs(scopes)
+        assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
+        assert verdicts[0]["cosine"] < BASELINE_COSINE_TAU
+        assert verdicts[0]["baseline_would_flag"] is False
+        assert stats["baseline_misses"] == 1
+
+    def test_the_nand_lands_as_an_operator_on_the_two_assertions(self) -> None:
+        out = dispatch_connections(NAND_BATCH)
+        nanDs = [o for o in out["operators"] if o["op_type"] == "NAND"]
+        assert len(nanDs) == 1, out["operators"]
+        assert nanDs[0]["src"].startswith("We will use red")
+        assert nanDs[0]["dst"].startswith("On reflection, blue")
+
+    def test_a_restatement_is_not_a_contradiction(self) -> None:
+        """The high-overlap hard negative: two wordings of ONE answer. A cosine
+        threshold flags this pair first; the scope test does not, because the
+        ANSWER is the same."""
+        batch = {
+            "entities": [{"name": "churn cause", "kind": "core:decision"}],
+            "points": [
+                {"content": "Customers churn because onboarding is slow.",
+                 "about_entities": ["churn cause"]},
+                {"content": "The reason customers churn is that onboarding is "
+                            "slow.",
+                 "about_entities": ["churn cause"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        scopes = question_scope(batch, [])
+        verdicts, _stats = triage_pairs(scopes)
+        assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL]
+        assert dispatch_connections(batch)["operators"] == []
+
+    def test_an_inconclusive_pair_is_held_not_read_as_a_clean_negative(self) -> None:
+        """Different answers, no refutation cue, no decider: `held`. ``#14911``
+        says an unresolved side is *reported as unresolved, never as a clean
+        negative*."""
+        batch = {
+            "entities": [{"name": "launch date", "kind": "core:decision"}],
+            "points": [
+                {"content": "The launch date is March.",
+                 "about_entities": ["launch date"]},
+                {"content": "The launch date is April.",
+                 "about_entities": ["launch date"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        scopes = question_scope(batch, [])
+        verdicts, stats = triage_pairs(scopes)
+        assert [v["verdict"] for v in verdicts] == ["held"]
+        assert stats["held"] == 1
+
+    def test_the_nli_rung_is_a_three_way_closed_choice(self) -> None:
+        """When the scope test cannot decide, the seam is offered EXACTLY
+        (entailment, contradiction, neutral) — a closed set, so no model can
+        answer a fourth thing."""
+        batch = {
+            "entities": [{"name": "launch date", "kind": "core:decision"}],
+            "points": [
+                {"content": "The launch date is March.",
+                 "about_entities": ["launch date"]},
+                {"content": "The launch date is April.",
+                 "about_entities": ["launch date"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        decider = StubDecider({("nli:0-1", "any"): ["contradiction"]})
+        scopes = question_scope(batch, [])
+        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION
+        assert verdicts[0]["rung"] == "jev"
+        offered = decider.calls[0][0][2]
+        assert offered == ["entailment", "contradiction", "neutral"]
+
+
+# ── mitigation: edge-level, on the operator, with a declared strength ─────
+
+
+MITIGATION_BATCH = {
+    "entities": [
+        {"name": "onboarding", "kind": "core:workflow"},
+        {"name": "churn", "kind": "core:Outcome"},
+    ],
+    "points": [
+        {"content": "Customers churn because onboarding is slow.",
+         "about_entities": ["onboarding", "churn"]},
+        {"content": "Less solid than it sounds. The churn figure covers only "
+                    "the first quarter and excludes the migrated cohort "
+                    "entirely, so the onboarding claim is weaker than the "
+                    "sentence suggests.",
+         "about_entities": ["onboarding", "churn"]},
+    ],
+    "events": [],
+    "operators": [{"src": "slow onboarding causes churn",
+                   "dst": "churn is the top risk", "op_type": "IMPL"}],
+    "relations": [],
+}
+
+
+class TestMitigation:
+    def test_the_weakening_argument_lands_on_the_operator(self) -> None:
+        """``T-mitigation``: it must attach to the INFERENCE (the operator), not
+        float as a new isolated point."""
+        out = dispatch_connections(MITIGATION_BATCH)
+        mit = [o for o in out["operators"] if o["op_type"] == "MITIGATES"]
+        assert len(mit) == 1, out["operators"]
+        assert mit[0]["target_edge"] == {"src": "slow onboarding causes churn",
+                                         "dst": "churn is the top risk",
+                                         "op_type": "IMPL"}
+
+    def test_the_strength_is_one_of_the_declared_values(self) -> None:
+        out = dispatch_connections(MITIGATION_BATCH)
+        mit = next(o for o in out["operators"] if o["op_type"] == "MITIGATES")
+        assert mit["strength"] in (0.1, 0.3, 0.5)
+        # This argument narrows the EVIDENCE (a quarter, a cohort) …
+        assert mit["strength"] == 0.3
+
+    def test_an_attack_on_the_inference_weighs_more(self) -> None:
+        """The band is a declared rule, not a score: attacking the CONNECTION is
+        `undercutting` (0.5), attacking the evidence is 0.3."""
+        batch = {**MITIGATION_BATCH,
+                 "points": [MITIGATION_BATCH["points"][0],
+                            {"content": "The causal link between slow onboarding "
+                                        "and churn is weaker than it sounds — "
+                                        "the inference does not follow.",
+                             "about_entities": ["onboarding", "churn"]}]}
+        out = dispatch_connections(batch)
+        mit = next(o for o in out["operators"] if o["op_type"] == "MITIGATES")
+        assert mit["strength"] == 0.5
+
+    def test_no_operator_means_no_mitigation(self) -> None:
+        """A mitigation is a relation TO an edge. With no edge there is nothing
+        to weaken, and a floating point is the defect the tier names."""
+        batch = {**MITIGATION_BATCH, "operators": []}
+        assert dispatch_connections(batch)["operators"] == []
+
+
+# ── IMPL: an entailment CHECK, never a similarity threshold ──────────────
+
+
+class TestImpl:
+    def _batch(self) -> dict:
+        return {
+            "entities": [{"name": "pricing", "kind": "core:decision"}],
+            "points": [
+                {"content": "Enterprise pricing rises in Q3 because support "
+                            "costs doubled.",
+                 "about_entities": ["pricing"]},
+                {"content": "Support costs doubled last quarter, which is why "
+                            "enterprise pricing has to rise.",
+                 "about_entities": ["pricing"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+
+    def test_similarity_alone_does_not_write_a_support_edge(self) -> None:
+        out = dispatch_connections(self._batch())
+        assert out["operators"] == []
+        held = [d for d in out["decisions"] if d["family"] == "impl"]
+        assert held and held[0]["band"] == "held"
+
+    def test_an_answered_entailment_check_writes_the_operator(self) -> None:
+        decider = StubDecider({("impl:0->1", "any"): ["supports"]})
+        out = dispatch_connections(self._batch(), decider=decider)
+        assert [o["op_type"] for o in out["operators"]] == ["IMPL"]
+
+    def test_a_restatement_is_skipped_rather_than_asked(self) -> None:
+        batch = self._batch()
+        batch["points"][1]["content"] = batch["points"][0]["content"]
+        out = dispatch_connections(batch)
+        assert out["operators"] == []
+        assert out["stats"]["restatement"] >= 1
+
+
+# ── the invariants that hold over ANY batch ──────────────────────────────
+
+
+class TestTheInvariants:
+    def test_no_emitted_predicate_is_outside_the_declared_set(self) -> None:
+        """⛔ THE grep-proof, as an assertion: over every tier's batch, every
+        predicate the dispatch emits is a declared relation or a mechanism word.
+        There is no free-text predicate path because there is no path at all."""
+        from tortoise.relation_guards import declared_relation_pairs
+
+        declared = declared_relation_pairs() or {}
+        mechanism = {"IMPL", "NAND", "MITIGATES"}
+        for name in TIERS:
+            out = dispatch_connections(_tier(name))
+            for rel in out["relations"]:
+                assert rel["predicate"] in declared, rel
+            for op in out["operators"]:
+                assert op["op_type"] in mechanism, op
+
+    def test_every_decision_carries_a_band_and_a_rung(self) -> None:
+        """``#14911``'s per-decision JEV reliability row needs to know WHICH rung
+        answered, so a decision without one is a defect, not a default."""
+        for name in TIERS:
+            out = dispatch_connections(_tier(name))
+            for decision in out["decisions"]:
+                assert decision["band"] in {
+                    "band", "band_reuse", "choice", "held"}, decision
+                assert decision["rung"] in {
+                    "band", "jev", "escalated", "held", "unasked"}, decision
+                assert decision["evidence"], decision
+
+    def test_the_report_covers_every_decision_type(self) -> None:
+        out = dispatch_connections(_tier("T-easy"))
+        assert set(out["stats"]["bands"]) == set(DECISION_TYPES)
+
+    def test_the_batch_is_never_lost_to_a_dispatch_failure(self) -> None:
+        """A dispatch that raises contributes NO connection and a warning — it
+        never loses the capture, and the failure is named."""
+        out = dispatch_connections(_tier("T-easy") | {"entities": "not-a-list"})
+        assert out["stats"]["entities"] == 0
+        assert out["relations"] == []
+
+    def test_the_plan_is_deterministic(self) -> None:
+        first = dispatch_connections(_tier("T-portfolio-reuse"))
+        second = dispatch_connections(_tier("T-portfolio-reuse"))
+        assert first["relations"] == second["relations"]
+        assert first["decisions"] == second["decisions"]
+
+    def test_the_nand_family_is_reported_even_when_it_abstains(self) -> None:
+        out = dispatch_connections(_tier("T-easy"))
+        assert FAMILY_NAND in out["stats"]["bands"]
+        assert out["stats"]["nand"]["pairs"] == 0
+
+
+class TestTheClosedChoiceReuse:
+    """Stage 3 must CONSUME stage 1's ladder, not re-implement it."""
+
+    def test_closed_choice_is_the_stage_one_rung(self) -> None:
+        decider = StubDecider({("x", "any"): ["b"]})
+        answer, stats = closed_choice("x", "text", ["a", "b"], decider)
+        assert answer == "b"
+        assert stats["rounds"] == 3      # CHOICE_ROUNDS, asked again each round
+        assert stats["agreed"] == "b"
+
+    def test_a_disagreeing_decider_is_not_averaged(self) -> None:
+        """Three rounds over THREE options with three different answers: no
+        agreement, so no decision — the ladder escalates instead of taking the
+        plurality. (Over two options and three rounds the pigeonhole guarantees a
+        2-of-3, so this arm needs three offers to be testable at all.)"""
+        answers = iter(["a", "b", "c"])
+
+        def decider(items: list[tuple[str, str, Any]]
+                    ) -> tuple[dict[str, str], dict]:
+            return {items[0][0]: next(answers)}, {}
+
+        answer, stats = closed_choice("x", "text", ["a", "b", "c"], decider)
+        assert answer is None
+        assert stats["votes"] == {"a": 1, "b": 1, "c": 1}

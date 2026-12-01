@@ -3407,7 +3407,10 @@ surfaces:
   - test_14858_register_owner_delete.py
   - test_14860_non_ulid_id_two_stores.py
   - test_14860_record_loss_vs_lag.py
+  - test_14910_admission.py
   - test_14910_batch_normalisation.py
+  - test_14910_connection_dispatch.py
+  - test_14910_pipeline_stages34.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
   # own `tools/ci_selection.py:1620` `#2938` note, restated at `tests/test_ci_selection.py:1545`),

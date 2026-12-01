@@ -20570,6 +20570,14 @@ class TortoiseSDK:
         # "no fold attached a source" and "the stage-2 leg never ran" are
         # different facts and only a number separates them.
         resp["sources_attached"] = int(meta.get("sources_attached") or 0)
+        # #14910 stages 3+4: the ADMISSION record (what stayed evidence instead
+        # of becoming a node, with quote + source + what it supports) and the
+        # CONNECTION record (each connection's band and rung, and the NAND
+        # triage beside its cosine baseline). ALWAYS present, so "the mechanism
+        # acted" is a receipt field rather than an inference — and so the eval's
+        # per-decision reliability row has one place to read.
+        resp["admission"] = meta.get("admission") or {}
+        resp["connection_dispatch"] = meta.get("connection_dispatch") or {}
         # W5 Phase C (#2104, indicator 3): EP-on-ingest — at the END of the
         # capture write path (after provenance stamp + operators wired) the
         # extracted claims are promoted draft→live and the BOUNDED ingest EP
@@ -22336,6 +22344,14 @@ class TortoiseSDK:
             # "nothing was stated" with "nothing was written".
             **({"relation_write": relation_write}
                if relation_write is not None else {}),
+            # #14910 stages 3+4: the two integration mechanisms' decision
+            # surfaces. Additive and ALWAYS present when the extractor produced
+            # either (the empty/short-circuit returns carry them too), because a
+            # reader must be able to tell "the mechanism decided nothing" from
+            # "the mechanism never ran" — and `#14911`'s per-decision reliability
+            # row reads the band/rung out of `connection_dispatch`.
+            "admission": out.get("admission") or {},
+            "connection_dispatch": out.get("connection_dispatch") or {},
         }
         return extracted, meta
 

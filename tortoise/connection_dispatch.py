@@ -179,6 +179,35 @@ NLI_LABELS: tuple[str, ...] = (NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL)
 #: ⛔ It is NEVER read by the verdict path — see :func:`_triage_one`.
 BASELINE_COSINE_TAU = 0.80
 
+#: Words that are NOT part of a claim's ANSWER — discourse connectives that
+#: introduce or link an assertion without being its content. Removed from every
+#: answer before two assertions are compared, so *"churn because onboarding is
+#: slow"* and *"the reason churn happens is slow onboarding"* are ONE answer said
+#: two ways (a restatement, which is NOT a contradiction) instead of two
+#: different answers.
+#:
+#: ⛔ Declared, and deliberately tiny. A wide "ignore these" list is how an
+#: answer comparison stops being able to see a real disagreement.
+ANSWER_FILLER: frozenset[str] = frozenset({
+    "because", "reason", "reasons", "so", "therefore", "thus", "hence",
+    "since", "that", "which", "caused", "causes", "due",
+})
+
+#: The cues a WEAKENING argument must show — the mitigation search's own set.
+#: Kept apart from :data:`REFUTATION_CUES` because they answer different
+#: questions: a refutation says *"that is false"* (a NAND), a weakening says
+#: *"that is less solid than it sounds"* (a mitigation). ``#14911``'s
+#: ``T-mitigation`` text states it as *"weaker than the sentence suggests"*, and
+#: the mixed overlap is deliberate — ``only`` / ``excludes`` / ``partial`` are the
+#: same evidence-narrowing vocabulary.
+WEAKENING_CUES: frozenset[str] = frozenset({
+    "weaker", "weakens", "weakened", "weakening", "weak", "less", "caveat",
+    "questionable", "partial", "incomplete", "excludes", "excluded",
+    "exclusion", "only", "narrow", "narrows", "overstates", "overstated",
+    "omits", "omitted", "misleading", "doubt", "roughly", "approximately",
+    "solid", "covers",
+})
+
 #: The refutation cues a LEXICAL contradiction must show. Declared, closed, and
 #: deliberately narrow — this is a cue list, not a semantics: the model rung owns
 #: everything the cues miss, and a pair the cues cannot decide is escalated or
@@ -670,7 +699,7 @@ def _dispatch_part_of(
         and _content_set(item.get("content")) & REUSE_CUES
     }
     out: list[Connection] = []
-    existing = _existing_edges(embed_list)
+    emitted = _existing_edges(embed_list)
     for part in entities:
         if not part.get("kind"):
             continue
@@ -732,8 +761,10 @@ def _dispatch_part_of(
                 src, dst = part_name, container
             else:
                 src, dst = container, part_name
-            if (_fold(src), _fold(dst), str(cand["predicate"])) in existing:
+            identity = (_fold(src), _fold(dst), str(cand["predicate"]))
+            if identity in emitted:
                 continue
+            emitted.add(identity)
             out.append(Connection(
                 family=FAMILY_PART_OF, src=src, dst=dst,
                 predicate=str(cand["predicate"]), band=band, rung=rung,
@@ -792,17 +823,21 @@ def _dispatch_declared(
     """
     if declared is None:
         declared = declared_relation_pairs() or {}
-    existing = _existing_edges(embed_list)
+    emitted = _existing_edges(embed_list)
 
     pairs: list[tuple[Mapping, Mapping]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[frozenset[str]] = set()
     for a in entities:
         for b in entities:
             if a is b:
                 continue
             ka = _fold(a.get("name"))
             kb = _fold(b.get("name"))
-            if not ka or not kb or (ka, kb) in seen:
+            # ONE decision per unordered pair: `admissible_predicates` already
+            # reports the reverse orientation, so iterating both orders would ask
+            # the same question twice and count one ambiguity as two.
+            pair_fold = frozenset((ka, kb))
+            if not ka or not kb or pair_fold in seen:
                 continue
             if not (set(a.get("items") or ()) & set(b.get("items") or ())):
                 continue
@@ -810,7 +845,7 @@ def _dispatch_declared(
                                              declared)
             if not admitted:
                 continue
-            seen.add((ka, kb))
+            seen.add(pair_fold)
             pairs.append((a, b))
     pairs.sort(key=lambda p: (str(p[0].get("name")).casefold(),
                               str(p[1].get("name")).casefold()))
@@ -864,8 +899,10 @@ def _dispatch_declared(
                     extra={"declared": offered}))
                 continue
             predicate, band = answer, "choice"
-        if (pair_key[0], pair_key[1], predicate) in existing:
+        identity = (pair_key[0], pair_key[1], predicate)
+        if identity in emitted:
             continue
+        emitted.add(identity)
         out.append(Connection(
             family=FAMILY_DECLARED, src=src, dst=dst, predicate=predicate,
             band=band, rung=rung,
@@ -922,7 +959,7 @@ def _dispatch_mitigation(
             continue
         content = str(item.get("content") or "")
         tokens = _content_set(content)
-        if not tokens & REFUTATION_CUES:
+        if not tokens & (REFUTATION_CUES | WEAKENING_CUES):
             continue
         attacks.append((i, content, tokens))
     if not attacks:
@@ -995,13 +1032,21 @@ def _strength_band(tokens: frozenset[str], content: str) -> str:
     ``inference`` when the text attacks the CONNECTION (the causal word, or an
     explicit statement that the claim is weaker than it sounds); ``evidence`` when
     it narrows what the inference rests on (sample, timeframe, cohort);
-    ``doubt`` otherwise. Ordered — the strongest applicable band wins, so an
-    argument that does both is priced as attacking the inference.
+    ``doubt`` otherwise.
+
+    ⛔ Ordered by SPECIFICITY, not by strength: the EVIDENCE class wins when both
+    match, because naming what the inference rests on ("covers only the first
+    quarter", "excludes the migrated cohort") is a statement about THIS
+    argument's target, while ``so`` / ``because`` are discourse connectives that
+    appear in almost any conclusion sentence — a rule that let a connective
+    outrank the evidence class would price every evidence-narrowing argument as
+    an inference attack. Both classes still beat ``doubt``, which is what an
+    argument that names neither gets.
     """
-    if tokens & INFERENCE_CUES:
-        return "inference"
     if tokens & EVIDENCE_CUES:
         return "evidence"
+    if tokens & INFERENCE_CUES:
+        return "inference"
     return "doubt"
 
 
@@ -1140,7 +1185,7 @@ def question_scope(embed_list: Mapping,
         subject_vocab = frozenset().union(*(
             _content_set(n) for n in names)) | common
         for a in assertions:
-            a["answer"] = frozenset(a["tokens"] - subject_vocab)
+            a["answer"] = frozenset(a["tokens"] - subject_vocab - ANSWER_FILLER)
         assertions.sort(key=lambda a: (a["section"], a["index"]))
         scopes.append({"subject": sorted(names), "assertions": assertions})
     scopes.sort(key=lambda s: s["subject"])
@@ -1210,7 +1255,7 @@ def _triage_one(
     record = {
         "subject": list(scope.get("subject") or ()),
         "a": a.get("content"), "b": b.get("content"),
-        "answers_differ": bool(answer_a and answer_b and answer_a != answer_b),
+        "answers_differ": answer_a != answer_b,
         "answer_overlap": sorted(answer_a & answer_b),
         "cosine": round(base, 4),
         "baseline_tau": BASELINE_COSINE_TAU,
@@ -1220,7 +1265,10 @@ def _triage_one(
     }
     cue_a = bool(frozenset(a.get("tokens") or ()) & REFUTATION_CUES)
     cue_b = bool(frozenset(b.get("tokens") or ()) & REFUTATION_CUES)
-    same_answer = bool(answer_a) and bool(answer_b) and answer_a == answer_b
+    # ⛔ BOTH EMPTY is a restatement, not a missing comparison: an assertion whose
+    # answer set is empty says nothing the subject vocabulary and the connectives
+    # have not already said, so two such assertions do not disagree.
+    same_answer = answer_a == answer_b
     if same_answer:
         # A RESTATEMENT with high lexical overlap: the pair a similarity
         # threshold flags first, and the one that is NOT a contradiction.
