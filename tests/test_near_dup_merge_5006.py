@@ -485,6 +485,23 @@ class TestTheVetVerdictReachesTheFusion:
 
         prior_text = "the team meets weekly in the main office"
 
+        # ⛔ The kinds must be DECLARED ones. `Office` used to be `core:location`,
+        # which `admission.declared_kind_universe()` does not declare (`location`
+        # is in neither `CORE_ALIASED_KINDS` nor any pack's `objectKinds`), so the
+        # admission stage demoted it to EVIDENCE and stripped it from
+        # `about_entities` — measured at 9cd802216507: `1 of 2 mention(s) typed
+        # into no declared kind …: Office`. The candidate's about-set then became
+        # `["Team"]`, identical to the prior's, so the `#9424` guard correctly
+        # refused the fold as a NOOP and `stats["merges"]` was 0. The demotion was
+        # RIGHT; the fixture was stale. `core:organization` is a declared §5
+        # Subject kind, so the mention survives as a node — which is the premise
+        # this arm needs (an entity the PRIOR does not carry, making the fold
+        # LOSSY and therefore MERGE the admissible action).
+        #
+        # `admission_demoted == 0` below is the guard, not a decoration: if a
+        # later ontology move retires this kind too, that assertion reds HERE and
+        # names the cause, instead of the merge assertion silently failing for a
+        # reason three stages upstream.
         class _Model:
             last_finish_reason = "stop"
 
@@ -495,7 +512,7 @@ class TestTheVetVerdictReachesTheFusion:
                     return ('{"entities": [], "events": [], "operators": [], '
                             '"points": []}')
                 return ('{"entities": [{"name": "Team", "kind": "core:team"},'
-                        ' {"name": "Office", "kind": "core:location"}],'
+                        ' {"name": "Office", "kind": "core:organization"}],'
                         ' "points": [{"content": "' + prior_text + '",'
                         ' "pointKind": "statement",'
                         # the candidate names an entity the PRIOR does not, so a
@@ -520,6 +537,10 @@ class TestTheVetVerdictReachesTheFusion:
             _Model(), [{"role": "user", "content": prior_text}],
             vet_arbiter=_merge_the_point_points)
 
+        # The fixture's premise is that BOTH mentions became nodes. Assert it
+        # directly so a vocabulary change reds here with its own reason.
+        assert out["stats"]["admission_demoted"] == 0, (
+            out.get("admission") or {}).get("evidence")
         assert out["stats"]["merges"] == 1, out.get("warnings")
         assert out["payload"]["points"] == [], out["payload"]["points"]
         (record,) = out["merges"]
