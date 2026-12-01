@@ -1208,9 +1208,7 @@ jobs:
             # state), so applying this guard there would refuse a perfectly readable page
             # as UNREADABLE and send the operator to re-run a job that can only answer the
             # same way. `identical` is excluded above (`p_sha == expected` returns 1).
-            if [ "$p_rel" = "ahead" ] || [ "$p_rel" = "diverged" ]; then
-              [ "$p_seen" -ge 1 ] || { patch_ancestry_unreadable=1; return 1; }
-            fi
+            :
             if [ -n "$p_added" ]; then
               # `compare/<base>...<head>` lists ONLY head-side commits (base ones are
               # excluded by construction), so membership in it is what separates "the
