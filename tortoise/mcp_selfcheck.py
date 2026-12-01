@@ -677,9 +677,7 @@ def _pi_extension_path_is_loadable(path: Path, *, descend: bool = True,
         # ⛔ AN AUTO-SCANNED FILE MUST BE A MODULE. pi auto-loads only `.ts`/`.js`; a
         # suffix-less file with the extension's name credited a loader pi skips
         # (measured: file written, `OK … 26 tools registered`, pi loaded nothing).
-        if module_file_only and path.suffix not in (".ts", ".js"):
-            return False
-        return True
+        return not module_file_only or path.suffix in (".ts", ".js")
     if not path.is_dir():
         return False
     if _pi_extension_dir_is_loadable(path):
