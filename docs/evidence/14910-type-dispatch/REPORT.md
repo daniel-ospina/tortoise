@@ -187,11 +187,12 @@ the measured path. The only model rung is `jev`, which is unarmed on this box (s
 
 1. **The `jev` rung is unmeasured** (no credential) — the stub proves wiring, not
    accuracy. `#14911`'s reliability row stays open.
-2. **`(called elsewhere)`** — the dispatch runs on the batch's `embed_list`; it does
-   not yet read STORE operators as mitigation candidates, so a mitigation of an
-   inference captured in an EARLIER session is out of scope here. The
-   `target_edge` shape it emits is the same one `commit_ops` resolves across
-   captures, so the writer can already land it once a candidate is offered.
+2. **Store operators are not yet mitigation candidates** — the dispatch's
+   mitigation search reads the CAPTURE's own operators, not the graph's, so a
+   mitigation of an inference captured in an EARLIER session is out of scope
+   here. The `target_edge` shape it emits is the one `commit_ops` already
+   resolves across captures, so the writer can land it as soon as a candidate is
+   offered; offering one needs a store read this stage does not do.
 3. **Cross-document linking** stays stage 1's (`reuse-existing-id`); the
    `T-cross-document` tier's remaining failure is stage 1's store binding, not
    stage 3's candidate generation, and this branch does not claim it.

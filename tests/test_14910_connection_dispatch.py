@@ -475,6 +475,11 @@ MITIGATION_BATCH = {
                     "entirely, so the onboarding claim is weaker than the "
                     "sentence suggests.",
          "about_entities": ["onboarding", "churn"]},
+        # The operator's TWO endpoints are points of the same capture — which is
+        # what makes the MITIGATES row's refs resolvable (`src` = the reason's
+        # content, `dst` = the attacked point's content, the S5 convention).
+        {"content": "churn is the top risk",
+         "about_entities": ["churn"]},
     ],
     "events": [],
     "operators": [{"src": "slow onboarding causes churn",
@@ -513,6 +518,25 @@ class TestMitigation:
         out = dispatch_connections(batch)
         mit = next(o for o in out["operators"] if o["op_type"] == "MITIGATES")
         assert mit["strength"] == 0.5
+
+    def test_the_row_names_two_point_contents_and_nothing_else(self) -> None:
+        """⛔ The MITIGATES row's ends are POINT CONTENT refs — what
+        ``remap_operator_endpoint_refs`` remaps and what the writer resolves. An
+        index or an invented field here is an unremappable ref the writer drops
+        while the record claims the mitigation was found."""
+        out = dispatch_connections(MITIGATION_BATCH)
+        mit = next(o for o in out["operators"] if o["op_type"] == "MITIGATES")
+        contents = {str(p["content"]) for p in MITIGATION_BATCH["points"]}
+        assert mit["src"] in contents, mit
+        assert mit["dst"] in contents, mit
+        assert set(mit) == {"src", "dst", "op_type", "target_edge", "strength"}
+
+    def test_a_nand_row_carries_only_the_mechanism_shape(self) -> None:
+        out = dispatch_connections(NAND_BATCH)
+        nand = next(o for o in out["operators"] if o["op_type"] == "NAND")
+        assert set(nand) == {"src", "dst", "op_type"}, nand
+        # …and the triage evidence is on the `nand` record, where it is read.
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION
 
     def test_no_operator_means_no_mitigation(self) -> None:
         """A mitigation is a relation TO an edge. With no edge there is nothing

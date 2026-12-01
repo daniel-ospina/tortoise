@@ -984,8 +984,15 @@ def _dispatch_mitigation(
             strength_band = _strength_band(tokens, content)
             out.append(Connection(
                 family=FAMILY_MITIGATION,
+                # ⛔ BOTH ends are POINT CONTENT refs, which is the S5
+                # ``MITIGATES`` convention (`extractor_v2`'s prompt: *"src = the
+                # action point's exact content, dst = the risk point's exact
+                # content"*) and what ``remap_operator_endpoint_refs`` remaps.
+                # An INDEX here would be an unremappable ref the writer resolves
+                # to nothing — the mitigation would be dropped with a warning
+                # while the record claimed it was found.
                 src=str(_item_subject(embed_list, item_index) or ""),
-                dst=str(item_index), predicate="MITIGATES",
+                dst=str(op.get("dst") or ""), predicate="MITIGATES",
                 band="band", rung="band",
                 evidence=(f"attacks the operator {src!r} -> {dst!r} "
                           f"({op_type}): names {sorted(tokens & topic)}; "
@@ -1421,11 +1428,15 @@ def dispatch_connections(
             operators.append({"src": conn.src, "dst": conn.dst,
                               "op_type": "IMPL"})
         elif conn.family == FAMILY_MITIGATION:
+            # ⛔ The ROW carries only the fields the writer's contract declares
+            # (``src``/``dst``/``op_type``/``target_edge``/``strength``). The
+            # band, the attacked endpoint pair and the reason's text ride the
+            # DECISION record, not the write shape — an invented field here is a
+            # value no consumer reads sitting in a payload other lanes audit.
             operators.append({
                 "src": conn.src, "dst": conn.dst, "op_type": "MITIGATES",
                 "target_edge": conn.extra.get("target_edge"),
                 "strength": conn.extra.get("strength"),
-                "mitigation_content": conn.extra.get("mitigation_content"),
             })
         else:
             relations.append(conn.as_relation())
@@ -1433,15 +1444,13 @@ def dispatch_connections(
     for verdict in nand_verdicts:
         if verdict.get("verdict") != NLI_CONTRADICTION:
             continue
+        # ⛔ A NAND row is ``{src, dst, op_type}`` — the mechanism's own shape.
+        # The triage's evidence (rung, cosine, the competing answers) rides the
+        # ``nand`` record, which is where a reader looks for it; putting it on
+        # the operator row would be a field no writer consumes.
         operators.append({"src": str(verdict.get("a")),
                           "dst": str(verdict.get("b")),
-                          "op_type": "NAND",
-                          "semantics": "mutuallyExclusive",
-                          "nand_evidence": {
-                              "rung": verdict.get("rung"),
-                              "cosine": verdict.get("cosine"),
-                              "answers": verdict.get("answer_overlap"),
-                          }})
+                          "op_type": "NAND"})
         stats["bands"][FAMILY_NAND][verdict.get("band") or "scope"] = (
             stats["bands"][FAMILY_NAND].get(verdict.get("band") or "scope", 0)
             + 1)
