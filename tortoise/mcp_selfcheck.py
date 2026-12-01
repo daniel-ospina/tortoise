@@ -479,44 +479,59 @@ def _pi_override_tokens(path: Path) -> list[str]:
             if str(item).strip()[:1] in _PI_OVERRIDE_PREFIXES]
 
 
-def _pi_builtin_state(tokens: list[str], name: str) -> bool | None:
-    """pi's answer for one BUILTIN from one settings list: True / False / None (undecided).
+#: A token NAMES this resource in a spelling this module does not model.
+_UNDECIDED = object()
 
-    ⛔ A `!` TOKEN IS AN UNRESOLVABLE GLOB, NOT A STRING TO MATCH. pi runs builtins
-    through `isEnabledByOverrides`, whose `!` arm is `minimatch` over the resource
-    string — and minimatch is not `fnmatch`: `!**/*`, `!**/builtin:mcp`,
-    `!{builtin,other}:mcp` and `!builtin:@(mcp)` all exclude `builtin:mcp` there and
-    none of them matches in `fnmatch`. Two review rounds in a row found a dialect step
-    (`!**`, then those four), so the module no longer guesses: ANY `!` token in the list
-    leaves this builtin UNDECIDED, and undecided is not credited.
 
-    `+`/`-` remain EXACT — that is pi's `matchesAnyExactPattern`, and it is the spelling
-    pi's docs pin (`-builtin:<name>` / `+builtin:<name>`) — with `-` applied last.
+def _pi_builtin_state(tokens: list[str], name: str) -> object:
+    """pi's answer for one BUILTIN from one settings list.
+
+    Returns `True`/`False`, `None` when the list says nothing about it, or `_UNDECIDED`
+    when it names the resource in a spelling this module cannot evaluate.
+
+    ⛔ THE PRECEDENCE IS pi's, NOT THE LIST'S. `isEnabledByOverrides`
+    (`dist/core/package-manager.js`) applies `!` exclusions, then `+` force-includes,
+    then `-` force-excludes — each as a SET — so `-` beats `+` regardless of array order.
+    A last-match-wins loop read `["-builtin:mcp", "+builtin:mcp"]` as ENABLED while pi
+    disables it, and the installer then wrote and greened `~/.pi/agent/mcp.json` on a box
+    with no MCP loader at all.
+
+    ⛔ AND A `!` TOKEN IS NOT "NO ANSWER". Missing `!**`/`!*`/`!builtin:*` under `fnmatch`
+    (a different dialect) means the exclusion MATCHED as far as this module can tell, so
+    it decides DISABLED rather than falling through to a credit.
     """
-    if any(token.startswith("!") and token[1:].strip() for token in tokens):
-        return None
-    enabled: bool | None = None
+    mentions = False
+    plus = False
+    minus = False
     for token in tokens:
+        subject = token[1:].strip()
+        if token.startswith("!"):
+            if subject:
+                mentions = True
+            continue
         if token[:1] not in ("+", "-"):
             continue
-        subject = token[1:].strip()
-        # ⛔ pi NORMALISES A LEADING `./`/`.\` BEFORE THE EXACT COMPARE
-        # (`normalizeExactPattern`), so `-./builtin:mcp` disables the builtin there.
-        # Comparing the raw string credited it, and the installer then wrote and greened
-        # `~/.pi/agent/mcp.json` on a box where pi had NO MCP loader at all.
         for prefix in ("./", ".\\"):
             if subject.startswith(prefix):
                 subject = subject[len(prefix):]
                 break
         if subject == name:
-            enabled = token.startswith("+")
-            continue
-        # ⛔ AND ANY OTHER SPELLING THAT MENTIONS IT IS UNDECIDED, NOT "NOT IT". A form
-        # this module does not model may still be pi's way of naming the same resource.
-        stem = name.split(":", 1)[-1]
-        if name in subject or (stem and stem in subject):
-            return None
-    return enabled
+            mentions = True
+            if token.startswith("+"):
+                plus = True
+            else:
+                minus = True
+        elif subject.startswith(name):
+            # A spelling of THIS resource that is not modelled — an unresolvable
+            # glob, a `!`-dialect we cannot reproduce. Undecided, never credited.
+            return _UNDECIDED
+    if not mentions:
+        return None
+    if minus:
+        return False
+    if plus:
+        return True
+    return False
 
 
 def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
@@ -560,36 +575,17 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
         # extension at all — #14904 verbatim, through the arm the delegation rule routes
         # to. `+`/`-` stay EXACT (pi's `matchesAnyExactPattern`), with `-` vetoing last,
         # which is also the order pi applies them in.
-        # ⛔ PROJECT DECIDES FIRST. pi evaluates the project settings for a builtin and
-        # lets that answer WIN over the global one (`??`), so `-builtin:mcp` globally
-        # with `+builtin:mcp` in a trusted project is ENABLED. Merging both lists into
-        # one last-match-wins loop inverted that.
+        # ⛔ PROJECT DECIDES FIRST, AND AN UNDECIDED PROJECT BLOCKS THE GLOBAL CREDIT.
+        # pi gives the project answer priority (`projectEnabled ?? isEnabledByOverrides
+        # (global)`): once a project pattern matched, the global credit is NOT
+        # consulted. Treating an undecided project as "no answer" fell through to a
+        # global `+builtin:mcp` and credited a builtin pi had disabled.
         for state in (_pi_builtin_state(project_tokens, name),
                       _pi_builtin_state(global_tokens, name)):
+            if state is _UNDECIDED:
+                return True
             if state is not None:
                 return not state
-        # ⛔ UNDECIDED IS NOT CREDITED, for ANY token spelling this module does not
-        # model — a `!` glob, or a `+`/`-` form that names the resource in a shape pi may
-        # resolve and this module does not. Treating unknown as "enabled" is how `!**/*`
-        # and `-./builtin:mcp` each wrote and greened `~/.pi/agent/mcp.json` on a box
-        # where pi had NO MCP loader at all.
-        for token in tokens:
-            subject = token[1:].strip()
-            if token.startswith("!"):
-                if subject:
-                    return True
-                continue
-            if token[:1] not in ("+", "-"):
-                continue
-            for prefix in ("./", ".\\"):
-                if subject.startswith(prefix):
-                    subject = subject[len(prefix):]
-                    break
-            # Only a token that NAMES THIS BUILTIN in a spelling this module does not
-            # model can make it undecided: `builtin:mcp/v2` is that; `builtin:codemode`
-            # is a different resource and `-mcp-client` is a path.
-            if subject != name and subject.startswith(name):
-                return True
         return False
     return any(token[1:].strip() for token in tokens)
 

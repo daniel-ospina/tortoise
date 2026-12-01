@@ -1249,3 +1249,48 @@ def test_a_DOT_SLASH_builtin_token_is_read_the_way_pi_normalises_it(
     settings.write_text(
         json.dumps({"extensions": ["-builtin:codemode"]}), encoding="utf-8")
     assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is True
+
+
+def test_builtin_PRECEDENCE_is_pis_not_the_list_order(project, tmp_path, monkeypatch):
+    """`-` beats `+` as SETS in pi, whatever the array order.
+
+    ⛔ A last-match-wins loop read `["-builtin:mcp", "+builtin:mcp"]` as ENABLED while pi
+    disables it (`!` → `+` → `-`, each applied as a set), and the installer then wrote
+    and greened `~/.pi/agent/mcp.json` on a box with no MCP loader at all.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    settings = home / ".pi" / "agent" / "settings.json"
+    for tokens in (["-builtin:mcp", "+builtin:mcp"],
+                   ["+builtin:mcp", "-builtin:mcp"]):
+        settings.write_text(json.dumps({"extensions": tokens}), encoding="utf-8")
+        assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False, tokens
+        assert mcp_selfcheck.active_loaders("pi", project) == (), tokens
+
+    # Only `+`: enabled, whichever slot it occupies.
+    settings.write_text(json.dumps({"extensions": ["+builtin:mcp"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is True
+
+
+def test_an_UNDECIDED_project_answer_blocks_the_global_credit(
+        project, tmp_path, monkeypatch):
+    """pi's `projectEnabled ?? global`: a project pattern that matched DECIDES.
+
+    ⛔ Global `+builtin:mcp` plus a trusted project `!**`: pi's project pattern matches
+    the resource string and disables the builtin; the model treated the project's
+    undecided as "no answer", fell through to the global `+`, credited the builtin, and
+    wrote a file nothing reads.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["+builtin:mcp"]}), encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "settings.json").write_text(
+        json.dumps({"extensions": ["!**"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is False
+    assert mcp_selfcheck.active_loaders("pi", project) == ()
+
+    # A project that says NOTHING about it still falls through to the global answer.
+    (project / ".pi" / "settings.json").write_text(
+        json.dumps({"extensions": ["-skills/legacy"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled(project) is True
