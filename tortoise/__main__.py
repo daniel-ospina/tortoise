@@ -8784,22 +8784,41 @@ def _cmd_record(args) -> int:
     print(f"{harness} recording is off — the recorder was removed.")
     print("Left in place: the MCP configuration and your TORTOISE_API_KEY "
           "export.")
-    if harness == "claude":
-        # The read half is a SEPARATE registration on the same document, and a
-        # user who reads "recording is off" must not conclude the whole seam
-        # went with it (#3808 R14's accounting rule, in the other direction).
+    # #14907: the accounting is DERIVED per harness, because "the read half" is a
+    # different thing in each seam and a blanket sentence is false somewhere:
+    #   * claude — a SEPARATE registration on the same settings document, so it
+    #     is left in place (#3808 R14's accounting rule, in the other direction);
+    #   * codex  — not one of this layout's scripts at all, also left in place;
+    #   * cursor — `tortoise-session-start.sh` IS one of this layout's scripts,
+    #     so the injection half went WITH the recorder;
+    #   * pi     — `tortoise-volunteer.ts` is another extension in the same
+    #     directory and goes with the recorder, but only if it was installed
+    #     (`hooks upgrade` and a capture-only install write it conditionally),
+    #     so the sentence is conditioned on the artifact actually being removed
+    #     rather than asserted from the harness name.
+    if harness in ("claude", "codex"):
+        where = ("volunteer-turn.sh" if harness == "claude"
+                 else "registered outside this seam's layout")
         print("Also left in place: the per-turn memory READ hook "
-              "(volunteer-turn.sh). It injects memory into a prompt and files "
+              f"({where}). It injects memory into a prompt and files "
               "nothing, so stopping recording does not remove it.")
+    elif harness == "cursor":
+        print("Also removed: the per-turn memory READ half "
+              "(tortoise-session-start.sh). Cursor registers it in the same "
+              "hooks document as the recorder, so it went with it — run "
+              "`tortoise record on --harness cursor` to put both back.")
     elif harness == "pi":
-        # The symmetry, and it is not optional: Pi's read half IS part of this
-        # removal (another extension in the same directory, not a separate
-        # registration), so a user told only what was LEFT would not learn that
-        # their memory injection went too.
-        print("Also removed: the per-turn memory READ extension "
-              "(tortoise-volunteer.ts). Pi loads it from the same extensions "
-              "directory as the recorder, so it went with it — run `tortoise "
-              "record on --harness pi` if you want the read half back.")
+        from tortoise.capture_install import PI_VOLUNTEER_EXTENSION_NAME
+        read_name = PI_VOLUNTEER_EXTENSION_NAME
+        if any(read_name in str(action) for action in result.actions):
+            print("Also removed: the per-turn memory READ extension "
+                  f"({read_name}). Pi loads it from the same extensions "
+                  "directory as the recorder, so it went with it — run "
+                  "`tortoise record on --harness pi` to put both back.")
+        else:
+            print("Nothing else to remove: the per-turn memory READ "
+                  f"extension ({read_name}) was not installed here, so only "
+                  "the recorder was removed.")
     return 0
 
 

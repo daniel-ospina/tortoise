@@ -3469,6 +3469,7 @@ surfaces:
   - test_14858_register_owner_delete.py
   - test_14860_non_ulid_id_two_stores.py
   - test_14860_record_loss_vs_lag.py
+  - test_14907_record_toggle.py
   - test_14910_admission.py
   - test_14910_batch_normalisation.py
   - test_14910_connection_dispatch.py

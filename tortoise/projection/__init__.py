@@ -14887,8 +14887,10 @@ class FalkorProjection(
         # no journal record, and (before this change) `rg OnboardingState
         # tortoise/projection` was zero hits, so a replay cannot re-create any
         # of it. The writers'
-        # contracts make the loss visible rather than benign: `fork` is
-        # set-once and never re-asked, `status` is server-owned and
+        # contracts make the loss visible rather than benign: `fork` is asked
+        # once and is then changeable until setup completes (SET_UNTIL_COMPLETE,
+        # #14907 — the `state.py` sibling of this note says the same), `status`
+        # is server-owned and
         # gate-written. Captured as a SECTION pair (node maps + step links)
         # rather than a `_config_classes()` row because the registry carries
         # nodes with a single identity property while `:OnboardingStep` is

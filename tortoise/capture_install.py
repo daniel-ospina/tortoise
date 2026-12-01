@@ -3443,9 +3443,11 @@ def remove_openclaw_plugin(data: dict) -> list[str]:
     plugins = data.get("plugins")
     if not isinstance(plugins, dict):
         return actions
+    removed_ours = False
     entries = plugins.get("entries")
     if isinstance(entries, dict) and OPENCLAW_PLUGIN_DIRNAME in entries:
         del entries[OPENCLAW_PLUGIN_DIRNAME]
+        removed_ours = True
         if not entries:
             del plugins["entries"]
     allow = plugins.get("allow")
@@ -3455,7 +3457,13 @@ def remove_openclaw_plugin(data: dict) -> list[str]:
             "installer cannot prove it added that entry, and an allow entry for "
             "an uninstalled plugin is inert. Remove it by hand if you want it "
             "gone")
-    if not plugins:
+    # ⛔ The prune is conditional ON OUR OWN deletion, not on `plugins` being
+    # empty: a pre-existing `{"plugins": {}}` (nothing of ours in it) is the
+    # DECLARATIVE no-op — the caller compares the serialised document, so
+    # deleting it here would report "disabled the tortoise plugin" for a change
+    # that did not happen, and rewrite the user's config on a run that removed
+    # nothing.
+    if removed_ours and not plugins:
         del data["plugins"]
     return actions
 
@@ -3738,8 +3746,8 @@ def _remove_hook_seam(harness: str, root: Path, *,
     hooks_dir = layout.hooks_root(root)
     settings_path = layout.settings_path(root)
     assert settings_path is not None  # every layout-bearing seam declares one
-    checked = tuple(str(layout.hooks_root(root) / spec.name)
-                    for spec in layout.scripts) + (str(settings_path),)
+    checked = (*(str(layout.hooks_root(root) / spec.name)
+                 for spec in layout.scripts), str(settings_path))
 
     payloads: list[tuple[hook_install.HookScriptSpec, bytes]] = []
     for spec in layout.scripts:
@@ -4037,14 +4045,24 @@ def remove_capture(
     stop recording and silently lost their memory injection would have lost
     more than they asked for.
 
-    ⚠️ ONE EXCEPTION, and it is deliberate: **Pi's** read half
-    (``tortoise-volunteer.ts``) IS removed by ``off``.  It is not a separate
-    registration on a shared document as Claude's is — Pi loads it as another
-    extension from the same directory the capture extension ships in, so
-    leaving it would keep a Tortoise extension loading in Pi after the user
-    asked recording to stop.  ``_remove_pi`` documents the same thing from the
-    other side; ``record off --harness pi`` says it outright rather than
-    reporting the read half as left in place.
+    ⚠️ TWO EXCEPTIONS, and they are deliberate: where the read half is one of
+    THIS seam's own artifacts, ``off`` takes it back rather than leaving a
+    Tortoise read path loaded after the user asked recording to stop.
+
+    * **Pi** — ``tortoise-volunteer.ts`` is another extension in the same
+      directory the capture extension ships in, so it is part of the payload
+      list and goes with the recorder (``_remove_pi``).
+    * **Cursor** — ``tortoise-session-start.sh`` IS one of the layout's own
+      scripts (``_cursor_layout``), so the layout-driven removal takes it.
+
+    ``record off`` states which of the two happened per harness instead of
+    printing one blanket sentence, because a user told only what was LEFT would
+    not learn that their memory injection went too — and a user told it went
+    when it was never installed has been misled in the other direction.
+
+    Claude's and Codex's read hooks are genuinely untouched: Claude's is a
+    SEPARATE registration on the same settings document, and Codex's is not in
+    this seam's layout at all.
 
     NO-OP vs REFUSAL — the two are different answers and neither is success:
 
