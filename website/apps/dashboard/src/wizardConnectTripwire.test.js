@@ -226,8 +226,19 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // parser to follow. The token census below is the catch-all for all of it: ANY
   // new mention of `harnessKey` in this slice moves it and asks for a deliberate
   // decision — including an alias's own declaration (`const hasKey =
-  // !!harnessKey`), which is why an alias gate reds the census. Only a derived
-  // value whose declaration lives OUTSIDE this slice is out of reach.
+  // !!harnessKey`), which is why a NEW alias gate reds the census.
+  //
+  // ⛔ AND A DERIVATION THAT ALREADY EXISTS IN THIS SLICE IS OUT OF REACH TOO.
+  // The census sees new MENTIONS, not re-use: `keyRowVisible` (`main.jsx:10113`,
+  // itself `harnessKey && …`) and `promptKeyMode` (`:10086`,
+  // `harnessKey ? wizardKeyMode : 'separate'`) are both declared here and both
+  // are true only when a key is held, so `{keyRowVisible && (…)}` and
+  // `{promptKeyMode === 'included' && (…)}` gate the instructions exactly as
+  // `{harnessKey && (…)}` would, with no new token to count. Measured at PR #14918
+  // cycle 6: both GREEN before the two zeros below. This is the residual's real
+  // boundary — an alias or derivation DECLARED IN THIS SLICE is caught only by
+  // its declaration moving the census; one that pre-dates the pin is caught only
+  // by naming it, which is what these two assertions do.
   // Every spelling measured on PR #14918 reds: space, ternary, `Boolean(…)`
   // (with or without the space), `(harnessKey)`, `!`, `!!`, `!(harnessKey)`,
   // `!((harnessKey))`, `!!Boolean(harnessKey)`, `Boolean(!!harnessKey)`,
@@ -250,6 +261,13 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // spell `harnessKey`, so it moves this number and forces a deliberate decision
   // instead of passing quietly. Only an ALIAS (`const hasKey = !!harnessKey`) is
   // out of its reach, which is the residual stated above.
+  // The named pre-existing derivations from the residual above: reuse of either as
+  // a gate adds no token, so each is banned in brace position by name.
+  assert.equal((owner.match(/\{\s*[(!\s]*keyRowVisible\s*(?![}])/g) || []).length, 0,
+    '`keyRowVisible` is `harnessKey && …` — gating on it hides the instructions from the ' +
+    'keyless user exactly as `{harnessKey && (…)}` did (#14907)')
+  assert.equal((owner.match(/\{\s*[(!\s]*promptKeyMode\s*(?![}])/g) || []).length, 0,
+    '`promptKeyMode` is `harnessKey ? … : "separate"` — `=== "included"` is a pure key gate')
   assert.equal((owner.match(/harnessKey/g) || []).length, 10,
     'the `harnessKey` token census in the owner connect branch moved — a new mention is ' +
     'a new gate (or a new derivation) in #14907\'s "instructions are never key-gated" ' +
