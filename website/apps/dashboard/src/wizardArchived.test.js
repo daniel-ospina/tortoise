@@ -86,42 +86,31 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
   assert.ok(copyStart > -1, 'the archived copy control must resolve')
   const copyEnd = src.indexOf(", 'harness')", copyStart)
   assert.ok(copyEnd > copyStart, 'the copy control must pass its payload and label')
+  // ⛔ review cycle 8: this used to collapse ALL whitespace, which also collapsed
+  // it INSIDE string literals — so changing the copied separator from '\n\n' to
+  // '\n \n' was invisible. Join the lines (the expression spans them) and let the
+  // PARSER normalise the rest: whitespace between tokens is spelling, whitespace
+  // in a literal is value.
   const copied = src.slice(copyStart + 'wizardCopy('.length, copyEnd)
-    .split('\n').map((l) => l.trim()).filter(Boolean).join('')
-    .replace(/\s+/g, '')
-  // Compare CLAUSE-WISE, with redundant wrapping parens removed: the copy site
-  // parenthesises the ternary for string concatenation and the JSX child does
-  // not, and that difference is spelling, not behaviour. Everything else — the
-  // leaf used by each half, and the persist clause's four conditions — must be
-  // textually identical, which is what actually caught the divergence.
-  const unwrap = (expr) => {
-    let e = expr.trim()
-    while (e.startsWith('(') && e.endsWith(')')) {
-      let depth = 0
-      let closes = false
-      for (let i = 0; i < e.length; i += 1) {
-        if (e[i] === '(') depth += 1
-        else if (e[i] === ')') { depth -= 1; if (depth === 0) { closes = i === e.length - 1; break } }
-      }
-      if (!closes) break
-      e = e.slice(1, -1).trim()
-    }
-    return e
+    .split('\n').map((l) => l.trim()).filter(Boolean).join(' ')
+  // ⛔ review cycle 8: clause-wise TEXT comparison with "redundant" parens removed
+  // was wrong twice over — the parens around the copy site's ternary are
+  // LOAD-BEARING (`+` binds tighter than `&&`, so deleting them silently changes
+  // the copied payload), and normalising whitespace also normalised it INSIDE
+  // string literals (`'\n\n'` -> `'\n \n'`). Both mutants survived. Compare
+  // PARSED EXPRESSIONS instead: equal ASTs, so punctuation and literals matter
+  // and formatting does not.
+  const exprOf = (code, label) => {
+    const ast = parseModule(`const __v = ${code}`)
+    const decl = ast.program.body[0]
+    assert.ok(decl && decl.declarations, `${label}: the extracted text must parse as an expression`)
+    return decl.declarations[0].init
   }
-  const clauses = (expr) => {
-    const out = []
-    let depth = 0
-    let cur = ''
-    for (const ch of expr) {
-      if (ch === '(' || ch === '[' || ch === '{') depth += 1
-      if (ch === ')' || ch === ']' || ch === '}') depth -= 1
-      if (ch === '+' && depth === 0) { out.push(unwrap(cur)); cur = '' } else cur += ch
-    }
-    out.push(unwrap(cur))
-    return out.map((c) => c.replace(/\s+/g, '')).filter(Boolean)
-  }
-  assert.deepEqual(clauses(copied), clauses(displayed),
-    'the payload a user COPIES must be the payload displayed — clause for clause, persist conditions included')
+  // The display side concatenates its JSX children, so build the same shape.
+  const asts = (code, label) => JSON.stringify(exprOf(code, label), (k, v) => (['start', 'end', 'loc', 'range', 'extra'].includes(k) ? undefined : v))
+  const displayCode = children.map((c) => `(${c.trim()})`).join(' + ')
+  assert.equal(asts(copied, 'copy site'), asts(displayCode, 'display site'),
+    'the payload a user COPIES must be the payload displayed — as PARSED expressions, persist clause and its literals included')
   assert.doesNotMatch(src, /HARNESS_INSTALL\[wizardHarness\]\(/,
     'a bare table lookup on the raw state throws (a white screen on rollback)')
 

@@ -2248,16 +2248,27 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
     + '`codexDesktop` leaves the one leaf whose install writes a recorder with no control in onboarding')
   assert.doesNotMatch(live, /HARNESS_SELF_INSTALL\.includes\(wizardConnectHarness\)/,
     'the self-install list is not the recorder map: codexDesktop is absent from it while its recorder exists')
-  assert.equal((live.match(/recordingCapable && \(/g) || []).length, 1,
-    'exactly ONE render site for block 4 — a second copy is how an arm-local gate came back last time')
+  // ⛔ review cycle 8: TWO render sites now, mutually exclusive — the state KNOWN
+  // arm (the switch) and the UNKNOWN arm (an honest error line, because the
+  // switch must not claim OFF from a projection that was never loaded). Both
+  // carry the recorder gate; exactly ONE carries the switch (`role="switch"`,
+  // asserted below), so "a second copy is how an arm-local gate came back" is
+  // still the thing this guards.
+  assert.equal((live.match(/recordingCapable && /g) || []).length, 2,
+    'both arms of block 4 must carry the `recordingCapable` gate')
+  const b4Start = live.indexOf('{recordingCapable && !recordingStateKnown && (')
+  const b4Known = live.indexOf('{recordingCapable && recordingStateKnown && (')
+  assert.ok(b4Start > -1 && b4Known > b4Start, 'block 4\'s two arms must both resolve')
+  const b4End = live.indexOf('</WizardBlock>', b4Known)
+  assert.equal((live.slice(b4Start, b4End).match(/role="switch"/g) || []).length, 1,
+    'exactly ONE switch in block 4 — the unknown-state arm renders a line, never a second control')
 
   // 2. the SHAPE — no ternary arm may own the block.
   const ast = parseModule(mainJsx)
   const parents = parentMapOf(ast)
   const blocks = wizardBlocks(ast).filter((b) => b.title === 'Extract agent sessions into memory')
-  assert.equal(blocks.length, 1,
-    'exactly ONE `Extract agent sessions into memory` WizardBlock must exist (the block is one decision, '
-    + 'not one copy per arm)')
+  assert.equal(blocks.length, 2,
+    'the block exists TWICE and only as the known/unknown pair — one decision, two honest states')
   const ancestors = []
   for (let p = parents.get(blocks[0].node); p; p = parents.get(p)) ancestors.push(p)
   // Banned: an ancestor ternary that is a rung of the CONNECT-STEP BRANCH CHAIN
@@ -2273,9 +2284,18 @@ test('#14907 block 4: the recording switch is gated on the recorder MAP and rend
   const gate = ancestors.find((n) => n.type === 'LogicalExpression'
     && n.left?.type === 'Identifier' && n.left.name === 'wizardHarness')
   assert.ok(gate, 'block 4 must stay INSIDE the `{wizardHarness && (…)}` gate — it may not render before a pick')
-  // The nearest gate is the recorder predicate itself (an `&&`, never a bare render).
-  const nearest = ancestors.find((n) => n.type === 'LogicalExpression')
-  assert.equal(nearest?.left?.name, 'recordingCapable',
-    'the block\'s nearest gate must be `recordingCapable &&` — an ungated render would offer a recorder '
-    + 'to the three teach-human leaves that have none')
+  // The gate is the recorder predicate, ANDed — never a bare render. With the
+  // cycle-8 known/unknown pair the chain nests (`(recordingCapable && known) &&
+  // (…)`), so assert the CHAIN carries `recordingCapable` rather than the shape
+  // of one node, and that every link is a `&&` (an `||` would render the block
+  // for the teach-human leaves or offer a control that cannot know its state).
+  const logicalGates = ancestors.filter((n) => n.type === 'LogicalExpression')
+  assert.ok(logicalGates.length >= 1, 'the block must be gated, never rendered bare')
+  for (const gate of logicalGates) {
+    assert.equal(gate.operator, '&&', 'every gate above block 4 must be a conjunction')
+  }
+  assert.ok(
+    logicalGates.some((g) => identifiersOf(g).includes('recordingCapable')),
+    'the chain must carry `recordingCapable` — an ungated render offers a recorder to the three '
+    + 'teach-human leaves that have none')
 })

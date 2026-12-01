@@ -10094,7 +10094,18 @@ function claimIntentInFlight() {
                       // reads ON only when BOTH halves it writes are on — a user
                       // who left extraction off in Settings sees the switch off,
                       // and turning it on re-enables both in one PATCH.
-                      const wizardRecordingOn = !!(onboarding && onboarding.session_recording)
+                      // ⛔ #14918 review cycle 8: `!!(onboarding && …)` collapses
+                      // "we never read the Organization's settings" into "OFF" —
+                      // and `refreshOnboarding`'s FAILURE path leaves `onboarding`
+                      // null with `onboardingLoading` already false, so it is a
+                      // stable state, not a transient. Both server fields default
+                      // ON, so the fabricated value understates collection: a user
+                      // reads the switch as off and never touches it. The block is
+                      // gated on the projection below and renders the honest error
+                      // instead of a control it cannot know the state of.
+                      const recordingStateKnown = Boolean(onboarding)
+                      const wizardRecordingOn = recordingStateKnown
+                        && !!onboarding.session_recording
                         && (onboarding.capture_extract !== false)
                       // #14907: the prompt MODE for `wizardPromptText`. Until a key
                       // is in hand the prompt must carry the existing KEYLESS
@@ -10490,7 +10501,16 @@ function claimIntentInFlight() {
                               recorder) with no switch anywhere in onboarding.
                               The gate is `HARNESS_RECORDER`, so a new
                               recording-capable leaf is one entry. */}
-                          {recordingCapable && (
+                          {/* #14918 review cycle 8: same ordinal on both arms, so the
+                              numbering does not skip when the projection arrives. */}
+                          {recordingCapable && !recordingStateKnown && (
+                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
+                              <p className="error" role="alert">
+                                Couldn&apos;t load your Organization&apos;s capture settings — refresh to try again.
+                              </p>
+                            </WizardBlock>
+                          )}
+                          {recordingCapable && recordingStateKnown && (
                             <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
                               <div className="toggle-row">
                                 <button
@@ -13523,8 +13543,10 @@ function MemorySources(props) {
   // (rules of hooks — the loading/state guards return early below).
   //
   // `openTile` is the one expanded tile's SOURCE id; the recording tile is
-  // expanded by default at both mounts (the pinned sibling-panel contract), so
-  // the Sessions control is reachable without a click. A shipped tile opens ONE
+  // expanded by default at the SETTINGS mount (the pinned sibling-panel contract;
+  // #14907 excludes it from the wizard mount, which decides recording one page
+  // earlier — see the paragraph below), so the Sessions control is reachable
+  // without a click. A shipped tile opens ONE
   // panel at a time; a coming-soon tile opens the demand dialog instead (its
   // activation is the demand signal, #3514) and no panel.
   // #14907: the wizard mount no longer carries the recording panel, so it must
