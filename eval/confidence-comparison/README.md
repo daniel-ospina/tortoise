@@ -14,9 +14,9 @@ not come from the maths.
 ## Why it exists
 
 `docs/architecture/DECISION-REVERSAL.md` §4.2's `P(leader_now > leader_prev)` recipe was
-reviewed *after* it merged and found scaled by the quadrature weight sum (#14909 review,
-#14923). It reached `main` because **no artifact existed whose job was to ask "does this
-computation produce the right answer?"**. A unit test pinning `0.917302` would not have
+reviewed *after* it merged and found scaled by the quadrature weight sum
+(#14909 review, #14923). It reached `main` because **no artifact existed whose job was to
+ask "does this computation produce the right answer?"**. A unit test pinning `0.917302` would not have
 caught it either — it would have been written from the same misunderstanding.
 
 ## The guard against a fake eval
