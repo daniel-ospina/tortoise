@@ -249,6 +249,84 @@ def test_claude_off_refuses_a_foreign_file_at_our_path_and_removes_nothing(
             "worse than no removal")
 
 
+def test_claude_off_refuses_a_signature_matching_foreign_hook(cli, root, home):
+    """⛔ THE OTHER P0 SHAPE, and the one the sibling above could not see: a
+    user's OWN hook that merely MENTIONS a Tortoise identifier.
+
+    `hook_install._looks_like_our_script` is documented as FAIL-OPEN toward
+    "ours" — its own contract says the installer that uses it never DELETES,
+    and "do not read the tuple as a security boundary". A delete therefore
+    cannot stand on that sniff: a hand-written hook that exports
+    `TORTOISE_API_KEY` (an ordinary thing for a user to write) is classified
+    ours, deregistered, and unlinked with no way back.
+
+    Mutation: license the delete on `_looks_like_our_script` instead of on
+    positive proof (shipped bytes or our `tortoise-hook-version` marker) — the
+    user's hook is removed and its registration dropped."""
+    assert cli("record", "on", "--harness", "claude").returncode == 0
+    foreign = root / ".claude" / "hooks" / "session-end.sh"
+    foreign.write_text(
+        "#!/bin/sh\n"
+        "# my own hook, nothing to do with the product's installer\n"
+        'export TORTOISE_API_KEY="$MY_OWN_KEY"\n'
+        "echo my own teardown\n",
+        encoding="utf-8",
+    )
+    before = _settings(root)
+
+    result = cli("record", "off", "--harness", "claude")
+    assert result.returncode != 0, (
+        "a file that is not provably ours must be a refusal — a substring "
+        "sniff is not evidence a DELETE may stand on")
+    assert "Refusing" in result.stderr
+    assert str(foreign) in result.stderr, "the refusal names what it found"
+    assert "my own teardown" in foreign.read_text(encoding="utf-8"), (
+        "the user's hook was deleted on the strength of a substring")
+    assert _settings(root) == before, (
+        "the registration was dropped for a hook that was never ours")
+    for name in ("session-start.sh", "session-turn.sh"):
+        assert (root / ".claude" / "hooks" / name).is_file(), (
+            "the refusal must come from pass 1 — nothing removed")
+
+
+def test_claude_off_refuses_a_settings_shape_it_cannot_subtract_from(
+        cli, root, home):
+    """⛔ A HALF-REMOVAL REPORTED AS CLEAN (#14935 review, P1).
+
+    `remove_capture_hooks` cannot subtract from a shape it does not understand,
+    so it returns 0 — historically indistinguishable from "nothing of ours is
+    present", after which pass 2 deleted every script anyway. The registrations
+    then invoked files that no longer exist, and the verb printed success. The
+    install side already refuses this shape (`_merge_capture_hooks` raises
+    `'"<event>" entries are not a list'`), so the removal must refuse too — in
+    pass 1, before any write.
+
+    Mutation: drop `_capture_hook_shape_refusal` from pass 1 — the scripts are
+    deleted and the command exits 0."""
+    assert cli("record", "on", "--harness", "claude").returncode == 0
+    settings = root / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    # An object where the merge writes a LIST: a shape this installer never
+    # writes, and never overwrites.
+    data["hooks"]["SessionStart"] = {"matcher": "", "hooks": []}
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = settings.read_text(encoding="utf-8")
+
+    result = cli("record", "off", "--harness", "claude")
+    assert result.returncode != 0, (
+        "an unreadable registration shape must refuse; a zero from "
+        "`remove_capture_hooks` is not evidence that nothing of ours is here")
+    assert "Refusing" in result.stderr
+    assert "not a list" in result.stderr, (
+        f"the refusal names the shape; got: {result.stderr}")
+    assert settings.read_text(encoding="utf-8") == before, (
+        "nothing may be written when the document is refused")
+    for name in capture_install.CLAUDE_SCRIPTS:
+        assert (root / ".claude" / "hooks" / name).is_file(), (
+            "this is the half-removal: the scripts were deleted over a "
+            "registration document that still invokes them")
+
+
 def test_claude_off_refuses_a_symlink_at_our_path_and_removes_nothing(root, tmp_path):
     """A symlink at our path is not evidence that the LINK is ours; unlinking it
     would destroy a user's link. Refuse, remove nothing.

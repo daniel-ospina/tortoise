@@ -2995,6 +2995,15 @@ surfaces:
   # CLI-wiring regression still runs the install guard. See the core entry for
   # the mechanism half.
   - test_capture_install.py
+  # #14907: the `tortoise record on|off` verb — its CLI half, and every
+  # per-harness accounting arm, live in `tortoise/__main__.py` (an exact `api`
+  # SOURCE_PATTERNS entry). `tortoise/capture_install.py` classifies `core`, so
+  # without this leg a `__main__.py`-only diff runs NO guard for the accounting
+  # this verb is — measured: `tools/ci_selection.py --changed-files
+  # tortoise/__main__.py` -> `surfaces: ["api"]`, and the suite appears only for
+  # `capture_install.py`. Same #3808 dual registration as `test_capture_install.py`
+  # (mechanism = core; CLI = api).
+  - test_14907_record_toggle.py
   # #2119: the Pi per-turn READ seam is that same #3808/#3575/#3795 shape — the
   # artifact (`tortoise/pi-hooks/tortoise-volunteer.ts`) classifies `core`, but
   # the two behaviours this suite is the ONLY guard for live in

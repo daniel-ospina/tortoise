@@ -1168,6 +1168,35 @@ def merge_cursor_capture_hooks(data: dict, *, command: str,
         command=command, root=root, hooks_dir=hooks_dir, flat=True)
 
 
+def _capture_hook_shape_refusal(data: dict, events: set[str],
+                                settings_path: Path) -> str:
+    """Refusal when a registration document is present but not the shape this
+    installer writes — the same two checks :func:`_merge_capture_hooks` makes
+    before it refuses to touch a file (#14935 review, P1).
+
+    ⛔ The removal side must refuse too, and for a sharper reason than the merge
+    side: :func:`remove_capture_hooks` cannot subtract from a shape it does not
+    understand, so returning 0 there is INDISTINGUISHABLE from "nothing of ours
+    is present" — and the caller then deletes every script anyway, leaving
+    registrations that invoke files which no longer exist, reported as a clean
+    removal. A shape we cannot read is a REFUSAL, never a no-op.
+    """
+    hooks = data.get("hooks")
+    if hooks is None:
+        return ""
+    if not isinstance(hooks, dict):
+        return (f'{settings_path} has a "hooks" value that is not an object, '
+                "which this installer never writes — refusing to touch it. "
+                "Merge manually.")
+    for event in sorted(events):
+        entries = hooks.get(event)
+        if entries is not None and not isinstance(entries, list):
+            return (f'{settings_path} has "{event}" entries that are not a '
+                    "list, which this installer never writes — refusing to "
+                    "touch it. Merge manually.")
+    return ""
+
+
 def remove_capture_hooks(data: dict, *, script_name: str, event: str,
                          hooks_dir: str, root: str | os.PathLike[str],
                          flat: bool = False) -> int:
@@ -1197,6 +1226,12 @@ def remove_capture_hooks(data: dict, *, script_name: str, event: str,
     installer sets it only when absent, so its presence cannot prove we added
     it, and an orphan ``version`` next to an empty ``hooks`` object is harmless
     to Cursor's validator.  Never remove what cannot be proven ours.)
+
+    ⛔ PRECONDITION: the caller has already run
+    :func:`_capture_hook_shape_refusal` over this document. The two ``return 0``
+    paths below are then genuinely "nothing of ours here"; without that check a
+    document in an unreadable shape returned 0 and the caller deleted every
+    script anyway (#14935 review, P1).
     """
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
@@ -3652,14 +3687,23 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
 def _removal_refusal(dst: Path, shipped: bytes) -> str:
     """Refusal when a deletion target is present but not provably ours.
 
-    ⛔ A DELETE HAS NO UNDO, so the test here is the strict one this module
-    already applies before REPLACING a file (:func:`_foreign_install_refusal`)
-    and one step stricter about shape: ``dst`` must be a REGULAR file whose
-    bytes match the shipped artifact or which carries our authorship marker /
-    signature.  A symlink is refused rather than unlinked — unlinking it would
-    destroy a link the user made, and a link at our path is not evidence that
-    the link is ours.  Returns ``""`` when ``dst`` is absent (nothing to
-    refuse) or provably ours.
+    ⛔ A DELETE HAS NO UNDO, so this test is STRICTER than the one this module
+    applies before REPLACING a file (:func:`_foreign_install_refusal`).  The
+    replace path may lean on :func:`hook_install._looks_like_our_script`,
+    whose own contract says so in as many words: it is "FAIL-OPEN toward
+    'ours'", the installer that uses it "never a silent overwrite, never a
+    **delete**", and "do not read the tuple as a security boundary".  A
+    substring sniff is therefore NOT evidence a delete may stand on — a
+    user's own hook that exports ``TORTOISE_API_KEY`` would be classified
+    ours and removed, registration and all.  A delete requires POSITIVE proof
+    of authorship: the exact shipped bytes, or our column-0
+    ``tortoise-hook-version: N`` marker (:func:`read_hook_version`), which is
+    what a genuinely old install carries.
+
+    ``dst`` must also be a REGULAR file: a symlink is refused rather than
+    unlinked — unlinking it would destroy a link the user made, and a link at
+    our path is not evidence that the link is ours.  Returns ``""`` when
+    ``dst`` is absent (nothing to refuse) or provably ours.
     """
     if dst.is_symlink():
         return (f"Refusing: {dst} is a symlink, so what it points at is not "
@@ -3672,11 +3716,16 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
                 "was removed. Move it aside yourself.")
     if _is_regular_unchanged(dst, shipped):
         return ""
-    if hook_install._looks_like_our_script(dst):
+    # ⛔ THE AUTHORSHIP MARKER, not the fail-open sniff: a marker is a claim the
+    # artifact makes about itself, and `read_hook_version` is the same reader
+    # the install/verify paths use. A local EDIT keeps the marker, so it stays
+    # provably ours — and `_backup_before_remove` then preserves it.
+    if hook_install.read_hook_version(dst) is not None:
         return ""
-    return (f"Refusing: {dst} exists but does not look like a Tortoise "
-            "artifact — nothing was removed. Move it aside yourself, so "
-            "another product's hook is never deleted.")
+    return (f"Refusing: {dst} exists but carries neither the shipped bytes "
+            "nor a Tortoise authorship marker, so it is not provably ours — "
+            "nothing was removed. Move it aside yourself, so another "
+            "product's hook is never deleted.")
 
 
 def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
@@ -3784,6 +3833,15 @@ def _remove_hook_seam(harness: str, root: Path, *,
         return InstallResult(harness, checked=checked, error=(
             f"Refusing: {settings_path} could not be read — nothing was "
             "removed. Merge manually."))
+    # ⛔ A SHAPE WE CANNOT SUBTRACT FROM IS A REFUSAL, NOT A NO-OP (#14935
+    # review, P1). Checked HERE, in pass 1, before any write: run later it would
+    # only be a half-removal reported as clean — scripts deleted, registrations
+    # left invoking files that no longer exist.
+    shape_refusal = _capture_hook_shape_refusal(
+        data, {spec.event for spec, _payload in payloads}, settings_path)
+    if shape_refusal:
+        return InstallResult(harness, checked=checked,
+                             error=f"Refusing: {shape_refusal}")
 
     # ── pass 2: subtract our registrations, then our artifacts ────────────
     actions: list[str] = []
