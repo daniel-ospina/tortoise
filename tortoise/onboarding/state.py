@@ -5,7 +5,8 @@ step list, the card subset, the per-key-type semantics table, the fork-aware
 completion gate, and the graph read/write primitives (OnboardingState node +
 per-step OnboardingStep nodes + COMPLETED_STEP edges, all keyed by org_id).
 
-Pins (scope doc §4, plan T1): per-step FWW edges; fork/compact set-once;
+Pins (scope doc §4, plan T1): per-step FWW edges; fork `changeable-while-open`
+(#14907 stage 6 **OVERRIDES** the original set-once rule), compact set-once;
 last_decide_attempt LWW; status/version server-owned + monotonic;
 member_progress JSON-string map-merge (FalkorDB maps-not-storable, #498);
 FLOW keys never enter jsonb (the router strips them — see hosted_api).
@@ -91,7 +92,19 @@ FORK_VALUES = {FORK_SELF, FORK_BUILD}
 
 # per-key semantics enum
 FWW = "first-write-wins"      # step edges: idempotent keyed MERGE {org_id, step_id}
-SET_ONCE = "set-once"         # fork / compact: first write wins, changed → 409
+SET_ONCE = "set-once"         # compact: first write wins, changed → 409
+#: ``fork`` — #14907 stage 6. The first write still wins as the DEFAULT, but a
+#: DIFFERENT value is accepted while the Organization's onboarding is still open
+#: (``status = active``) and refused (409 ``fork_already_set``) once it is
+#: complete. It is a distinct value, not ``SET_ONCE``, deliberately: this module
+#: is the single place the key semantics are declared, so a reader must be able
+#: to see that the fork is NOT permanent.
+#: ⛔ **OVERRIDES:** the fork's server-side set-once rule (``_SEMANTICS['fork']``
+#: = SET_ONCE, first write wins, changed → 409) — a permanent answer is too
+#: costly for a question that changes one checklist item (``_GATE_SELF`` vs
+#: ``_GATE_BUILD`` differ by the single ``decide-completed`` step). Owner
+#: decision 2026-11-30, recorded on #14907.
+CHANGEABLE_WHILE_OPEN = "changeable-while-open"
 LWW = "last-write-wins"       # last_decide_attempt; fork_unsure_at (re-stamp on re-ask)
 SERVER_OWNED = "server-owned" # status / version: never client-writable, monotonic
 MAP_MERGE = "map-merge"       # member_progress: user-scoped JSON-string merge
@@ -99,7 +112,7 @@ MAP_MERGE = "map-merge"       # member_progress: user-scoped JSON-string merge
 # FLOW keys — the graph-owned set. jsonb NEVER holds these (router strips
 # them before the allowlist filter; the registration-split negatives pin it).
 # fork_unsure_at (#2407, Data Model 1): the "not sure yet — decide later"
-# fork-card record. Server-stamped ISO timestamp; the set-once fork value is
+# fork-card record. Server-stamped ISO timestamp; the fork VALUE is
 # NOT consumed (fork stays NULL so the card keeps rendering as answerable).
 FLOW_KEYS: frozenset[str] = frozenset({
     "fork", "status", "version", "completed_steps",
@@ -109,7 +122,7 @@ FLOW_KEYS: frozenset[str] = frozenset({
 
 PER_KEY_SEMANTICS: dict[str, str] = {step: FWW for step in STEP_IDS}
 PER_KEY_SEMANTICS.update({
-    "fork": SET_ONCE,
+    "fork": CHANGEABLE_WHILE_OPEN,
     "compact": SET_ONCE,
     "last_decide_attempt": LWW,
     "fork_unsure_at": LWW,
@@ -330,7 +343,8 @@ def resolve_init_fork_compact(prior_active: bool,
     """Eager-init discriminator (scope pin 11): compact = the creator has
     prior memberships; fork = the earliest prior org's fork, 'self' fallback
     (never re-asks the fork card); None when the creator has NO prior orgs
-    (first org → the fork card is asked exactly once, set-once persists)."""
+    (first org → the fork card is asked once, and the answer is changeable
+    while setup is open — `CHANGEABLE_WHILE_OPEN`, #14907 stage 6)."""
     if not prior_active:
         return None, False
     return (earliest_prior_fork if earliest_prior_fork in FORK_VALUES else FORK_SELF), True
@@ -416,8 +430,10 @@ def _org_lock(org_id: str) -> threading.Lock:
 #     fourth replay engine with no onboarding capture, so a snapshot-less
 #     restore drops this class. That is this class's pre-existing recovery
 #     hole, not something the declaration creates or hides.
-#  2. THE WRITERS' CONTRACTS MAKE A SILENT LOSS EXPENSIVE. `fork` is set-once
-#     and never re-asked; `status` is server-owned and gate-written. Journalling
+#  2. THE WRITERS' CONTRACTS MAKE A SILENT LOSS EXPENSIVE. `fork` is
+#     changeable while setup is open and final once it is complete (#14907
+#     stage 6), so it CAN move and a lost change is a wrong checklist, not a
+#     cosmetic one; `status` is server-owned and gate-written. Journalling
 #     them would be better if it were cheap — and (b) is the right destination —
 #     but (b) is a migration of the FLOW state machine into the record, not a
 #     line in this funnel, and it is not what unblocks `#9079`.
@@ -953,8 +969,40 @@ def write_completed_step(graph: Any, org_id: str, step_id: str, *,
 def write_fork(graph: Any, org_id: str, fork: str, *,
                compact: bool = False,
                status_from_mirror: bool | None = None) -> str:
-    """Set-once fork write. Returns 'set' (first write), 'same' (replay of
-    the same value → 200), or 'conflict' (different value → 409).
+    """Write the fork answer. Returns 'set' (first write), 'same' (replay of
+    the same value → 200), 'changed' (a DIFFERENT value while onboarding is
+    still open → 200, the new value persisted), or 'conflict' (a different
+    value on a COMPLETE Organization → 409).
+
+    ⛔ #14907 stage 6 — **OVERRIDES:** the fork's server-side set-once rule
+    (``_SEMANTICS['fork']`` = SET_ONCE: first write wins, changed → 409). Owner
+    decision 2026-11-30: a permanent answer is too costly for a question that
+    changes ONE checklist item — ``_GATE_SELF`` and ``_GATE_BUILD`` differ by
+    the single ``decide-completed`` step — so the answer stays changeable for
+    as long as setup is unfinished, and becomes permanent when it is.
+
+    WHY ``status`` IS THE GATE, not a second stored flag: ``status`` is the
+    server-owned verdict that says the Organization finished onboarding
+    (``recompute_completion`` / ``resolve_wire_completion``). Once it reads
+    ``complete`` there is nothing left for the question to steer, so the answer
+    is final.
+
+    ⛔ WHAT AN OPEN ORGANIZATION'S CHANGE CAN DO — stated exactly, because the
+    first cut of this docstring overstated it: ``_GATE_BUILD`` ⊆ ``_GATE_SELF``
+    (they differ by ``decide-completed``), so an ``active`` org CAN already hold
+    every step the OTHER fork requires, and the checkpoint's post-write gate eval
+    (``_maybe_apply_completion``, which runs for a fork write) then flips it to
+    ``complete`` in the SAME request. That is correct, not a hazard: the org
+    really has satisfied the fork it just chose, and the answer becomes final
+    because setup is now finished. What CANNOT happen is a change on an org
+    already ``complete``.
+
+    ``compact`` IS consulted, and deliberately: a compact Organization INHERITED
+    its fork at creation (it is never asked the card — #2005 ind.4), so its
+    value must not be overwritten by a stray write while its status is still
+    ``active``. Its answer stays set-once, exactly as ``write_fork_unsure_at``
+    refuses a deferral for it.
+
     Atomic single statement; creates the node on write if absent (the
     create-on-write seam applies to every FLOW write)."""
     if fork not in FORK_VALUES:
@@ -968,10 +1016,22 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
                    "ON CREATE SET n.status = $os_status, n.version = 1, "
                    "n.member_progress = $os_member_progress "
                    f"WITH n, CASE WHEN n.fork IS NULL THEN 'set' "
-                   "WHEN n.fork = $fork THEN 'same' ELSE 'conflict' END "
-                   "AS outcome "
+                   "WHEN n.fork = $fork THEN 'same' "
+                   # changeable iff setup is open AND the fork was not
+                   # INHERITED by a compact org — the same two conditions in
+                   # BOTH CASEs, so the outcome and the write cannot disagree.
+                   "WHEN coalesce(n.status, 'active') <> 'complete' "
+                   "AND NOT coalesce(n.compact, false) "
+                   "THEN 'changed' ELSE 'conflict' END AS outcome "
+                   # 'changed' PERSISTS the new value; 'conflict' (a complete
+                   # or compact Organization) keeps the old one. Both non-null
+                   # arms are spelled out, so the write can never depend on the
+                   # order in which the CASE arms are evaluated.
                    "SET n.fork = CASE WHEN n.fork IS NULL THEN $fork "
-                   "ELSE n.fork END "
+                   "WHEN n.fork = $fork THEN n.fork "
+                   "WHEN coalesce(n.status, 'active') <> 'complete' "
+                   "AND NOT coalesce(n.compact, false) "
+                   "THEN $fork ELSE n.fork END "
                    f"MERGE (s_tn:{ONBOARDING_STEP_LABEL} "
                    "{org_id: $org_id, step_id: 'team-named'}) "
                    f"MERGE (n)-[:{COMPLETED_STEP_EDGE}]->(s_tn) "
@@ -986,7 +1046,7 @@ def write_fork_unsure_at(graph: Any, org_id: str, at: str, *,
     """#2407 "not sure yet — decide later" record (Data Model 1 encoding).
 
     Records the moment the fork question was deferred WITHOUT consuming the
-    set-once fork value: ``fork`` stays NULL, so the fork card keeps
+    fork value: ``fork`` stays NULL, so the fork card keeps
     rendering as answerable ('ask'). The timestamp is server-stamped ISO
     (the endpoint computes it); a repeat answer LWW re-stamps (never a 409).
     Returns:
@@ -1024,7 +1084,7 @@ def write_fork_unsure_at(graph: Any, org_id: str, at: str, *,
 def clear_fork_unsure_at(graph: Any, org_id: str) -> None:
     """Remove the node's fork_unsure_at marker (#2407 invariant: the marker
     is meaningful only while fork IS NULL — the checkpoint clears it the
-    moment a later self/build answer consumes the set-once fork)."""
+    moment a later self/build answer consumes the fork question)."""
     with _org_lock(org_id):
         _run(graph,
              f"MATCH (n:{ONBOARDING_NODE_LABEL} {{org_id: $org_id}}) "

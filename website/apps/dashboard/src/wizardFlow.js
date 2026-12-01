@@ -21,8 +21,10 @@
 //   Organization).
 // - org-create name REQUIRED with editable prefill (DE2E-3) — the client
 //   validation below mirrors POST /v1/onboarding/team (server regex).
-// - the fork card is once-per-org (set-once server-side); build branch
-//   renders the registry-backed capability catalog (W8 — the offline
+// - the fork card ASKS once and the answer is then CHANGEABLE while setup is
+//   unfinished (#14907 stage 6 — `forkAnswerChangeable`, state.py
+//   `CHANGEABLE_WHILE_OPEN`, which **OVERRIDES** the old set-once rule); build
+//   branch renders the registry-backed capability catalog (W8 — the offline
 //   fallback lives in BUILD_CATALOG_PLACEHOLDER). #3913: rendering the
 //   catalog performs NO write — the dashboard records no `catalog-presented`
 //   step edge (the build fork completes on the two acts the server OBSERVES).
@@ -47,11 +49,12 @@ export const WIZARD_STEPS = Object.freeze([
   {
     id: 'fork',
     label: "Choose how you'll use Tortoise",
-    // #3218: "you pick once per organization" stays — the fork IS set-once
-    // (state.py _SEMANTICS['fork'] = SET_ONCE; a changed value is a 409
-    // fork_already_set). Only the `unsure` answer leaves fork NULL, so the
-    // "answer any time" affordance belongs on THAT option, never here.
-    sub: 'This tells your agent what to set up — you choose once per Organization.',
+    // #3218: "you pick once per organization" was DELETED here by #14907 stage
+    // 6 — it is no longer true. The answer is changeable while setup is
+    // unfinished (`forkAnswerChangeable`; state.py `CHANGEABLE_WHILE_OPEN`,
+    // which **OVERRIDES** the old `SET_ONCE` fork semantics). The card states
+    // the changeability where the user can see their answer.
+    sub: 'This tells your agent what to set up — you can change it until setup is finished.',
   },
   {
     id: 'connect',
@@ -197,12 +200,14 @@ export function wizardStepAnnouncement(step, opts = {}) {
   return `Step ${step + 1} of ${WIZARD_STEPS.length}: ${wizardStageLabel(step, opts)}`
 }
 
-// The fork card (epic plan P4 / I-4): presentation fork, once per org,
-// nudge-not-force — NEVER a billing gate. Fork SEMANTICS are W2-owned;
-// W1 renders the shell + persists the set-once fork via the checkpoint.
+// The fork card (epic plan P4 / I-4): presentation fork, nudge-not-force —
+// NEVER a billing gate. Fork SEMANTICS are W2-owned; W1 renders the shell + the
+// checkpoint write. #14907 stage 6: the answer is changeable while setup is
+// unfinished (`forkAnswerChangeable`), so neither this option list nor the
+// server treats the first answer as permanent.
 // #2407: THREE visible options. 'unsure' ("Not sure yet — decide later")
 // is NOT a fork VALUE — it records fork_unsure_at server-side (checkpoint
-// op {fork_unsure_at: true}) WITHOUT consuming the set-once fork: fork stays
+// op {fork_unsure_at: true}) WITHOUT consuming the fork: fork stays
 // None, so the card keeps rendering as answerable ('ask') and a later
 // explicit self/build pick is a fresh fork write (200, never a 409).
 export const WIZARD_FORK_OPTIONS = Object.freeze([
@@ -222,10 +227,12 @@ export const WIZARD_FORK_OPTIONS = Object.freeze([
   {
     id: 'unsure',
     label: 'Not sure yet — decide later',
-    // #3218: 'unsure' is the ONLY path that does not consume the set-once
-    // fork (it writes fork_unsure_at; fork stays NULL) — so the deferral
-    // affordance is stated here and the set-once consequence is stated on the
-    // step sub, instead of one sentence asserting both.
+    // #3218: 'unsure' is the ONLY path that does not consume the fork at all
+    // (it writes fork_unsure_at; fork stays NULL) — so the deferral affordance
+    // is stated here and the changeability is stated on the step sub, instead
+    // of one sentence asserting both. ⛔ "nothing is locked in" was FALSE before
+    // #14907 stage 6 (a later self/build pick is changeable now; it was a 409
+    // then) — the sentence is true for the first time.
     description: 'Skip for now — nothing is locked in. Answer any time from Settings → Setup guide.',
   },
 ])
@@ -314,14 +321,44 @@ export function orgNameError(name) {
 //   'ask'  — fork never chosen (first org, a legacy org pre-opt-in, OR a
 //            #2407-deferred org — "Not sure yet" records fork_unsure_at but
 //            NEVER consumes the fork, so fork stays None and the card keeps
-//            asking): the fork card ASKS (once per org; set-once server-side).
+//            asking).
 //   'set'  — fork already persisted (chosen earlier, or INHERITED by org B at
-//            creation — compact orgs never re-ask): the card renders a
-//            read-only summary + Continue, options disabled.
+//            creation — compact orgs never re-ask): the card renders the chosen
+//            answer. ⛔ #14907 stage 6: `set` NO LONGER means "locked" — see
+//            `forkAnswerChangeable` below; the two real answers stay
+//            selectable while setup is unfinished.
 // fork values are 'self' | 'build' (state.py FORK_VALUES) — 'unsure' is a
 // fork-card ANSWER, never a fork value (forkStepState('unsure') === 'ask').
 export function forkStepState(fork) {
   return (fork === 'self' || fork === 'build') ? 'set' : 'ask'
+}
+
+// #14907 stage 6 — the fork answer is CHANGEABLE while setup is unfinished.
+//
+// **OVERRIDES:** the fork's server-side set-once rule (`_SEMANTICS['fork']` = SET_ONCE,
+// a changed value → 409 `fork_already_set`) — a permanent answer is too costly
+// for a question that changes one checklist item (`_GATE_SELF` vs `_GATE_BUILD`
+// differ by the single `decide-completed` step). Owner decision 2026-11-30,
+// recorded on #14907; the server half is `state.py::write_fork`'s
+// `CHANGEABLE_WHILE_OPEN` and the gate there is the SAME fact this reads.
+//
+// The predicate reads the Organization's completion verdict, and it locks the
+// card ONLY on a verdict it actually holds: `status === 'complete'`, or the wire
+// flag `onboarding_complete === true`.
+//
+// ⛔ AN UNREAD PROJECTION IS NOT A LOCK (this was wrong in the first cut, and the
+// browser lane caught it). An unloaded projection (`null`) or a graph-down read
+// (`'unavailable'`) must NOT disable the options: for a first-run user the
+// projection legitimately arrives a beat late, and locking on that beat is the
+// "resume lands on a dead card" defect this card exists to avoid. The SERVER is
+// the gate — `write_fork` refuses only a genuinely complete Organization, and the
+// client renders that 409 as a sentence — so the fail-visible direction is to
+// let the user try. (`onboarding_complete` can be the STRING `'unavailable'`,
+// which is truthy — hence the explicit `=== true` rather than a truthiness test.)
+export function forkAnswerChangeable(onboarding) {
+  if (!onboarding) return true
+  if (onboarding.status === 'complete') return false
+  return onboarding.onboarding_complete !== true
 }
 
 // The LEGACY #1643 wizard's step labels — ARCHIVED-not-deleted (A0 rollback

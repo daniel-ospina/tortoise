@@ -95,7 +95,15 @@ class TestCheckpoint:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_fork_set_once_contract(self):
+    def test_fork_changeable_while_setup_is_open(self):
+        """#14907 stage 6 — **OVERRIDES** the old set-once fork contract.
+
+        Owner decision 2026-11-30: a permanent answer is too costly for a
+        question that changes ONE checklist item. So while the Organization's
+        setup is unfinished (`status = active`) a DIFFERENT value is accepted,
+        the same value is still an idempotent 200, and the new value is
+        persisted and echoed. Mutation: restore `ELSE 'conflict'` in
+        `write_fork`'s CASE — r3 becomes a 409 and this reds."""
         tc, _org_id = _registered_client()
         try:
             r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
@@ -104,9 +112,95 @@ class TestCheckpoint:
             r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             assert r2.status_code == 200  # same-value replay
             r3 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
-            assert r3.status_code == 409  # changed → conflict
+            assert r3.status_code == 200  # changed while setup is open → accepted
+            assert r3.json()["onboarding"]["fork"] == "build", (
+                "the new answer must be PERSISTED, not merely accepted")
+            # …and back again: the toggle is not one-way.
+            r4 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r4.status_code == 200
+            assert r4.json()["onboarding"]["fork"] == "self"
         finally:
             tc.__exit__(None, None, None)
+
+    def test_fork_is_final_once_setup_is_complete(self):
+        """The other half of #14907 stage 6: a COMPLETE Organization keeps its
+        answer (the card disables the options and this is the server's side of
+        that claim). Mutation: drop the `status <> 'complete'` guard from
+        `write_fork` — a finished org could re-steer its checklist."""
+        tc, org_id = _registered_client()
+        try:
+            r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r1.status_code == 200
+            # Complete the Organization the way the server does (the
+            # server-owned, monotonic status write) — never by asserting a
+            # completion from the client.
+            proj = _make_sdk(namespace=org_id)._get_proj()
+            onboarding_state.write_status(
+                proj, org_id, onboarding_state.STATUS_COMPLETE)
+            r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
+            assert r2.status_code == 409
+            assert r2.json()["detail"]["message"] == "fork_already_set"
+        finally:
+            tc.__exit__(None, None, None)
+
+    def test_a_change_that_satisfies_the_new_fork_completes_in_the_same_call(self):
+        """#14907 stage 6, the sharp edge, stated in the code's own terms:
+        `_GATE_BUILD` ⊆ `_GATE_SELF`, so an ACTIVE Organization can already hold
+        every step the other fork needs. Changing the answer then makes the
+        checkpoint's post-write gate eval flip it to `complete` IN THE SAME
+        REQUEST — which is correct (the org really has satisfied the fork it just
+        chose) and is why the dashboard must not treat a change as
+        consequence-free copy.
+
+        Mutation: drop the `status <> 'complete'` arm from `write_fork` and the
+        second call 409s; drop the compact guard and this still passes (the org
+        is not compact) — the compact arm has its own test below."""
+        tc, _org_id = _registered_client()
+        try:
+            # the two acts the BUILD gate is made of — and they are also two of
+            # the four the SELF gate needs (which additionally needs
+            # decide-completed, so the org is still ACTIVE here).
+            for step in ("harness-connected", "first-points-filed"):
+                assert tc.post("/v1/onboarding/state/checkpoint",
+                               json={"step": step}).status_code in (200, 403)
+            r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r1.status_code == 200
+            assert r1.json()["onboarding"]["onboarding_complete"] is False, (
+                "the self gate still needs decide-completed")
+            r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["onboarding"]["fork"] == "build"
+            assert r2.json()["onboarding"]["onboarding_complete"] is True, (
+                "the change satisfied the new fork's gate — the post-write eval "
+                "completes it")
+            # …and from that moment the answer is final.
+            r3 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r3.status_code == 409
+            assert r3.json()["detail"]["message"] == "fork_already_set"
+        finally:
+            tc.__exit__(None, None, None)
+
+    def test_a_compact_org_never_has_its_inherited_fork_overwritten(self):
+        """A compact Organization INHERITED its fork at creation and is never
+        asked the card (#2005 ind.4), so a stray write must not re-answer it.
+        Mutation: drop `AND NOT coalesce(n.compact, false)` from `write_fork`'s
+        CASEs — the inherited value is silently replaced."""
+        import uuid
+
+        org_id = f"cmp{uuid.uuid4().hex[:10]}"
+        proj = _make_sdk(namespace=org_id)._get_proj()
+        # Create the node with compact ALREADY true — `write_compact` is
+        # first-write-wins, so writing it onto an eager-initialised
+        # (compact=false) node is a no-op conflict, and the test would then be
+        # exercising a NON-compact org while claiming otherwise.
+        onboarding_state.ensure_onboarding_state_node(proj, org_id, compact=True)
+        assert onboarding_state.read_onboarding_node(proj, org_id)["compact"] is True
+        assert onboarding_state.write_fork(proj, org_id, "self") == "set"
+        assert onboarding_state.write_fork(proj, org_id, "build") == "conflict"
+        node = onboarding_state.read_onboarding_node(proj, org_id)
+        assert node.get("fork") == "self", "the inherited answer survives"
+        # `status` is irrelevant to this arm — it is still active here
+        assert node.get("status") == onboarding_state.STATUS_ACTIVE
 
     def test_compact_set_once_contract(self):
         """compact is computed eagerly (prior memberships); a checkpoint
@@ -506,9 +600,12 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_fork_set_once_still_applies_after_unsure(self):
-        """Set-once semantics resume once a fork lands: a changed fork after
-        an unsure-then-self sequence is still a 409."""
+    def test_fork_stays_changeable_after_a_deferral(self):
+        """#14907 stage 6 replaces the old set-once-after-unsure pin: after an
+        unsure-then-self sequence the Organization is still OPEN, so a changed
+        fork is accepted (200) rather than refused. The deferral marker is
+        still cleared the moment a real answer consumes the question (#2407).
+        """
         tc, _org_id = _registered_client()
         try:
             tc.post("/v1/onboarding/state/checkpoint",
@@ -516,7 +613,9 @@ class TestForkUnsureAt:
             tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             r = tc.post("/v1/onboarding/state/checkpoint",
                         json={"fork": "build"})
-            assert r.status_code == 409
+            assert r.status_code == 200
+            assert r.json()["onboarding"]["fork"] == "build"
+            assert r.json()["onboarding"].get("fork_unsure_at") is None
         finally:
             tc.__exit__(None, None, None)
 

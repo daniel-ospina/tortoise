@@ -67,7 +67,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
   GRAPH_MISSING_BUILD_LEAD_IN, GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
-import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement } from './wizardFlow.js'
+import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable } from './wizardFlow.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -2432,9 +2432,17 @@ function claimIntentInFlight() {
   // connection observed yet" while the sr-only announcement kept "Not connected
   // yet" — none of the effect's other deps change on that flip. Both surfaces
   // must share the one derivation; declaring the consts here makes the dep legal.
-  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — set once per org (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
+  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — the LOCAL echo of the pick (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
   const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
   const isBuildFork = wizardFork === 'build'
+  // #14907 stage 6: the fork answer is changeable while setup is unfinished.
+  // The predicate is pure and fail-closed (`wizardFlow.js::forkAnswerChangeable`)
+  // and it mirrors the SERVER's gate (`state.py::write_fork` accepts a change
+  // only while the OnboardingState node is `active`), so the card never offers a
+  // change the server would refuse. Declared here beside `wizardFork` because the
+  // fork card renders both, and a later declaration would be a TDZ hazard for any
+  // effect that reads it (#3728).
+  const forkChangeable = forkAnswerChangeable(onboarding)
 
   // #14907 (HOISTED, was ~6,800 lines below): whether the connect step actually
   // OFFERED the harness picker. Two paths reach later steps without one — the
@@ -6510,6 +6518,13 @@ function claimIntentInFlight() {
         return
       }
       setWizardForkChosen(forkId)
+      // #14907 stage 6: the answer is changeable while setup is unfinished, so a
+      // successful write refreshes the projection — otherwise `onboarding.fork`
+      // keeps the OLD value and a second change would render two options as the
+      // current answer. Best-effort: the local `wizardForkChosen` already makes
+      // the card correct, and a failed refresh must not turn a landed write into
+      // an error.
+      refreshOnboarding().catch(() => {})
       // #3913 (owner ruling 2026-09-20): a BUILD pick writes NO checkpoint step.
       // The catalog-presented mark that used to fire here was deleted with the
       // render-time effect — the build gate is the two acts the server OBSERVES
@@ -6522,9 +6537,13 @@ function claimIntentInFlight() {
       }
     } catch (e) {
       if (e?.status === 409) {
-        // set-once conflict — the org already chose; refresh the projection
-        // so the actual fork renders (the Continue button needs it)
-        setWizardForkError('This organization already chose how it uses Tortoise.')
+        // #14907 stage 6: the fork is no longer set-once — a 409 now means the
+        // Organization's setup is already COMPLETE (`write_fork`'s
+        // CHANGEABLE_WHILE_OPEN gate) or an 'unsure' deferral arrived with an
+        // answer already recorded (#2407). Refresh so the card renders the
+        // server truth (`forkChangeable` then locks the options) and say the
+        // real reason instead of the retired "already chose" claim.
+        setWizardForkError('Setup is finished, so this answer can no longer change.')
         refreshOnboarding().catch(() => {})
         setWizardStep(1)
       } else if (e?.status === 503) {
@@ -9990,31 +10009,68 @@ function claimIntentInFlight() {
                       {wizardForkError && (
                         <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardForkError}</p>
                       )}
-                      {onboarding && onboarding.fork && (
+                      {wizardFork ? (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                          This Organization is set to <strong>{onboarding.fork === 'build' ? 'build an application on top' : 'use Tortoise for internal setup'}</strong>.
+                          You chose <strong>{wizardFork === 'build' ? 'build an application on top' : 'internal setup'}</strong>.
+                          {/* #14907 stage 6: the changeability clause renders ONLY
+                              while the server would accept a change
+                              (`forkAnswerChangeable` mirrors `write_fork`'s
+                              `CHANGEABLE_WHILE_OPEN` gate). A complete
+                              Organization keeps the read-only sentence — the card
+                              must never claim an affordance the server refuses.
+                              The sentence names the answer the CARD is showing
+                              (`wizardFork`: the local pick first, then the
+                              projection), so a change does not leave the stale
+                              server value named in the same breath. */}
+                          {forkChangeable ? ' You can change this until setup is finished.' : ''}
                         </p>
-                      )}
+                      ) : null}
                       {onboarding && !onboarding.fork && onboarding.fork_unsure_at && (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
                           You told us you're <strong>not sure yet</strong> — pick an option now, or continue without choosing.
                         </p>
                       )}
                       <div className="fork-options" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1rem' }}>
-                        {WIZARD_FORK_OPTIONS.map((opt) => (
+                        {WIZARD_FORK_OPTIONS.map((opt) => {
+                          // #14907 stage 6: an option is disabled ONLY while the
+                          // write is in flight, when setup is finished, or for the
+                          // deferral once a real answer exists — NOT because some
+                          // answer exists. The two real answers stay selectable
+                          // while setup is unfinished, and the deferral stays
+                          // clickable whenever it means something (no answer yet)
+                          // plus across a repeat deferral (#2407 re-stamps it,
+                          // 200). Once a real answer lands the deferral is the one
+                          // disabled arm: the marker is only meaningful while
+                          // `fork` is NULL, and clearing an answer is a verb #14907
+                          // did not ask for.
+                          //
+                          // ⚠️ THE CURRENT ANSWER IS DELIBERATELY NOT DISABLED
+                          // (#14907 stage 4 review, P2 — the first cut's comment
+                          // claimed it was): clicking it re-POSTs the same value,
+                          // which the server answers `same`/200 (idempotent), and
+                          // on the self arm it re-advances to the connect step — a
+                          // harmless, occasionally useful no-op. Disabling it
+                          // would also make the `aria-pressed` answer unclickable
+                          // for no gain.
+                          const isCurrent = wizardFork === opt.id
+                          const lockedByCompletion = !forkChangeable
+                          const disabled = wizardForkBusy || lockedByCompletion
+                            || (opt.id === 'unsure' && !!wizardFork)
+                          return (
                           <button
                             key={opt.id}
                             type="button"
-                            className={(wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)) ? 'fork-option active' : 'fork-option'}
-                            aria-pressed={wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)}
-                            disabled={wizardForkBusy || !!wizardForkChosen || (onboarding && !!onboarding.fork)}
+                            className={isCurrent ? 'fork-option active' : 'fork-option'}
+                            aria-pressed={isCurrent}
+                            disabled={disabled}
                             onClick={() => handleWizardFork(opt.id)}
-                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: wizardForkBusy || !!wizardForkChosen || (onboarding && !!onboarding.fork) ? 'default' : 'pointer' }}
+                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: disabled ? 'default' : 'pointer' }}
                           >
                             <strong>{opt.label}</strong>
                             <span className="dim small">{opt.description}</span>
                           </button>
-                        ))}
+                          )
+                        })}
                       </div>
                       {(wizardForkChosen === 'build' || (onboarding && onboarding.fork === 'build')) && (
                         <div className="catalog-placeholder" style={{ marginBottom: '1rem', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8 }}>
@@ -10033,7 +10089,7 @@ function claimIntentInFlight() {
                           {wizardForkChosen || (onboarding && onboarding.fork) ? (
                             <button type="button" className="btn-primary" onClick={() => setWizardStep(2)}>Continue →</button>
                           ) : (
-                            <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise — you choose once per Organization.</p>
+                            <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise — you can change it until setup is finished.</p>
                           )}
                         </div>
                       </div>
