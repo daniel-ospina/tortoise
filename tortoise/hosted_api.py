@@ -45287,10 +45287,12 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
     - compact → set-once (first write wins; same-value replay 200;
       changed → 409).
     - fork_unsure_at (true) → #2407 "not sure yet — decide later": records
-      the fork-card deferral (server-stamped ISO timestamp) WITHOUT
-      consuming the fork value — fork stays NULL so the card stays
-      answerable; repeat → 200 (re-stamp); fork already set or compact org
-      → 409 (never asked / already answered).
+      the fork-card deferral (server-stamped ISO timestamp) so the card stays
+      answerable; repeat → 200 (re-stamp); compact org (never asked) or a
+      COMPLETE Organization (its answer is final) → 409. On an OPEN
+      Organization an existing answer is SUPERSEDED and cleared in the same
+      write (#14907 stage 6 — the spec makes "Not sure yet — decide later"
+      re-answerable).
     - last_decide_attempt → LWW; 'failed' is SKIPPED once decide-completed
       exists (dismissal alone never completes).
     - member_progress → {user_id: [steps]} user-scoped map-merge;
