@@ -462,11 +462,29 @@ def _pi_extension_entries(project_dir: Path | None) -> list[str]:
 
 
 def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
-    """`-<name>` in the `extensions` setting (a leading `-` DISABLES a resource)."""
+    """`-<entry>` in the `extensions` setting (a leading `-` DISABLES a resource).
+
+    ⛔ `pi config` DOES NOT WRITE THE BARE NAME. Its toggle builds the pattern as
+    `relative(baseDir, item.path)` (`dist/core/package-manager.js::getResourcePattern`),
+    and for a DIRECTORY extension `item.path` is the entry file — so turning
+    `mcp-client` off writes `-mcp-client/index.ts`, which an exact-name match (and a
+    `Path(...).name` match against `mcp-client`/`mcp-client.ts`) misses. Detection then
+    credited a loader pi had disabled: `tortoise onboard` wrote the extension's
+    `.mcp.json` and reported `OK … 26 tools registered` while the only ENABLED loader
+    (the built-in) loaded zero servers — the #14904 false PASS, reproduced end-to-end
+    against pi's own loader.
+
+    So the match is on ANY path COMPONENT, which is the rule `pi_mcp_client_installed`
+    already uses for the positive case, and it subsumes both spellings pi writes.
+    """
     for entry in _pi_extension_entries(project_dir):
         if not entry.startswith("-"):
             continue
-        if entry[1:].strip() == name or Path(entry[1:].strip()).name in (name, f"{name}.ts"):
+        target = entry[1:].strip()
+        if target == name:
+            return True
+        parts = Path(target).parts
+        if name in parts or (parts and parts[-1] in (name, f"{name}.ts")):
             return True
     return False
 
@@ -1797,6 +1815,48 @@ def _entry_disabled_by_its_loader(harness: str, project_dir: Path | None,
     return rejected[0], rejected[1]
 
 
+def _project_not_trusted_verdict(harness: str,
+                                 gated: tuple[Loader, str, bool | None],
+                                 read: list[str]) -> Verdict:
+    """The ABSTENTION for a project layer the loader skips (or has not been trusted for).
+
+    ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN — for the ONE case pi's own records
+    cannot settle. A saved decision (or `defaultProjectTrust`) IS read by
+    `pi_project_trust`, so a project pi has been told to trust greens through the
+    normal path and never reaches this branch; and a saved DENIAL is stated as a denial
+    rather than as an unobservable, because the remedy differs. The pre-fix text
+    asserted "the tools are NOT present" unconditionally and prescribed a trust step a
+    trusted project had already taken: a false fact plus a dead-end fix, on a box where
+    `pi mcp list` was green.
+    """
+    loader, layer, decision = gated
+    denied = decision is False
+    return Verdict(
+        status=PROJECT_NOT_TRUSTED,
+        detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
+                f"that {harness}'s {loader.name} loader reads only after PROJECT "
+                f"TRUST — "
+                + ("pi's saved decision DENIES trust for this directory, so the "
+                   "entry is ignored and the tools are NOT present"
+                   if denied else
+                   "no saved decision covers this directory and pi's "
+                   "`defaultProjectTrust` is not `always`, so a non-interactive "
+                   "start would skip the layer — whether THIS session read it "
+                   "cannot be established from here")
+                + f" (trust store: {_pi_trust_path()})"),
+        fix=("clear the denial once (a `/trust` decision in a "
+             f"{harness} session started here, or `{harness} --approve`), then "
+             f"re-run; or install into the layer that is read unconditionally: "
+             f"`tortoise onboard --harness {harness} --scope user`"
+             if denied else
+             f"trust this project once (start {harness} in it and approve the "
+             f"project), or install into the layer that is read unconditionally: "
+             f"`tortoise onboard --harness {harness} --scope user` — `{harness} "
+             f"mcp list` started here is the confirmation this verifier cannot "
+             f"observe"),
+        source=layer, loader=loader.name, configs_read=read)
+
+
 def _loader_for_source(harness: str, project_dir: Path | None,
                        source: str) -> str:
     """Which ENABLED loader owns the file a verdict resolved, if any."""
@@ -1855,6 +1915,14 @@ def _classify(harness: str, *, project_dir: Path | None = None
                      f"enabled, or install the `mcp-client` extension), then "
                      f"re-run `tortoise onboard --harness {harness}`"),
                 configs_read=read)
+        # ⛔ THE TRUST ANSWER COMES FIRST. `loader-ignores-file`'s remedy is "run
+        # `tortoise onboard --harness …`", which is the command the user just ran when a
+        # stale `.mcp.json` sits beside a fresh, untrusted `.pi/mcp.json`: a DOWN whose
+        # fix is a no-op is the dead end this module's own doctrine forbids.
+        gated = _project_trust_gate(harness, project_dir, source)
+        if gated is not None:
+            return _project_not_trusted_verdict(
+                harness, gated, read)
         ignored = _entry_in_inactive_layer(harness, project_dir)
         if ignored is not None:
             # ⛔ THE #14904 CLASS. The entry is fine and the ENDPOINT answers, and
@@ -1876,42 +1944,6 @@ def _classify(harness: str, *, project_dir: Path | None = None
                      f"loader, or enable {loader.name}"),
                 source=str(path),
                 configs_read=read)
-        gated = _project_trust_gate(harness, project_dir, source)
-        if gated is not None:
-            # ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN — for the ONE case pi's own
-            # records cannot settle. A saved decision (or `defaultProjectTrust`) IS read
-            # by `pi_project_trust`, so a project pi has been told to trust greens through
-            # the normal path and never reaches this branch; and a saved DENIAL is stated
-            # as a denial rather than as an unobservable, because the remedy differs. The
-            # pre-fix text asserted "the tools are NOT present" unconditionally and
-            # prescribed a trust step that a trusted project had already taken: a false
-            # fact plus a dead-end fix, on a box where `pi mcp list` was green.
-            loader, layer, decision = gated
-            denied = decision is False
-            return Verdict(
-                status=PROJECT_NOT_TRUSTED,
-                detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
-                        f"that {harness}'s {loader.name} loader reads only after PROJECT "
-                        f"TRUST — "
-                        + ("pi's saved decision DENIES trust for this directory, so the "
-                           "entry is ignored and the tools are NOT present"
-                           if denied else
-                           "no saved decision covers this directory and pi's "
-                           "`defaultProjectTrust` is not `always`, so a non-interactive "
-                           "start would skip the layer — whether THIS session read it "
-                           "cannot be established from here")
-                        + f" (trust store: {_pi_trust_path()})"),
-                fix=("clear the denial once (a `/trust` decision in a "
-                     f"{harness} session started here, or `{harness} --approve`), then "
-                     f"re-run; or install into the layer that is read unconditionally: "
-                     f"`tortoise onboard --harness {harness} --scope user`"
-                     if denied else
-                     f"trust this project once (start {harness} in it and approve the "
-                     f"project), or install into the layer that is read unconditionally: "
-                     f"`tortoise onboard --harness {harness} --scope user` — `{harness} "
-                     f"mcp list` started here is the confirmation this verifier cannot "
-                     f"observe"),
-                source=layer, loader=loader.name, configs_read=read)
         return Verdict(
             status=ENTRY_ABSENT,
             detail=(f"no `{SERVER_NAME}` server declared in any config this "

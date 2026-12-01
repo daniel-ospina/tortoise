@@ -872,3 +872,52 @@ def test_an_override_does_not_re_attribute_the_base_fields(project, tmp_path, mo
     assert ".pi/agent/mcp.json" in verdict.fix, (
         "`enabled: false` lives in the USER file; naming the override file makes the "
         f"remedy inert: {verdict.fix}")
+
+
+def test_the_disable_spelling_pi_config_WRITES_is_recognised(project, tmp_path, monkeypatch):
+    """`pi config` writes `-mcp-client/index.ts`, not `-mcp-client`.
+
+    ⛔ THE FALSE PASS THIS CLOSES, measured end-to-end against pi's own loader: with the
+    extension installed and turned off in `pi config`, the settings entry is
+    `-mcp-client/index.ts` (`getResourcePattern` → `relative(baseDir, item.path)`, and a
+    directory extension's `item.path` is its entry FILE). An exact-name match credited a
+    loader pi had disabled, so `tortoise onboard --harness pi` wrote the extension's
+    `.mcp.json` and reported `OK … 26 tools registered` while the only enabled loader
+    (the built-in) loaded zero servers — #14904's own false pass.
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)   # extension ON DISK
+    for spelling in ("-mcp-client/index.ts", "-mcp-client/index.js", "-mcp-client",
+                     "-mcp-client.ts"):
+        (home / ".pi" / "agent" / "settings.json").write_text(
+            json.dumps({"extensions": [spelling]}), encoding="utf-8")
+        assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
+            f"`{spelling}` disables the extension for pi, so it must not be credited")
+        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+            "pi-builtin"], spelling
+
+    # A DIFFERENT extension's path must not disable it, and re-enabling must be seen.
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["-mcp/other/index.ts"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": []}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_the_TRUST_answer_outranks_loader_ignores_file(project, tmp_path, monkeypatch):
+    """A DOWN whose fix is the command the user just ran is a dead end.
+
+    ⛔ Measured shape: a stale `.mcp.json` (its loader not enabled) beside a fresh,
+    UNTRUSTED `.pi/mcp.json`. `loader-ignores-file` won and printed "run `tortoise
+    onboard --harness pi`" — the command that had just produced the second file. The
+    trust abstention is the answer that can actually be acted on, so it is consulted
+    first.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (project / ".mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"url": "https://stale.invalid/mcp"}}}),
+        encoding="utf-8")
+    _write_project_layer(project)
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.PROJECT_NOT_TRUSTED, (
+        f"the actionable answer is the trust abstention, not a re-run loop: {verdict.line()}")
