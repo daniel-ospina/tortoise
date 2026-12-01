@@ -249,12 +249,19 @@ spurious would manufacture one.
 matching over hand-written prose, so one re-worded document can make a whole tier's operators
 unscored. Excluding an unbounded share of the population from the denominator would let the row
 **PASS at ≥ 0.90 over the part that happened to resolve, with that tier's NANDs invisible** — the
-same vacuous-pass class rows 8, 13 and 15 already guard. Row 24 is therefore **UNMEASURED** when the
-unscored share of the written operators exceeds **20 %** (`NAND_UNSCORED_SHARE_MAX`), and it reports
-`value_unscored_share`, the bound, and `unscored_by_tier` so the reader can see which tier lost its
-operators. This is an admissibility rule, not a bar: the bar is untouched at ≥ 0.90, no earlier
-result moves (the committed run resolved all 23 of 23), and it was added because a reviewer found
-the row had the guard for ZERO resolved operators and none for ONE.
+same vacuous-pass class rows 8, 13 and 15 already guard. Two rules bound it:
+
+- **Per tier-profile row, absolutely:** a row that wrote operators and resolved **none** of them makes
+  row 24 **UNMEASURED** (`fully_unscored` names the rows). This is the load-bearing rule: a corpus-wide
+  share alone is blind to it, because a tier smaller than the share can lose its whole population and
+  the row still grades.
+- **Over the corpus, proportionally:** the unscored share of the written operators may not exceed
+  **20 %** (`NAND_UNSCORED_SHARE_MAX`) — the bound for diffuse degradation across many rows.
+
+Row 24 reports `value_unscored_share`, the bound, `population_ok`, `unscored_by_tier` (summed per
+tier) and `fully_unscored`. This is an admissibility rule, not a bar: the bar is untouched at ≥ 0.90,
+no earlier result moves (the committed run resolved all 23 of 23), and it was added because a reviewer
+found the row had the guard for ZERO resolved operators and none for ONE.
 
 **Where the declaration comes from, so it is falsifiable rather than decreed.**
 `docs/evidence/14911-nand-audit/` adjudicates **all 131** NAND operators the two after runs wrote —

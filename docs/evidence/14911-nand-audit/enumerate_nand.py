@@ -328,8 +328,14 @@ def build() -> dict:
     }
 
 
-def check(report: dict) -> int:
-    """Structural self-check. Exit 0 = every artifact consistent, 1 = a broken claim."""
+def check(report: dict, announce: bool = True) -> int:
+    """Structural self-check. Exit 0 = every artifact consistent, 1 = a broken claim.
+
+    `announce=False` suppresses the closing `OK` / `N defect(s)` line so a caller that has a
+    SECOND verdict to fold in (`--check`'s drift comparison) can print one verdict instead of
+    two — ⛔ because a drifted `--check` used to print `OK` and then `DRIFT`, so a CI step or a
+    human grepping the natural token accepted an artifact the exit code had rejected.
+    """
     bad = 0
     for row in report["per_artifact"]:
         if row["graph_nand_operators"] > (row["structure_operators"] or 0):
@@ -351,7 +357,8 @@ def check(report: dict) -> int:
               f"distinct_graph_ops={row['distinct_graph_operators']} held_by_triage={row['graph_only_held_by_triage']} "
               f"tier-profiles={row['tier_profiles_with_operators']} "
               f"non-declaring={row['tier_profiles_with_operators_non_declaring']}")
-    print("OK" if not bad else f"{bad} defect(s)")
+    if announce:
+        print("OK" if not bad else f"{bad} defect(s)")
     return 0 if not bad else 1
 
 
@@ -362,16 +369,22 @@ def main(argv: list[str]) -> int:
         # ⛔ compare BEFORE anything is written: a check that rewrites the artifact first can
         # never report drift, and a failing check would still have replaced the population.
         committed = OUT.read_text() if OUT.exists() else None
-        bad = check(report)
+        bad = check(report, announce=False)
+        drift = committed is None or committed != fresh
         if committed is None:
             print(f"MISSING — {OUT.name} is not committed; run without --check to write it",
                   file=sys.stderr)
-            return 1
-        if committed != fresh:
+        elif drift:
             print(f"DRIFT — {OUT.name} does not match what this tool builds from the committed "
                   f"artifacts; run without --check to rewrite it", file=sys.stderr)
+        # ⛔ ONE verdict, printed only when BOTH halves pass: the closing token used to be
+        # `OK` even on a drifted run, so the exit code and the visible answer disagreed.
+        if bad:
+            print(f"{bad} defect(s)", file=sys.stderr)
+        if bad or drift:
             return 1
-        return bad
+        print("OK")
+        return 0
     OUT.write_text(fresh)
     print(f"wrote {OUT.relative_to(HERE.parent.parent.parent.parent)}")
     return check(report)

@@ -92,8 +92,8 @@ the declaration writes **two class-(b) cells** into `T-nand` (`BLUE_ASSERT|RED_B
 operator, `correct: true`). So the row's own falsifier — *"if a reviewer finds a counted operator
 that is a legitimately-hypothetical option pair … the (b) class is non-zero"* — has an instance, just
 not in the 131 rows the audit counts. The denominator conclusion does not move: it goes from **94**
-to at most **95** counted operators (5/94 = 0.053), because the option reading still supplies at most
-C(2,2) = 1 correct operator per run. The claim was that a few 3–4-option decisions might produce
+to at most **95** counted operators, i.e. at most **5 of 95 = 0.053** correct rather than 5 of 94,
+because the option reading still supplies at most C(2,2) = 1 correct operator per run. The claim was that a few 3–4-option decisions might produce
 dozens of *correct* operators. It cannot:
 
 - **Exactly ONE decision in the corpus poses competing answers: the palette, with `k = 2`** — the tier

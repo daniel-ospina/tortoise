@@ -1528,6 +1528,7 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
          "value_unscored_share_max": guard["unscored_share_max"],
          "population_ok": guard["population_ok"],
          "unscored_by_tier": (nand or {}).get("unscored_by_tier"),
+         "fully_unscored": guard["fully_unscored"],
          "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
          "by_class": (nand or {}).get("by_class"),
          "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
@@ -1541,8 +1542,11 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
                   f"({NAND_UNSCORED_SHARE_MAX:.0%}): a denominator the declaration cannot "
                   "resolve is not a population this row can grade, and grading the "
                   "remainder is how a tier whose text no longer matches the declared "
-                  "needles PASSes at ≥ 0.90 with its NANDs invisible. `unscored_by_tier` "
-                  "names which tiers lost their operators")},
+                  "needles PASSes at ≥ 0.90 with its NANDs invisible. It is also UNMEASURED "
+                  "when ANY tier-profile row wrote operators and resolved NONE of them "
+                  "(`fully_unscored` names them) — absolutely, not proportionally, because "
+                  "a tier holding under the share of the corpus would otherwise vanish "
+                  "unnoticed. `unscored_by_tier` sums the unscored rows per tier")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
@@ -1564,16 +1568,31 @@ def _nand_population_guard(nand: dict) -> dict:
     (over-merge), 13 (undisputed negatives) and 15 (two snapshots) enforce: an unexercised
     population is not a passed test.
 
-    `population_ok` is False when nothing was written (nothing to grade) and when the unscored
-    share exceeds `NAND_UNSCORED_SHARE_MAX` (too little of the written population resolves).
+    `population_ok` is False when nothing was written (nothing to grade), when the unscored
+    share exceeds `NAND_UNSCORED_SHARE_MAX` (too little of the written population resolves), and —
+    ⛔ absolutely, not proportionally — when ANY `(tier, profile)` row wrote operators and had
+    NONE of them resolve.
+
+    ⛔ WHY THE PER-ROW RULE IS NOT THE SHARE (review of e490e90, P2). The first version of this
+    guard computed ONE share over the whole corpus, so it was blind to exactly the failure it
+    exists to catch: a tier can lose 100 % of its operators and the row still grades as long as
+    that tier holds less than the bound of the written population. Measured against the module
+    itself — `T-big` 20 resolved + `T-small` 4 fully unscored gives share 0.1667, `population_ok`
+    True, row 24 **value 1.0 / PASS** with `T-small`'s four NANDs invisible — and on the committed
+    corpus **5 of 7 tiers hold under 20 %** of the population, so any one of them could vanish
+    unnoticed. Rows 8 and 13 are absolute for the same reason: one unexercised unit is what makes
+    a population unmeasured, not a majority of units. The share stays as an additional bound for
+    diffuse degradation (`REPORT.md` §9.3).
     """
     written = int(nand.get("written") or 0)
     unscored = int(nand.get("unscored") or 0)
     share = round(unscored / written, 4) if written else None
+    invisible = list(nand.get("fully_unscored") or [])
     return {"unscored_share": share,
             "unscored_share_max": NAND_UNSCORED_SHARE_MAX,
-            "population_ok": bool(written) and share is not None
-                             and share <= NAND_UNSCORED_SHARE_MAX}
+            "fully_unscored": invisible,
+            "population_ok": (bool(written) and share is not None
+                              and share <= NAND_UNSCORED_SHARE_MAX and not invisible)}
 
 
 def _aggregate_nand(scores: list[dict]) -> dict:
@@ -1584,6 +1603,8 @@ def _aggregate_nand(scores: list[dict]) -> dict:
     dispatch_seen = dispatch_absent = 0
     by_class = {"a": 0, "b": 0, "c": 0}
     by_subtype: dict = {}
+    unscored_by_tier: dict = {}
+    fully_unscored: list = []
     for score in scores:
         measured = score.get("measured") or {}
         counted = measured.get("nand_dispatch_contradictions")
@@ -1604,17 +1625,27 @@ def _aggregate_nand(scores: list[dict]) -> dict:
                 correct += 1
             elif row.get("subtype"):
                 by_subtype[row["subtype"]] = by_subtype.get(row["subtype"], 0) + 1
+        # ⛔ keyed by `(tier, profile)` and summed per tier — one score dict per profile, so a
+        # tier-only key silently OVERWRITES the first profile with the second (review of e490e90,
+        # P3): the field then reports 2 where the row's own total says 5.
+        measured_written = len(score.get("nand_operators") or [])
+        measured_unscored = sum(1 for r in score.get("nand_operators") or []
+                                if not r.get("scored"))
+        if measured_unscored:
+            tier_key = str(score.get("tier"))
+            unscored_by_tier[tier_key] = unscored_by_tier.get(tier_key, 0) + measured_unscored
+        if measured_written and not (measured_written - measured_unscored):
+            fully_unscored.append(f"{score.get('tier')}/{score.get('profile')}")
     # `None` means the counter does not exist at that head for at least one tier —
     # UNMEASURED, never a measured zero.
     dispatch = None if dispatch_absent else dispatch_total
-    # ⛔ the unscored share travels WITH the total, and per tier, so the reader can see WHICH
-    # tiers the denominator dropped rather than only that it shrank.
+    # ⛔ the unscored share travels WITH the total, per tier, and as the list of rows that lost
+    # their whole population, so the reader can see WHICH tiers the denominator dropped rather
+    # than only that it shrank.
     return {"written": written, "scored": scored, "correct": correct,
             "unscored": unscored,
-            "unscored_by_tier": {str(s.get("tier")): int((s.get("measured") or {})
-                                                        .get("nand_operators_unscored") or 0)
-                                 for s in scores
-                                 if (s.get("measured") or {}).get("nand_operators_unscored")},
+            "unscored_by_tier": unscored_by_tier,
+            "fully_unscored": sorted(fully_unscored),
             "dispatch_contradictions": dispatch,
             "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
             "by_class": by_class, "spurious_by_subtype": by_subtype,
@@ -1662,6 +1693,8 @@ def _render(report: dict) -> str:
     nand = report.get("nand") or {}
     lines.append(f"NAND operators: written={nand.get('written')} "
                  f"scored={nand.get('scored')} unscored={nand.get('unscored')} "
+                 f"fully_unscored={nand.get('fully_unscored')} "
+                 f"unscored_by_tier={nand.get('unscored_by_tier')} "
                  f"correct={nand.get('correct')} by_class={nand.get('by_class')} "
                  f"precision={nand.get('precision')} "
                  f"dispatch_contradictions={nand.get('dispatch_contradictions')}")

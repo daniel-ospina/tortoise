@@ -684,6 +684,7 @@ def main(argv: list[str]) -> int:
             bad += 1
         if bad:
             return 1
+        print("OK")
     else:
         LABELS.write_text(labels_text)
         TABLE.write_text(table_text)

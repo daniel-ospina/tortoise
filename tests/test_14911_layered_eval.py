@@ -1261,3 +1261,97 @@ def test_the_audit_scripts_check_mode_reports_drift_and_writes_nothing(tmp_path)
         assert artifact.read_bytes() == before, (
             f"{script} --check REWROTE {artifact.name} — a check that writes can never "
             "report drift, and a failing check leaves a substituted artifact behind")
+
+
+def test_nand_precision_is_unmeasured_when_any_tier_loses_its_whole_population():
+    """⛔ THE CORPUS SHARE ALONE IS BLIND TO THIS (review of e490e90, P2). A tier that holds less
+    than the share of the population can go 100 % unscored and the row still grades: 20 resolved in
+    `T-big` + 4 fully unscored in `T-small` gives share 0.1667 — under the 0.20 bound — so the
+    first guard returned population_ok and row 24 read VALUE 1.0 / PASS with `T-small`'s four NANDs
+    gone. Rows 8 and 13 are absolute for exactly this reason.
+
+    Mutation that reds this: drop `and not invisible` from `_nand_population_guard` — the verdict
+    becomes PASS at 1.0.
+    """
+    module = _module()
+
+    def several(n: int, tier_name: str) -> dict:
+        """`n` resolved operators between distinct role-matching pairs — one pair alone would
+        give the small tier too large a share of the corpus to test the ABSOLUTE rule."""
+        points, expanded = [], {}
+        for i in range(n):
+            red, blue = f"red{i}", f"blue{i}"
+            points += [{"id": red, "text": f"The dashboard palette is red, note {i}."},
+                       {"id": blue, "text": f"The dashboard palette is blue, note {i}."}]
+            expanded.setdefault(red, []).append({"mechanism": "NAND", "related_id": blue})
+        art = artifact(points=points, expanded=expanded)
+        art["tier"], art["profile"] = tier_name, "core"
+        return art
+
+    big = several(10, "T-big")
+    small = _nand_artifact(resolved=False, unresolved=1)
+    small["tier"], small["profile"] = "T-small", "core"
+    # the profile id is what `_aggregate_nand` names in `fully_unscored`, so pin it
+    core = {**PROFILE, "id": "core"}
+    scores = [module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-big"), big, core),
+              module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-small"), small, core)]
+    assert scores[0]["measured"]["nand_operators_scored"] == 10
+    assert scores[1]["measured"]["nand_operators_unscored"] == 1
+    agg = module._aggregate_nand(scores)
+    assert agg["unscored"] * 1.0 / agg["written"] <= module.NAND_UNSCORED_SHARE_MAX, (
+        "the fixture must sit UNDER the corpus bound, or it proves the share rule instead")
+    assert agg["fully_unscored"] == ["T-small/core"]
+    row = next(r for r in module.global_thresholds({}, {}, agg) if r["ref"] == "24")
+    assert row["population_ok"] is False
+    assert row["value"] is None and row["verdict"] == "UNMEASURED", (
+        f"a tier that lost every operator still graded ({row['value']} / {row['verdict']})")
+    assert row["fully_unscored"] == ["T-small/core"]
+
+
+def test_unscored_by_tier_sums_both_profiles_instead_of_overwriting_one():
+    """⛔ One score dict per (tier, profile), so a tier-only key overwrote the first profile with
+    the second (review of e490e90, P3): `unscored_by_tier` reported 2 while the row's own
+    `value_unscored` said 5, in the field that exists to make the loss auditable.
+
+    Mutation that reds this: key the dict by `tier` alone — the value drops to 2.
+    """
+    module = _module()
+    scores = []
+    for profile, unresolved in (("core", 3), ("product-strategy", 2)):
+        art = _nand_artifact(resolved=False, unresolved=unresolved)
+        art["tier"], art["profile"] = "T-alias", profile
+        scores.append(module.score_tier(
+            tier({"nand_ground_truth": _NAND_GT}, "T-alias"), art, {**PROFILE, "id": profile}))
+    agg = module._aggregate_nand(scores)
+    assert agg["unscored"] == 5
+    assert agg["unscored_by_tier"] == {"T-alias": 5}, (
+        "the per-tier count must sum both profiles, not keep the last one")
+    assert sum(agg["unscored_by_tier"].values()) == agg["unscored"]
+
+
+def test_a_drifted_check_never_prints_the_ok_token(tmp_path):
+    """⛔ A drifted `--check` printed `OK` and THEN `DRIFT` (review of e490e90, P3): the exit code
+    was right but the token a CI step or a human greps said the artifact was fine.
+
+    Mutation that reds this: call `check(report)` (announce on) instead of
+    `check(report, announce=False)` in the `--check` branch.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    bundle = REPO / "docs" / "evidence"
+    copy = tmp_path / "14911-nand-audit"
+    shutil.copytree(bundle / "14911-nand-audit", copy,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for sibling in ("14911-rerun-stages14", "14911-layered-eval"):
+        (tmp_path / sibling).symlink_to(bundle / sibling)
+    operators = copy / "nand-operators.json"
+    operators.write_text(operators.read_text().replace(
+        '"tier_profiles_with_operators": 20', '"tier_profiles_with_operators": 19', 1))
+    done = subprocess.run([sys.executable, str(copy / "enumerate_nand.py"), "--check"],
+                          capture_output=True, text=True)
+    assert done.returncode == 1
+    assert "DRIFT" in done.stderr
+    assert "OK" not in done.stdout.split(), (
+        f"a drifted --check still printed the OK token:\n{done.stdout}")
