@@ -820,7 +820,16 @@ test('#3428: the done screen is gated on the SERVER-observed connection, not a c
   // the redirect is prose and the dashboard exit is demoted: an arrow would
   // read as "advance", and nothing on this screen is the next step
   assert.match(done, /Head back to /, 'the redirect is prose, not a control')
-  assert.doesNotMatch(done, /btn-primary/, 'no filled primary control on the done step')
+  // #14907: the spec's two controls. "Open Setup guide" IS a filled primary, so
+  // the old "no btn-primary anywhere on the done step" pin is replaced by the
+  // exact pair — one primary, labelled for the Setup guide, and the demoted
+  // dashboard exit below it.
+  assert.equal((done.match(/btn-primary/g) || []).length, 1,
+    'the done step carries exactly ONE filled primary (Open Setup guide)')
+  assert.match(done, /<button type="button" className="btn-primary small" onClick=\{\(\) => wizardComplete\('settings'\)\}>\s*Open Setup guide/,
+    'the primary opens the Setup guide (Settings), the hook #14907 adds')
+  assert.match(done, /← Go back to the setup steps/,
+    'the not-connected arm links BACK to the harness step')
   // review cycle 1 (P2-2): the owner-approved screen has exactly ONE DEMOTED
   // `done-link` (the design decision names the dashboard link as "the only real
   // control"). Scope, per #3727: this guard counts the demoted link class ONLY.
@@ -834,7 +843,7 @@ test('#3428: the done screen is gated on the SERVER-observed connection, not a c
   // review cycle 2 (P2-4) / cycle 3 (P1-D): the not-connected remedy is
   // DERIVED, so the "(running it creates a fresh key)" clause cannot leak onto
   // a key-less leaf, a member, or a capped owner/admin.
-  assert.match(done, /If you haven't finished the setup, \{doneSetupRemedy\}/,
+  assert.match(done, /the setup, \{doneSetupRemedy\}/,
     'the not-connected remedy renders the derived clause, not a hardcoded one')
   assert.doesNotMatch(done, /\(running it creates a fresh key\)/,
     'the key-mint clause must live in the derivation, never in the JSX')
@@ -1147,7 +1156,10 @@ test('#3428/#2937: the live-update promise and the poll cadence agree (cycle 6 i
   // bound for a claim of immediacy. MUTATION: raising the cap (the old 60 s) or
   // dropping a promise string fails here.
   const src = stripBlockAndWholeLineComments(mainJsx)
-  assert.match(src, /it shows up here the moment it does/,
+  // #14907 reworded the self arm's standing promise as part of slimming the
+  // body to one line; the CLAIM (this page updates without a reload) is the
+  // property, so it is what stays pinned.
+  assert.match(src, /this page updates on its own/,
     'the self arm carries the standing live-update promise')
   assert.match(src, /it shows up here on its own/,
     'the build arm carries the same standing promise (cycle 6 item 1)')
@@ -1241,8 +1253,8 @@ test('#3428/#2937: the not-connected body states only the observed fact and the 
   // item 6 — no graph fact the projection cannot establish.
   assert.doesNotMatch(src, /hasn't filed anything to this Organization's graph yet/,
     'the body must not assert a graph fact a captured session can falsify')
-  assert.match(src, /We haven't seen your agent's first write through its Tortoise tools yet/,
-    'it states the missing OBSERVATION instead')
+  assert.match(src, /We haven't seen \{doneHarnessName\} call Tortoise yet/,
+    'it states the missing OBSERVATION instead (#14907: one line, naming the harness)')
   // review cycle 8 item 6: the observation is about the AGENT-TOOLS write path.
   // A captured session writes Session nodes + extracted points WITHOUT the
   // harness-connected checkpoint, so for that user the server HAS seen writes and
@@ -1297,19 +1309,20 @@ test('#3428/#2937 (cycle 8 item 9): the not-connected bodies pin their substanti
     /not\s+through the <code>\/v1\/points<\/code> REST call/,
     'the REST route DOES mark the connection on an agent credential (#3670) — ' +
     'the false negation must not return')
+  // #14907 slimmed the self body to ONE line: the missing observation (named
+  // for the harness), the derived remedy, and the stall-keyed live-update
+  // promise. The clauses below are the ones whose removal would change the
+  // meaning; the 'ask it to file a memory' sentence was dropped with the
+  // paragraph and its replacement is the way-back link (pinned above).
   assert.match(done,
-    /We haven't seen your agent's first write through its Tortoise tools yet — so we can't\s+tell it's connected/,
-    'the self body states the missing observation, qualified to the agent-tools write path')
-  assert.match(done, /If you haven't finished the setup, \{doneSetupRemedy\}/,
+    /We haven't seen \{doneHarnessName\} call Tortoise yet/,
+    'the self body states the missing observation (named for the harness)')
+  assert.match(done, /the setup, \{doneSetupRemedy\}/,
     'the self body offers the DERIVED remedy')
-  // review cycle 9 (UX F2): "file its first memory" presupposed NOTHING was
-  // filed — false for a captured-session user (Session nodes + extracted points
-  // already written) and for a keyed agent that wrote without the checkpoint.
-  // The clause names the action without the ordinal.
-  assert.match(done, /head back to \{doneHarnessName\} and ask it to file\s+a memory/,
-    'the self body names the real next action without presupposing an empty graph')
   assert.doesNotMatch(done, /file\s+its first memory/,
-    'the trailing clause must not presuppose nothing has been filed')
+    'the body must not presuppose nothing has been filed (a captured session can have written points)')
+  assert.doesNotMatch(done, /hasn't filed anything/,
+    'nor assert any graph fact the projection cannot establish')
 })
 
 test('#3428/#2937 (cycle 8 item 5): the stall flag is cleared when the done step is LEFT, not only on re-entry', () => {

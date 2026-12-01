@@ -4963,7 +4963,17 @@ function claimIntentInFlight() {
     await refreshOnboarding().catch(() => {})
   }
 
-  async function wizardComplete() {
+  // #14907: the last page's second control. "Open Setup guide" is the SAME exit
+  // as "Go to dashboard" (same state cleanup, same single place) but it LANDS on
+  // Settings, where the served steps and the resume path live. Implemented as a
+  // one-argument form rather than a second copy of the 30-line cleanup, and
+  // called with an explicit target so a click event can never be read as a tab.
+  async function wizardComplete(targetTab) {
+    // #14907: one exit, two destinations. `onClick={wizardComplete}` hands this
+    // function the click EVENT, so the guard is `typeof` rather than a default
+    // parameter (a default only fills `undefined`, and an event would have
+    // become the tab name).
+    const destination = typeof targetTab === 'string' ? targetTab : tab
     setWizardDone(true)
     setWizardPaused(false)
     // #2195/#2246 (durable connect key): the done step ends the connect flow —
@@ -4998,15 +5008,16 @@ function claimIntentInFlight() {
     // step hands off to the graph (accept-and-drop makes a client PATCH
     // inert on node-present orgs; the node's fork-aware gate owns
     // onboarding_complete). The wire follows the node.
-    window.history.replaceState({}, '', '#/' + tab)
+    window.history.replaceState({}, '', '#/' + destination)
     setWelcomeMode(false)
+    if (destination !== tab) setTab(destination)
     // #1842 P1-1: the first-timer flow (org-create provision → welcome
     // wizard → wizardComplete) never ran loadTeams/loadBackups — those fired
     // only in completeLogin/switchTeam (returning users). currentOrgId
     // stayed null → the currentOrgId effect never fired loadMembers/
     // loadGraphs → Graphs/
     // Users/Backups shimmered forever after "Open my dashboard →".
-    await finishWelcomeLoads()
+    await finishWelcomeLoads(destination)
   }
 
   // #1566: in-app first-time provisioning (ported from welcome.html).
@@ -10677,36 +10688,36 @@ function claimIntentInFlight() {
                               </p>
                             </>
                           ) : (
-                            // Not observed — either the user skipped the step, or
-                            // they finished it and their agent has not filed its
-                            // first memory yet. ONE body, true in BOTH cases: it
-                            // asserts nothing about the install and names the two
-                            // real next actions. Deliberately does not claim the
-                            // connection is absent forever, nor that it succeeded.
-                            // review cycle 2 (P2-4): the remedy is the derived
-                            // `doneSetupRemedy`, so this sentence never promises a
-                            // fresh key on a key-less leaf or to a non-minting role.
-                            // review cycle 3 (P1-A): the name is the derived
-                            // `doneHarnessName` (neutral when no picker was offered).
-                            // review cycle 5 (item 6): the body may only state what
-                            // was OBSERVED. "hasn't filed anything to this
-                            // Organization's graph yet" was false for a user whose
-                            // CAPTURED SESSION had already written Session nodes and
-                            // extracted points (that path files only the
-                            // `capture-disclosed` checkpoint, never
-                            // `harness-connected`), while Settings → Captured
-                            // sessions listed the session. State the missing
-                            // observation instead of the graph fact.
-                            // review cycle 5 (item 7): the live-update promise is
-                            // keyed on the stall flag — while the poll cannot check,
-                            // the body must not keep asserting the very promise the
-                            // stall notice below withdraws.
+                            // Not observed. #14907 SLIMS this arm: one line, and a
+                            // LINK back to the harness step. The old body was four
+                            // sentences of explanation, a remedy clause and a
+                            // live-update promise — on the one page whose job is
+                            // to hand the user back to the application they are
+                            // setting up. The prompt is deliberately NOT
+                            // re-printed here: it lives on the page the link goes
+                            // to, and two copies of one prompt is how they drift.
+                            //
+                            // What each clause is still doing:
+                            //   * `doneHarnessName` — the derived name (neutral
+                            //     'your agent' when the connect step never offered
+                            //     a picker), so this can never name a harness the
+                            //     branch did not show;
+                            //   * `doneSetupRemedy` — the derived remedy, so it
+                            //     never promises a fresh key to a non-minting role
+                            //     or on a key-less leaf;
+                            //   * the stall-keyed clause — while the poll cannot
+                            //     check, the body must not assert the very promise
+                            //     the stall notice below withdraws (#3428 cycle 5
+                            //     item 7);
+                            //   * the wording states the missing OBSERVATION, not
+                            //     a graph fact: a captured-session Organization can
+                            //     have memories while `harness-connected` is absent
+                            //     (#3428 cycle 5 item 6).
                             <p className="dim" style={{ lineHeight: 1.6 }}>
-                              We haven't seen your agent's first write through its Tortoise tools yet — so we can't
-                              tell it's connected. If you haven't finished the setup, {doneSetupRemedy}. If you have,
-                              head back to {doneHarnessName} and ask it to file a memory; {wizardConnectPollStalled
+                              We haven't seen {doneHarnessName} call Tortoise yet — if you haven't finished
+                              the setup, {doneSetupRemedy}; then {wizardConnectPollStalled
                                 ? "we'll show it as soon as we can check"
-                                : 'it shows up here the moment it does'}.
+                                : 'this page updates on its own'}.
                             </p>
                           )}
                         </>
@@ -10741,7 +10752,25 @@ function claimIntentInFlight() {
                             re-fire the advance. */}
                         <button type="button" className="ghost" onClick={() => setWizardStep(3)}>← Back</button>
                       </div>
+                      {/* #14907: the way BACK. The last page is the handoff, so
+                          its primary recovery path is the step that prints the
+                          prompt — and the harness pick is still selected on
+                          arrival, so the user lands where they left. */}
+                      {!serverHarnessConnected && (
+                        <div className="wizard-nav">
+                          <button type="button" className="ghost small" onClick={() => setWizardStep(2)}>
+                            ← Go back to the setup steps
+                          </button>
+                        </div>
+                      )}
                       <div className="wizard-actions">
+                        {/* #14907: "Open Setup guide" is the second control the
+                            spec keeps. It is the same exit as "Go to dashboard"
+                            (one cleanup, one place) landing on Settings, where the
+                            served steps and the resume path live. */}
+                        <button type="button" className="btn-primary small" onClick={() => wizardComplete('settings')}>
+                          Open Setup guide
+                        </button>
                         {/* #3428 (lane B3): the only real control is deliberately
                             demoted — nothing on this screen IS the next step
                             (the next step happens in another application), so
