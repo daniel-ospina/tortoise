@@ -340,7 +340,10 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // regression. The message says both instead of blaming the pick gate for a wrapper that
   // has no gate on it.
   const between = code.slice(gateClose + '</>)}'.length, statusAt)
-  const betweenBare = stripComments(between)
+  // A FRAGMENT wrapper (`<>…</>`) contributes no DOM node, so it leaves the region a direct
+  // child and the `:empty` rule intact — it must not read as "an element in the window"
+  // (measured 11/1 before this). Only real elements are element-shaped here.
+  const betweenBare = stripComments(between).replace(/<\/?>/g, '')
   assert.match(betweenBare, /^\s*$/,
     'only whitespace or comments may sit between the picker gate and the live connection '
     + 'region. An element there means the region is no longer a direct child of '
@@ -376,8 +379,16 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // on a DIFFERENT EXPRESSION caught (`{harnessPickEstablished && (`, the codebase's own
   // derived flag, 12/0 measured), nor a compound condition longer than the 64-char span the
   // detector allows.
-  // → Closing these needs a JSX AST, not a better regex; filed as #14941 rather than papered
-  // over here. This pin stays a tripwire, and it now says so instead of implying a proof.
+  // ⛔ AND IT MUST NOT RED CORRECT CODE EITHER — a false failure here asserts a regression
+  // that did not happen, which costs the next author a cycle disproving it. MEASURED GREEN
+  // (12 pass / 0 fail): a fragment wrapper around the region (`<>…</>` adds no DOM node, so
+  // the region is still a direct child), an equivalent child spelling
+  // (`{(wizardHarness && serverHarnessConnected) && (`, `{Boolean(…) && (`), reordered
+  // operands, `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and `{ // }` —
+  // anywhere in the window or the region.
+  // → What still needs a JSX AST, not a better regex, is filed as #14941 rather than papered
+  // over here. This pin stays a tripwire over measured shapes, in both directions, and it
+  // says so instead of implying a proof.
   const connectAt = code.lastIndexOf('<div className="harness-connect">', gateOpen)
   assert.ok(connectAt !== -1 && connectAt < gateOpen,
     'the connect container must open before the picker gate — re-derive this pin')
@@ -411,7 +422,11 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'in the same paint frame as its child and the announcement never fires. observed tag: '
     + JSON.stringify(regionTag))
   const region = code.slice(statusAt, navAt)
-  assert.match(region, /\{\s*(?:wizardHarness\s*&&\s*serverHarnessConnected|serverHarnessConnected\s*&&\s*wizardHarness)\s*&&\s*\(/,
+  // Tolerant of the equivalent spellings, because a pin that reds a correct rewrite is as
+  // costly as one that misses a regression: `{(wizardHarness && serverHarnessConnected) && (`
+  // and `{Boolean(wizardHarness && serverHarnessConnected) && (` are the same requirement
+  // (both measured 11/1 before this tolerance was added).
+  assert.match(region, /\{\s*(?:Boolean\s*\(\s*)?\(?\s*(?:wizardHarness\s*&&\s*serverHarnessConnected|serverHarnessConnected\s*&&\s*wizardHarness)\s*\)?\s*&&\s*\(/,
     'the caption inside the always-mounted region must itself require a picked harness AND '
     + 'the connection (either operand order) — otherwise #14907 P1 returns and the sentence '
     + 'prints on a page where no harness has been picked')
