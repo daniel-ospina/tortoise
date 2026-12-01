@@ -458,10 +458,13 @@ reviewer approved**, re-run the code-review skill and re-record at the new head.
 If it moves only because the branch was updated against `main` — whether by a merge
 commit or by a rebase plus `--force-with-lease` — the three-dot diff is unchanged and
 the recorded evidence remains valid **for this check**. ⛔ And if the head moved but the
-**authored change** did not — a rebase, a force-push, a later commit that touched no
-reviewed line — the patch arm carries the record since #14926 and **no re-record and no
-fresh review is owed**; do not re-record one "to be safe", that is the tax the ruling
-removed.
+**authored change** did not — a rebase, a force-push, a later commit whose NET effect on
+the PR's diff is zero (an empty commit, a message-only edit) — the patch arm carries the
+record since #14926 and **no re-record and no fresh review is owed**; do not re-record one
+"to be safe", that is the tax the ruling removed. ⛔ **"It touched no line the reviewer
+saw" is NOT one of those shapes.** The projection keeps every `+`/`-` line of the WHOLE
+PR diff byte-exact, so a later commit that edits a line outside the reviewed hunk is still
+a change, and it refuses — correctly.
 
 > The local `review-enforcer` extension keeps its own, head-bound merge gate, so
 a plain local merge is still blocked after a merge-only update. That is tracked

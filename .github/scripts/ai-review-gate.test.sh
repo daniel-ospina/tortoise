@@ -2180,7 +2180,7 @@ else
 fi
 
 
-# ── (t23) A LATER AUTHORED COMMIT CARRIES ON THE PATCH EITHER (one edited byte still refuses) ──
+# ── (t23) A LATER AUTHORED COMMIT CARRIES ON THE PATCH TOO (one edited byte still refuses) ──
 # ⛔ SAME STALE BANNER AS (t22)'s — "A NEW AUTHORED COMMIT IS NOT A CARRY EITHER" (review cycle 2 of
 # #4255). #14926 removed the merge-commits-only precondition, so row (a) below asserts `assert_rc 0`
 # on a NON-MERGE commit whose patch projection is identical. The banner names what is enforced.
