@@ -971,6 +971,10 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
     "nand_dispatch_contradictions": 0
    },
    "unmeasured": [
@@ -2729,6 +2733,10 @@
    "error": null,
    "measured": {
     "entity_recall": null,
+    "nand_operators": 0,
+    "nand_operators_scored": 0,
+    "nand_operators_unscored": 0,
+    "nand_operators_correct": 0,
     "nand_dispatch_contradictions": 0
    },
    "unmeasured": [

@@ -12,8 +12,11 @@ ownedBy: epistemic-team
 
 # #14911 — NAND operator audit (evidence bundle)
 
-Settles `#14922`'s claim that *"NAND goes over-firing: 0 → 44–50"* with a measured rate instead of
-two examples, and closes the instrument hole that made the claim unfalsifiable.
+Settles `#14922`'s finding that NAND contradiction operators reach *"44–50 across the two after
+runs, in 10 of 13 tiers"* — measured as a rate instead of illustrated with two examples — and closes
+the instrument hole that made the claim unfalsifiable. `#14922` is also explicit that the BEFORE arm
+is **UNMEASURED** for that counter (it does not exist at that head), **never zero**; this bundle keeps
+that distinction rather than rendering an absent key as `0`.
 
 **Read [`REPORT.md`](REPORT.md) first.** [`TABLE.md`](TABLE.md) is the deliverable: every NAND operator
 the two after runs wrote — 131 rows, nothing sampled — with both statements verbatim, the class it

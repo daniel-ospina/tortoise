@@ -12,8 +12,9 @@ ownedBy: epistemic-team
 
 # NAND operator audit — what the 44 / 50 actually are
 
-**The question.** `#14922`'s report (§5.1, §6, §7) says *"NAND goes over-firing: 0 → 44–50, in 10 of
-13 tiers, on text that declares two contradictions"*. That claim rested on **two representative
+**The question.** `#14922`'s report (§5.1, §6, §7) reports NAND contradiction operators reaching
+*"44–50 across the two after runs, in 10 of 13 tiers (15–18 of the 26 tier-profile runs), on a corpus
+that declares two NAND pairs"*. That claim rested on **two representative
 examples and a counter**. This bundle settles it: every operator is enumerated, every one is
 classified, and the instrument is fixed so the number can be *scored* rather than told.
 
@@ -237,10 +238,11 @@ set, never a similarity threshold*). Three measurements of the rule failing:
 - **Cosine median 0.207, minimum 0.0, and 10 of 94 ≥ 0.50.** The rule is not measuring similarity and
   is not measuring entailment; it is comparing token sets of two unrelated statements and calling the
   difference a contradiction.
-- **The NLI rung is never reached.** `connection_dispatch.stats.bands.nand` reads `choice: 0,
-  escalated: 0, held: 1–10` on every tier; the JEV rung is armed only by an env flag and the
-  `escalate` rung has no caller. So the mechanism the design specifies is not merely inaccurate here —
-  it did not run.
+- **The NLI rung is never reached.** Across the 64 after-run receipts that carry
+  `connection_dispatch.stats.bands.nand`, `choice: 0` and `escalated: 0` in every one, and `held`
+  ranges **0–10 — 0 in 21 of the 64**, so a third of the receipts produced no candidate at all; the
+  JEV rung is armed only by an env flag and the `escalate` rung has no caller. So the mechanism the
+  design specifies is not merely inaccurate here — it did not run.
 
 **4.2 The scope.** The same rule is applied to **every pair of statements sharing a subject**, not to
 option sets or to question-scoped candidate answers. That is why the damage is spread across 20

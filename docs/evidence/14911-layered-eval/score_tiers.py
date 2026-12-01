@@ -788,46 +788,51 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     # about, over EVERY NAND operator the run wrote in EVERY tier, against the adjudication
     # each tier now declares (`expect.nand_ground_truth`, written by
     # docs/evidence/14911-nand-audit/sync_corpus_ground_truth.py).
+    # ⛔ The scan is NOT gated on `gt`. A tier that declares no adjudication still has its
+    # operators COUNTED: every one lands as UNSCORED and is reported, because skipping the
+    # scan made this row's "EVERY tier" claim false for `T-minutiae` (the one tier with no
+    # `expect.nand_ground_truth`) — and an operator written there would have DISAPPEARED
+    # rather than been reported. This file's own doctrine is ABSENT IS NOT ZERO: no
+    # declaration to grade against is `unscored`, never `not written`.
     gt = expect.get("nand_ground_truth") or {}
     nand_ops: list[dict] = []
-    if gt:
-        seen_ops: set = set()
-        for rel in rels:
-            if (rel.get("mechanism") or "").upper() != "NAND":
-                continue
-            # the read-back reports one operator from each endpoint, and again from a
-            # search probe — so an operator is counted ONCE, by id, else by its pair.
-            key = rel.get("operator_id") or tuple(sorted((rel.get("src_id") or "",
-                                                          rel.get("dst_id") or "")))
-            if key in seen_ops:
-                continue
-            seen_ops.add(key)
-            role_a = nand_ground_truth_role(gt, rel.get("src_text"))
-            role_b = nand_ground_truth_role(gt, rel.get("dst_text"))
-            classes = gt.get("classes") or {}
-            cell = None
-            if role_a and role_b:
-                cell = classes.get(f"{role_a}|{role_b}") or classes.get(f"{role_b}|{role_a}")
-            nand_ops.append({
-                "operator_id": rel.get("operator_id"),
-                "src_text": (rel.get("src_text") or "")[:400],
-                "dst_text": (rel.get("dst_text") or "")[:400],
-                "roles": [role_a, role_b],
-                "class": (cell or {}).get("class"),
-                "subtype": (cell or {}).get("subtype") or "",
-                "why": (cell or {}).get("why") or "",
-                "scored": bool(cell),
-                "correct": (cell or {}).get("class") in ("a", "b"),
-            })
-        scored = [r for r in nand_ops if r["scored"]]
-        result["measured"]["nand_operators"] = len(nand_ops)
-        result["measured"]["nand_operators_scored"] = len(scored)
-        result["measured"]["nand_operators_unscored"] = len(nand_ops) - len(scored)
-        result["measured"]["nand_operators_correct"] = sum(
-            1 for r in scored if r["correct"])
-        if scored:
-            result["measured"]["nand_precision"] = round(
-                sum(1 for r in scored if r["correct"]) / len(scored), 4)
+    seen_ops: set = set()
+    for rel in rels:
+        if (rel.get("mechanism") or "").upper() != "NAND":
+            continue
+        # the read-back reports one operator from each endpoint, and again from a
+        # search probe — so an operator is counted ONCE, by id, else by its pair.
+        key = rel.get("operator_id") or tuple(sorted((rel.get("src_id") or "",
+                                                      rel.get("dst_id") or "")))
+        if key in seen_ops:
+            continue
+        seen_ops.add(key)
+        role_a = nand_ground_truth_role(gt, rel.get("src_text"))
+        role_b = nand_ground_truth_role(gt, rel.get("dst_text"))
+        classes = gt.get("classes") or {}
+        cell = None
+        if role_a and role_b:
+            cell = classes.get(f"{role_a}|{role_b}") or classes.get(f"{role_b}|{role_a}")
+        nand_ops.append({
+            "operator_id": rel.get("operator_id"),
+            "src_text": (rel.get("src_text") or "")[:400],
+            "dst_text": (rel.get("dst_text") or "")[:400],
+            "roles": [role_a, role_b],
+            "class": (cell or {}).get("class"),
+            "subtype": (cell or {}).get("subtype") or "",
+            "why": (cell or {}).get("why") or "",
+            "scored": bool(cell),
+            "correct": (cell or {}).get("class") in ("a", "b"),
+        })
+    scored = [r for r in nand_ops if r["scored"]]
+    result["measured"]["nand_operators"] = len(nand_ops)
+    result["measured"]["nand_operators_scored"] = len(scored)
+    result["measured"]["nand_operators_unscored"] = len(nand_ops) - len(scored)
+    result["measured"]["nand_operators_correct"] = sum(
+        1 for r in scored if r["correct"])
+    if scored:
+        result["measured"]["nand_precision"] = round(
+            sum(1 for r in scored if r["correct"]) / len(scored), 4)
     result["nand_operators"] = nand_ops
     # The counter the #14922 report reads, reported BESIDE the graph population so the
     # difference between `decided` and `written` is visible rather than assumed equal.
