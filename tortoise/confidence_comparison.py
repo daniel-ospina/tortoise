@@ -217,19 +217,24 @@ def _probability_weights(n: int, alpha: float, beta: float) -> tuple[np.ndarray,
     Returns ``None`` for a grid that is not finite (trap 5) — the caller treats that
     orientation as unusable rather than as a number.
 
-    ⛔ The finiteness/positivity refusals along the weight -> grid -> value path are LAYERED,
-    and measured NO SINGLE MEMBER OF THE CHAIN IS INDIVIDUALLY LOAD-BEARING: disabling any one
+    ⛔ The FINITENESS/POSITIVITY refusals along the weight -> grid -> value path are LAYERED,
+    and measured NO SINGLE MEMBER OF THAT CHAIN IS INDIVIDUALLY LOAD-BEARING: disabling any one
     of them changes no printed value and reddens no eval row. That covers the three refusals
-    here, ``_at``'s refusal of a non-finite weighted sum, ``_coupled_one``'s
-    finite/positive/shape checks, and ``_refine``'s cap exit — each catches a class the others
-    also catch, which is the point: they are mutually redundant by design. What IS pinned is
-    the OBSERVABLE contract (an overflowing grid is refused, never a number), by
-    ``non-finite-grid-large-beta``, ``overflow-regime-skewed-*`` and
-    ``coupled-identical-overflowing-weights``. The checks are kept in this order so the refusal
-    happens at the grid where the defect is detectable rather than after a ``nan`` has
-    propagated through a ``betainc`` call. Read them as fail-closed layering, not as
-    independent detectors — and do NOT cite any single one of them as the backstop, because
-    none of them is.
+    here, ``_at``'s refusal of a non-finite weighted sum, and ``_coupled_one``'s
+    finite/positive/shape checks — each catches a class the others also catch, which is the
+    point: they are mutually redundant by design. What IS pinned is the OBSERVABLE contract (an
+    overflowing grid is refused, never a number), by ``non-finite-grid-large-beta``,
+    ``overflow-regime-skewed-*`` and ``coupled-identical-overflowing-weights``. The checks are
+    kept in this order so the refusal happens at the grid where the defect is detectable rather
+    than after a ``nan`` has propagated through a ``betainc`` call.
+
+    ⛔ ``_refine``'s CAP EXIT is NOT part of that chain and must never be read as one: it is a
+    convergence-BUDGET refusal, not a finiteness check, and it is LOAD-BEARING twice over.
+    Disabling the refusal alone (returning the plateau instead) reddens
+    ``endpoint-singular-candidate`` and ``endpoint-singular-degenerate-candidate``; deleting the
+    branch outright makes the eval HANG (measured: no termination, 8 scenarios never return),
+    because it is also the loop's only other terminator — ``n`` saturates at ``max_nodes``, so
+    ``n = min(n * 2, max_nodes)`` never advances.
     """
     x, w = gauss_jacobi_01(n, alpha, beta)
     if not (np.all(np.isfinite(x)) and np.all(np.isfinite(w))):
