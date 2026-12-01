@@ -451,6 +451,50 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
     'HARNESS_COPY_LABEL.codexDesktop labels the copy control')
 })
 
+// #14907 review finding 2 (HIGH): the branch's HEADLINE behaviour — "no harness is
+// pre-selected, so the page does not render at once" — had no pin that could fail.
+// Three separate reverts of it left every suite green: the initializer back to
+// `'claude'`, the advance button's `|| !wizardHarness` gate dropped, and the
+// `{wizardHarness && (…)}` wrapper (everything below the picker) removed. The
+// chooser pins above all survive those reverts because they assert the CLICK
+// handlers, which behave identically with a default still in place. These four
+// assertions are the ones the mutants redden.
+test('#14907: nothing is picked on load, and nothing renders below the picker until it is', () => {
+  const owner = ownerBranch()
+  // The initializer. A mount effect that re-seats a leaf is the same defect
+  // wearing a different hat (it is how the old 'pi' re-seat worked), so it is
+  // banned by name too.
+  assert.match(mainJsx, /const \[wizardHarness, setWizardHarness\] = React\.useState\(null\)/,
+    'the harness state starts NULL — a default leaf is what rendered the whole page at once')
+  assert.doesNotMatch(stripBlockAndWholeLineComments(mainJsx), /setWizardHarness\('pi'\)/,
+    "the deleted mount effect forced a leaf (setWizardHarness('pi')); it must not come back")
+  // The wrapper: every per-harness surface (the numbered blocks) sits inside a
+  // `wizardHarness &&` guard, so on load the picker is the whole page.
+  assert.match(owner, /\{wizardHarness && \(wizardConnectHarness === 'chatgpt' \? \(/,
+    'the per-harness blocks render only once a leaf is picked')
+  // The advance gate: picking is what enables Continue.
+  assert.match(owner, /disabled=\{wizardConnectBusy \|\| !wizardHarness\}/,
+    'the advance button is disabled until a harness is picked (the picker is not decoration)')
+})
+
+// #14907 review finding 3 (HIGH): the wizard-only exclusions were pinned at the
+// HELPER (`orderedTiles(...)` called directly in the test), so deleting the
+// `exclude:` ARGUMENT at the call site — the actual user-visible fix — left the
+// suite green. The grid call site and the sessions-panel guard are pinned here,
+// at the place the product reads them.
+test('#14907: the wizard mount excludes the recording tile and the sessions panel AT THE CALL SITE', () => {
+  const src = stripBlockAndWholeLineComments(mainJsx)
+  // `MemorySources` is one component mounted on both surfaces, so the exclusion
+  // is the call site's argument — not a helper capability.
+  assert.match(src,
+    /const shippedGridTiles = orderedTiles\(order, \{\s*exclude: surface === DEMAND_SURFACE_WIZARD \? \['agent_sessions'\] : \[\],\s*\}\)/,
+    'the wizard mount excludes agent_sessions from the grid at the CALL SITE')
+  // The panel half: sessions toggle, extract switch and HarnessStatusCard are
+  // SETTINGS ONLY. A component unit test cannot prove reachability.
+  assert.match(src, /\{surface !== DEMAND_SURFACE_WIZARD && \(<>\s*\n\s*<div className="toggle-row integration-panel" id="integration-panel-sessions"/,
+    'the sessions panel is SETTINGS ONLY (guarded at the render site)')
+})
+
 // #2912 (review cycle 4 P1): a member of a build-fork org reaches the connect
 // step too (role-agnostic Setup button / re-entry card / Settings), and their
 // body reads "Only owners and admins can create API keys." The lede must never
