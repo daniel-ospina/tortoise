@@ -300,3 +300,27 @@ test('#14907 P2-6 (applied at #14918 c18): the capture disclosure survives on th
   assert.match(afterGuard, /Captured sessions are filed to your Organization/,
     'the disclosure TEXT must be present, not just its class name')
 })
+
+test('#14918 c20: the capture claim is asked for the RECORDER seam, never the chooser leaf', () => {
+  // ⛔ The call-site half of the leaf-vs-seam fix, and the half that a
+  // derivation-only pin cannot see: `captureStatusForHarness` builds
+  // `session_capture_receipt_${harness}` from whatever it is handed, and the
+  // server writes those keys only for its registered capture values (no
+  // `codexDesktop`). Calling it with `wizardHarness` therefore read a key nothing
+  // writes and froze the done screen at "Session capture is not yet observed."
+  // forever, on the one leaf whose recorder files under `codex`.
+  //
+  // Falsifiable: passing `wizardHarness` straight in reds this (it reds on the
+  // bare-leaf call), and dropping the `|| wizardHarness` fallback reds the first
+  // assertion.
+  assert.match(mainJsx, /const captureHarness = HARNESS_RECORDER\[wizardHarness\] \|\| wizardHarness/,
+    'the claim must be resolved through the recorder map, with the leaf as fallback '
+    + 'so every leaf that IS its own seam is unchanged')
+  assert.match(mainJsx, /captureClaimForHarness\(onboarding, captureHarness\)/,
+    'captureClaimForHarness must receive the resolved seam, not the leaf')
+  assert.doesNotMatch(mainJsx, /captureClaimForHarness\(onboarding, wizardHarness\)/,
+    'a bare-leaf claim is the bug: the leaf is not a state key the server writes')
+  assert.match(mainJsx, /captureStatusLabelForHarness\(onboarding, captureHarness\)/,
+    'the status label must be resolved the same way — two derivations of one fact '
+    + 'must not disagree about which key they read')
+})

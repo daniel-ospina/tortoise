@@ -10,6 +10,7 @@ import {
   wizardPromptText,
   wizardWorkflowsText,
 } from './wizardPrompts.js'
+import { captureClaimForHarness, captureStatusForHarness } from './captureStatus.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
@@ -870,6 +871,35 @@ test('#14918 c19: every RECORDABLE leaf is capture-SUPPORTED, or declared silent
       + "captureClaimForHarness yields 'none' in EVERY state, so the done screen is "
       + 'silently sentence-less for a leaf whose recorder this product installs '
       + '(#14918 c19)',
+    )
+  }
+})
+
+test('#14918 c20: a receipt under a leaf\'s RECORDER yields a claim — no leaf may be frozen at install-pending', () => {
+  // ⛔ The reverse-direction pin the cycle-19 family still lacked, and the one that
+  // would have caught all THREE leaf-vs-seam confusions at once.
+  //
+  // `captureStatusForHarness` builds its state keys from the value it is handed
+  // (`session_capture_receipt_${harness}`), and the server writes them only for its
+  // registered capture values — which do NOT include `codexDesktop`. So a claim
+  // asked for with a LEAF is frozen at 'install-pending' for that leaf forever, and
+  // the done screen prints "Session capture is not yet observed." while the user's
+  // recorder is filing. Asking through `HARNESS_RECORDER` is the fix; this pin is
+  // what makes the next leaf that needs it red.
+  for (const leaf of Object.keys(HARNESS_RECORDER)) {
+    const seam = HARNESS_RECORDER[leaf]
+    const state = { session_recording: true, [`session_capture_receipt_${seam}`]: '2026-12-01T00:00:00Z' }
+    assert.equal(
+      captureClaimForHarness(state, seam),
+      'present',
+      `${leaf}: a receipt filed by its recorder ('${seam}') must resolve to a claim — `
+      + 'if this is install-pending the leaf is asking under a key the server never '
+      + 'writes, and the done screen will claim nothing was observed forever (#14918 c20)',
+    )
+    assert.equal(
+      captureStatusForHarness(state, seam),
+      'active',
+      `${leaf}: the status derivation must reach 'active' through the recorder seam`,
     )
   }
 })

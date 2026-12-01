@@ -2208,13 +2208,25 @@ function claimIntentInFlight() {
   // (#3782 added the pending state: nothing observed is not a promise). Computed
   // here so the derivation is a plain value (unit-testable without a React
   // harness, which this repo does not have).
-  const harnessCaptureClaim = captureClaimForHarness(onboarding, wizardHarness)
+  // ⛔ #14918 review cycle 20: resolve the LEAF to its RECORDER SEAM before asking
+  // for a claim. This is the third instance of the same leaf-vs-seam confusion, and
+  // the most costly: `captureStatusForHarness` builds its state keys from whatever
+  // it is handed (`session_capture_receipt_${harness}`), and the server writes them
+  // ONLY for its registered capture values (`hosted_api.py`'s
+  // `session_capture_receipt_{claude, claude-desktop, claude-web, codex, cursor,
+  // pi, openclaw, hermes}` — there is no `codexDesktop`). So asking with the LEAF
+  // read a key nothing ever writes and froze the done screen at
+  // "Session capture is not yet observed." for a leaf whose recorder files under
+  // `codex`. `HARNESS_RECORDER` is the map that says which seam a leaf's recorder
+  // is; `|| wizardHarness` keeps every leaf that IS its own seam unchanged.
+  const captureHarness = HARNESS_RECORDER[wizardHarness] || wizardHarness
+  const harnessCaptureClaim = captureClaimForHarness(onboarding, captureHarness)
   // #3700: the PLAIN per-harness status word (the attribution is rendered
   // separately by `harnessAttribution` below) — the done screen's
   // `install-pending` sentence reads it through the shared label helper. (The
   // Settings pill calls the helper directly; the `present` / `future`
   // sentences are literal prose that names no harness.)
-  const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, wizardHarness)
+  const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, captureHarness)
   const wizardFocusInit = React.useRef(false)
   const lastWizardStepRef = React.useRef(-1)  // #2361 r4: focus only on step change
   const onboardingRefreshedAtDoneRef = React.useRef(false)

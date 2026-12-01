@@ -1705,7 +1705,13 @@ const COPY_READ_CENSUS = Object.freeze({
   // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam. Both
   // are LIVE reads (they decide a shipped sentence), so this is the deliberate
   // update the census's own message asks for.
-  HARNESS_RECORDER: [3, 0],
+  // #14918 c20: 3 → 4. The capture claim now resolves the chooser LEAF to its
+  // recorder SEAM (`const captureHarness = HARNESS_RECORDER[wizardHarness] ||
+  // wizardHarness`) before asking `captureStatusForHarness`, because that function
+  // builds `session_capture_receipt_${harness}` and the server never writes a
+  // `codexDesktop` key — a bare leaf froze the done screen at
+  // "Session capture is not yet observed." forever.
+  HARNESS_RECORDER: [4, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
