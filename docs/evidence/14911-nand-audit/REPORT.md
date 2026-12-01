@@ -87,12 +87,27 @@ Class (b) is **zero in the counted population and zero overall**. The claim was 
 *k* options legitimately yields C(k,2) NANDs, so a few 3–4-option decisions might produce dozens of
 *correct* operators. It cannot:
 
-- **The highest option-set size anywhere in this corpus is k = 2** — the palette (red / blue), the
-  two sign-in models (passwordless / SSO), share-vs-not for the audit-log module. `C(2,2) = 1`.
-- So the option reading can supply **at most one correct operator per decision**, i.e. at most a
-  handful per run — not 44–50.
-- And in practice it supplies **one row in 131**, which the matrix classifies as (a) a stated
-  alternative whenever the reversal is explicit.
+- **Exactly ONE decision in the corpus poses competing answers: the palette, with `k = 2`** — the tier
+  asks *"Which palette are we shipping for the dashboard?"* and is answered `red`, then `blue`. Every
+  other question in the corpus has a single-sentence answer (*"What does the nightly job do?"*, *"Did
+  the renewal land?"*, *"Do Alpha and Beta share any code?"*), where two different answers to it would
+  be a genuine contradiction — the question-scoped NAND the design names. `C(2,2) = 1`.
+- So the option reading can supply **at most one correct operator per run — two across both runs**,
+  against **90** spurious operators in the counted population. Not 44–50.
+
+  ⚠️ Two tempting option sets are **not** options of one decision, and reading them as one is the same
+  token-coincidence error the instrument makes: *"Alpha's login is passwordless … Beta's login is
+  SSO-only"* is two facts about **two different products** (compatible), and the audit-log module is
+  **shared** — there is no share-vs-not decision anywhere, only a belief that it was separate.
+- And the rows that actually pair two members of one option set are **8 in 131**, every one of them
+  already counted where it belongs: **5 are (a) stated alternatives** (the red belief and the blue
+  correction — the corpus states the reversal outright) and **3 are (c) `agreement`**, because their
+  second side is the *refutation* of the first rather than an alternative to it (*"red is wrong for an
+  alerting surface"* ↔ *"blue is the right palette for the dashboard"* — both true together). Not one
+  of the 8 asserts two options as jointly-exclusive alternatives.
+
+  Reproduce: those 8 rows are in `TABLE.md` under `T-nand` / `T-evidence-ordering`; the palette
+  question and its two answers are in `corpus/corpus.json` under `T-nand`.
 
 The "wrong denominator" worry was worth raising and is now closed with a count.
 
