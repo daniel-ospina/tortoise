@@ -120,7 +120,8 @@ test('#3782: an UNOBSERVED harness resolves to install-pending, not a future pro
     'present',
     'an observed receipt yields the present-tense sentence')
   // (2) the EXACT live state from #3782: recording on, probe null, receipt null
-  //     → the honest pending state Settings renders as "not yet observed"
+  //     → the honest pending state. Settings words the same FACT as
+  //       `No sessions yet`; this comment used to claim one shared string
   assert.equal(
     captureClaimForHarness({ session_recording: true, install_probe_claude: null, session_capture_receipt_claude: null }, 'claude'),
     'install-pending',

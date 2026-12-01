@@ -422,7 +422,7 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "team?.subscription_status",
   "",
   "welcomeMode, welcomeKey, wizardDurableKey",
-  "wizardStep, wizardForkChosen, onboarding && onboarding.fork",
+  "wizardStep, wizardFork",
   "branchLists, docsScope",
   "githubConnected, reposLoaded, reposLoadFailed, currentOrgId",
   "onboarding, currentOrgId, reposLoadFailed",

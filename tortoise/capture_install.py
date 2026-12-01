@@ -3884,6 +3884,23 @@ def _install_failed(harness: str, e: Exception) -> InstallResult:
         "`tortoise hooks status` reports what is on disk."))
 
 
+def _remove_failed(harness: str, e: Exception) -> InstallResult:
+    """The populated failure result for ANY failure inside a REMOVAL.
+
+    Same catch-all shape as :func:`_install_failed` (an unenumerated exception
+    must never escape as a traceback), but a different message: reaching the
+    install wording on `record off` told the user an *install* failed and
+    pointed at re-running the installer for the thing they had just asked to
+    remove (#14935 review). It also does not claim a state it cannot know —
+    the passes may have removed some artifacts before the failure.
+    """
+    where = getattr(e, "filename", None) or "the removal target"
+    return InstallResult(harness, error=(
+        f"removal failed at {where}: {e.__class__.__name__}: {e} — recording may "
+        "be only partly off; re-run `tortoise record off` once the cause is "
+        "fixed, and `tortoise hooks status` reports what is on disk."))
+
+
 def install_capture(
     harness: str,
     *,
@@ -4074,7 +4091,7 @@ def remove_capture(
     except MemoryError:
         raise  # resource exhaustion is not a refusal; the handler allocates
     except Exception as e:
-        return _install_failed(harness, e)
+        return _remove_failed(harness, e)
 
 
 def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:

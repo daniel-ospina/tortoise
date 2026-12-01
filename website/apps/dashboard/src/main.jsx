@@ -2221,8 +2221,9 @@ function claimIntentInFlight() {
   // is; `|| wizardHarness` keeps every leaf that IS its own seam unchanged.
   const captureHarness = HARNESS_RECORDER[wizardHarness] || wizardHarness
   const harnessCaptureClaim = captureClaimForHarness(onboarding, captureHarness)
-  // #3700: the PLAIN per-harness status word (the attribution is rendered
-  // separately by `harnessAttribution` below) — the done screen's
+  // #3700: the PLAIN per-harness status word (the deleted attribution used to
+  // render beside it; #14907 removed it, so no row claims a harness on the
+  // server's behalf any more) — the done screen's
   // `install-pending` sentence reads it through the shared label helper. (The
   // Settings pill calls the helper directly; the `present` / `future`
   // sentences are literal prose that names no harness.)
@@ -4383,14 +4384,14 @@ function claimIntentInFlight() {
   const catalogFetchedRef = React.useRef(false)
   React.useEffect(() => {
     if (wizardStep !== 1) return
-    const buildFork = (onboarding && onboarding.fork === 'build') || wizardForkChosen === 'build'
+    const buildFork = wizardFork === 'build'
     if (!buildFork || catalogFetchedRef.current) return
     catalogFetchedRef.current = true
     api('/v1/capabilities', { useSession: true })
       .then((res) => { if (res && Array.isArray(res.modules) && res.modules.length > 0) setWizardCatalog(res.modules) })
       .catch(() => { catalogFetchedRef.current = false })  // transient failure → retry on next effect run; meanwhile the offline fallback renders (honest degrade)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardStep, wizardForkChosen, onboarding && onboarding.fork])
+  }, [wizardStep, wizardFork])
 
   // #2936: the ONE copy-attribution beacon. The live connect step's cards
   // (via WizardPromptCard's `onCopied`) and the ARCHIVED #1643 render's
@@ -10935,9 +10936,12 @@ function claimIntentInFlight() {
                                     likewise caller-declared, so this sentence
                                     claims the install signal, not the harness;
                                     'install-pending' — recording on, nothing
-                                    observed for this harness — prints the SAME
-                                    "not yet observed" string Settings renders
-                                    for the identical state, instead of promising
+                                    observed for this harness — prints the honest
+                                    "not yet observed" sentence. Settings words
+                                    the SAME FACT as `No sessions yet`
+                                    (`CAPTURE_ROW_STATE_WORD`); the two surfaces
+                                    agree on the fact and deliberately not on the
+                                    phrasing. It never promises
                                     a capture the server never saw (#3782: live,
                                     probe AND receipt were null while Settings
                                     said the same — #5450: the wording states
@@ -13930,8 +13934,9 @@ function MemorySources(props) {
   const docsLabel = docsIndexedLabel(state, now)
   const githubLastIndexed = formatRelativeTime(state.github_indexed_at, now)
 
-  // #4915: `status` / `lastError` / `harnessAttribution` moved into
-  // `HarnessStatusCard` with the rows that read them: the derivations are only
+  // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
+  // that read them (`harnessAttribution` went there too and was then DELETED in
+  // #14907): the derivations are only
   // ever consumed by a row, and keeping them here would have left three local
   // bindings that nothing in this component calls.
 

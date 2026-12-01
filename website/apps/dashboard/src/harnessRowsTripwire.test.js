@@ -290,12 +290,16 @@ test('#14907: the failure alert stands alone inside its row', () => {
   // carried the attribution. #14907 deletes the attribution, so the linkage has
   // nothing left to carry: re-pointing it at the name group would make the
   // assertive announcement read "Claude Code No sessions yet Last attempt —
-  // timed out", restating the row instead of leading with the failure. The alert
-  // is a child of its row, which is what identifies it.
+  // timed out", restating the row instead of leading with the failure. The
+  // alert therefore describes itself with a NAME-ONLY target
+  // (`harness-alert-name-${h}`), never the row group.
   //
-  // Mutation: keep an `aria-describedby` pointing at the (now bare) name group.
-  assert.doesNotMatch(cardCode, /role="alert"\s+aria-describedby/,
-    'the alert must not describe itself with the row name group — there is no caveat left to carry')
+  // Mutation: describe the alert with the row name group
+  // (`harness-note-${h}`) — the announced string then restates the state word.
+  assert.doesNotMatch(cardCode, /role="alert"\s+aria-describedby=\{`harness-note-/,
+    'the alert must not describe itself with the row name group — that group carries the state word')
+  assert.match(cardCode, /id=\{`harness-alert-name-\$\{h\}`\}/,
+    'the alert needs a NAME-ONLY target, or two failing rows announce the same sentence')
   const nameId = cardCode.match(/className="harness-status-name"\s+id=\{`([^`]+)`\}/)
   assert.ok(nameId, 'the row name group keeps its id — the Copy control and the summary name reference it')
 })

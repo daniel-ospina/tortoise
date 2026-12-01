@@ -962,7 +962,8 @@ def write_completed_step(graph: Any, org_id: str, step_id: str, *,
 
 def write_fork(graph: Any, org_id: str, fork: str, *,
                compact: bool = False,
-               status_from_mirror: bool | None = None) -> str:
+               status_from_mirror: bool | None = None,
+               legacy_complete: bool = False) -> str:
     """Answer the fork. Returns ``'set'`` (first write), ``'same'`` (replay of
     the same value → 200), ``'changed'`` (a DIFFERENT value while onboarding is
     incomplete → 200, the value is replaced) or ``'conflict'`` (a different
@@ -989,8 +990,22 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
 
     Atomic single statement; creates the node on write if absent (the
     create-on-write seam applies to every FLOW write).  A node with NO
-    ``status`` is read as ACTIVE (``coalesce``): the only way to be complete is
-    the server-owned status, so an absent one is not evidence of completion.
+    ``status`` is read as ACTIVE (``coalesce``) FOR THE CREATED NODE's status:
+    the only way to be complete is the server-owned status, so an absent one is
+    not evidence of completion.
+
+    ⛔ WHAT "COMPLETE" MEANS HERE IS THE WIRE'S ANSWER, NOT THE NODE COLUMN
+    (#14935 review). "Setup is finished" is `resolve_wire_completion` — node
+    status complete, OR the grandfathered window (node not complete, ZERO
+    AGENT step edges, jsonb `onboarding_complete` true). Guarding on
+    `coalesce(n.status, …)` alone left that second window changeable while
+    `/v1/onboarding/state` answered `onboarding_complete: true`: an org the
+    product PRESENTS as finished could still have its fork rewritten, and
+    `resolve_init_fork_compact` carries that value into the creator's NEXT org.
+    So the caller's `legacy_complete` (the jsonb mirror, the same input the
+    wire's resolver takes) and the agent-step edges are resolved BEFORE the
+    statement, under the same per-org lock, into `$os_wire_complete` — one
+    condition, shared with the wire by construction.
     """
     if fork not in FORK_VALUES:
         raise ValueError(f"invalid fork: {fork!r}")
@@ -999,17 +1014,23 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
               "os_complete": STATUS_COMPLETE, "os_active": STATUS_ACTIVE}
     params.update(_node_init_params(compact=compact))
     with _org_lock(org_id):
+        # Read + decide under the SAME lock the write takes, so the guard cannot
+        # race the statement it authorises.
+        node = read_onboarding_node(graph, org_id) or {}
+        params["os_wire_complete"] = resolve_wire_completion(
+            node.get("status"), bool(legacy_complete),
+            completed_steps(graph, org_id))
         res = _run(graph,
                    f"MERGE (n:{ONBOARDING_NODE_LABEL} {{org_id: $org_id}}) "
                    "ON CREATE SET n.status = $os_status, n.version = 1, "
                    "n.member_progress = $os_member_progress "
                    f"WITH n, CASE WHEN n.fork IS NULL THEN 'set' "
                    "WHEN n.fork = $fork THEN 'same' "
-                   "WHEN coalesce(n.status, $os_active) <> $os_complete "
+                   "WHEN NOT $os_wire_complete "
                    "THEN 'changed' ELSE 'conflict' END "
                    "AS outcome "
                    "SET n.fork = CASE WHEN n.fork IS NULL "
-                   "OR coalesce(n.status, $os_active) <> $os_complete "
+                   "OR NOT $os_wire_complete "
                    "THEN $fork ELSE n.fork END "
                    f"MERGE (s_tn:{ONBOARDING_STEP_LABEL} "
                    "{org_id: $org_id, step_id: 'team-named'}) "

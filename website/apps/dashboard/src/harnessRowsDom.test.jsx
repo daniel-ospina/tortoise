@@ -379,6 +379,38 @@ test('#3513 §2 (retained): the WIZARD mount never carries the manual install re
   assert.equal(details.hasAttribute('open'), false, 'collapsed at first paint')
   assert.equal(details.querySelector('pre.snippet').textContent,
     HARNESS_CAPTURE_INSTALL[SUPPORTED], 'the disclosure holds THIS row\'s command')
+
+  // Retained from the deleted `harnessDisclosureDom.test.jsx` (#14935 review):
+  // every supported row renders ITS OWN command. A single literal reused for
+  // all four rows passed every remaining suite before this assertion existed.
+  for (const h of HARNESS_ORDER.filter((x) => HARNESS_CAPTURE_SUPPORT[x])) {
+    assert.equal(
+      rowOf(settings.container, h).querySelector('details.manual-install pre.snippet').textContent,
+      HARNESS_CAPTURE_INSTALL[h],
+      `${h}: the neighbouring row renders ITS command — a single literal cannot satisfy them all`)
+  }
+  // …and an UNSUPPORTED row has no install path, so no disclosure. Without this
+  // leg, dropping `supported` from the gate renders an empty <pre> here.
+  assert.equal(rowOf(settings.container, UNSUPPORTED).querySelector('details.manual-install'),
+    null, 'an unsupported row renders no manual-install disclosure')
+
+  // …and the disclosure is UNCONDITIONAL across install state and the off
+  // switch (the recorded #3513 §2 rule): a Settings-first user who never ran
+  // the agent has no other path to the recipe. Mutation: gate it on
+  // `session_recording` or on a probe — the UserPromptSubmit of that class
+  // would silently orphan them.
+  const arms = [
+    { session_recording: false },
+    { session_recording: true, [`install_probe_${SUPPORTED}`]: true },
+    { session_recording: true, [`session_capture_receipt_${SUPPORTED}`]: true },
+  ]
+  for (const arm of arms) {
+    const { container, unmount } = render(
+      <HarnessStatusCard state={arm} wizardHarness={null} surface="settings" />)
+    assert.ok(rowOf(container, SUPPORTED).querySelector('details.manual-install'),
+      `the disclosure must render regardless of install state — missing for ${JSON.stringify(arm)}`)
+    unmount()
+  }
 })
 
 test('#3513 §2: each Settings summary NAMES its harness — four rows must not announce the same control', () => {
