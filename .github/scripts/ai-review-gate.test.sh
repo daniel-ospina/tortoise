@@ -2113,6 +2113,19 @@ assert_contains "(t22) …and the log still NAMES the rewrite (as a note, not as
 # and must still be there…
 assert_contains "(t22) …and the rewrite note points at the diff/anchor warning when THAT is what refused" \
     "printed BELOW these notes"
+# ⛔ AND IT MUST NOT PRESCRIBE A RE-RUN ON THIS PATH (review of #14930, P2). This branch is entered
+# only when `patch_diff_rejected` is 1 — the ANCHOR reproduced AND both projections were READ — so the
+# difference is deterministic for this (base, head) and a re-run answers identically, forever, in
+# BOTH causes the warning below names (changed content; the declared over-block). It used to end "if
+# the only thing that moved is the branch's history, re-run the job — a review recorded at an earlier
+# head now carries", which is the very advice the sibling later-commit note already refuses to give
+# (`Re-record only if you changed the change`), and it was printed directly above a warning saying
+# the ANCHOR HELD and a fresh review IS owed — the double-message defect this PR removes elsewhere.
+assert_not_contains "(t22) …and it does NOT advise a re-run that can only answer the same way" \
+    "a review recorded at an earlier head now carries"
+# …and it must not call the warning below "the ANCHOR warning": that warning says the ANCHOR HELD.
+assert_contains "(t22) …and it states what the warning below actually says — the ANCHOR HELD, the change differs" \
+    "the ANCHOR HELD; the authored change still differs"
 # …and on the SILENT arms it must NOT be, because nothing was printed above. `DH2`-signed body
 # over a branch that rewrote its history: the ANCHOR refuses before any patch compare runs.
 diff_marker "$STALE" "$DH2" > "$T/body-t22-anchor"
@@ -2252,8 +2265,14 @@ assert_not_contains "(t23) …and no patch match is claimed" "passed via PATCH m
 assert_contains "(t23) …and the note names the authored commit (as a note, not as the reason)" "NON-MERGE commit"
 # (a3) ⛔ AND THE NOTE NAMES THE CAUSE THAT ACTUALLY REFUSED (#14926 review, finding 3). The
 # anchor reproduced here, so the diff warning WAS printed and the pointer to it is true.
-assert_contains "(t23) …and the note points at the ANCHOR warning, printed BELOW when THAT is what refused" \
+assert_contains "(t23) …and the note points at the warning printed BELOW, which is what refused" \
     "printed BELOW these notes"
+# ⛔ AND THAT POINTER MUST NOT MISNAME IT (review of #14930, P2): the warning below says the ANCHOR
+# HELD, so "the ANCHOR warning" sends the operator to look for a mismatch that did not happen.
+assert_contains "(t23) …and it says the ANCHOR HELD, which is what the warning below will say" \
+    "the ANCHOR HELD and the authored change still differs"
+assert_not_contains "(t23) …and it does NOT call the warning below an ANCHOR warning (the anchor held)" \
+    "the ANCHOR warning in this step"
 # …and when the refusal is the SILENT ANCHOR/empty-projection arm, nothing was printed above,
 # so the note must say so instead of sending the operator hunting a warning that never existed.
 diff_marker "$STALE" "$DH2" > "$T/body-t23-anchor"
