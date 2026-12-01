@@ -248,10 +248,11 @@ def test_every_harness_has_a_loader_model():
     for harness in mcp_selfcheck.HARNESS_CONFIG_PATHS:
         assert mcp_selfcheck.HARNESS_LOADERS.get(harness), harness
         declared = set(mcp_selfcheck.HARNESS_CONFIG_PATHS[harness])
-        owned = set()
-        for loader in mcp_selfcheck.HARNESS_LOADERS[harness]:
-            owned.update(loader.project)
-            owned.update(loader.user)
+        owned = {
+            path
+            for loader in mcp_selfcheck.HARNESS_LOADERS[harness]
+            for path in (*loader.project, *loader.user)
+        }
         assert declared == owned, (
             f"{harness}: declared paths and loader layers disagree — "
             f"{declared ^ owned}")

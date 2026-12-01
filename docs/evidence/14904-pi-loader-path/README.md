@@ -15,7 +15,8 @@ pi has **two** MCP loaders, and they read **different files**. Neither is a fall
 `@earendil-works/pi-coding-agent/docs/mcp.md:32`:
 
 > *"Pi reads user-level servers from `~/.pi/agent/mcp.json` and project servers from `.pi/mcp.json`.
-> Project configuration is read only after [project trust](security.md#understand-project-trust) is
+> Project configuration is read only after project trust
+> (`docs/security.md#understand-project-trust` — a path relative to pi's own `docs/`) is
 > granted. A project entry replaces a user-level entry with the same name."*
 
 Its eager mechanism is **`exposure`**, and its default is *not* eager — `docs/mcp.md:195`:
