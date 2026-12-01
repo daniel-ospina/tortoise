@@ -204,7 +204,12 @@ entry condition closes that path.
     letter-initial lines in a driverless text file) still projects identically — the
     frame is a STRING, not a position. It cannot approve a new, edited, deleted or
     renamed line; it can carry a relocation of already-reviewed lines between two scopes
-    whose heading text is equal. ⛔ **THIS BULLET IS WIDER SINCE #14926**: #4255 bounded
+    whose heading text is equal. ⛔ **"Unchanged change" does NOT mean "no authored
+    lines moved".** The projection keeps every `+`/`-` line of the WHOLE PR diff
+    byte-exact, so a commit that ADDS one — including a comment line, or a reformat that
+    produces its own hunk — is a change and refuses. The shapes that carry are the
+    ZERO-NET-DIFF ones: a rebase, a force-push, a merge-forward, an empty commit, a
+    message-only edit. ⛔ **THIS BULLET IS WIDER SINCE #14926**: #4255 bounded
     it with the ancestry and merge-commits-only preconditions, so a rewrite or a later
     push refused; with those removed it now reaches a **rebase** and a **later push** as
     well as a merge-forward whose conflict resolution moved the author's own lines.
@@ -403,8 +408,8 @@ the carry-forward case #2982 exists for and re-create the deadlock.
 ⛔ This is not advice for the BINDING arm alone. The PATCH arm carried the same bound
 between #4255 and #14926 — ancestry plus merge-commits-only — and it re-created the
 deadlock inside the one arm whose whole job is to answer "did the AUTHORED change move?".
-Owner ruling #14926 removed both (2026-11-30). A future reader who finds a carry refused
-must not reinstate them; reopen #14926 in its own home instead.
+The owner's 2026-11-30 ruling on #14926 removed both. A future reader who finds a carry
+refused must not reinstate them; reopen #14926 in its own home instead.
 
 ### Tests
 

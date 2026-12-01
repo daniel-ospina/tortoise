@@ -1414,7 +1414,19 @@ jobs:
             # `is NOT an ancestor of this PR's head` and `REWRITTEN (force-push` verbatim.
             if [ "$candidates_via_patch" -eq 0 ]; then
               if [ "$patch_rewritten" -eq 1 ]; then
-                echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, and this run refused because the projection DIFFERS (see the diff/anchor lines above), not because of the history shape. If the only thing that moved is the branch's history, re-run the job — a review recorded at an earlier head now carries."
+                # ⛔ SAME UNSOUND CAUSE CLAUSE AS THE NOTICE BELOW, on the OTHER shape (#14926
+                # review, finding 3 — recorded against the `patch_newcommit` note above, and this
+                # one carried the identical sentence): "this run refused because the projection
+                # DIFFERS (see the diff/anchor lines above)" is a claim about output that does
+                # not exist whenever the refusal came from the ANCHOR mismatch or the emptied-
+                # projection arm. Those two `return 1` with no flag and no line, so
+                # `patch_diff_rejected` is 0 and the operator is sent hunting a warning the gate
+                # never emitted. Both notices must choose their cause, not assume it.
+                if [ "$patch_diff_rejected" -eq 1 ]; then
+                  echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, and this run refused because the projection DIFFERS (see the diff/anchor lines above), not because of the history shape. If the only thing that moved is the branch's history, re-run the job — a review recorded at an earlier head now carries."
+                else
+                  echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, so a rewrite that left every reviewed +/- line byte-identical carries and a fresh review is NOT owed. ⛔ No diff/anchor warning was printed above because this run refused in one of the SILENT fail-closed arms — the ANCHOR did not reproduce the marker's signed bytes, or a projection came back empty (or the base sha / reviewed diff could not be read). If you only rewrote history, re-run this job once and report the refusal as a gate-side read rather than re-recording."
+                fi
               fi
               if [ "$patch_newcommit" -eq 1 ]; then
                 # ⛔ WHICH SHAPES CARRY, stated correctly (review of #14930, P1). Only a

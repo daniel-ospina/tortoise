@@ -2099,6 +2099,25 @@ assert_rc 1 "(t22) …but ONE EDITED authored byte on the same rewritten branch 
 assert_not_contains "(t22) …and no patch match is claimed" "passed via PATCH match"
 assert_contains "(t22) …and the log still NAMES the rewrite (as a note, not as the reason)" \
     "is NOT an ancestor of this PR's head"
+# (b1) ⛔ AND THAT NOTE MUST NAME THE CAUSE THAT ACTUALLY REFUSED (#14926 review, finding 3).
+# It used to end "this run refused because the projection DIFFERS (see the diff/anchor lines
+# above)" — a claim about output the gate never printed when the refusal came from the ANCHOR
+# mismatch or the emptied-projection arm (both `return 1` with no flag, so
+# `patch_diff_rejected` is 0). Here the anchor DID reproduce, so the diff/anchor pointer is true
+# and must still be there…
+assert_contains "(t22) …and the rewrite note points at the diff/anchor warning when THAT is what refused" \
+    "refused because the projection DIFFERS (see the diff/anchor lines above)"
+# …and on the SILENT arms it must NOT be, because nothing was printed above. `DH2`-signed body
+# over a branch that rewrote its history: the ANCHOR refuses before any patch compare runs.
+diff_marker "$STALE" "$DH2" > "$T/body-t22-anchor"
+STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged \
+    run_gate "$T/body-t22-anchor"
+assert_rc 1 "(t22) an UNREPRODUCIBLE marker on a rewritten branch still refuses"
+assert_not_contains "(t22) …and the rewrite note does NOT claim a warning that was never printed" \
+    "(see the diff/anchor lines above)"
+assert_contains "(t22) …instead it names the SILENT fail-closed arms and says the refusal is gate-side" \
+    "SILENT fail-closed arms"
 # (b2) …and that note must survive an unrelated decoy (§(t27)'s fixture). The guard that
 # prints it used to be `[ -z "$candidates" ]`, which meant "the arm appended nothing" only
 # while the arm could not run with decoys present; once it can (§(t27)), one pasted
@@ -2207,6 +2226,22 @@ STUB_DIFF_FILE="$T/same-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
 assert_rc 1 "(t23) a NON-MERGE commit that EDITED an authored byte still REFUSES — the projection is what decides"
 assert_not_contains "(t23) …and no patch match is claimed" "passed via PATCH match"
 assert_contains "(t23) …and the note names the authored commit (as a note, not as the reason)" "NON-MERGE commit"
+# (a3) ⛔ AND THE NOTE NAMES THE CAUSE THAT ACTUALLY REFUSED (#14926 review, finding 3). The
+# anchor reproduced here, so the diff warning WAS printed and the pointer to it is true.
+assert_contains "(t23) …and the note points at the diff/anchor warning when THAT is what refused" \
+    "refused this run (see the diff/anchor lines above)"
+# …and when the refusal is the SILENT ANCHOR/empty-projection arm, nothing was printed above,
+# so the note must say so instead of sending the operator hunting a warning that never existed.
+diff_marker "$STALE" "$DH2" > "$T/body-t23-anchor"
+STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
+    STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
+    STUB_ANCESTOR_COMMITS="${NEWC}:1" STUB_BRANCH_SHAS="$NEWC" \
+    run_gate "$T/body-t23-anchor"
+assert_rc 1 "(t23) an UNREPRODUCIBLE marker with a later authored commit still refuses"
+assert_not_contains "(t23) …and the note does NOT claim a diff/anchor warning that was never printed" \
+    "refused this run (see the diff/anchor lines above)"
+assert_contains "(t23) …instead it names the SILENT fail-closed arms" "SILENT fail-closed arms"
 # (d) TRUNCATION IS UNVERIFIABLE, NOT A PASS: a page that claims more commits than it
 # returned could hide the authored one.
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
@@ -2417,10 +2452,10 @@ for line in lines:
 open(dst, "w").write("\n".join(out))
 PYEOF
 }
-MUT_PP_EMPTY="$T/mutant-empty-projection.sh"
+MUT_PP_EMPTY="$T/mutant-eempty-projection.sh"
 _pp_empty_mutant "$MUT_PP_EMPTY" 0
 if cmp -s "$RUN_BLOCK" "$MUT_PP_EMPTY"; then
-    bad "(t29) the empty-projection mutation did not apply — the projector's shape changed, so this control proves NOTHING"
+    bad "(t29) the eempty-projection mutation did not apply — the projector's shape changed, so this control proves NOTHING"
 else
     _saved_block="$RUN_BLOCK"; RUN_BLOCK="$MUT_PP_EMPTY"
     STUB_DIFF_FILE="$LIVE_DIFF_FILE" STUB_BASE_SHA="$BASE_SHA" \
@@ -2433,7 +2468,7 @@ else
     fi
 fi
 # …and the two guards are what refuse it: remove BOTH and the same fixtures carry.
-MUT_PP_EMPTY2="$T/mutant-empty-projection-unguarded.sh"
+MUT_PP_EMPTY2="$T/mutant-eempty-projection-unguarded.sh"
 _pp_empty_mutant "$MUT_PP_EMPTY2" 1
 if cmp -s "$MUT_PP_EMPTY" "$MUT_PP_EMPTY2"; then
     bad "(t29) the guard-stripping mutation did not apply — so the CARRIES half below proves nothing"
@@ -2445,7 +2480,7 @@ else
     if [ "$GATE_RC" = "0" ]; then
         ok "(t29) with BOTH non-empty guards removed the empty projections match and the gate CARRIES — so those two guards are what stop this false pass"
     else
-        bad "(t29) even with both guards removed the gate refused (rc=$GATE_RC) — something else refuses this, so the empty-projection hazard is not what the guards address"
+        bad "(t29) even with both guards removed the gate refused (rc=$GATE_RC) — something else refuses this, so the eempty-projection hazard is not what the guards address"
     fi
 fi
 
