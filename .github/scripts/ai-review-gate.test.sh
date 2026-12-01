@@ -2712,6 +2712,34 @@ assert_contains "(t32c2) …and says the graph could not be READ" "could not REA
 assert_not_contains "(t32c2) …and does NOT claim the projection DIFFERS, which was never computed on this path" "the projection DIFFERS"
 assert_not_contains "(t32c2) …and does NOT read as a rewrite, which a read failure must never look like" "REWRITTEN (force-push"
 assert_not_contains "(t32c2) …and does NOT name silent arms, because the READ failure is the reason and it is already named" "SILENT fail-closed arms"
+# ── (t32c3) THE NOTES' FLAGS ACCUMULATE ACROSS PROBES, AND THE LATER-COMMIT NOTE MUST BE GATED TOO ──
+# ⛔ THE CROSS-PROBE PAIR, AND IT NEEDS NO NEW STUB FEATURE — an earlier version of the gate's
+# comment claimed this was not constructible and left the term unpinned. It is constructible with
+# the stock switches, via the stub's own ROUTING: the branch-side arm answers any compare whose URL
+# matches `compare/${STUB_BASE_SHA}\.\.\.` (`test.sh:453`), so a stale marker whose `@ sha` IS
+# `$BASE_SHA` has ITS reviewed→head request answered by the BRANCH-side arm — a THREE-field row
+# where the gate reads four. `p_rel` becomes the total, the allowlist (`wf:1147`) refuses, and that
+# probe alone sets `patch_ancestry_unreadable=1`.
+#   · probe 1 (the `$BASE_SHA` marker — it is the LAST body line, and the loop is newest-first):
+#     routes to the branch arm → allowlist → `patch_ancestry_unreadable=1`.
+#   · probe 2 (`$STALE`, `DH2`): the graph reads CLEAN (`ffffffffffff:1`, one parent), the commit is
+#     in the branch list, so `patch_newcommit=1` — then the ANCHOR fails SILENTLY (no flag).
+# The flags are initialised ONCE outside the probe loop (`wf:1313-1320`) and `patch_arm_ok` runs in
+# the SAME shell (`wf:1381`, the loop's input is a here-string at `wf:1395`, not a pipeline), so both
+# are 1 at the report. Without the term on the LATER-COMMIT note, it prints "No diff/anchor warning
+# was printed above … SILENT fail-closed arms" directly above the loud "could not READ" warning —
+# the double-message defect `(t32c2)` pins one `if` higher, for the rewritten note.
+# Measured: this row is green at the fix and RED exactly once with the term deleted (no collateral).
+T32C3_BODY="$T/body-t32c3"
+printf '%s\n%s\n' "$(diff_marker "$STALE" "$DH2")" "$(diff_marker "$BASE_SHA" "$DH2")" > "$T32C3_BODY"
+STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
+    STUB_ANCESTOR_COMMITS="ffffffffffff:1" STUB_BRANCH_SHAS="ffffffffffff" \
+    run_gate "$T32C3_BODY"
+assert_rc 1 "(t32c3) a run whose graph read failed on ONE probe still REFUSES (fail-closed)"
+assert_contains "(t32c3) …and the READ failure is the message the operator gets" "could not READ this PR's commit graph"
+assert_not_contains "(t32c3) …and the LATER-COMMIT note is SUPPRESSED, not printed beside it (flags accumulate across probes)" "SILENT fail-closed arms"
+assert_not_contains "(t32c3) …and neither note reads as a rewrite on a read failure" "REWRITTEN (force-push"
 # ── (t32d) THE COUNTS CAN AGREE AND THE LIST STILL BE MISSING (reviewed side) ──
 # Measured by review cycle 2: `ahead\t1\t1\t` — counts present, numeric, EQUAL, sha
 # list EMPTY — passed every check and then fell out of `[ -n "$p_added" ]`, skipping the
