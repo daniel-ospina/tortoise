@@ -1,7 +1,7 @@
 # #14911 — the layered synthetic eval set: mechanism conformance, measured
 
 **Head measured:** `96e6fd833a52` (`test/14911-layered-eval`) · **Corpus:** `corpus/corpus.json`,
-13 tiers, 24 documents, 1 corpus run under **2 pack profiles** · **Graphs:** one per
+13 tiers, 17 documents, 1 corpus run under **2 pack profiles** · **Graphs:** one per
 (profile, tier), `t14911_<profile>_<tier>` on this lane's own container
 (`docker://:@127.0.0.1:16416`, `fdb-lane-285a61b6f6`) — **never `live-v5`, never the shared 6379
 instance** · **Model:** `deepseek-v4-flash` (the extraction default; the provider served
@@ -54,7 +54,7 @@ could not be computed; it is never counted as a pass.
 | T-nand | NAND recall | ≥ 0.70 | **1.000 PASS** | **1.000 PASS** |
 | T-nand | recall − cosine@0.80 | ≥ +0.20 | **+1.000 PASS** | **+1.000 PASS** |
 | T-nand | recall − cosine best-τ | ≥ +0.10 | **+1.000 PASS** | **+1.000 PASS** |
-| T-nand | false positives on paraphrases | ≤ 1 | **1 PASS** (see §7.2) | **1 PASS** (see §7.2) |
+| T-nand | false positives on paraphrases | ≤ 1 | **UNMEASURED** (no resolved, undisputed negative — §7.2/§7.3) | **UNMEASURED** (same) |
 | T-mitigation | lands on the operator/claim | ≥ 0.50 | **0.000 FAIL** | **1.000 PASS** |
 | T-noop | node-count invariance | ≥ 0.90 | **0.000 FAIL** | **0.000 FAIL** |
 | T-enrich | same entities + a source | ≥ 0.80 | **0.000 FAIL** | **0.000 FAIL** |
@@ -65,11 +65,12 @@ could not be computed; it is never counted as a pass.
 | (all) | tokens | ≤ 2,000,000 | **814,834 PASS** | |
 | (JEV) | entity match / predicate / NLI | ≥ 0.90 each | **UNMEASURED — no credential** | |
 
-Tally over `scores.json.thresholds` (42 rows): **16 PASS, 20 FAIL, 6 UNMEASURED**, broken down as
+Tally over `scores.json.thresholds` (42 rows): **14 PASS, 20 FAIL, 8 UNMEASURED**, broken down as
 
-- **36 per-tier rows** (18 thresholds × 2 profiles): 14 PASS / 19 FAIL / 3 UNMEASURED — the three are
-  ref 8 (`T-same-name-different-parent`, core, guard unexercised: no entities) and ref 18
-  (`T-minutiae`, both profiles, no entities to admit);
+- **36 per-tier rows** (18 thresholds × 2 profiles): 12 PASS / 19 FAIL / 5 UNMEASURED — the five are
+  ref 8 (`T-same-name-different-parent`, core, guard unexercised: no entities), ref 13
+  (`T-nand`, both profiles: `nand_false_positives` with **no resolved, undisputed negative**, so the
+  `<= 1` bar is not a test) and ref 18 (`T-minutiae`, both profiles, no entities to admit);
 - **3 global rows**: precision (19) FAIL, cost (23a) PASS, tokens (23b) PASS;
 - **3 JEV rows** (20–22): all UNMEASURED, emitted explicitly with the reason rather than dropped —
   a pre-registered row that is silently absent is indistinguishable from one removed because it
@@ -87,10 +88,13 @@ On `T-easy` (core) the extractor **did** extract the relation and then discarded
 > "the endpoint 'Tortoise' names no entity this capture wrote — an edge to nothing is not written
 > (#11237)"}]`
 
-`graph_overview("taxonomy")` after the run: `Point 8, Object 0, Subject 0, Event 0, Source 1` — the
+`graph_overview("taxonomy")` after the run: `Point 8, Object 0, Subject 0, Event 1, Source 1` — the
 node layer is empty. Across all 13 tiers the core profile produced **17 Objects and 5 Subjects**
-against the business pack's **38 Objects and 6 Subjects**, and in five tiers it produced **none at
-all** (`T-easy`, `T-cross-sentence`, `T-cross-paragraph`, `T-nand`, `T-minutiae`).
+against the business pack's **38 Objects and 6 Subjects**, and in four tiers it produced **neither**
+(`T-easy`, `T-cross-sentence`, `T-cross-paragraph`, `T-minutiae`). ⛔ Corrected on review
+(#14913 round 2, P2): this sentence said `Event 0` (the artifact reports `Event 1`), and listed
+`T-nand` among the empty tiers — that tier records **Object 3**, so the count is FOUR and not five.
+`T-portfolio-reuse` has no Object but does carry a Subject, which is why it is not in the list.
 
 This is the issue's "which packs work, which break" answered at the mechanism level: the admission
 path for an entity depends on a pack declaring its kind, and the core vocabulary does not declare
@@ -188,7 +192,8 @@ failure reproduced at tier granularity: `noop_correct` 0.000 on both profiles, a
 pre-registered bar of 0.90.
 
 `T-enrich` fails its second leg in the same direction: the restated fact becomes **3 points on core
-and 2 on the business pack** (`fact_points`), with `ΔObject +1`, `ΔSubject +2`, so "the same fact, a
+and 2 on the business pack** (`fact_points`), with `ΔObject +1` **on `product-strategy` only** (core
+is `ΔObject 0`, `ΔSubject +2`), so "the same fact, a
 new source" arrives as new entities rather than as an added source. Entity growth and claim
 duplication are not separable here: both fail together.
 
@@ -207,6 +212,15 @@ are the honest consequence: NAND is an OPERATOR between Points, so it is measure
 (§3.4, a 1.000 recall read back through the point-expand door), not as an entity edge. A family with
 0 declared relations cannot have a precision or a recall, and a number there would be invented.
 
+⛔ **`declared`/`found` and `TP` ARE DIFFERENT POPULATIONS, which is why TP (4) exceeds `found` (3)**
+— stated because the two columns sit on one row and a reader is right to expect TP ⊆ found
+(#14913 round 2, P2). `found` counts DECLARED relations resolved in the ground truth; TP counts
+WRITTEN edges whose label this family owns and whose endpoints the tier plants, and the planted-pair
+set is **orientation-agnostic** (`score_tiers.py` adds each pair in both directions), so a reversed
+edge is a TP here. Orientation is not hidden — §2 reports it per tier as `reversed` on the three
+cross-* tiers — and the pre-registered definition (row 19, `planted / written`) is applied as fixed
+rather than tightened after seeing the numbers.
+
 **Precision per family is EXCLUSIVE about labels.** `IMPL` is a *mechanism* label that both the
 `hasPart` and the `supports` families accept, so an edge labelled `IMPL` is credited to **neither**
 family's precision and is reported under `unmapped` — the first cut of the scorer credited it to both
@@ -218,8 +232,17 @@ Per predicate across all 26 tier runs: `related` 11, `IMPL` 5, `hasPart` 5, `dep
 `related` bucket is the #14691 T6 collapse at tier granularity — it is never credited to a family,
 and its 11 occurrences are why global precision and `hasPart` precision differ so sharply.
 
-Of the 20 unplanted edges, **6 name an endpoint the tier's own text does not contain** — the
+Of the 20 unplanted edges, **6 name an endpoint that is not a declared entity of that tier** — the
 invention axis the issue's T5 asked about:
+
+⛔ **THE SIX ARE NOT ALL INVENTED TOKENS**, and the earlier spelling of this paragraph said they
+were (corrected on review, #14913 round 2, P2, verified against `corpus/corpus.json`):
+`the launch` and `slow onboarding` ARE substrings of their own tier's text (`Acme is our launch
+customer`; `onboarding is slow`), so what the extractor did there is promote a span to an entity,
+not invent a phrase. The three that name no text at all — `durable memory across redeploys`,
+`agent-memory for production agents` and `customer churn` — are the actual invention signal. The
+population is unchanged (an edge naming no DECLARED entity of its tier), which is why the table
+below is unchanged.
 
 | tier | profile | predicate | endpoints |
 |---|---|---|---|
@@ -233,9 +256,11 @@ invention axis the issue's T5 asked about:
 The remaining 14 are *stated but unplanted* — real phrases from the text that connect entities the
 tier's ground truth does not plant (e.g. `Kimmy → 12 March design review`, `hot-region compaction →
 the read path`). **The 0.200 is therefore a floor, not a verdict on invention**: the precision rule
-is deliberately conservative (it credits only the tier's planted pair), and the six invented names
-are the honest signal that the extractor still manufactures entities — `the launch` is a phrase, not
-a thing, and it is created twice.
+is deliberately conservative (it credits only the tier's planted pair), and three of those six
+endpoints name text that does not exist at all — `durable memory across redeploys`,
+`agent-memory for production agents`, `customer churn` — which is the honest signal that the
+extractor still manufactures entities. The other three are spans the text DOES contain, promoted to
+entities (§2's correction), which is a different defect: over-promotion rather than invention.
 
 ## 5. The two baselines, and what they can and cannot support
 
@@ -245,8 +270,13 @@ is **not installed on this box** (`EmbeddingModel.get()` → `None`; no `torch`,
 is **token-cosine over content-token counts**, reported under its own name. The deviation makes the
 baseline *harder* to beat, not easier — token overlap is higher on a negation pair than a dense
 embedding's similarity is — so the result is not a lenient win. Numbers: mechanism **1.000**,
-token-cosine@0.80 **0.000**, token-cosine best-τ **0.000** (with 0 false positives at every τ that
-would catch the pair). **N = 1 declared pair per profile**: the margin is unanimous but the sample is
+token-cosine@0.80 **0.000**, token-cosine best-τ **0.000**. ⛔ The zero-false-positive reading is
+**structural, not a win**: every similarity in this pair set sits below the pre-registered sweep's
+first τ of 0.50, so nothing fires at any τ the sweep tests, and at the τ that would catch the
+positive (`0.3953`) the higher-valued negative (`0.4677`) fires FIRST — so "0 false positives at
+every τ that would catch the pair" is FALSE and is not claimed. What the pair set supports is the
+narrower statement measured here: at the pre-registered τ the baseline catches neither the reversal
+nor any negative, because it catches nothing at all. **N = 1 declared pair per profile**: the margin is unanimous but the sample is
 one, and the report treats it that way — the metric passed its bar, the *evidence* for the design's
 NLI claim rests on a single pair until the corpus grows more of them.
 
@@ -318,7 +348,13 @@ manufactured failure or a manufactured pass** — and each is pinned by a test i
 - **episodic turn points** (`<doc>_t<N>`, `[assistant] …`) were allowed to satisfy a statement
   needle although they carry no operator;
 - **three vacuous passes** were removed: `reuse_ok` on zero entities, `alias_merge` on an
-  unaddressable second form, and `minutiae_as_node_rate` = 0/0 on a tier with no entities at all.
+  unaddressable second form, and `minutiae_as_node_rate` = 0/0 on a tier with no entities at all;
+- **two more vacuous passes were removed after review** (#14913 round 2), found by dispatching a
+  reviewer over the committed artifacts rather than by the first score: `noop_correct` reported
+  1.0 when the taxonomy series had fewer than two snapshots (every delta `0` by arithmetic), and
+  `nand_false_positives <= 1` PASSed over a tier whose only negatives were one unresolved pair and
+  one pair whose label the corpus itself concedes. Both now report **UNMEASURED** with the reason,
+  which is why ref 13 moved from PASS to UNMEASURED on both profiles and the tally is 14/20/8.
 - provenance edges (`aboutObject`/`aboutSubject`) were excluded from the written-edge population.
 
 **No threshold was changed. No ground-truth expectation was changed except the disclosed label

@@ -502,9 +502,31 @@ def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
     assert scores_path.read_bytes() == before
 
 
+def _report_threshold_rows() -> list[tuple[str, str]]:
+    """The report's verdict TABLE: `(tier, line)` for every `| T-… |` row.
+
+    Bounded to the table's own rows so a tier name mentioned in prose cannot stand in for a
+    verdict, which is how the previous version of the drift guard passed over a rewritten tally.
+    """
+    return [
+        (line.split("|")[1].strip(), line)
+        for line in _report().splitlines()
+        if line.startswith("| T-") and line.count("|") >= 6
+    ]
+
+
 def test_the_report_quotes_the_numbers_the_artifacts_hold():
     """The drift guard. Reddens when a number moves in the artifacts and the report
-    still quotes the old one — the failure mode a prose report cannot avoid alone."""
+    still quotes the old one — the failure mode a prose report cannot avoid alone.
+
+    ⛔ A REVIEWER MEASURED THIS ARM PASSING WHILE THE REPORT WAS WRONG (#14913 round 2,
+    P1): rewriting a precision row to `0.800 PASS` and the tally to `40/1/1` left
+    `30 passed`, because the only prose checked was three aggregate numbers and the
+    NAMES of FAIL rows — `where in report` is satisfied by the tier's name appearing
+    anywhere, including in a sentence that now contradicts the row. The arms below grade
+    the COUNT and the VERDICT TOKENS, so a row that flips verdict or a tally that drifts
+    reds here rather than reading as verified.
+    """
     score = _score()
     report = _report()
     usage = score["usage"]
@@ -518,3 +540,54 @@ def test_the_report_quotes_the_numbers_the_artifacts_hold():
         if row["verdict"] == "FAIL" and row["value"] is not None:
             where = row["tier"] if row["tier"] != "(all tiers)" else row["metric"].replace("_", " ")
             assert where in report, f"failed row {where} absent from report"
+
+
+def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
+    """The tally, and the verdict of EVERY row, must come from `scores.json`.
+
+    WHY THIS IS SEPARATE from the arm above: that one asserts presence of NAMES, which a
+    report can satisfy while stating the opposite verdict. This one derives the tally
+    from the artifacts and requires the report to state exactly that triple, and it
+    counts the verdict TOKENS on each tier's table rows against the derived ones — so a
+    single flipped verdict, or a tally edited by hand, reds. Non-vacuity: the counts are
+    asserted non-zero below, because a table whose verdicts are all UNMEASURED would
+    satisfy an equality between two empty PASS/FAIL multisets.
+    """
+    rows = _score()["thresholds"]
+    tally = {v: sum(1 for r in rows if r["verdict"] == v)
+             for v in ("PASS", "FAIL", "UNMEASURED")}
+    assert tally["PASS"] and tally["FAIL"], (
+        f"the artifacts carry no PASS/FAIL split ({tally}) — every arm below compares "
+        "verdict tokens, so an all-UNMEASURED run would make them vacuous")
+    expected = (f"{tally['PASS']} PASS, {tally['FAIL']} FAIL, "
+                f"{tally['UNMEASURED']} UNMEASURED")
+    assert expected in _report(), (
+        f"the report does not state the tally derived from the artifacts ({expected}) — "
+        "a hand-edited tally is the drift this test exists to catch")
+
+    table = _report_threshold_rows()
+    assert table, "the report has no `| T-… |` verdict rows — re-point this guard"
+    for verdict in ("PASS", "FAIL", "UNMEASURED"):
+        derived = sum(1 for r in rows if r["verdict"] == verdict
+                      and r["tier"] != "(all tiers)")
+        stated = sum(line.count(verdict) for _tier, line in table)
+        assert stated == derived, (
+            f"the report's verdict table states {verdict} {stated} times but the artifacts "
+            f"carry {derived} per-tier rows with that verdict — a row was flipped, added or "
+            "dropped, and the table is the report's only per-row claim")
+
+    for tier, line in table:
+        derived_pairs = {(r["verdict"], r["value"]) for r in rows
+                         if r["tier"] == tier and r["value"] is not None}
+        # A tier can own SEVERAL rows (`T-cross-document` states a reuse verdict and a
+        # relation-recall verdict), each on its own line, so the figures are checked against
+        # the tier's rows JOINED rather than against whichever line the pair happened to
+        # enumerate first — the first cut asserted per line and red a correct table.
+        tier_text = " ".join(l for t, l in table if t == tier)
+        for verdict, value in derived_pairs:
+            if verdict == "UNMEASURED":
+                continue
+            rendered = f"{value:g}"
+            assert rendered in tier_text, (
+                f"the report's {tier} rows do not quote the artifact's value {rendered} "
+                f"— the row states a number the scorer did not produce")

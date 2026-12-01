@@ -674,6 +674,18 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
         # allowed to hide the other.
         result["measured"]["nand_false_positives_label_corrected"] = sum(
             1 for r in para_rows if r["flagged"] and not r.get("label_defect"))
+        # ⛔ THE POPULATION THE `<=` BAR IS A CLAIM ABOUT, counted so the threshold can
+        # refuse to PASS over an empty one. A count of 0 FLAGGED pairs is a PASS whether
+        # the negatives were tested or merely absent, and the difference is the whole
+        # claim: `test_the_vacuous_pass_...` (tests/test_14911_layered_eval.py) pins that
+        # a tier with no resolved, undisputed negative reports UNMEASURED rather than a
+        # clean zero. `undisputed` excludes pairs a reviewer has declared mislabelled,
+        # because a pair whose label is conceded cannot testify that the mechanism was
+        # right to stay silent.
+        result["measured"]["nand_negatives_resolved"] = sum(
+            1 for r in para_rows if r["resolved"])
+        result["measured"]["nand_negatives_undisputed"] = sum(
+            1 for r in para_rows if r["resolved"] and not r.get("label_defect"))
     result["nand_pairs"] = pair_rows
     result["paraphrase_pairs"] = para_rows
     if pair_rows or para_rows:
@@ -702,15 +714,28 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     noop_spec = expect.get("noop")
     if noop_spec:
         series = artifact.get("taxonomy_series") or []
-        before = taxonomy_at(artifact, len(series) - 2)
-        after = taxonomy_at(artifact, len(series) - 1)
-        delta = {k: after.get(k, 0) - before.get(k, 0)
-                 for k in ("Point", "Object", "Subject", "Event", "Source")}
+        # ⛔ TWO SNAPSHOTS OR NO VERDICT. With fewer than two, `taxonomy_at` answers `{}`
+        # on both sides, every delta is `0`, and `correct` is TRUE by arithmetic rather
+        # than by measurement — a vacuous PASS over a population of zero comparisons. The
+        # series is written AFTER `ingest()` (run_tiers.py), so a first ingest that fails
+        # reaches exactly this state while the tier still scores. Absence is reported as
+        # UNMEASURED, never as invariance.
+        comparable = len(series) >= 2
+        before = taxonomy_at(artifact, len(series) - 2) if comparable else {}
+        after = taxonomy_at(artifact, len(series) - 1) if comparable else {}
+        delta = ({k: after.get(k, 0) - before.get(k, 0)
+                  for k in ("Point", "Object", "Subject", "Event", "Source")}
+                 if comparable else {})
         result["noop"] = {"before": before, "after": after, "delta": delta,
-                          "correct": delta.get("Point", 0) == 0 and delta.get("Object", 0) == 0,
+                          "comparable": comparable,
+                          "series_len": len(series),
+                          "correct": ((delta.get("Point", 0) == 0
+                                       and delta.get("Object", 0) == 0)
+                                      if comparable else None),
                           "restated_doc": noop_spec.get("restated_doc"),
                           "measure": noop_spec.get("measure")}
-        result["measured"]["noop_correct"] = 1.0 if result["noop"]["correct"] else 0.0
+        result["measured"]["noop_correct"] = (
+            (1.0 if result["noop"]["correct"] else 0.0) if comparable else None)
 
     enrich_spec = expect.get("enrich")
     if enrich_spec:
@@ -833,6 +858,12 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
                            for e in unplanted][:20],
         "by_predicate": _by_predicate(written),
         "planted_by_predicate": _by_predicate(planted),
+        # ⛔ UNTRUNCATED, and separate from `unplanted_rows` ON PURPOSE (#14913 round 2, P2):
+        # `unplanted_rows` is a DISPLAY sample capped at 20, and `relation_prf` used to count
+        # the per-family false positives by iterating it — so a tier with more than 20
+        # unplanted edges would undercount them and OVERSTATE precision. Counted here so the
+        # metric never reads a presentation cap as a population.
+        "unplanted_by_predicate": _by_predicate(unplanted),
     }
     return result
 
@@ -997,12 +1028,23 @@ def apply_thresholds(scores: list[dict]) -> list[dict]:
             # absence of a test, not a passed test.
             unexercised = (metric == "over_merge_count"
                            and measured.get("over_merge_unresolved"))
+            # ⛔ The negative bar is only EXERCISED when at least one negative actually
+            # resolved with a label nobody has conceded. `nand_false_positives <= 1` over
+            # zero such negatives is the absence of a test reported as a pass: the
+            # committed run reaches it (one pair unresolved, the other a declared label
+            # defect), so this arm is what stops row 13 reading clean on an empty
+            # population. Same doctrine as the over-merge guard above, which is why it
+            # uses the same `unexercised` path rather than a second mechanism.
+            if (metric == "nand_false_positives" and value is not None
+                    and not measured.get("nand_negatives_undisputed")):
+                unexercised = "no resolved, undisputed negative was tested"
             if value is not None and not unexercised:
                 ok = (value >= bar) if op == ">=" else (value <= bar) if op == "<=" else (value == bar)
                 verdict = "PASS" if ok else "FAIL"
             note = None
             if unexercised:
-                note = "guard unexercised: an expected side did not resolve"
+                note = (unexercised if isinstance(unexercised, str)
+                        else "guard unexercised: an expected side did not resolve")
             elif verdict == "UNMEASURED":
                 note = next((row for row in score.get("unmeasured") or []
                              if metric in row), None)
@@ -1176,9 +1218,9 @@ def relation_prf(scores: list[dict], profiles: dict) -> dict:
             for pred, count in (rows.get("planted_by_predicate") or {}).items():
                 if assign_label_family(profile, pred) == family:
                     tp += count
-            for row in rows.get("unplanted_rows") or []:
-                if assign_label_family(profile, row.get("predicate")) == family:
-                    fp += 1
+            for pred, count in (rows.get("unplanted_by_predicate") or {}).items():
+                if assign_label_family(profile, pred) == family:
+                    fp += count
         recall = round(found / declared, 4) if declared else None
         precision = round(tp / (tp + fp), 4) if (tp + fp) else None
         f1 = (round(2 * precision * recall / (precision + recall), 4)

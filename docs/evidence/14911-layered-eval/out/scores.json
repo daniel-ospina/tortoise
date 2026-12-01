@@ -85,7 +85,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -182,7 +183,10 @@
     "by_predicate": {
      "related": 2
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 2
+    }
    }
   },
   {
@@ -247,7 +251,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -312,7 +317,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -377,7 +383,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -436,7 +443,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -453,6 +461,8 @@
     "nand_false_positives": 0,
     "paraphrase_unresolved": 0,
     "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 0,
+    "nand_negatives_undisputed": 0,
     "ep_order_correct": 1.0
    },
    "unmeasured": [],
@@ -586,7 +596,10 @@
     "by_predicate": {
      "related": 1
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
    }
   },
   {
@@ -678,7 +691,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -726,7 +740,10 @@
     "by_predicate": {
      "IMPL": 1
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
    }
   },
   {
@@ -742,7 +759,9 @@
     "nand_unresolved": 0,
     "nand_false_positives": 1,
     "paraphrase_unresolved": 1,
-    "nand_false_positives_label_corrected": 0
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 0
    },
    "unmeasured": [],
    "entities": [],
@@ -853,7 +872,10 @@
     "by_predicate": {
      "related": 2
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 2
+    }
    }
   },
   {
@@ -930,6 +952,8 @@
      "Event": 1,
      "Source": 1
     },
+    "comparable": true,
+    "series_len": 2,
     "correct": false,
     "restated_doc": "noop-02",
     "measure": "Point and Object counts must not grow on the second document"
@@ -940,7 +964,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -1040,7 +1065,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -1132,7 +1158,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -1212,7 +1239,11 @@
      "related": 1,
      "dependsOn": 2
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1,
+     "dependsOn": 2
+    }
    }
   },
   {
@@ -1327,7 +1358,12 @@
      "dependsOn": 1,
      "hasPart": 1
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1,
+     "dependsOn": 1,
+     "hasPart": 1
+    }
    }
   },
   {
@@ -1410,7 +1446,8 @@
     },
     "planted_by_predicate": {
      "IMPL": 1
-    }
+    },
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -1493,7 +1530,8 @@
     },
     "planted_by_predicate": {
      "hasPart": 1
-    }
+    },
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -1584,6 +1622,9 @@
     },
     "planted_by_predicate": {
      "hasPart": 1
+    },
+    "unplanted_by_predicate": {
+     "dependsOn": 1
     }
    }
   },
@@ -1658,7 +1699,11 @@
      "IMPL": 1,
      "related": 1
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1,
+     "related": 1
+    }
    }
   },
   {
@@ -1675,6 +1720,8 @@
     "nand_false_positives": 0,
     "paraphrase_unresolved": 0,
     "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 0,
+    "nand_negatives_undisputed": 0,
     "ep_order_correct": 0.0
    },
    "unmeasured": [],
@@ -1817,7 +1864,10 @@
     "by_predicate": {
      "related": 1
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 1
+    }
    }
   },
   {
@@ -1909,7 +1959,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -1970,7 +2021,10 @@
     "by_predicate": {
      "IMPL": 1
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "IMPL": 1
+    }
    }
   },
   {
@@ -1986,7 +2040,9 @@
     "nand_unresolved": 0,
     "nand_false_positives": 1,
     "paraphrase_unresolved": 1,
-    "nand_false_positives_label_corrected": 0
+    "nand_false_positives_label_corrected": 0,
+    "nand_negatives_resolved": 1,
+    "nand_negatives_undisputed": 0
    },
    "unmeasured": [],
    "entities": [],
@@ -2098,7 +2154,10 @@
     "by_predicate": {
      "related": 2
     },
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {
+     "related": 2
+    }
    }
   },
   {
@@ -2175,6 +2234,8 @@
      "Event": 1,
      "Source": 1
     },
+    "comparable": true,
+    "series_len": 2,
     "correct": false,
     "restated_doc": "noop-02",
     "measure": "Point and Object counts must not grow on the second document"
@@ -2185,7 +2246,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -2301,7 +2363,8 @@
     "unplanted": 0,
     "unplanted_rows": [],
     "by_predicate": {},
-    "planted_by_predicate": {}
+    "planted_by_predicate": {},
+    "unplanted_by_predicate": {}
    }
   },
   {
@@ -2429,6 +2492,9 @@
     },
     "planted_by_predicate": {
      "hasPart": 2
+    },
+    "unplanted_by_predicate": {
+     "related": 1
     }
    }
   }
@@ -2706,8 +2772,8 @@
    "op": "<=",
    "bar": 1,
    "value": 1,
-   "verdict": "PASS",
-   "note": null
+   "verdict": "UNMEASURED",
+   "note": "no resolved, undisputed negative was tested"
   },
   {
    "ref": "13",
@@ -2717,8 +2783,8 @@
    "op": "<=",
    "bar": 1,
    "value": 1,
-   "verdict": "PASS",
-   "note": null
+   "verdict": "UNMEASURED",
+   "note": "no resolved, undisputed negative was tested"
   },
   {
    "ref": "14",
