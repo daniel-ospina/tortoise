@@ -2717,9 +2717,17 @@ assert_not_contains "(t32c2) …and does NOT name silent arms, because the READ 
 # comment claimed this was not constructible and left the term unpinned. It is constructible with
 # the stock switches, via the stub's own ROUTING: the branch-side arm answers any compare whose URL
 # matches `compare/${STUB_BASE_SHA}\.\.\.` (`test.sh:453`), so a stale marker whose `@ sha` IS
-# `$BASE_SHA` has ITS reviewed→head request answered by the BRANCH-side arm — a THREE-field row
-# where the gate reads four. `p_rel` becomes the total, the allowlist (`wf:1147`) refuses, and that
-# probe alone sets `patch_ancestry_unreadable=1`.
+# `$BASE_SHA` has ITS reviewed→head request routed there — and that arm's expression-shape guard
+# (`test.sh:477`) does not recognise the REVIEWED-side `--jq`, so (the arm's own failure switches are
+# unset on this fixture) it serves the SHORT-ROW emulation: the value of `STUB_BRANCH_TOTAL`, ONE
+# field. The gate's presence/arity guard then refuses it — a single-field row fails the status
+# allowlist (`wf:1147`) OR, when the value happens to NAME a status, the numeric-count guard directly
+# below it (`p_total` is empty). ⛔ MEASURED THREE WAYS, because an earlier version of this comment
+# claimed the `0` default was load-bearing and that setting the switch would quietly stop this row
+# constructing the pair: `STUB_BRANCH_TOTAL` = `0`, = `1`, and = `ahead` all leave `(t32c3)` green
+# (312/312). The refusal depends on the row's ARITY, never on its value, so nothing here breaks if a
+# future fixture sets that switch. It is ONE short field — not "three fields where four are read",
+# which is what a still-earlier version claimed.
 #   · probe 1 (the `$BASE_SHA` marker — it is the LAST body line, and the loop is newest-first):
 #     routes to the branch arm → allowlist → `patch_ancestry_unreadable=1`.
 #   · probe 2 (`$STALE`, `DH2`): the graph reads CLEAN (`ffffffffffff:1`, one parent), the commit is
