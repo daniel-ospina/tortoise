@@ -342,9 +342,10 @@ export function forkStepState(fork) {
 // recorded on #14907; the server half is `state.py::write_fork`'s
 // `CHANGEABLE_WHILE_OPEN` and the gate there is the SAME fact this reads.
 //
-// The predicate reads the Organization's completion verdict, and it locks the
-// card ONLY on a verdict it actually holds: `status === 'complete'`, or the wire
-// flag `onboarding_complete === true`.
+// The predicate locks the card ONLY on a verdict it actually holds: the server's
+// completion verdict (`status === 'complete'`, or the wire flag
+// `onboarding_complete === true`) or a COMPACT Organization (`write_fork` refuses
+// a change for it too — it inherited its fork and was never asked the card).
 //
 // ⛔ AN UNREAD PROJECTION IS NOT A LOCK (this was wrong in the first cut, and the
 // browser lane caught it). An unloaded projection (`null`) or a graph-down read

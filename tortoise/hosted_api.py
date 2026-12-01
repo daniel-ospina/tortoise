@@ -45370,8 +45370,9 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
                                     detail="fork must be 'self' or 'build'")
             outcome = _os.write_fork(proj, org_id, body.fork,
                                      status_from_mirror=legacy_mirror)
-            # #14907 stage 6: a 409 here means the Organization's setup is
-            # COMPLETE (`write_fork` = CHANGEABLE_WHILE_OPEN, which
+            # #14907 stage 6: a 409 here means the answer is FINAL — the
+            # Organization's setup is COMPLETE, or it is COMPACT and inherited
+            # its fork at creation (`write_fork` = CHANGEABLE_WHILE_OPEN, which
             # **OVERRIDES** the set-once fork rule). A different value while
             # setup is still open returns 'changed' and persists — it is not a
             # conflict, so nothing is raised for it.
