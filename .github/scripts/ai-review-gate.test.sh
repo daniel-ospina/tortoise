@@ -2112,7 +2112,7 @@ assert_contains "(t22) …and the log still NAMES the rewrite (as a note, not as
 # `patch_diff_rejected` is 0). Here the anchor DID reproduce, so the diff/anchor pointer is true
 # and must still be there…
 assert_contains "(t22) …and the rewrite note points at the diff/anchor warning when THAT is what refused" \
-    "refused because the projection DIFFERS (see the diff/anchor lines above)"
+    "printed BELOW these notes"
 # …and on the SILENT arms it must NOT be, because nothing was printed above. `DH2`-signed body
 # over a branch that rewrote its history: the ANCHOR refuses before any patch compare runs.
 diff_marker "$STALE" "$DH2" > "$T/body-t22-anchor"
@@ -2120,8 +2120,8 @@ STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged \
     run_gate "$T/body-t22-anchor"
 assert_rc 1 "(t22) an UNREPRODUCIBLE marker on a rewritten branch still refuses"
-assert_not_contains "(t22) …and the rewrite note does NOT claim a warning that was never printed" \
-    "(see the diff/anchor lines above)"
+assert_not_contains "(t22) …and the rewrite note does NOT point at a warning that was never printed" \
+    "printed BELOW"
 assert_contains "(t22) …instead it names the SILENT fail-closed arms and says the refusal is gate-side" \
     "SILENT fail-closed arms"
 # ⛔ AND THE ARM LIST MUST RENDER LITERALLY. A backticked span inside a DOUBLE-QUOTED `echo` is
@@ -2173,7 +2173,7 @@ else
         STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t22"
     RUN_BLOCK="$_saved_block"
     if [ "$GATE_RC" = "1" ]; then
-        ok "(t22) with the `return 1` restored the force-push is REFUSED again — so (a) carries because of its removal (#14926), not by accident"
+        ok "(t22) with the \`return 1\` restored the force-push is REFUSED again — so (a) carries because of its removal (#14926), not by accident"
     else
         bad "(t22) the MUTANT still carried (rc=$GATE_RC) — (a) does not attribute the removal"
     fi
@@ -2252,8 +2252,8 @@ assert_not_contains "(t23) …and no patch match is claimed" "passed via PATCH m
 assert_contains "(t23) …and the note names the authored commit (as a note, not as the reason)" "NON-MERGE commit"
 # (a3) ⛔ AND THE NOTE NAMES THE CAUSE THAT ACTUALLY REFUSED (#14926 review, finding 3). The
 # anchor reproduced here, so the diff warning WAS printed and the pointer to it is true.
-assert_contains "(t23) …and the note points at the diff/anchor warning when THAT is what refused" \
-    "refused this run (see the diff/anchor lines above)"
+assert_contains "(t23) …and the note points at the ANCHOR warning, printed BELOW when THAT is what refused" \
+    "printed BELOW these notes"
 # …and when the refusal is the SILENT ANCHOR/empty-projection arm, nothing was printed above,
 # so the note must say so instead of sending the operator hunting a warning that never existed.
 diff_marker "$STALE" "$DH2" > "$T/body-t23-anchor"
@@ -2263,8 +2263,8 @@ STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_ANCESTOR_COMMITS="${NEWC}:1" STUB_BRANCH_SHAS="$NEWC" \
     run_gate "$T/body-t23-anchor"
 assert_rc 1 "(t23) an UNREPRODUCIBLE marker with a later authored commit still refuses"
-assert_not_contains "(t23) …and the note does NOT claim a diff/anchor warning that was never printed" \
-    "refused this run (see the diff/anchor lines above)"
+assert_not_contains "(t23) …and the note does NOT point at a warning that was never printed" \
+    "printed BELOW"
 assert_contains "(t23) …instead it names the SILENT fail-closed arms" "SILENT fail-closed arms"
 # ⛔ AND THE SAME LITERAL-RENDER PIN ON THIS NOTE (see `(t22)`'s block): it carries its OWN copy of
 # the arm list, so a backtick regression here would not be caught by that row.
@@ -2316,7 +2316,7 @@ else
         run_gate "$T/body-t23"
     RUN_BLOCK="$_saved_block"
     if [ "$GATE_RC" = "1" ]; then
-        ok "(t23) with the `return 1` restored the authored commit is REFUSED again — so (a) carries because of the removal (#14926)"
+        ok "(t23) with the \`return 1\` restored the authored commit is REFUSED again — so (a) carries because of the removal (#14926)"
     else
         bad "(t23) the MUTANT still carried (rc=$GATE_RC) — (a) does not attribute the removal"
     fi
