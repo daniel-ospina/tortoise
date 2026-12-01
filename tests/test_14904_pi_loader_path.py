@@ -874,30 +874,53 @@ def test_an_override_does_not_re_attribute_the_base_fields(project, tmp_path, mo
         f"remedy inert: {verdict.fix}")
 
 
-def test_the_disable_spelling_pi_config_WRITES_is_recognised(project, tmp_path, monkeypatch):
-    """`pi config` writes `-mcp-client/index.ts`, not `-mcp-client`.
+def test_every_disable_spelling_pi_honours_is_recognised(project, tmp_path, monkeypatch):
+    """pi's resource overrides have THREE prefixes, and only `-` was read.
 
-    ⛔ THE FALSE PASS THIS CLOSES, measured end-to-end against pi's own loader: with the
-    extension installed and turned off in `pi config`, the settings entry is
-    `-mcp-client/index.ts` (`getResourcePattern` → `relative(baseDir, item.path)`, and a
-    directory extension's `item.path` is its entry FILE). An exact-name match credited a
-    loader pi had disabled, so `tortoise onboard --harness pi` wrote the extension's
-    `.mcp.json` and reported `OK … 26 tools registered` while the only enabled loader
-    (the built-in) loaded zero servers — #14904's own false pass.
+    ⛔ THE FALSE PASS THIS CLOSES, measured with pi's own resolver: a `!pattern` GLOB
+    exclusion writes `enabled: false` (`isEnabledByOverrides`,
+    `dist/core/package-manager.js`; documented in `docs/settings.md`: "glob exclusions
+    with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`").
+    With one in force, `tortoise onboard --harness pi` wrote the extension's
+    `.mcp.json` and reported `OK … N tools registered` while pi loaded none of its
+    servers.
+
+    ⛔ AND THE EXACT PATH FORM MATTERS. pi matches `-`/`+` against the resolved
+    `<agentDir>/extensions/<name>/index.ts`, so `-extensions/mcp-client/index.ts` is
+    what disables it — a bare `-mcp-client/index.ts` does NOT (measured: the extension
+    stays enabled). The bare forms are still treated as disabling HERE, deliberately:
+    the over-match can only produce a false `loader-ignores-file` DOWN, never a green.
     """
     home = _home_with_extension(tmp_path, monkeypatch)   # extension ON DISK
-    for spelling in ("-mcp-client/index.ts", "-mcp-client/index.js", "-mcp-client",
-                     "-mcp-client.ts"):
+
+    # pi's own spellings: the resolved path form, and the glob exclusion.
+    for spelling in ("-extensions/mcp-client/index.ts",
+                     "!extensions/mcp-client/index.ts",
+                     "!extensions/mcp-client/*.ts"):
         (home / ".pi" / "agent" / "settings.json").write_text(
             json.dumps({"extensions": [spelling]}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
-            f"`{spelling}` disables the extension for pi, so it must not be credited")
+            f"`{spelling}` turns the extension OFF for pi, so it must not be credited")
         assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
             "pi-builtin"], spelling
 
-    # A DIFFERENT extension's path must not disable it, and re-enabling must be seen.
+    # Fail-closed over-match: the bare forms pi does not resolve to the extension.
+    for spelling in ("-mcp-client/index.ts", "-mcp-client", "-mcp-client.ts"):
+        (home / ".pi" / "agent" / "settings.json").write_text(
+            json.dumps({"extensions": [spelling]}), encoding="utf-8")
+        assert mcp_selfcheck.pi_mcp_client_installed(project) is False, spelling
+
+    # A `+path` FORCE-INCLUDE beats an exclusion — measured against pi's resolver.
+    (home / ".pi" / "agent" / "settings.json").write_text(json.dumps(
+        {"extensions": ["!extensions/mcp-client/index.ts",
+                        "+extensions/mcp-client/index.ts"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
+        "`+path` is pi's exact inclusion and outranks the glob exclusion")
+
+    # A DIFFERENT extension's path must not disable it; re-enabling must be seen.
     (home / ".pi" / "agent" / "settings.json").write_text(
-        json.dumps({"extensions": ["-mcp/other/index.ts"]}), encoding="utf-8")
+        json.dumps({"extensions": ["-mcp/other/index.ts", "!mcp/other/*.ts"]}),
+        encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
     (home / ".pi" / "agent" / "settings.json").write_text(
         json.dumps({"extensions": []}), encoding="utf-8")

@@ -41,6 +41,7 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 import re
@@ -461,32 +462,69 @@ def _pi_extension_entries(project_dir: Path | None) -> list[str]:
     return entries
 
 
-def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
-    """`-<entry>` in the `extensions` setting (a leading `-` DISABLES a resource).
+def _pi_extension_candidates(name: str) -> tuple[str, ...]:
+    """The path forms pi's resource-override patterns are matched against.
 
-    ⛔ `pi config` DOES NOT WRITE THE BARE NAME. Its toggle builds the pattern as
-    `relative(baseDir, item.path)` (`dist/core/package-manager.js::getResourcePattern`),
-    and for a DIRECTORY extension `item.path` is the entry file — so turning
-    `mcp-client` off writes `-mcp-client/index.ts`, which an exact-name match (and a
-    `Path(...).name` match against `mcp-client`/`mcp-client.ts`) misses. Detection then
-    credited a loader pi had disabled: `tortoise onboard` wrote the extension's
-    `.mcp.json` and reported `OK … 26 tools registered` while the only ENABLED loader
-    (the built-in) loaded zero servers — the #14904 false PASS, reproduced end-to-end
-    against pi's own loader.
-
-    So the match is on ANY path COMPONENT, which is the rule `pi_mcp_client_installed`
-    already uses for the positive case, and it subsumes both spellings pi writes.
+    An extension's auto-discovered file is `<agentDir>/extensions/<name>/index.ts`,
+    while a hand-listed one may be `<name>.ts` or the bare directory — the same set
+    `pi_mcp_client_installed` probes on disk. `builtin:<x>` names have no path form.
     """
-    for entry in _pi_extension_entries(project_dir):
-        if not entry.startswith("-"):
-            continue
-        target = entry[1:].strip()
-        if target == name:
-            return True
-        parts = Path(target).parts
-        if name in parts or (parts and parts[-1] in (name, f"{name}.ts")):
-            return True
-    return False
+    if ":" in name:
+        return (name,)
+    return (
+        f"extensions/{name}/index.ts",
+        f"extensions/{name}",
+        f"{name}/index.ts",
+        f"{name}.ts",
+        name,
+    )
+
+
+def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
+    """Does pi's resource-override machinery DISABLE `name`?
+
+    ⛔ THREE PREFIXES, EVALUATED IN PI'S OWN ORDER (`isEnabledByOverrides`,
+    `dist/core/package-manager.js`): a `!pattern` GLOB exclusion turns it off, a
+    `+path` EXACT inclusion turns it back on, and a `-path` EXACT exclusion wins last.
+    Matching only `-` credited a loader pi had turned off — a `!` exclusion writes
+    `enabled: false` in pi's resolver — so `tortoise onboard` wrote that loader's
+    `.mcp.json` and greened it while pi loaded none of its servers: #14904's own false
+    pass, with the exclusion spelling its docs document
+    (`docs/settings.md`: "glob exclusions with `!pattern`, exact inclusion with
+    `+path`, and exact exclusion with `-path`").
+
+    ⛔ THE MATCH IS DELIBERATELY A SUPERSET. pi compares against the resolved
+    `<agentDir>/extensions/<name>/index.ts`; this compares the path forms that file can
+    have. A near-miss cannot green anything (the failure direction is a false
+    `loader-ignores-file` DOWN, which the operator can see), and pinning pi's exact
+    `baseDir` arithmetic from the outside would trade that for a false green.
+    """
+    entries = [e.strip() for e in _pi_extension_entries(project_dir)
+               if e[:1] in ("!", "+", "-")]
+    if not entries:
+        return False
+    candidates = _pi_extension_candidates(name)
+
+    def _exact(pattern: str) -> bool:
+        normalized = pattern[2:] if pattern.startswith("./") else pattern
+        return any(normalized == candidate for candidate in candidates)
+
+    def _glob(patterns: list[str]) -> bool:
+        return any(
+            fnmatch.fnmatchcase(candidate, pattern)
+            for pattern in patterns for candidate in candidates)
+
+    excludes = [e[1:] for e in entries if e.startswith("!")]
+    force_includes = [e[1:] for e in entries if e.startswith("+")]
+    force_excludes = [e[1:] for e in entries if e.startswith("-")]
+    enabled = True
+    if excludes and _glob(excludes):
+        enabled = False
+    if force_includes and any(_exact(p) for p in force_includes):
+        enabled = True
+    if force_excludes and any(_exact(p) for p in force_excludes):
+        enabled = False
+    return not enabled
 
 
 def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
