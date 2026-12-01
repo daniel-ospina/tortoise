@@ -2928,9 +2928,9 @@ def _disclose_graph_resolution(result: Any, name: str,
     now separated, because "takes no routing argument" does not mean "touches no
     graph":
 
-    * **writes NO graph** (`tortoise_org_create` provisions the workspace,
-      `tortoise_onboarding_session_recording` flips a control-plane flag):
-      SKIPPED.
+    * **writes NO graph** (`tortoise_onboarding_session_recording` flips a
+      control-plane flag — it was joined by `tortoise_org_create` until #11609
+      lane P12 archived that door): SKIPPED.
       Naming the credential's graph on them would assert a target the call never
       had — the wrong-graph claim this issue exists to remove, emitted by us.
     * **writes the workspace DEFAULT graph**
@@ -7116,19 +7116,11 @@ def _check_confidence_provenance(point_id: str) -> dict:
         return payload
     return (payload or {}).get("provenance", {}) if isinstance(payload, dict) else payload
 
-def tortoise_org_create(name: str) -> dict:
-    """Create isolated org graph via FalkorDB select_graph.
-    Generates a per-org API key. Returns {name, graph_name, api_key, id}.
-    destructiveHint=true — creates persistent resources.
-    idempotentHint=false — duplicate org names raise an error.
-
-    #236: EXCLUDED from tenant HTTP — provisioning belongs to
-    /internal/provision behind FASTAPI_INTERNAL_KEY (privilege boundary).
-    Stdio-only.
-    """
-    if _transport_mode.get() == "http":
-        return _http_excluded_error()
-    return _safe(_get_org_sdk()._org_create, name)
+# ⛔ `tortoise_org_create` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+# The handler body is kept verbatim in
+# `archive/mcp-tools/b12-last-three/tortoise_org_create.py`; account provisioning
+# is a console operation (`POST /internal/provision`) and the approved SDK tenancy
+# block owns the builder path (`create_memory_graph`, row 29).
 
 
 # ── Entity CRUD (ONTOLOGY v2.5) ───────────────────────────────

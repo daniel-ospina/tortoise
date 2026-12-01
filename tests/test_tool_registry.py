@@ -222,7 +222,9 @@ class TestRegistryEquivalence:
         # #11609 lane P11: 39 -> 30 — nine envelope doors retired forward once the
         # CONTAINERS carried the envelope (`_row_section_envelope` at four boundaries),
         # with no container row added in either term.
-        assert len(TOOL_REGISTRY) == 30, f"Expected 30, got {len(TOOL_REGISTRY)}"
+        # #11609 lane P12: 30 -> 29 — `tortoise_org_create` ARCHIVED (tenancy is not on the
+        # MCP, settled 2026-09-22; the door was already excluded from tenant HTTP).
+        assert len(TOOL_REGISTRY) == 29, f"Expected 29, got {len(TOOL_REGISTRY)}"
         names = {t.name for t in TOOL_REGISTRY}
         # The 16 #3863 retirements, the 2 per-source switches #3540 ruling B
         # consolidated, the 5 #4282 container members, the 14 #11609 lane B
@@ -927,7 +929,12 @@ class TestFastMCPAdapter:
             # LIVE registry — a retired name is served through the warning shim instead,
             # which the two assertions below pin. So compare against the live half.
             excluded &= {e.name for e in TOOL_REGISTRY}
-            assert "tortoise_org_create" in excluded  # non-vacuity sentinel
+            # ⛔ Non-vacuity sentinel. It named `tortoise_org_create` until #11609 lane
+            # P12 ARCHIVED that door — a sentinel over a name the registry no longer
+            # carries is vacuously true and would let the derivation stop covering
+            # anything. `tortoise_index_sources_from_directory` is the live member the
+            # capability derivation still reaches (a HOST filesystem walk).
+            assert "tortoise_index_sources_from_directory" in excluded
 
             mcp = FastMCP("test_excluded")
             adapter = FastMCPAdapter(mcp)
@@ -2630,9 +2637,9 @@ class TestToolIdentity:
         # surface, and the two arrivals are one net new writer on each side. No
         # capability was added — every one of the four was already reachable through
         # the doors and the SDK.
-        assert len(WRITE_TOOL_NAMES) == 56, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        assert len(WRITE_TOOL_NAMES) == 55, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
-        assert len(live) == 19, f"live write census moved: {len(live)}"
+        assert len(live) == 18, f"live write census moved: {len(live)}"
 
     def test_gate_refuses_read_scope_for_every_writer_annotated_entry(self):
         """#4474: a `graphs:read`-only key is REFUSED for EVERY entry that writes.
@@ -2676,10 +2683,11 @@ class TestToolIdentity:
         # header used to read `54 / 29 live / 25 retired` — refuted by the assert four
         # lines down.
         # Pinned here so the derived loop below can never pass by covering nothing.
-        assert len(writers) == 56, writers
+        # ⛔ #11609 lane P12: `tortoise_org_create` was ARCHIVED (not retired forward), so
+        # it leaves the SERVED census outright — 56 -> 55 (and the LIVE write half 19 -> 18).
+        assert len(writers) == 55, writers
         for name in ("tortoise_index_files", "tortoise_dream",
-                     "tortoise_index_sessions", "tortoise_ingest_corpus",
-                     "tortoise_org_create"):
+                     "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"
         # #4122: the read-through pair is NOT write-permissioned — the drift the
         # ruling retires would show up here as an availability loss. (The third,
