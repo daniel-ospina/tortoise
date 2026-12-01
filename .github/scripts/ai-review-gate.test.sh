@@ -2452,10 +2452,10 @@ for line in lines:
 open(dst, "w").write("\n".join(out))
 PYEOF
 }
-MUT_PP_EMPTY="$T/mutant-eempty-projection.sh"
+MUT_PP_EMPTY="$T/mutant-empty-projection.sh"
 _pp_empty_mutant "$MUT_PP_EMPTY" 0
 if cmp -s "$RUN_BLOCK" "$MUT_PP_EMPTY"; then
-    bad "(t29) the eempty-projection mutation did not apply — the projector's shape changed, so this control proves NOTHING"
+    bad "(t29) the empty-projection mutation did not apply — the projector's shape changed, so this control proves NOTHING"
 else
     _saved_block="$RUN_BLOCK"; RUN_BLOCK="$MUT_PP_EMPTY"
     STUB_DIFF_FILE="$LIVE_DIFF_FILE" STUB_BASE_SHA="$BASE_SHA" \
@@ -2468,7 +2468,7 @@ else
     fi
 fi
 # …and the two guards are what refuse it: remove BOTH and the same fixtures carry.
-MUT_PP_EMPTY2="$T/mutant-eempty-projection-unguarded.sh"
+MUT_PP_EMPTY2="$T/mutant-empty-projection-unguarded.sh"
 _pp_empty_mutant "$MUT_PP_EMPTY2" 1
 if cmp -s "$MUT_PP_EMPTY" "$MUT_PP_EMPTY2"; then
     bad "(t29) the guard-stripping mutation did not apply — so the CARRIES half below proves nothing"
@@ -2480,7 +2480,7 @@ else
     if [ "$GATE_RC" = "0" ]; then
         ok "(t29) with BOTH non-empty guards removed the empty projections match and the gate CARRIES — so those two guards are what stop this false pass"
     else
-        bad "(t29) even with both guards removed the gate refused (rc=$GATE_RC) — something else refuses this, so the eempty-projection hazard is not what the guards address"
+        bad "(t29) even with both guards removed the gate refused (rc=$GATE_RC) — something else refuses this, so the empty-projection hazard is not what the guards address"
     fi
 fi
 
@@ -2662,6 +2662,23 @@ STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
 assert_rc 1 "(t32c) a status outside ahead/behind/diverged/identical REFUSES (the allowlist, not a later guard)"
 assert_contains "(t32c) …as UNREADABLE, not as a rewrite" "could not READ this PR's commit graph"
 assert_not_contains "(t32c) …so the operator is not sent to buy a 20-40 minute review for an API blip" "REWRITTEN (force-push"
+# ── (t32c2) A TRUNCATED `diverged` PAGE MUST NOT BE REPORTED AS A REWRITE OR A DIFF CHANGE ──
+# ⛔ THE COMBINATION NO EXISTING ROW COVERS (#14930 review cycle 2, finding 1). `patch_rewritten`
+# is set BEFORE the truncation guard, and `diverged` is exactly the status where it is 1 — so on a
+# TRUNCATED page the rewrite note printed "this run refused because the projection DIFFERS (see the
+# diff/anchor lines above)" (and, after the first fix, a "SILENT fail-closed arms" claim naming
+# causes that did not fire) directly above the "could not READ this PR's commit graph" warning, in
+# the same run. `(t32a)` cannot catch it (`ahead` leaves `patch_rewritten` at 0) and `(t32c)` cannot
+# (`sideways` is refused by the allowlist BEFORE the flag is set), which is why the defect was
+# reproducible with every row green. On a read failure the rewrite note is now suppressed entirely
+# — the read-failure warning is the one message the operator gets.
+STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_ROW="$(printf 'diverged\t5\t1\t%s:1' "$NEWC")" run_gate "$T32_BODY"
+assert_rc 1 "(t32c2) a TRUNCATED diverged page REFUSES (fail-closed)"
+assert_contains "(t32c2) …and says the graph could not be READ" "could not READ this PR's commit graph"
+assert_not_contains "(t32c2) …and does NOT claim the projection DIFFERS, which was never computed on this path" "the projection DIFFERS"
+assert_not_contains "(t32c2) …and does NOT read as a rewrite, which a read failure must never look like" "REWRITTEN (force-push"
+assert_not_contains "(t32c2) …and does NOT name silent arms, because the READ failure is the reason and it is already named" "SILENT fail-closed arms"
 # ── (t32d) THE COUNTS CAN AGREE AND THE LIST STILL BE MISSING (reviewed side) ──
 # Measured by review cycle 2: `ahead\t1\t1\t` — counts present, numeric, EQUAL, sha
 # list EMPTY — passed every check and then fell out of `[ -n "$p_added" ]`, skipping the

@@ -1422,13 +1422,24 @@ jobs:
                 # projection arm. Those two `return 1` with no flag and no line, so
                 # `patch_diff_rejected` is 0 and the operator is sent hunting a warning the gate
                 # never emitted. Both notices must choose their cause, not assume it.
-                if [ "$patch_diff_rejected" -eq 1 ]; then
+                # ⛔ AND THIS NOTE IS SUPPRESSED WHERE THE GRAPH COULD NOT BE READ (#14930
+                # review cycle 2, finding 1). `patch_rewritten` is set at the TOP of this arm,
+                # BEFORE the truncation/arity/contradiction guards, the reviewed-diff fetch, the
+                # ANCHOR compare and the projection — so on a TRUNCATED `diverged` page it is 1
+                # on a path where the projection was NEVER COMPUTED, and printing either branch
+                # beside the "could not READ this PR's commit graph" warning tells the operator
+                # two different things in one run (and keeps the phrase `REWRITTEN (force-push`,
+                # which a read failure must never look like). The read-failure warning owns that
+                # case on its own; `(t32c2)` pins it.
+                if [ "$patch_rewritten" -eq 1 ] && [ "$patch_ancestry_unreadable" -eq 0 ]; then
+                  if [ "$patch_diff_rejected" -eq 1 ]; then
                   echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, and this run refused because the projection DIFFERS (see the diff/anchor lines above), not because of the history shape. If the only thing that moved is the branch's history, re-run the job — a review recorded at an earlier head now carries."
                 else
-                  echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, so a rewrite that left every reviewed +/- line byte-identical carries and a fresh review is NOT owed. ⛔ No diff/anchor warning was printed above because this run refused in one of the SILENT fail-closed arms — the ANCHOR did not reproduce the marker's signed bytes, or a projection came back empty (or the base sha / reviewed diff could not be read). If you only rewrote history, re-run this job once and report the refusal as a gate-side read rather than re-recording."
+                  echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, so a rewrite that left every reviewed +/- line byte-identical carries and a fresh review is NOT owed. ⛔ No diff/anchor warning was printed above because this run refused in one of the SILENT fail-closed arms, and on that path the projection was never COMPARED — the base-sha read (`p_base` not 40-hex), the reviewed-diff fetch (failed, empty, or not a diff), an ANCHOR mismatch, an empty projection, or an unhashable projection. If you only rewrote history, re-run this job once and report the refusal as a gate-side read rather than re-recording."
+                  fi
                 fi
               fi
-              if [ "$patch_newcommit" -eq 1 ]; then
+              if [ "$patch_newcommit" -eq 1 ] && [ "$patch_ancestry_unreadable" -eq 0 ]; then
                 # ⛔ WHICH SHAPES CARRY, stated correctly (review of #14930, P1). Only a
                 # ZERO-NET-DIFF change carries: a rebase, a force-push, a merge-forward,
                 # an empty commit, a commit-message edit. The text here used to name "a
@@ -1446,7 +1457,7 @@ jobs:
                 if [ "$patch_diff_rejected" -eq 1 ]; then
                   echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed NOTHING the reviewer approved (a zero-net-diff change — a rebase, a force-push, a merge-forward, an empty commit, a commit-message edit) carries, and one that DID change an authored line is refused by the PATCH projection — which is what refused this run (see the diff/anchor lines above). Re-record only if you changed the change."
                 else
-                  echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed NOTHING the reviewer approved (a zero-net-diff change — a rebase, a force-push, a merge-forward, an empty commit, a commit-message edit) carries, and one that DID change an authored line is refused by the PATCH projection. ⛔ No diff/anchor warning was printed above because this run refused in one of the SILENT fail-closed arms — the ANCHOR did not reproduce the marker's signed bytes, or a projection came back empty. Re-record only if you changed the change; if you did not, re-run this job once and report the refusal as a gate-side read."
+                  echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed NOTHING the reviewer approved (a zero-net-diff change — a rebase, a force-push, a merge-forward, an empty commit, a commit-message edit) carries, and one that DID change an authored line is refused by the PATCH projection. ⛔ No diff/anchor warning was printed above because this run refused in one of the SILENT fail-closed arms, and on that path the projection was never COMPARED — the base-sha read (`p_base` not 40-hex), the reviewed-diff fetch (failed, empty, or not a diff), an ANCHOR mismatch, an empty projection, or an unhashable projection. Re-record only if you changed the change; if you did not, re-run this job once and report the refusal as a gate-side read."
                 fi
               fi
               if [ "$patch_ancestry_unreadable" -eq 1 ]; then
