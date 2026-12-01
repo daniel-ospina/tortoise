@@ -2825,19 +2825,24 @@ assert_not_contains "(t32c2) …and does NOT name silent arms, because the READ 
 # (`test.sh:478`) does not recognise the REVIEWED-side `--jq`, so (the arm's own failure switches are
 # unset on this fixture) it serves the SHORT-ROW emulation: the value of `STUB_BRANCH_TOTAL`, ONE
 # field. The gate's presence/arity guard then refuses it — a single-field row fails the status
-# allowlist (`wf:1147`) OR, when the value happens to NAME a status, the numeric-count guard directly
-# below it (`p_total` is empty). ⛔ MEASURED THREE WAYS, because an earlier version of this comment
+# allowlist OR, when the value happens to NAME a status, the numeric-count guard directly below it
+# (`p_total` is empty). ⛔ MEASURED THREE WAYS, because an earlier version of this comment
 # claimed the `0` default was load-bearing and that setting the switch would quietly stop this row
-# constructing the pair: `STUB_BRANCH_TOTAL` = `0`, = `1`, and = `ahead` all leave `(t32c3)` green
-# (312/312). The refusal depends on the row's ARITY, never on its value, so nothing here breaks if a
+# constructing the pair: `STUB_BRANCH_TOTAL` = `0`, = `1`, and = `ahead` all leave `(t32c3)` green.
+# ⛔ NO TOTALS ARE QUOTED HERE, DELIBERATELY (the same rule as the guard map above): the number this
+# comment first carried was already wrong when it was written, because rows are added to this file
+# faster than the sentence holding it — re-run the row, never trust a number in a comment. The
+# refusal depends on the row's ARITY, never on its value, so nothing here breaks if a
 # future fixture sets that switch. It is ONE short field — not "three fields where four are read",
 # which is what a still-earlier version claimed.
 #   · probe 1 (the `$BASE_SHA` marker — it is the LAST body line, and the loop is newest-first):
 #     routes to the branch arm → allowlist → `patch_ancestry_unreadable=1`.
 #   · probe 2 (`$STALE`, `DH2`): the graph reads CLEAN (`ffffffffffff:1`, one parent), the commit is
 #     in the branch list, so `patch_newcommit=1` — then the ANCHOR fails SILENTLY (no flag).
-# The flags are initialised ONCE outside the probe loop (`wf:1313-1320`) and `patch_arm_ok` runs in
-# the SAME shell (`wf:1381`, the loop's input is a here-string at `wf:1395`, not a pipeline), so both
+# The flags are initialised ONCE outside the probe loop (the `patch_ancestry_unreadable=0` block that
+# sits ABOVE `patch_arm_ok`) and `patch_arm_ok` runs in the SAME shell — it is called directly in the
+# probe body (no subshell, no command substitution) and the loop's input is a here-string, not a
+# pipeline — so both
 # are 1 at the report. Without the term on the LATER-COMMIT note, it prints "No diff/anchor warning
 # was printed above … SILENT fail-closed arms" directly above the loud "could not READ" warning —
 # the double-message defect `(t32c2)` pins one `if` higher, for the rewritten note.
