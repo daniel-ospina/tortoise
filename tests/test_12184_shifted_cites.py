@@ -109,6 +109,13 @@ _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- docs/architecture/SUBSTRATE-REBUILD-MAP.md §5's move list (the #11682 corpus-join block)
+    # ⛔ THEN ALL EIGHT `sdk.py` ROWS ROTATED +39 AT #11609 LANE P12, together and for ONE cause:
+    # archiving `tortoise_query` moved its #13034 terminal-status predicate INTO
+    # `TortoiseSDK.search_knowledge`'s `tag=` arm (`+40/-1`, hunks at `:31088`/`:31151`), which is
+    # ABOVE every row here — `38022`→`38061`, `38064`→`38103`, `37522`→`37561`, `37553`→`37592`,
+    # `38002`→`38041`, `38021`→`38060`, `38042`→`38081`. The document and this table moved
+    # TOGETHER. Re-derived by CONTENT at this head (each pinned fragment grepped in
+    # `tortoise/sdk.py` and the pin re-anchored on the line that carries it), never by arithmetic.
     # ⛔ EVERY `sdk.py` ROW BELOW MOVED +1 AT #14592, together and for ONE cause: that
     # branch's `_get_entity` label-set hunk adds one line above these addresses, so the
     # whole rotation is +1 and a per-row re-point would be nine chances to leave one
@@ -140,14 +147,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`; `grep -nF 'D10: a document is a ``:Source``, not a'` returns the line ABOVE the
     # `:Document` one, which is how the +35-instead-of-+36 arithmetic was introduced and never caught).
     # Pinned by CONTENT on the line that carries `:Document`, so the next re-measure by that phrase reds.
-    (_SUBSTRATE, 'tortoise/sdk.py:38022', _SDK, 38022, "``:Document`` node)."),
-    (_SUBSTRATE, '`:38064` in `_file_human_approval`', _SDK, 38064, "``:Document`` node)."),
+    (_SUBSTRATE, 'tortoise/sdk.py:38061', _SDK, 38061, "``:Document`` node)."),
+    (_SUBSTRATE, '`:38103` in `_file_human_approval`', _SDK, 38103, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
     # to `:38025`) was the `:Source` line above the second `:Document` line, so the pair was one high on
     # one side while every neighbouring row stayed green — the file's own "green pins over a wrong
     # sentence" shape. The row below grades the pair AS A PAIR (its token spans both the owner and the
     # number), because two unpinned mentions in one sentence is how the first one survived review.
-    (_SUBSTRATE, "`_file_human_approval`'s `:38064`", _SDK, 38064, "``:Document`` node)."),
+    (_SUBSTRATE, "`_file_human_approval`'s `:38103`", _SDK, 38103, "``:Document`` node)."),
     # ⛔ And §5's #11928 move names `tortoise/live.py` with NO row at all, which is how the cites drifted
     # +58 past a re-point that was correct when it was written (`:1313,1323` -> `:1371,1381`).
     (_SUBSTRATE, 'tortoise/live.py:1371', _LIVE, 1371, "``epistemic_disjunction``. A ``:Document``/``:Source`` kind read through"),
@@ -160,20 +167,20 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
     # "re-measured at this head" (`:37126` -> `:37483`, `:37366` -> `:37514`). A negative claim is not
     # weaker than a positive one: a reader sent to the wrong line cannot check it at all.
-    (_SUBSTRATE, '`sdk.py:37522` is a', _SDK, 37522, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
-    (_SUBSTRATE, '`:37553`', _SDK, 37553, 'conds.append("o.label IS NULL")'),
+    (_SUBSTRATE, '`sdk.py:37561` is a', _SDK, 37561, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
+    (_SUBSTRATE, '`:37592`', _SDK, 37592, 'conds.append("o.label IS NULL")'),
     # ⛔ Review cycle 2 (P1): these were RE-POINTED and left with no content pin, so a one-line
     # regression shipped green — MEASURED by mutating each destination by one line and watching the
     # whole suite stay at `31 passed`. A re-point nobody grades is the `#13854` class this file exists for.
     (_INDEX, 'sdk.py:22235', _SDK, 22235, '"stats": _capture_stats_with_step_witness('),
-    (_SUBSTRATE, 'opening `:38002`', _SDK, 38002, "def record_decision(self, approver_id: str, artifact_id: str,"),
+    (_SUBSTRATE, 'opening `:38041`', _SDK, 38041, "def record_decision(self, approver_id: str, artifact_id: str,"),
     # ⛔ ADOPTED at the `origin/main` rebase (`#14416`'s fold): `main` added this row for the `:Source`
     # line BETWEEN the two `opening` defs, after a merge resurrected the `+21`-era siblings
     # (`(opening :37548` = a kwarg line) while the two graded headlines stayed right — green pins over
     # a wrong sentence (`#14038` review, cycle 2). It grades a SURVIVING document, so this cut keeps
     # it: only the `_AUDIT` rows go. Re-verified by content at the rebased head, not carried.
-    (_SUBSTRATE, '`:38021` is the `:Source` line', _SDK, 38021, "D10: a document is a ``:Source``, not a"),
-    (_SUBSTRATE, 'opening `:38042`', _SDK, 38042, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
+    (_SUBSTRATE, '`:38060` is the `:Source` line', _SDK, 38060, "D10: a document is a ``:Source``, not a"),
+    (_SUBSTRATE, 'opening `:38081`', _SDK, 38081, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
