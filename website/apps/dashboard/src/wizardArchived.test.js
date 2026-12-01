@@ -18,17 +18,38 @@ import { dirname, join } from 'node:path'
 // here would drift from the probe's `plugins`.
 import { parseModule } from './wizardRenderedCopy.js'
 
-// Mirrors `stripBlockAndWholeLineComments` in wizardConnectTripwire.test.js
-// (that one is module-local there; #3102 tracks unifying both onto
-// ./testSupport.js). Block comments MUST go: a `/* … */` inside the JSX can
-// otherwise satisfy a source pin while the code beside it does something else —
-// measured at review cycle 6.
-function stripBlockAndWholeLineComments(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .split('\n')
-    .filter((line) => !line.trim().startsWith('//'))
-    .join('\n')
+// Comments MUST go: a `/* … */` inside the JSX can otherwise satisfy a source
+// pin while the code beside it does something else — measured at review cycle 6.
+//
+// ⛔ #14918 review cycle 10: that first fix removed `/* … */` and whole-LINE
+// `//` only, a spelling over from the hole it closed — a TRAILING `//` comment
+// still satisfied every occurrence assertion below. Measured GREEN with both
+// halves of the archived payload hardcoded to `claude` and the pinned text
+// parked in a trailing `//` comment inside the block's own tab-row handler.
+//
+// So comments are now cut from the PARSER's own ranges: Babel returns every
+// comment's [start, end), and there is no lexer to fool — a `//` inside
+// `https://…` sits in no comment range and survives, and no comment is code.
+// (A `//` in JSX TEXT is likewise not a comment: Babel reports no comment there,
+// so it is left alone — and it should be, because the browser renders it.)
+// Ranges are BLANKED rather than deleted (newlines kept) so the text keeps its
+// line structure. (wizardConnectTripwire.test.js keeps its own whole-line
+// stripper, whose narrower scope is stated in its `slice()` comment; unifying
+// the two is #3102's, not this pin's.)
+function stripCommentsExact(source) {
+  const comments = (parseModule(source).comments || []).slice().sort((a, b) => a.start - b.start)
+  // Fail CLOSED: an empty list turns this into a no-op, which would silently
+  // re-open the hole above (main.jsx carries thousands of comments).
+  assert.ok(comments.length > 0,
+    'the parser returned no comment ranges — every pin below would scan comment text as code')
+  let out = ''
+  let at = 0
+  for (const c of comments) {
+    if (c.start < at) continue // never walk backwards over an overlapping range
+    out += source.slice(at, c.start) + source.slice(c.start, c.end).replace(/[^\n]/g, ' ')
+    at = c.end
+  }
+  return out + source.slice(at)
 }
 
 // ⛔ #14918 review cycle 4. `wizardHarness` starts NULL now (nothing is
@@ -46,7 +67,7 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
   // satisfied the count while the code disagreed with itself. Strip both, with
   // the same helper the sibling pin uses.
   const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
-  const src = stripBlockAndWholeLineComments(raw)
+  const src = stripCommentsExact(raw)
   // The two sites that THROW: `HARNESS_INSTALL[null]` is undefined, so calling
   // it is a TypeError. (Measured for the neighbours: `HARNESS_SKILLS(null)`
   // returns its normal string, every other table read is undefined behind a
@@ -139,6 +160,66 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
     'the legacy tab row must mark the SAME leaf the payload is built from')
   assert.doesNotMatch(src, /\('harness-tab' \+ \(wizardHarness === h \? ' active' : ''\)\)/,
     'a tab row reading the raw state shows no selection while showing claude copy')
+})
+
+/**
+ * The `{LEGACY_WIZARD_ARCHIVED && welcomeOriented && ( … )}` container, brace-matched
+ * over the comment-stripped source (so a brace in a comment cannot close it early).
+ *
+ * Marker-guarded BOTH ways: a lost marker fails, and an unbalanced region fails rather
+ * than slicing to EOF — a slice to the end of the file makes an EXCLUSION pin pass for
+ * the wrong reason (it scans every other region and finds nothing).
+ */
+function archivedBlock(text) {
+  const marker = '{LEGACY_WIZARD_ARCHIVED && welcomeOriented && ('
+  const start = text.indexOf(marker)
+  assert.notEqual(start, -1, `the archived block marker is gone (${marker})`)
+  let depth = 0
+  for (let i = start; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1
+    else if (text[i] === '}') { depth -= 1; if (depth === 0) return text.slice(start, i + 1) }
+  }
+  assert.fail('the archived block braces are unbalanced — refusing a slice to EOF')
+}
+
+// ⛔ #14918 review cycle 10: the "ONE leaf" claim above was pinned for
+// HARNESS_INSTALL, HARNESS_SKILLS and the three skills-membership tables — and NOT
+// for the block's other per-harness reads (HARNESS_STEPS, HARNESS_INTRO,
+// HARNESS_COPY_LABEL, HARNESS_CONTINUE_LABEL). Measured: reverting ALL FOUR to the
+// RAW state left the whole suite green, while the comment above asserts that
+// "every per-harness read in the archived block must share ONE leaf". A claim wider
+// than its pin is the same defect class this file exists to catch, so the pin is
+// now CENSUSED over the archived block itself instead of sampled:
+//
+//   · which tables are read WITH a harness is pinned, so dropping a read reds
+//     (an exclusion-only pin passes by ABSENCE — the deleted read it would have
+//     caught is simply not there any more), and adding a read reds until classified;
+//   · every one of those reads must be passed the LEAF, not the raw state.
+//
+// `HARNESS_OAUTH.includes(wizardHarness)` is the ONE deliberate raw read and is
+// exempt by name, with its reason: `includes(null)` is FALSE, so the OAuth caution
+// arm still renders on rollback — the neighbour assertion above already states that
+// this read "must NOT be 'fixed' into noise".
+test('#14918: every per-harness read in the archived block shares ONE leaf (censused, not sampled)', () => {
+  const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+  const region = archivedBlock(stripCommentsExact(raw))
+  // `HARNESS_X(…)` / `HARNESS_X[…]`, and the `.method(…)` chain form
+  // (`HARNESS_SKILLLESS.includes(…)`). The match stops AT `wizardHarness`, so what
+  // follows it in the source decides leaf vs raw.
+  const reads = [...region.matchAll(/HARNESS_[A-Z_]+(?:\s*\.\s*\w+)*\s*(?:\(|\[)\s*wizardHarness/g)]
+    .map((m) => ({ name: m[0].match(/HARNESS_[A-Z_]+/)[0], rest: region.slice(m.index + m[0].length) }))
+  assert.deepEqual([...new Set(reads.map((r) => r.name))].sort(), [
+    'HARNESS_CONTINUE_LABEL', 'HARNESS_COPY_LABEL', 'HARNESS_INSTALL', 'HARNESS_INTRO',
+    'HARNESS_OAUTH', 'HARNESS_SKILLLESS', 'HARNESS_SKILLS', 'HARNESS_SKILLS_IN_PROMPT',
+    'HARNESS_SKILLS_IN_STEPS', 'HARNESS_STEPS',
+  ], 'the archived block reads a different set of per-harness tables — classify the new read, never re-pin silently')
+  const RAW_LEAF_EXEMPT = new Set(['HARNESS_OAUTH'])
+  assert.deepEqual(
+    reads.filter((r) => !RAW_LEAF_EXEMPT.has(r.name) && !/^\s*\|\|\s*'claude'/.test(r.rest)).map((r) => r.name),
+    [],
+    'a per-harness read in the archived block takes the RAW `wizardHarness` — on the A0 rollback path that is '
+    + 'null, so the read disagrees with the payload rendered beside it (measured: `HARNESS_SKILLS(null)` emits '
+    + '`--harness null`). Pass `wizardHarness || \'claude\'`.')
 })
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
