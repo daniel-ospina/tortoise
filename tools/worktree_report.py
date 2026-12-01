@@ -791,6 +791,17 @@ def _check_suites(wt: Path, state: dict[str, Any]) -> tuple[list[str], int]:
             rules.append(f"suite-log-hash-missing:{tag}")
             continue
         if _sha256(log_path) != recorded:
+            # ⛔ A SUPERSEDED ROW'S LOG IS NOT THE EVIDENCE (#10220/#2977). When a later
+            # `run` of the SAME command COMPLETED, that later row is what grades this
+            # suite — and the earlier row's log can legitimately have kept growing,
+            # because a timeout used to kill only the shell and leave the tree writing
+            # (fixed in `_kill_process_group`, but a state file written BEFORE that fix
+            # still carries the stale hash). Grading the dead row made the refusal
+            # PERMANENT: re-running the command could not repair the report, which is
+            # the one thing an honest lane can do. `suite-incomplete` above already
+            # uses exactly this predicate; a hash mismatch is the same situation.
+            if _superseded_by_later_run(state["suites"], idx):
+                continue
             rules.append(f"suite-log-hash-mismatch:{tag}")
             continue
         derived = parse_counts(log_path.read_text(encoding="utf-8", errors="replace"))
