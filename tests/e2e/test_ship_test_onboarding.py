@@ -24,7 +24,7 @@ WHAT IT EXECUTES (never a source scan):
    grid yet) makes no connection claim.
 4. ``test_overview_shows_not_connected_when_the_projection_has_no_observed_edge``
    / ``test_connection_appears_once_the_server_projection_observed_it`` — the
-   real Overview grid with/without the observed edge ("No connection observed yet" /
+   real Overview grid with/without the observed edge ("Finish setup" /
    "Connected ✓"), both through ``judge``.
 5. ``test_overview_reports_unavailable_when_the_state_read_fails`` — a failed
    read renders the honest unavailable card, and ``judge`` still passes.
@@ -75,6 +75,7 @@ if not os.environ.get("RUN_DASHBOARD_E2E"):
 
 from tests.e2e.test_dashboard_onboarding import (
     DURABLE_ROW,
+    _advance_connect_to_data_sources,
     _goto_local_dashboard,
     _skip_data_sources_to_done,
     _walk_to_connect,
@@ -360,11 +361,12 @@ def test_no_surface_claims_a_connection_before_the_server_observed_one(page: Pag
     _seed_ship_session(page, "u-ship-neg")
     _wire(page, role="owner", onboarding_projection=UNOBSERVED_PROJECTION)
     _walk_to_connect(page)
-    # #3232: the walk lands on the default Claude Code leaf, which now renders the
-    # restart/verify block — its advance reads "Done — Continue to dashboard".
-    page.get_by_role("button", name="Done — Continue to dashboard").click()
-    # #3513: the connect advance lands on the Data-sources step; take its Skip
-    # to reach done (index 4).
+    # #14907: the walk PICKS Claude Code now (nothing is pre-selected), so the
+    # leaf renders the restart/verify block and its advance reads "Done — continue
+    # to data sources"; that advance is also the connect step's only forward
+    # control ("Skip for now" is deleted). #3513: it lands on the Data-sources
+    # step; take its Continue to reach done (index 4).
+    _advance_connect_to_data_sources(page)
     _skip_data_sources_to_done(page)
 
     ui = read_connection_surface(page)
@@ -398,7 +400,7 @@ def test_reentry_card_never_claims_a_connection_before_the_first_memory(page: Pa
 def test_overview_shows_not_connected_when_the_projection_has_no_observed_edge(page: Page) -> None:
     """The real Overview grid (the calm 3-element card) with the server
     projection recording no `harness-connected` edge: the connection card must
-    resolve to "No connection observed yet" and the probe must pass."""
+    resolve to the not-connected card ("Finish setup") and the probe must pass."""
     _seed_ship_session(page, "u-ship-ov-neg")
     _wire_ship(page, UNOBSERVED_PROJECTION)
     _goto_local_dashboard(page)
@@ -422,7 +424,7 @@ def test_connection_appears_once_the_server_projection_observed_it(page: Page) -
 
 def test_overview_reports_unavailable_when_the_state_read_fails(page: Page) -> None:
     """A failed ``/v1/onboarding/state`` read must render the honest unavailable
-    card (never a fabricated Connected / No connection observed yet), and the guard must
+    card (never a fabricated Connected / Finish setup), and the guard must
     still pass: unavailable over an unreadable server state is not a claim."""
     _seed_ship_session(page, "u-ship-ov-err")
     _wire_ship(page, None, state_status=500)
@@ -444,11 +446,9 @@ def test_client_never_asserts_harness_connected_on_the_wire(page: Page) -> None:
     cap = _wire(page, role="owner", key_rows=[DURABLE_ROW],
                 onboarding_projection=UNOBSERVED_PROJECTION)
     _walk_to_connect(page)
-    # #3232: same as the negative direction above — the default leaf is Claude
-    # Code, whose three-block shape advances with the "Done" label.
-    page.get_by_role("button", name="Done — Continue to dashboard").click()
-    # #3513: the connect advance lands on the Data-sources step; take its Skip
-    # to reach done (index 4).
+    # #14907: same as the negative direction above — the walk picks Claude Code
+    # and takes the connect step's ONLY forward control (its advance).
+    _advance_connect_to_data_sources(page)
     _skip_data_sources_to_done(page)
 
     # POSITIVE CONTROL — the capture channel was live: the fork click wrote a
@@ -473,7 +473,14 @@ def test_client_never_asserts_harness_connected_on_the_wire(page: Page) -> None:
 # the wizard step-3 heading read the same source), so the bundle carries it
 # ONCE — the anchor is that one literal, and flipping it flips the negative arm
 # the probe measures.
-_MUTATION_FROM = '"No connection observed yet"'
+#: ⛔ #14907: the anchor MOVED with the copy. The negative arm used to be the
+#: shared observation phrase "No connection observed yet"; the owner direction
+#: deleted it (both phrasing variants) and the Overview card now states the
+#: outstanding SETUP in its own words — `connectionObservation.FINISH_SETUP`.
+#: The anchor is that literal, in quotes, exactly as esbuild emits it, and
+#: `_mutated_dist` still asserts it appears ONCE so a duplicated literal can
+#: never make the flip land on an unknown consumer.
+_MUTATION_FROM = '"Finish setup"'
 _MUTATION_TO = '"Connected ✓"'
 
 
@@ -493,10 +500,11 @@ def _mutated_dist() -> Path:
     the exact defect class (#3806): a client that claims a connection the server
     did not observe.
 
-    #3724 made the phrase ONE shared constant (the Overview card and the wizard
-    step-3 heading read the same source), so the anchor replaces a single bundle
-    literal. The flip is bundle-wide by construction; the MUTATION PROBE's
-    verdict is Overview-scoped (it measures the connection card only)."""
+    #3724 made the phrase ONE shared constant; #14907 then gave each surface its
+    # own negative-arm copy, so the anchor is now the Overview card's own literal
+    # (`connectionObservation.FINISH_SETUP`) — the surface the probe MEASURES. The
+    # flip is bundle-wide by construction; the MUTATION PROBE's verdict is
+    # Overview-scoped (it measures the connection card only)."""
     tmp = Path(tempfile.mkdtemp(prefix="ship-test-dist-"))
     shutil.copytree(DIST_DIR, tmp, dirs_exist_ok=True)
     js = _entry_bundle(tmp)

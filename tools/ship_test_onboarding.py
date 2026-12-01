@@ -186,6 +186,15 @@ _NOT_CONNECTED_MARKERS = (
     "no connection observed yet",
     "not connected",
     "no connection observed",
+    # #14907 (owner direction) DELETED both observation phrases: the product no
+    # longer reports an internal fact in internal words. Each surface now states
+    # the outstanding ACTION in its own copy — the Overview card says
+    # "Finish setup", the wizard's last page "Finish connecting in <harness>".
+    # Those are honest NEGATIVES, so they are classified as one; the legacy
+    # markers stay because a deploy that has not rolled forward yet still serves
+    # them (and the reader is what the LIVE walk runs against whatever is up).
+    "finish setup",
+    "finish connecting",
 )
 _UNAVAILABLE_MARKERS = (
     "unavailable",
