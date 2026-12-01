@@ -69,12 +69,14 @@
 #   (s) the #1224 evidence channels: the PR body AND its issue comments, with the
 #       comment read's failure and provenance kept distinguishable from "no marker"
 #   (i3) verdict=clean-low on both acceptance paths (#4755)
-#   (t) acceptance rule (c) (#4255) — the PATCH projection survives a base advance:
-#       pinned projection vectors (reviewed/live/edited/whitespace/renamed/deleted),
-#       the anti-vacuity pairs, and (t1)-(t10)/(t20)-(t33), incl. (t10b), (t20b), (t29)-(t33) the end-to-end cases: the carry, the
-#       three fail-closed arms, the probe cost bounds, the ANCHOR, the ANCESTRY and
-#       authored-commit preconditions and their mutations, one HMAC verifier, the
-#       relocation refusal, and every refusal's operator-facing diagnostic
+#   (t) acceptance rule (c) (#4255, #14926) — the PATCH projection is what a carry
+#       rests on: pinned projection vectors (reviewed/live/edited/whitespace/renamed/
+#       deleted), the anti-vacuity pairs, and (t1)-(t10)/(t20)-(t33), incl. (t10b),
+#       (t20b), (t29)-(t33) the end-to-end cases: the carry, the three fail-closed arms,
+#       the probe cost bounds, the ANCHOR, the two REMOVED history preconditions (#14926 —
+#       each pinned in BOTH directions with a mutation that restores it), one HMAC
+#       verifier, the relocation refusal, the declared same-scope residual, and every
+#       refusal's operator-facing diagnostic
 #   (u) rule (c) END TO END ON REAL GIT BYTES: a real repo, a real base advance, a
 #       real merge-forward — the reviewed record carries, one authored byte does not,
 #       and a whitespace-only edit does not
@@ -1966,7 +1968,13 @@ HEAD="$_saved_head"
 # heading from the line preceding the hunk, so a base advance inserting a column-0 line
 # above the change rewrites it and the carry is REFUSED (an over-block, measured — see
 # §(u)'s "CONTEXT LINES ARE INDENTED ON PURPOSE" note, which is why that fixture cannot
-# see it). The same-scope half is closed by the ANCESTRY precondition, pinned in (t22).
+# see it). ⛔ THE SAME-SCOPE HALF IS **NOT** CLOSED. #4255 closed it with an ANCESTRY
+# precondition and #14926 removed that (owner ruling 2026-11-30: a review is accepted by
+# the CHANGE, so a rebase or a later push must not force a fresh one). §(t22) now pins the
+# carry on a rewritten branch and the refusal of an EDITED byte; what remains open — a
+# relocation the projection cannot see — is declared in the header and in
+# docs/ai-review-gate.md's residual list, and `(t20b)` asserts it happens rather than
+# pretending otherwise.
 RELOC_REVIEWED="$T/reloc-reviewed.diff"
 cat > "$RELOC_REVIEWED" <<'DIFFEOF'
 diff --git a/g.py b/g.py
@@ -2011,21 +2019,30 @@ assert_rc 0 "(t20) and the UNRELOCATED change still carries — so the refusal a
 
 
 # ── (t22) A REWRITTEN BRANCH IS NOT A CARRY (fresh review of #4255, P1) ────
-# ⛔ THE HOLE THIS CLOSES, MEASURED. The projection keeps the enclosing-scope heading,
+# ⛔ THE HOLE THIS EXPOSES, MEASURED. The projection keeps the enclosing-scope heading,
 # so a relocation into ANOTHER scope is refused ((t20)). But a relocation WITHIN one
 # scope — the same `+`/`-` bytes, moved from after an early `return` to the end of the
-# same function — projects IDENTICALLY, and nothing else in rule (c) related the
-# reviewed sha to the head. Measured end to end on a bare force-push, with NO base
-# advance at all: `rc=0`, `passed via PATCH match`. The ANCHOR reproduced perfectly,
-# which is why the header's old claim that the residual was "bounded by the anchor"
-# was FALSE — the anchor proves where the REVIEWED bytes came from and says nothing
-# about the live branch.
+# same function — projects IDENTICALLY, and nothing in the projection relates the
+# reviewed LOCATION to the live one. Measured end to end on a bare force-push, with NO
+# base advance at all: `rc=0`, `passed via PATCH match`. The ANCHOR reproduced perfectly,
+# which is why the header's old claim that the residual was "bounded by the anchor" was
+# FALSE — the anchor proves where the REVIEWED bytes came from and says nothing about the
+# live branch.
 #
-# THE FIX IS REACHABILITY, NOT ANOTHER DIGEST: `compare/<marker sha>...<head>` answers
-# `ahead` only when the head DESCENDS from the reviewed commit. A base advance by merge
-# ("Update branch") keeps that true — that is the carry this rule exists for. A
-# force-push / rebase / amend rewrites the commit out of the history and answers
-# `diverged`, so rule (c) refuses and the verdict cannot ride a move.
+# ⛔ #4255 ANSWERED THAT WITH REACHABILITY — and #14926 (owner ruling 2026-11-30) TOOK IT
+# BACK OUT. `compare/<marker sha>...<head>` answering `ahead` only when the head DESCENDS
+# from the reviewed commit did refuse a rewrite, and it also refused the repo's OWN
+# documented refresh path (`git rebase origin/main`), which is the tax the issue measured:
+# PR #14892 reviewed CLEAN at 33f54ce, then f3ddb62, then 05e7da9 — three pushes in an
+# hour, three 20–40 minute reviews. So the SAME fixture now means the opposite thing, and
+# it is pinned in BOTH directions so neither can drift:
+#   (a) patch IDENTICAL on a rewritten branch            → CARRIES (the new rule)
+#   (b) patch DIFFERENT on the same rewritten branch     → still REFUSES, and names the
+#       rewrite as a NOTE so the operator does not re-buy a review for the history shape
+#   (c) the same bytes on an ADVANCED branch             → carries (unchanged), so a
+#       mutant that broke the patch compare cannot pass as "everything refuses"
+#   (d) MUTATION: put the `return 1` back                   → (a) refuses again, which is
+#       what makes the carry above attributable to its removal rather than to a fixture.
 SAME_SCOPE_REVIEWED="$T/same-scope-reviewed.diff"
 cat > "$SAME_SCOPE_REVIEWED" <<'DIFFEOF'
 diff --git a/g.py b/g.py
@@ -2056,105 +2073,118 @@ SAME_SCOPE_ANCHOR="$(normalize_review_diff < "$SAME_SCOPE_REVIEWED" | openssl dg
 _ss_r="$(patch_projection_review_diff < "$SAME_SCOPE_REVIEWED" | openssl dgst -sha256 | awk '{print $NF}')"
 _ss_l="$(patch_projection_review_diff < "$SAME_SCOPE_LIVE" | openssl dgst -sha256 | awk '{print $NF}')"
 if [ "$_ss_r" = "$_ss_l" ]; then
-    ok "(t22) the fixture reproduces the blind spot: a SAME-SCOPE relocation projects identically (so the refusal below is the ancestry guard, not the projection)"
+    ok "(t22) the fixture reproduces the blind spot: a SAME-SCOPE relocation projects identically (so the rows below are about the HISTORY SHAPE, not the projection)"
 else
-    bad "(t22) the same-scope fixture no longer projects identically — this case would pass for the WRONG reason, so the ancestry guard below is unattributed"
+    bad "(t22) the same-scope fixture no longer projects identically — this case would pass for the WRONG reason, so the rows below attribute nothing"
 fi
-# (a) The HARM the guard exists for: rewritten history, patch equal, anchor reproducible.
+# (a) THE RULE (#14926): rewritten history, patch equal, anchor reproducible → CARRIES.
 diff_marker "$STALE" "$SAME_SCOPE_ANCHOR" > "$T/body-t22"
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t22"
-assert_rc 1 "(t22) a FORCE-PUSHED branch does NOT carry a review, even though the patch projection matches (the ANCESTRY precondition)"
-assert_not_contains "(t22) …and no patch match is claimed" "passed via PATCH match"
-assert_contains "(t22) …and the operator is told the branch was REWRITTEN, not handed the generic stale-diff message" \
-    "is NOT an ancestor of this PR's head"
+assert_rc 0 "(t22) a FORCE-PUSHED / REBASED branch CARRIES the review when the patch projection matches (#14926 — the change, not the commit)"
+assert_contains "(t22) …via the PATCH arm" "passed via PATCH match"
 if grep -qE -- "repos/${REPO_NAME}/compare/${STALE}\.\.\.${HEAD}" "$T/gh.log"; then
-    ok "(t22) the ancestry question was asked as compare/<marker sha>...<head> (the discriminator is reachability, not another digest)"
+    ok "(t22) the graph question is still ASKED as compare/<marker sha>...<head> — informational, and it is what the refusal note below reports"
 else
-    bad "(t22) the gate never asked whether the reviewed commit is reachable from the head (stub log: $(cat "$T/gh.log"))"
+    bad "(t22) the gate no longer reads the commit graph at all (stub log: $(cat "$T/gh.log"))"
 fi
-# (a2) …and THAT diagnosis must survive an unrelated decoy (§(t27)'s fixture). The guard
-# that prints it used to be `[ -z "$candidates" ]`, which meant "the arm appended
-# nothing" only while the arm could not run with decoys present; once it can (§(t27)),
-# one pasted marker-shaped line silenced every rule-(c) warning and left the operator
-# with the HMAC-mismatch advice — i.e. told to fix a key that was fine.
+# (b) THE COUNTER-DIRECTION ON THE SAME HISTORY SHAPE: one edited authored byte refuses,
+# and the refusal still NAMES the rewrite (as a NOTE) instead of leaving the operator with
+# the generic stale-diff message. `SAME_SCOPE_EDITED` changes exactly one authored byte.
+sed 's|rm -rf /tmp/x|rm -rf /tmp/y|' "$SAME_SCOPE_LIVE" > "$T/same-scope-edited.diff"
+STUB_DIFF_FILE="$T/same-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t22"
+assert_rc 1 "(t22) …but ONE EDITED authored byte on the same rewritten branch still REFUSES — the carry is the projection's doing"
+assert_not_contains "(t22) …and no patch match is claimed" "passed via PATCH match"
+assert_contains "(t22) …and the log still NAMES the rewrite (as a note, not as the reason)" \
+    "is NOT an ancestor of this PR's head"
+# (b2) …and that note must survive an unrelated decoy (§(t27)'s fixture). The guard that
+# prints it used to be `[ -z "$candidates" ]`, which meant "the arm appended nothing" only
+# while the arm could not run with decoys present; once it can (§(t27)), one pasted
+# marker-shaped line silenced every rule-(c) note and left the operator with the
+# HMAC-mismatch advice — i.e. told to fix a key that was fine.
 { printf 'review recorded: reviews/%s.json verdict=clean @ %s (%s) sig=%s\n' \
       "$PR_NUMBER" "$HEAD" "$REPO_NAME" "$(printf '0%.0s' $(seq 1 64))"; \
   diff_marker "$STALE" "$SAME_SCOPE_ANCHOR"; } > "$T/body-t22-decoy"
-STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+STUB_DIFF_FILE="$T/same-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged \
     run_gate "$T/body-t22-decoy"
-assert_rc 1 "(t22) a decoy line beside a REWRITTEN branch still FAILS CLOSED"
-assert_contains "(t22) …and the operator is STILL told the branch was rewritten (a pasted line does not silence the diagnosis)" \
+assert_rc 1 "(t22) a decoy line beside that refusal still FAILS CLOSED"
+assert_contains "(t22) …and the note is STILL printed (a pasted line does not silence the diagnosis)" \
     "is NOT an ancestor of this PR's head"
-# ⛔ A ROW WAS DELETED HERE (final review). It asserted that the REWRITE diagnosis
-# precedes the HMAC-mismatch line in a decoy run — but the rewrite warning was never
-# one of the two blocks the hoist moved (`git log -S 'is NOT an ancestor of this PR'`
+# ⛔ A ROW WAS DELETED HERE (final review of #4255). It asserted that the REWRITE
+# diagnosis precedes the HMAC-mismatch line in a decoy run — but the rewrite warning was
+# never one of the two blocks the hoist moved (`git log -S 'is NOT an ancestor of this PR'`
 # dates it three commits earlier), so the row passed on the pre-hoist code and pinned
 # nothing. Worse, both line probes were `grep | head | cut` assignments with no
 # `|| true` under this file's `set -euo pipefail`, so the population the row existed
 # for — the diagnosis ABSENT — killed the harness at that line instead of reporting
 # it. The ORDER property is pinned in `(t10b)` instead, against the blocks that
 # actually moved.
-# (b) The other direction on the SAME bytes: an ADVANCED branch (the head descends from
-# the reviewed commit) still carries, so the refusal above is the rewrite and not a
-# rule that refuses everything. Without this half, deleting rule (c) would look green.
+# (c) An ADVANCED branch on the SAME bytes still carries, so the pair above is about the
+# HISTORY SHAPE and not a rule that refuses everything. Without this half, deleting rule
+# (c) would look green.
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" run_gate "$T/body-t22"
-assert_rc 0 "(t22) the SAME bytes on an ADVANCED branch still carry — so the refusal above is the rewrite, not a dead rule"
-# (c) MUTATION: delete the ancestry precondition and (t22) must PASS. This is what
-# makes the guard load-bearing rather than decoration.
-MUT_ANC="$T/mutant-no-ancestry.sh"
-sed 's/^  if \[ "\$p_rel" != "ahead" \]; then patch_rewritten=1; return 1; fi$/  :/' "$RUN_BLOCK" > "$MUT_ANC"
+assert_rc 0 "(t22) the SAME bytes on an ADVANCED branch carry too — so the refusal above is the changed byte, not the history"
+# (d) MUTATION: put the `return 1` BACK and (a) must refuse again. This is what makes the
+# carry attributable to the removal rather than to a fixture that happens to pass.
+MUT_ANC="$T/mutant-ancestry-restored.sh"
+sed 's/^  if \[ "\$p_rel" != "ahead" \]; then patch_rewritten=1; fi$/  if [ "$p_rel" != "ahead" ]; then patch_rewritten=1; return 1; fi/' \
+    "$RUN_BLOCK" > "$MUT_ANC"
 if cmp -s "$RUN_BLOCK" "$MUT_ANC"; then
-    bad "(t22) the ancestry mutation did not apply — the guard line changed shape, so this control proves NOTHING"
+    bad "(t22) the ancestry-restoring mutation did not apply — the guard line changed shape, so this control proves NOTHING"
 else
     _saved_block="$RUN_BLOCK"; RUN_BLOCK="$MUT_ANC"
     STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
         STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t22"
     RUN_BLOCK="$_saved_block"
-    if [ "$GATE_RC" = "0" ]; then
-        ok "(t22) the MUTANT carries the force-push — so the ancestry precondition is what refuses it"
+    if [ "$GATE_RC" = "1" ]; then
+        ok "(t22) with the `return 1` restored the force-push is REFUSED again — so (a) carries because of its removal (#14926), not by accident"
     else
-        bad "(t22) the MUTANT still refused (rc=$GATE_RC) — (t22) does not depend on the ancestry precondition"
+        bad "(t22) the MUTANT still carried (rc=$GATE_RC) — (a) does not attribute the removal"
     fi
 fi
 
 
 # ── (t23) A NEW AUTHORED COMMIT IS NOT A CARRY EITHER (review cycle 2, P1) ──
-# ⛔ THE HOLE (t22) DID NOT CLOSE. Reachability alone is satisfied by ANY commit on
-# top of the reviewed sha — `git commit` needs no force-push. Measured by the cycle-2
-# review: reviewed `if not ok: return` then `+audit()`, live `+audit()` then
-# `if not ok: return` — the same `+`/`-` lines relocated ACROSS an existing guard
-# (so `audit()` now runs when it must not), same hunk frame `@@ def f(ok):`, PATCH
-# identical, BINDING different (so rules (a)/(b) cannot carry it) — and the gate at
-# 85bde797 returned `rc=0 :: passed via PATCH match`. The branch had merely ADVANCED,
-# so the reachability precondition was satisfied and rule (c) carried a change the
-# reviewer never approved.
+# ⛔ REACHABILITY WAS NOT ENOUGH — AND SINCE #14926 NEITHER OF THEM IS A PRECONDITION.
+# Measured by the cycle-2 review of #4255: reviewed `if not ok: return` then `+audit()`,
+# live `+audit()` then `if not ok: return` — the same `+`/`-` lines relocated ACROSS an
+# existing guard (so `audit()` now runs when it must not), same hunk frame `@@ def f(ok):`,
+# PATCH identical, BINDING different (so rules (a)/(b) cannot carry it) — and the gate at
+# 85bde797 returned `rc=0 :: passed via PATCH match`. #4255 answered it by requiring every
+# commit gained after the review to be a MERGE commit; #14926 (owner ruling 2026-11-30)
+# removed that precondition for the reason the issue measures: a later push that changes
+# nothing the reviewer approved must not cost a fresh review.
 #
-# The guard is now the shape of what was added: everything the branch gained after the
-# reviewed sha must be a MERGE commit. A base advance does exactly that; an authored
-# change does not. `NEWC` is a head-side commit the branch added after the review.
+# ⛔ SO WHAT DOES THIS SECTION PIN NOW? The CARVE ITSELF, in both directions:
+#   (a) an authored commit whose patch is IDENTICAL  → CARRIES (#14926)
+#   (b) the same commit as a merge                   → carries (unchanged)
+#   (c) a commit the BASE brought in                 → carries (unchanged)
+#   (d) an authored commit that EDITED a byte        → REFUSES, and it is the projection
+#       that refuses — the shape note is printed but is not the reason
+#   (e) a TRUNCATED reviewed or branch-side page     → REFUSES (the read guards, unchanged)
+#   (f) MUTATION: `return 1` restored                 → (a) refuses again
+# `NEWC` is a head-side commit the branch added after the review.
 NEWC="$(printf 'd%.0s' $(seq 1 12))"
 RELOCATED_MARKER="$(diff_marker "$STALE" "$SAME_SCOPE_ANCHOR")"   # anchor reproduces; patch would match
 printf '%s\n' "$RELOCATED_MARKER" > "$T/body-t23"
-# (a) A PLAIN COMMIT that relocates the reviewed lines: REFUSED.
+# (a) A PLAIN COMMIT that relocates the reviewed lines, patch projection IDENTICAL: CARRIES.
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
     STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
     STUB_ANCESTOR_COMMITS="${NEWC}:1" STUB_BRANCH_SHAS="$NEWC" \
     run_gate "$T/body-t23"
-assert_rc 1 "(t23) a NON-MERGE commit pushed after the review does NOT carry a review, even with the patch projection identical"
-assert_not_contains "(t23) …and no patch match is claimed" "passed via PATCH match"
-assert_contains "(t23) …and the operator is told the branch gained an authored commit" "NON-MERGE commit"
-# (b) THE SAME COMMIT AS A MERGE (2 parents) — this is the legal base-advance shape,
-# so the refusal above is the commit's SHAPE and not a rule that refuses everything.
+assert_rc 0 "(t23) a NON-MERGE commit pushed after the review CARRIES a review when the patch projection is identical (#14926)"
+assert_contains "(t23) …via the PATCH arm" "passed via PATCH match"
+# (b) THE SAME COMMIT AS A MERGE (2 parents) — the base-advance shape — still carries.
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
     STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
     STUB_ANCESTOR_COMMITS="${NEWC}:2" STUB_BRANCH_SHAS="$NEWC" \
     run_gate "$T/body-t23"
-assert_rc 0 "(t23) the SAME commit as a MERGE carries — so (a) refuses the authored-commit shape, not the carry itself"
+assert_rc 0 "(t23) the SAME commit as a MERGE carries too (the base-advance shape is unchanged by #14926)"
 # (c) A COMMIT THE BASE BROUGHT IN (not in the branch-side list) is not the author's:
 # merging the base forward adds single-parent commits of main's, and those must NOT
 # refuse the carry, or `gh pr update-branch` would never carry anything.
@@ -2164,6 +2194,18 @@ STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_ANCESTOR_COMMITS="${NEWC}:1" STUB_BRANCH_SHAS="eeeeeeeeeeee" \
     run_gate "$T/body-t23"
 assert_rc 0 "(t23) a single-parent commit that came from the BASE does not refuse the carry (the merge-forward shape still works)"
+# (a2) ⛔ THE COUNTER-DIRECTION THAT REPLACES THE OLD REFUSAL: the same NON-MERGE commit
+# with ONE EDITED authored byte refuses, and the note names the authored commit without
+# claiming it is the reason. Without this row, removing the precondition would be
+# indistinguishable from removing the patch comparison.
+STUB_DIFF_FILE="$T/same-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" \
+    STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
+    STUB_ANCESTOR_COMMITS="${NEWC}:1" STUB_BRANCH_SHAS="$NEWC" \
+    run_gate "$T/body-t23"
+assert_rc 1 "(t23) a NON-MERGE commit that EDITED an authored byte still REFUSES — the projection is what decides"
+assert_not_contains "(t23) …and no patch match is claimed" "passed via PATCH match"
+assert_contains "(t23) …and the note names the authored commit (as a note, not as the reason)" "NON-MERGE commit"
 # (d) TRUNCATION IS UNVERIFIABLE, NOT A PASS: a page that claims more commits than it
 # returned could hide the authored one.
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
@@ -2174,13 +2216,13 @@ STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
 assert_rc 1 "(t23) a TRUNCATED commit list refuses (unverifiable is never a pass)"
 assert_contains "(t23) …and says the graph could not be READ, not that the branch was rewritten" "could not READ this PR's commit graph"
 
-# (e) MUTATION: delete the authored-commit guard and (a) must CARRY. Without this the
-# row is a behavioural pair, not an attribution — and a "both mutation-controlled"
-# sentence in the docs would be false (the final review measured exactly that).
-MUT_NEWC="$T/mutant-no-newcommit.sh"
-sed 's/^      \[ "${p_np:-0}" -ge 2 \] || { patch_newcommit=1; return 1; }$/      :/' "$RUN_BLOCK" > "$MUT_NEWC"
+# (f) MUTATION: put the authored-commit `return 1` BACK and (a) must REFUSE again. Without
+# this the row is a behavioural claim, not an attribution.
+MUT_NEWC="$T/mutant-newcommit-restored.sh"
+sed 's/^ *\[ "${p_np:-0}" -ge 2 \] || { patch_newcommit=1; }$/                [ "${p_np:-0}" -ge 2 ] || { patch_newcommit=1; return 1; }/' \
+    "$RUN_BLOCK" > "$MUT_NEWC"
 if cmp -s "$RUN_BLOCK" "$MUT_NEWC"; then
-    bad "(t23) the authored-commit mutation did not apply — the guard line changed shape, so this control proves NOTHING"
+    bad "(t23) the authored-commit-restoring mutation did not apply — the guard line changed shape, so this control proves NOTHING"
 else
     _saved_block="$RUN_BLOCK"; RUN_BLOCK="$MUT_NEWC"
     STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
@@ -2189,10 +2231,10 @@ else
         STUB_ANCESTOR_COMMITS="${NEWC}:1" STUB_BRANCH_SHAS="$NEWC" \
         run_gate "$T/body-t23"
     RUN_BLOCK="$_saved_block"
-    if [ "$GATE_RC" = "0" ]; then
-        ok "(t23) the MUTANT carries the authored commit — so the shape check is what refuses it"
+    if [ "$GATE_RC" = "1" ]; then
+        ok "(t23) with the `return 1` restored the authored commit is REFUSED again — so (a) carries because of the removal (#14926)"
     else
-        bad "(t23) the MUTANT still refused (rc=$GATE_RC) — (t23) does not depend on the shape check"
+        bad "(t23) the MUTANT still carried (rc=$GATE_RC) — (a) does not attribute the removal"
     fi
 fi
 
@@ -2252,9 +2294,12 @@ assert_contains "(t25) …and the log SAYS the anchor held but the projection di
 # therefore ALSO differ in a CONTEXT line (which the binding KEEPS and the patch DROPS),
 # so the binding moves and rule (c) is genuinely the arm under test.
 #
-# What actually bounds the residual is the two SHAPE checks, and rows (a)/(b)/(c) below
-# prove they do: an ADVANCED branch carries, and a rewritten branch or an authored commit
-# after the review is refused.
+# ⛔ WHAT BOUNDS THE RESIDUAL NOW — AND WHAT NO LONGER DOES. #4255 bounded it with the
+# two SHAPE checks (a rewritten branch, or an authored commit after the review, refused).
+# #14926 REMOVED both, so the residual reaches a rebase and a later push as well as a
+# merge-forward. What still cannot carry: a NEW, EDITED, DELETED or RENAMED line (rows
+# (d), `(t20)`, `(u4)`, `(u5)`), a marker whose reconstruction misses its own `diff=`
+# (`(t4)`), and any unreadable/truncated graph page (`(t24)`, `(t30)`, `(t32)`-`(t33)`).
 DUP_SCOPE_REVIEWED="$T/dup-scope-reviewed.diff"
 cat > "$DUP_SCOPE_REVIEWED" <<'DIFFEOF'
 diff --git a/h.py b/h.py
@@ -2310,17 +2355,33 @@ STUB_DIFF_FILE="$DUP_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$DUP_SCOPE_REVIEWED" run_gate "$T/body-t20b"
 assert_rc 0 "(t20b) …and on a branch that merely ADVANCED it CARRIES — the residual is real and is declared, not hidden"
 assert_contains "(t20b) …via the PATCH arm (not rule (b), which the binding change already excluded)" "passed via PATCH match"
-# (b) …and it is BOUNDED: a rewritten branch is refused, so the shape checks really do
-# reach this sub-class (the claim the docs make).
+# (b) ⛔ THE RESIDUAL IS NO LONGER BOUNDED BY A HISTORY SHAPE (#14926) — ASSERTED, NOT
+# HOPED. #4255 refused this same pair when the branch had been REWRITTEN or had gained an
+# authored commit, and that is what kept the declared gap from reaching a rebase. #14926
+# (owner ruling 2026-11-30) removed both bounds, so what used to be "…so the residual is
+# bounded by the shape checks after all" is now the opposite property, and it is pinned in
+# the direction that must hold: the carry DOES happen here, and the header +
+# docs/ai-review-gate.md's residual list say so out loud.
+# ⛔ DO NOT flip these back to `assert_rc 1` without reopening #14926. A row that refused
+# here would be asserting a rule the gate no longer has — and the NEXT reader would then
+# "restore" the ancestry bound to make it pass, which is the silent reversal the
+# `OVERRIDES:` convention exists to prevent.
 STUB_DIFF_FILE="$DUP_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$DUP_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t20b"
-assert_rc 1 "(t20b) …and a REWRITTEN branch is refused, so the residual is bounded by the shape checks after all"
-# (c) …and an authored commit after the review is refused too.
+assert_rc 0 "(t20b) …and on a REWRITTEN branch it CARRIES too — the residual now reaches a rebase (#14926), declared in the header and in the docs' residual list"
+# (c) …and the same on a LATER AUTHORED COMMIT that changed no reviewed line.
 STUB_DIFF_FILE="$DUP_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
     STUB_COMPARE_FILE="$DUP_SCOPE_REVIEWED" \
     STUB_ANCESTOR_STATUS=ahead STUB_ANCESTOR_TOTAL=1 STUB_ANCESTOR_SEEN=1 \
     STUB_ANCESTOR_COMMITS="ffffffffffff:1" STUB_BRANCH_SHAS="ffffffffffff" run_gate "$T/body-t20b"
-assert_rc 1 "(t20b) …and an authored commit after the review is refused"
+assert_rc 0 "(t20b) …and across a later authored commit that changed no reviewed line it carries as well (#14926)"
+# (d) ⛔ AND THE COUNTER-DIRECTION ON THE SAME PAIR, so the carry above is not blanket: one
+# edited authored byte still refuses on a rewritten branch.
+sed 's/AUDIT()/AUDIT(x)/' "$DUP_SCOPE_LIVE" > "$T/dup-scope-edited.diff"
+STUB_DIFF_FILE="$T/dup-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$DUP_SCOPE_REVIEWED" STUB_ANCESTOR_STATUS=diverged run_gate "$T/body-t20b"
+assert_rc 1 "(t20b) …but ONE edited authored byte on that same rewritten branch still REFUSES — the widened residual still cannot approve a changed line"
+assert_not_contains "(t20b) …and claims no patch match" "passed via PATCH match"
 
 
 # ── (t29) AN EMPTY PROJECTION NEVER CARRIES (the sha256("") class) ───────────
@@ -2618,6 +2679,23 @@ else
         bad "(t32h) the mutant still refused (rc=$GATE_RC) — (t32g) attributes nothing"
     fi
 fi
+# ── (t32i) THE SELF-CONTRADICTION GUARD IS SCOPED TO THE STATUSES IT IS ABOUT ──
+# ⛔ #14926 made every `p_rel` carry-eligible, so the guard had to stop calling a
+# LEGITIMATELY empty page a read failure. `behind` (the head is an ancestor of the reviewed
+# commit — a force-push back to an earlier state) renders ZERO commits BY CONSTRUCTION; the
+# unscoped guard refused that as UNREADABLE and told the operator to "re-run this job", an
+# action that can only ever answer the same way. ⛔ `(t32g)` above is the other half of
+# this pair: `ahead` with zero commits is STILL refused, so the scoping NARROWED the guard
+# instead of deleting it. Both halves are asserted, in both directions.
+STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_ROW="$(printf 'behind\t0\t0\t')" run_gate "$T32_BODY"
+assert_rc 0 "(t32i) a \`behind\` page with ZERO commits CARRIES on a matching patch — that page is legitimate, not unreadable (#14926)"
+assert_not_contains "(t32i) …and is NOT reported as a read failure" "could not READ this PR's commit graph"
+# …and the same status with one EDITED authored byte still refuses, so the row above is
+# the scoping and not a blanket accept of everything that says `behind`.
+STUB_DIFF_FILE="$T/same-scope-edited.diff" STUB_BASE_SHA="$BASE_SHA" \
+    STUB_COMPARE_FILE="$SAME_SCOPE_REVIEWED" STUB_ANCESTOR_ROW="$(printf 'behind\t0\t0\t')" run_gate "$T32_BODY"
+assert_rc 1 "(t32i) …while the same \`behind\` page with an EDITED byte still refuses (the patch decides)"
 # ── (t32f) MUTATION: strip the presence, equality, allowlist, list-arity AND
 # self-consistency guards -> the short row CARRIES. ⛔ IT MUST STRIP ALL FIVE: each one
 # alone is masked by a sibling, so a shorter strip set leaves this row refusing and the

@@ -158,12 +158,14 @@ name: ai-review-gate
 #     SCOPE-TEXT-SENSITIVE — a strictly stronger frame than none, not a position — and a
 #     position-blind projection accepts a change that was MOVED, the one direction a gate
 #     must never fail in. It refuses a relocation whenever the heading TEXT changes
-#     (`(t20)`) and not when it does not (`(t20b)`). What bounds THAT case is the shape
-#     preconditions, which `(t20b)` also pins — except for one sub-class they cannot
-#     reach: where the hunk's LINE NUMBERS are the only thing that moved, the BINDING
-#     digest is unchanged too (#1362 drops them), so rule (b) carries it before rule (c)
-#     is consulted and NO rule-(c) precondition applies. Pre-existing, unchanged here,
-#     and stated in docs/ai-review-gate.md's residual list.
+#     (`(t20)`) and not when it does not (`(t20b)`). ⛔ `(t20b)` USED TO SAY THE SHAPE
+#     PRECONDITIONS BOUNDED THAT CASE; #14926 removed them (see below), so it now pins the
+#     residual in the direction that must hold: two scopes sharing one heading TEXT carry
+#     a relocation, and only a DIFFERENT heading TEXT is refused. The same sub-class
+#     remains unreachable by ANY rule-(c) frame — where the hunk's LINE NUMBERS are the
+#     only thing that moved, the BINDING digest is unchanged too (#1362 drops them), so
+#     rule (b) carries it before rule (c) is consulted. Both are stated in
+#     docs/ai-review-gate.md's residual list.
 # ⛔ Do NOT try to make the BINDING digest base-move invariant by dropping
 # context there: it is what `diff=` means to every producer in the fleet, and
 # changing it silently invalidates every marker ever signed (the #3076 shape).
@@ -175,17 +177,46 @@ name: ai-review-gate
 # does not reproduce its own `diff=` is refused, never guessed at.
 #
 # ⛔ WHAT THE ANCHOR DOES **NOT** PROVE (fresh review of #4255, P1). It proves the
-# provenance of the REVIEWED bytes. It says NOTHING about the live side, so it
-# cannot by itself bound the patch comparison's blind spot — an earlier version of
-# this header claimed it did, and that claim was false: the reviewed hunks and the
-# live hunks could be the same `+`/`-` bytes RELOCATED inside one scope, with the
-# anchor reproducing perfectly (measured: `rc=0, passed via PATCH match` on a bare
-# force-push that moved a reviewed line, with NO base advance at all). What bounds
-# it is a SEPARATE precondition enforced in `patch_arm_ok`: the marker's own signed
-# `@ sha` must be an ANCESTOR of this PR's head. A base advance by merge (what
-# `gh pr update-branch` does) keeps the reviewed commit reachable, so a genuine
-# carry still works; a REWRITTEN branch — force-push, rebase, amend — does not, and
-# rule (c) refuses there (documented degradation: pre-#4255 behaviour).
+# provenance of the REVIEWED bytes. It says NOTHING about the live side, so it cannot by
+# itself bound the patch comparison's blind spot — an earlier version of this header
+# claimed it did, and that claim was false: the reviewed hunks and the live hunks could be
+# the same `+`/`-` bytes RELOCATED inside one scope, with the anchor reproducing perfectly
+# (measured: `rc=0, passed via PATCH match` on a bare force-push that moved a reviewed
+# line, with NO base advance at all).
+#
+# ⛔ AND THE TWO PRECONDITIONS THAT WERE ADDED HERE FOR IT ARE GONE (#14926, OWNER RULING
+# 2026-11-30, verbatim): *"review and merge immediately doesn't work because CI takes a
+# while and other PRs can front-run so rather we need to relax this tests so it's not
+# forcing review at the current head"*. #4255 answered the blind spot by requiring the
+# marker's signed `@ sha` to be an ANCESTOR of the head and every gained commit to be a
+# MERGE commit. Both are COMMIT-identity bounds on a CHANGE-identity question, and both
+# charged a full 20–40 minute review for a push that changed nothing the reviewer approved
+# — including the repo's OWN documented refresh path, `git rebase origin/main` (measured
+# on PR #14892: reviewed CLEAN at 33f54ce, then f3ddb62, then 05e7da9; three pushes in an
+# hour, three reviews). It is the same defect the note above already declines to add for
+# the BINDING arm (#2982), and the fleet's own producer had ALREADY stopped charging for
+# it: agent-infra `scripts/record-review.sh`'s `patch_dimension_carry` (#1377) carries a
+# rebase with no ancestry read at all, and `merge-one.sh`'s rail carries on it. The server
+# gate was the last half still refusing.
+#
+# ✅ WHAT DECIDES A CARRY NOW, AND WHAT IT CANNOT APPROVE. One thing: this PR's live PATCH
+# projection vs the reviewed one, anchored on the marker's own signed `diff=`. It cannot
+# approve a NEW file, an EDITED line, a DELETED line or a RENAMED path — each moves the
+# projection, and each is a pinned vector (`PP_EDITED`/`PP_WS`/`PP_RENAME`/`PP_DELETED`,
+# end to end `(t20)`, on real git bytes `(u4)`/`(u5)`). It also cannot carry a marker whose
+# reconstruction does not reproduce its own `diff=` (the ANCHOR), nor any page the compare
+# API could not render (every read guard refuses — `(t24)`, `(t30)`, `(t32a)`-`(t33)`).
+# ⛔ THE RESIDUAL WIDENS, AND IS DECLARED RATHER THAN ABSORBED. It always included "a
+# relocation the projection cannot see" — a same-`+`/`-` move between two scopes whose
+# heading TEXT is equal (a duplicate `def f():`, two duplicate markdown headings, two
+# letter-initial lines in a driverless text file), and hunk-line-number-only moves that
+# rule (b) answers first. #4255 bounded the first with its two preconditions; #14926 does
+# not, so it now reaches a REBASE and a later push as well as a merge-forward, and
+# `(t20b)` asserts that it DOES rather than claiming it does not. It still cannot approve
+# a new, edited, deleted or renamed line — which is the class this gate exists to refuse.
+# Both halves are recorded in `docs/ai-review-gate.md`'s residual list; a future reader who
+# finds that bullet must not "fix" it by reinstating an ancestry bound without reopening
+# #14926.
 #
 # WHY (c) EXISTS: without it, a clean review cannot survive the base advancing.
 # MEASURED (agent-infra#4255): one PR adds a line, `main` inserts a line inside
@@ -324,6 +355,12 @@ name: ai-review-gate
 # byte-identical when the rebase does not reconcile main into the PR's files),
 # which an ancestor bound would reject, re-creating the
 # #2982 deadlock this change exists to remove.
+# ⛔ AND IT IS NOT ONLY RULE (b) THAT MUST NOT CARRY ONE. Rule (c) briefly DID —
+# `patch_arm_ok` required ancestry plus merge-only gained commits between #4255 and
+# #14926 — and it re-created exactly that deadlock for the arm whose whole purpose is
+# to answer "did the AUTHORED change move?". #14926 removed both; the note above the
+# acceptance rule records what they closed and what the removal widens. If you are here
+# because a carry was refused, an ancestry bound is NOT the fix.
 #
 # ⛔ GH_TOKEN is mandatory for any of this to work (#2982): `gh` refuses to
 # run inside GitHub Actions without it. It is declared in the step env; do
@@ -989,25 +1026,40 @@ jobs:
             [ -n "$live_patch_hash" ] || return 1
             command -v gh >/dev/null 2>&1 || return 1
             command -v python3 >/dev/null 2>&1 || return 1
-            # ⛔ RULE (c) IS FOR A BASE ADVANCE — NOT FOR NEW AUTHORED COMMITS, AND NOT
-            # FOR A REWRITTEN BRANCH (fresh review of #4255; TWO cycles to get right).
-            # It answers "did the REVIEWED change move?", which is NOT the same question
-            # as "is this the change that was reviewed?". Two measured false passes, and
-            # the shape that remains legal:
-            #   (a) a bare FORCE-PUSH that keeps the reviewed `+`/`-` lines and moves
-            #       them inside one scope. Measured `rc=0`, `passed via PATCH match`,
-            #       with NO base advance at all. The ANCHOR does not bound this — it
-            #       proves the REVIEWED bytes' provenance and says nothing about the
-            #       live side, so the earlier header claim that it did was false.
-            #   (b) an ORDINARY COMMIT on top of the reviewed sha that relocates the
-            #       same lines inside one scope: still `ahead`, still carried. So
-            #       reachability ALONE is not enough either.
-            #   ✅ the legal shape: the base was merged in. Then EVERY commit the branch
-            #       gained after the review is a MERGE commit.
-            # Hence two questions, answered from compare reads: (1) `ahead` — the
-            # reviewed commit is reachable from the head, which rules out a rewrite;
-            # (2) every head-side commit that is NOT reachable from the BASE is a merge
-            # commit — which rules out a new authored commit.
+            # ⛔ RULE (c) ASKS ONE QUESTION — "is the change this PR AUTHORED still the
+            # change a reviewer approved?" — AND THE PATCH PROJECTION IS WHAT ANSWERS IT.
+            # It does NOT ask "is this the change that was reviewed?", which no projection
+            # can answer; that binding is the producer's stale-sha guard's job, and this
+            # arm is anchored on the marker's own signed `diff=` precisely so it cannot
+            # wander outside it.
+            # ⛔ TWO PRECONDITIONS WERE REMOVED HERE (#14926, owner ruling 2026-11-30) AND
+            # MUST NOT COME BACK. Both were commit-IDENTITY bounds bolted onto a
+            # change-identity question, and both were added for a real measured reason
+            # that this issue re-decides:
+            #   · (1) `p_rel = ahead` (reachability) — added because a bare FORCE-PUSH
+            #     could keep the reviewed `+`/`-` lines and MOVE them inside one scope
+            #     (`rc=0`, `passed via PATCH match`, no base advance at all). It also
+            #     refused the repo's own documented refresh path, `git rebase origin/main`.
+            #   · (2) every gained commit is a MERGE commit — added because an ORDINARY
+            #     commit could relocate the same lines inside one scope and still carry.
+            # What those two closed is the SAME-SCOPE RELOCATION, whose heading TEXT is
+            # unchanged (a duplicate `def f():`, two duplicate markdown headings, two
+            # letter-initial lines in a driverless text file) — or a relocation the patch
+            # projection cannot see at all because only the hunk's line numbers moved, in
+            # which case the BINDING digest is unchanged too and rule (b) answers first.
+            # #14926 re-decides that trade: a review accepted by the CHANGE must survive a
+            # rebase and a later push, and the residual it re-opens is DECLARED in this
+            # header and in `docs/ai-review-gate.md`'s residual list rather than paid for
+            # with a fresh 20–40 minute review on every push. ⛔ It cannot approve a new,
+            # edited, deleted or renamed line: those move the projection (harness
+            # `PP_EDITED`/`PP_WS`/`PP_RENAME`/`PP_DELETED`, end-to-end `(t20)`, `(u4)`,
+            # `(u5)`).
+            # ⛔ WHAT THE TWO COMPARE READS STILL DO — they are NOT deleted, because their
+            # READ guards are fail-closed and their flags are what the refusal note prints:
+            # (1) the reviewed→head page says whether the reviewed commit is reachable and
+            # whether that page is readable AND self-consistent at all; (2) the branch-side
+            # page says whether the advance carried authored commits, so a refusal can name
+            # which shape it was looking at. Both remain INFORMATIONAL for the verdict.
             # ⛔ HOW THOSE ANSWERS ARE READ, STATED ACCURATELY (corrected 2026-11-28; the
             # earlier wording claimed this was "parsed here rather than with `--jq`, so
             # the harness stub serves a document instead of emulating jq" — FALSE on both
@@ -1016,7 +1068,7 @@ jobs:
             # The consequence was a real fail-open: because the two counts DEFAULTED to
             # `0`, a row of a different shape read as a consistent page (`0 == 0`) and,
             # with `p_added` empty too, the branch-side read AND the authored-commit loop
-            # were SKIPPED SILENTLY — leaving rule (c) gated on `status=ahead` alone. A
+            # were SKIPPED SILENTLY. A
             # changed expression produces exactly that row in production, and the stub
             # cannot tell it from a changed fixture (measured: swapping this expression
             # for `.status | @tsv` left the suite green). So PRESENCE,
@@ -1039,7 +1091,11 @@ jobs:
             #     · branch-side list arity ....... `(t32e)`
             #     · `[ "$p_seen" -ge 1 ]` ........ `(t32g)`. Its control `(t32h)` is NOT a
             #       behavioural pin: with the guard already gone its mutation finds nothing
-            #       to strip and self-reports, so `(t32g)` is the row that counts.
+            #       to strip and self-reports, so `(t32g)` is the row that counts. ⛔ Its
+            #       SCOPE is pinned by `(t32i)` (#14926): the guard now runs only for
+            #       `ahead`/`diverged`, because `behind` legitimately renders an empty page —
+            #       so removing the guard reddens `(t32g)` and re-widening it reddens
+            #       `(t32i)`, and neither direction can be lost silently.
             #     · branch `p_btotal >= 1` ....... `(t33)` — pins THIS side only; the
             #       reviewed side's zero guard is `(t32g)`/`(t32h)` and nothing else.
             #       `(t33)` also pins the `.sha[0:12]` WIDTH in the pinned `--jq` substrings.
@@ -1089,7 +1145,25 @@ jobs:
             # case (`""`), so a row that rendered fewer fields cannot be read as a
             # consistent page the way the old `${x:-0}` defaults allowed.
             [[ "$p_total" =~ ^[0-9]+$ && "$p_seen" =~ ^[0-9]+$ ]] || { patch_ancestry_unreadable=1; return 1; }
-            if [ "$p_rel" != "ahead" ]; then patch_rewritten=1; return 1; fi
+            # ⛔ ANCESTRY IS INFORMATIONAL SINCE #14926, NOT A PRECONDITION. Read this
+            # before reinstating it. `p_rel != ahead` means the reviewed commit is not
+            # reachable from the head — a rebase, a force-push, an amend. It used to
+            # `return 1` here, which made the repo's OWN DOCUMENTED refresh path
+            # (`git rebase origin/main`, sanctioned by the note at the top of this
+            # header) void a clean review and buy another 20–40 minutes of it; measured
+            # on PR #14892: reviewed CLEAN at 33f54ce, then f3ddb62, then 05e7da9 —
+            # three pushes in an hour, three reviews. The OWNER RULING of 2026-11-30
+            # (#14926, verbatim) is *"review and merge immediately doesn't work because
+            # CI takes a while and other PRs can front-run so rather we need to relax
+            # this tests so it's not forcing review at the current head"*, and it is the
+            # same defect the note at the top of this header already declined to add for
+            # the BINDING arm (#2982): a sha bound to a COMMIT rather than to the CHANGE.
+            # So this flag now only RECORDS what the graph showed (the note below prints
+            # it when nothing carried); acceptance is decided by the PATCH projection,
+            # which is where the real question lives. ⛔ NOTHING ELSE RELAXES: every
+            # fail-closed read above and below still refuses, and a change that moved any
+            # authored line still fails the projection compare.
+            if [ "$p_rel" != "ahead" ]; then patch_rewritten=1; fi
             # A truncated page could hide the commit this guard exists to find.
             [ "$p_total" = "$p_seen" ] || { patch_ancestry_unreadable=1; return 1; }
             # ⛔ THE LIST'S ARITY IS PART OF THE PAGE, NOT A SEPARATE DETAIL (review
@@ -1110,7 +1184,16 @@ jobs:
             # row passed (0 counted 0 words) and then SKIPPED the authored-commit loop, so a
             # changed `--jq` expression rendering literal zeros would still carry. It is a
             # self-contradictory page, so it is UNREADABLE. `(t32g)` pins it.
-            [ "$p_seen" -ge 1 ] || { patch_ancestry_unreadable=1; return 1; }
+            # ⛔ SCOPED TO THE STATUSES IT IS ACTUALLY ABOUT (#14926). The contradiction
+            # is `ahead`/`diverged` with ZERO commits between two different shas, which
+            # GitHub cannot render. `behind` legitimately renders an EMPTY page (the head
+            # is an ancestor of the reviewed commit — a force-push back to an earlier
+            # state), so applying this guard there would refuse a perfectly readable page
+            # as UNREADABLE and send the operator to re-run a job that can only answer the
+            # same way. `identical` is excluded above (`p_sha == expected` returns 1).
+            if [ "$p_rel" = "ahead" ] || [ "$p_rel" = "diverged" ]; then
+              [ "$p_seen" -ge 1 ] || { patch_ancestry_unreadable=1; return 1; }
+            fi
             if [ -n "$p_added" ]; then
               # `compare/<base>...<head>` lists ONLY head-side commits (base ones are
               # excluded by construction), so membership in it is what separates "the
@@ -1152,7 +1235,18 @@ jobs:
                   *"${p_psha}"*) ;;
                   *) continue ;;   # reachable from the base: merged in, not authored here
                 esac
-                [ "${p_np:-0}" -ge 2 ] || { patch_newcommit=1; return 1; }
+                # ⛔ INFORMATIONAL SINCE #14926, NOT A PRECONDITION — see the ancestry
+                # note above; the same owner ruling removed the same kind of commit-
+                # identity bound. A commit pushed after the review is recorded here, and
+                # the note below names it when nothing carried. What accepts or refuses
+                # is the PATCH projection: a later commit that changed an authored line
+                # moves it and still demands a fresh review (harness `(t22)`/(t23),
+                # `(u4)`/`(u5)`), and one that changed nothing the reviewer approved — a
+                # rebase, a merge-forward, a comment-only commit — carries.
+                # ⛔ The READ above still fails CLOSED: an unreadable or truncated
+                # branch-side page refuses, because a graph that cannot be read is not a
+                # graph that showed nothing (harness `(t30)`, `(t23)`).
+                [ "${p_np:-0}" -ge 2 ] || { patch_newcommit=1; }
               done
             fi
             p_rt="$(mktemp)"
@@ -1294,22 +1388,30 @@ jobs:
             if [ "$patch_probe_capped" -eq 1 ]; then
               echo "::warning::AI review rule (c): stopped after ${PATCH_PROBE_CAP} distinct SIGNED patch probes (newest first); older recorded review records were not compared. This can only REFUSE evidence, never accept it — re-record on the current head if the carry matters."
             fi
-            # ⛔ FOUR DIFFERENT DIAGNOSES, because they lead to four different
-            # actions. Conflating them is how an operator buys a 20–40 minute review
-            # for an API blip, or hunts a base advance that already matches. The gate is
+            # ⛔ FIVE DIAGNOSES, because they lead to five different actions. Conflating
+            # them is how an operator buys a 20–40 minute review for an API blip, or hunts
+            # a base advance that already matches. The gate is
             # `candidates_via_patch -eq 0` ("the arm appended nothing"), NOT
             # `-z candidates`: once the arm can run with decoys present (§(t27)), a
             # pasted marker-shaped line would silence every one of these — measured,
             # and pinned by §(t22)'s decoy row, which is how the guard was found.
+            # ⛔ TWO OF THE FIVE ARE NOTES, NOT REASONS (#14926). `patch_rewritten` and
+            # `patch_newcommit` no longer refuse anything — the patch projection does —
+            # so their text must NOT read as a refusal, or the operator re-buys a review
+            # for a state that is now perfectly acceptable. They stay because on a REAL
+            # refusal they are the only record of what the graph looked like, and because
+            # their distinctive PROSE is what the harness asserts is ABSENT on a
+            # read-failure run (`(t24)`, `(t30)`, `(t32a)`, `(t32c)`) — keep the phrases
+            # `is NOT an ancestor of this PR's head` and `REWRITTEN (force-push` verbatim.
             if [ "$candidates_via_patch" -eq 0 ]; then
               if [ "$patch_rewritten" -eq 1 ]; then
-                echo "::warning::AI review rule (c): the recorded review's commit is NOT an ancestor of this PR's head — the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. A carried review would approve a history this branch no longer has, so rule (c) refuses: re-record a fresh review on the current head."
+                echo "::notice::AI review rule (c): NOTE, not a refusal — the recorded review's commit is NOT an ancestor of this PR's head, so the branch was REWRITTEN (force-push / rebase / amend) rather than advanced onto a new base. Since #14926 that is ACCEPTABLE on its own: the carry is decided by the PATCH projection, and this run refused because the projection DIFFERS (see the diff/anchor lines above), not because of the history shape. If the only thing that moved is the branch's history, re-run the job — a review recorded at an earlier head now carries."
               fi
               if [ "$patch_newcommit" -eq 1 ]; then
-                echo "::warning::AI review rule (c): this branch gained a NON-MERGE commit after the reviewed sha, so the PR's own content changed after the review — rule (c) carries a review across a base advance only, never across new authored commits. Re-record a fresh review on the current head."
+                echo "::notice::AI review rule (c): NOTE, not a refusal — this branch gained a NON-MERGE commit after the reviewed sha. Since #14926 that is ACCEPTABLE on its own: a later commit that changed no authored line (a comment-only commit, a reformat outside the reviewed hunk) carries, and one that DID change an authored line is refused by the PATCH projection — which is what refused this run (see the diff/anchor lines above). Re-record only if you changed the change."
               fi
               if [ "$patch_ancestry_unreadable" -eq 1 ]; then
-                echo "::warning::AI review rule (c): could not READ this PR's commit graph (the compare API answered nothing usable, or truncated it), so the base-advance precondition could not be checked and rule (c) refused. This is a FAIL-CLOSED refusal, not evidence that the review is stale: re-run this job before re-recording."
+                echo "::warning::AI review rule (c): could not READ this PR's commit graph (the compare API answered nothing usable, or truncated it), so the branch's history could not be checked and rule (c) refused. This is a FAIL-CLOSED refusal, not evidence that the review is stale: re-run this job before re-recording."
               fi
               if [ "$patch_diff_rejected" -eq 1 ]; then
                 echo "::warning::AI review rule (c): the reviewed bytes were reproduced (the ANCHOR held) but the authored change still differs. Either content changed after the review (a fresh review IS owed), or a base advance rewrote the hunk's enclosing-scope heading — a DECLARED over-block, documented in docs/ai-review-gate.md, which costs a review for a diff nobody changed."
@@ -1605,7 +1707,12 @@ jobs:
             accepted_via_patch=1
           fi
           if [ "$accepted_via_patch" -eq 1 ]; then
-            echo "AI review gate passed via PATCH match: the verdict recorded against a previous head carries forward because the change this PR AUTHORED is byte-identical (the rendered diff moved — hunk context and line numbers — as an advance by MERGE does; every reviewed +/- line, path and whitespace is unchanged). The marker's @ sha is stale; its signed diff= was reproduced from that sha against the current base (the ANCHOR), and the patch projection matched rule (c)."
+            # ⛔ THE MESSAGE NAMES WHAT THE RULE ACTUALLY ACCEPTS SINCE #14926. It used to
+            # say the rendered diff moved "as an advance by MERGE does" — true of the
+            # only shape that could reach here then, FALSE now (a rebase and a later push
+            # reach it too), and a gate that describes a narrower rule than it enforces is
+            # how the next reader deletes a guard that is still needed.
+            echo "AI review gate passed via PATCH match: the verdict recorded against a previous head carries forward because the change this PR AUTHORED is byte-identical (the rendered diff moved — hunk context, line numbers, or the branch's history on a rebase/force-push/later push; every reviewed +/- line, path, mode/rename line and whitespace is unchanged). The marker's @ sha is stale; its signed diff= was reproduced from that sha against the current base (the ANCHOR), and the patch projection matched rule (c)."
             echo "AI review gate passed: ${marker% sig=*} (marker found in ${marker_chan})"
           elif [ "$accepted_via_diff" -eq 1 ]; then
             # New (#2982) diagnostic: explain WHY a stale-sha marker passed.
