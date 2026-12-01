@@ -27,7 +27,6 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 > path, so an inbound **link** to it still 404s; the record here is a pointer for a reader, not a redirect.
 
 **Status:** design record. **No code in this change.** It answers `#14404`'s design question and the
-
 owner's framing of it (the connection between *decisions → options → confidence-threshold changes*),
 **inside the scope the owner set on that issue**: the delta computation and the **passive log** are what this
 document designs, and the subscription record is **reused, not designed** (its `types` selector already
@@ -574,7 +573,7 @@ decided who to wake up:** the leader changed credibly (`leader_flipped ∧ leade
 but on evidence too thin to stand behind (`leader_flipped ∧ ¬leader_credible`); an option moved without changing
 the leader (`¬leader_flipped`); and the leading option is contested (`contention > 0`). `variance`, `belief`, `delta_material`, `superiority` and `delta_mean` are carried for the reader and **never
 decide a case** — `delta_material` above all, because a `|Δmean|` threshold read as a gate is exactly the filter
-§0.6 and §4.1 forbid, and it is the constant §7 step 9 **retires or confirms**. `variance` likewise, which is reported
+§0.8 and §4.1 forbid, and it is the constant §7 step 9 **retires or confirms**. `variance` likewise, which is reported
 and never thresholded (§2.2). (`superiority` and `delta_mean` are the two payload-only fields — the numbers
 `leader_credible` and `delta_material` were derived from — not bullets of their own.)
 
@@ -691,7 +690,7 @@ of use: *is this still supported, and if not, which link moved.* Two consequence
 * The field rides the read the agent already makes (§4.5.1). **Do not add a tool for this** — a new tool is a new
   MCP surface (ruling (f)) and an extra round trip for something that can be a field.
 * `basis` must be present and honest, because **an agent cannot ask a follow-up question it does not know to ask.**
-  A human reading `support: firm` may go and check; an agent will act. That asymmetry is why `baseline-only` is
+  A human reading `state: moved-against` may go and check; an agent will act. That asymmetry is why `baseline-only` is
   spelled out rather than inferred.
 
 #### 4.5.6 What a design partner actually has to answer (open)
@@ -787,7 +786,7 @@ and §4.2 records that too, because the log is inclusive).
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
-    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain
+    "basis":           "measured",   // one of: measured | partial | baseline-only (§4.5.1)
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
