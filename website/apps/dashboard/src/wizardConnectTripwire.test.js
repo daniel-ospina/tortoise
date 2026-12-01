@@ -202,28 +202,38 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // ANY expression position — `&&`, `?`, a comparison, `Boolean(...)` — via a
   // negative lookahead that excludes the bare `{harnessKey}` value render.
   //
-  // The three that legitimately exist in the owner connect branch are the two
-  // `codexDesktop` gates and one title ternary; any FOURTH is a new gate, in
-  // whatever spelling, and that is what reds this. A NEGATED gate is counted
-  // separately because it hides the instructions from the user who HAS a key.
-  // ⛔ `\s*` after the brace and the two wrapper bans below are the whole point:
-  // `/\{harnessKey\s*(?![}])/` requires the literal `{harnessKey`, so
-  // `{ harnessKey ? ( … ) : null }` (a space) and `{Boolean(harnessKey) && (…)}`
-  // (a wrapper) both slipped past it — measured on review, cycle 3 of PR #14918,
-  // with the WHOLE JS suite green. The claim on this pin is "any expression
-  // position"; these make that true rather than approximately true.
-  assert.equal((owner.match(/\{\s*harnessKey\s*(?![}])/g) || []).length, 3,
-    'exactly three `{harnessKey <expr>` sites may exist in the owner connect branch ' +
-    '(two codexDesktop gates + one title ternary) — a fourth is a new gate, and #14907 ' +
-    'requires the instructions never be key-gated. Keyed on `&&` only, this pin was ' +
-    'defeated by a TERNARY re-gate; keyed on one shape it was defeated by `&&`.')
-  // The wrapper spellings a "count the &&" pin cannot see. Both were measured
-  // green at PR #14918 cycle 3 while the procedure block WAS key-gated.
-  assert.equal((owner.match(/\{\s*Boolean\(\s*harnessKey\s*\)/g) || []).length, 0,
-    'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a shape-keyed count')
-  assert.equal((owner.match(/\{\s*(?:!!|!)\s*!!?\s*harnessKey\s*(?![}])/g) || []).length, 0,
-    'no `!!harnessKey`/`!harnessKey` gate beside the negation pin below')
-  assert.equal((owner.match(/\{!harnessKey\s*(?![}])/g) || []).length, 0,
+  // The three that legitimately exist in the owner connect branch are two
+  // `codexDesktop` gates (`main.jsx:10361` a title ternary, `:10362` a body gate)
+  // and one SHARED key-block gate (`:10380`); any FOURTH is a new gate, in
+  // whatever spelling, and that is what reds this pin.
+  //
+  // ⛔ SHAPE-BLIND is the whole claim, and it took four review cycles to get
+  // there. Each earlier form was keyed on a SHAPE and each was measured green
+  // while the governed procedure block WAS re-gated, with the entire JS suite
+  // green: `/\{harnessKey &&/` (defeated by the TERNARY, this file's own idiom),
+  // `/\{harnessKey\s*(?![}])/` (defeated by `{ harnessKey` and
+  // `{Boolean(harnessKey)`), then a negation pin written `(?:!!|!)\s*!!?` which
+  // requires TWO bangs and so missed `{ !harnessKey && (…)}`. The three patterns
+  // below are keyed on "a `harnessKey` EXPRESSION between braces" — allowing
+  // whitespace, a wrapping paren and any bang count — which is the property the
+  // guarantee is about, not a spelling of it.
+  //
+  // RESIDUAL, stated so this is never read as airtight: a gate that buries
+  // `harnessKey` inside a BIGGER expression (`{ready && harnessKey && (…)}`) is
+  // outside a brace-keyed census. Closing that needs a JS parser, not a regex;
+  // the runtime nets for it are the e2e walk and review. Every spelling measured
+  // on PR #14918 (space, ternary, `Boolean(…)`, `(harnessKey)`, `!`, `!!`,
+  // `( !harnessKey && … ) ? (…)`) reds.
+  assert.equal((owner.match(/\{\s*\(*\s*harnessKey\s*(?![}])/g) || []).length, 3,
+    'exactly three brace-wrapped `harnessKey` gate expressions may exist in the owner ' +
+    'connect branch (two codexDesktop gates + one shared key-block gate) — a fourth is a ' +
+    'new gate, and #14907 requires the instructions never be key-gated.')
+  // Wrappers a brace-keyed count cannot see, counted separately at ZERO.
+  assert.equal((owner.match(/\{\s*Boolean\s*\(\s*harnessKey\s*\)/g) || []).length, 0,
+    'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a brace-keyed count')
+  // A NEGATED gate is its own ban: it hides the instructions from exactly the
+  // user who HAS a key. `!+` (any bang count) after an optional wrapping paren.
+  assert.equal((owner.match(/\{\s*\(*\s*!+\s*harnessKey\s*(?![}])/g) || []).length, 0,
     'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
     'the setup instructions from exactly the user who HAS a key')
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
