@@ -2370,8 +2370,10 @@ assert_contains "(t25) …and the log SAYS the anchor held but the projection di
 # ── (t20b) THE FRAME IS A STRING, NOT A POSITION — the DECLARED residual ─────
 # ⛔ THE LIMIT THIS PINS, MEASURED. `(t20)` refuses a relocation between `def alpha()`
 # and `def zulu()` — DIFFERENT heading text. Two DISTINCT scopes that share the SAME
-# text (two `def handler(event):` at column 0, two duplicate markdown headings, two
-# letter-initial lines in a driverless text file) render the SAME frame, so a
+# text (two `def handler(event):` at column 0, two identical letter-initial lines above
+# two different hunks, two letter-initial lines in a driverless text file — ⛔ a `##`
+# markdown heading is NOT one of these: git's frame is the last preceding `^[A-Za-z_$]`
+# line, so a `##` line never is one) render the SAME frame, so a
 # relocation between them projects IDENTICALLY.
 #
 # ⛔ AND A FIRST VERSION OF THIS ROW WAS VACUOUS — measured by the next review. It used

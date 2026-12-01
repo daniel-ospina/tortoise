@@ -215,8 +215,10 @@ name: ai-review-gate
 # API could not render (every read guard refuses — `(t24)`, `(t30)`, `(t32a)`-`(t33)`).
 # ⛔ THE RESIDUAL WIDENS, AND IS DECLARED RATHER THAN ABSORBED. It always included "a
 # relocation the projection cannot see" — a same-`+`/`-` move into a scope whose heading
-# TEXT is unchanged (a function signature that also appears on another scope, two duplicate
-# markdown headings, two letter-initial lines in a driverless text file), and
+# TEXT is unchanged (a function signature that also appears on another scope, two
+# identical letter-initial lines above two different hunks, two letter-initial lines in a
+# driverless text file — ⛔ a `## markdown heading` is NOT one: git's funcname is the last
+# preceding `^[A-Za-z_$]` line, so a `##` line can never be a frame), and
 # hunk-line-number-only moves that
 # rule (b) answers first. #4255 bounded the first with its two preconditions; #14926 does
 # not, so it now reaches a REBASE and a later push as well as a merge-forward, and
@@ -1056,8 +1058,10 @@ jobs:
             #   · (2) every gained commit is a MERGE commit — added because an ORDINARY
             #     commit could relocate the same lines inside one scope and still carry.
             # What those two closed is the SAME-SCOPE RELOCATION, whose heading TEXT is
-            # unchanged (a duplicate `def f():`, two duplicate markdown headings, two
-            # letter-initial lines in a driverless text file) — or a relocation the patch
+            # unchanged (a duplicate `def f():`, two identical letter-initial lines, two
+            # letter-initial lines in a driverless text file — a `##` markdown heading is
+            # never a frame, since git takes the last preceding `^[A-Za-z_$]` line), or a
+            # relocation the patch
             # projection cannot see at all because only the hunk's line numbers moved, in
             # which case the BINDING digest is unchanged too and rule (b) answers first.
             # #14926 re-decides that trade: a review accepted by the CHANGE must survive a
@@ -1451,11 +1455,11 @@ jobs:
               # ⛔ THE `patch_ancestry_unreadable` TERM IS REQUIRED HERE, AND AN EARLIER VERSION OF
               # THIS COMMENT ARGUED THE OPPOSITE — WRONGLY (review of #14930 reproduced it). That
               # version reasoned WITHIN ONE PROBE: `patch_newcommit` is set only inside the
-              # `for p_tok` loop, which runs after the branch-side guards (:1208, :1219-:1220,
-              # :1225, :1234), each of which `return 1`s on a read failure — so in a SINGLE probe
+              # `for p_tok` loop, which runs after the branch-side guards (:1217, :1228-:1229,
+              # :1234, :1243), each of which `return 1`s on a read failure — so in a SINGLE probe
               # the pair cannot occur. But the flags are INITIALISED ONCE, OUTSIDE the probe loop
-              # (:1313-:1320), and `patch_arm_ok "$line"` is called in the SAME SHELL
-              # (:1381 — no subshell, no command substitution), so a guard's `return 1` ends a
+              # (:1325-:1329), and `patch_arm_ok "$line"` is called in the SAME SHELL
+              # (:1390 — no subshell, no command substitution), so a guard's `return 1` ends a
               # PROBE, not a RUN, and never clears what an earlier probe set. With two distinct
               # signed stale records — the population `PATCH_PROBE_CAP` exists for — probe 1 can
               # set `patch_newcommit=1` and then fail SILENTLY on the ANCHOR (leaving

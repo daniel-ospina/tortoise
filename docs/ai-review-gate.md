@@ -200,12 +200,16 @@ entry condition closes that path.
   blind" but it is not zero, and it is declared rather than hidden:
 
   - **A relocation into a scope whose heading TEXT is unchanged** (a second function whose
-    signature text is identical, two duplicate markdown headings, two letter-initial lines
-    in a driverless text file) still projects identically — the frame is a STRING, not a
-    position, and every context line between the old and new position is dropped. It
-    cannot approve a new, edited, deleted or renamed line; it can carry a relocation of
-    already-reviewed lines WITHIN a scope **or BETWEEN two scopes whose heading text is
-    equal**. ⛔ Meaured and pinned from both sides: one hunk per side at DIFFERENT line
+    signature text is identical, two identical letter-initial lines above two different
+    hunks, two letter-initial lines in a driverless text file) still projects identically
+    — the frame is a STRING, not a position, and every context line between the old and new
+    position is dropped. ⛔ A `## markdown heading` is NOT one of these: git derives the
+    funcname from the last preceding line matching `^[A-Za-z_$]` (see the over-block bullet
+    below), so a `##` line can never be a frame and duplicate markdown headings do not by
+    themselves create one — measured: across 2,307 hunk headers touching `docs/*.md`, ZERO
+    begin with `#`. It cannot approve a new, edited, deleted or renamed line; it can carry
+    a relocation of already-reviewed lines WITHIN a scope **or BETWEEN two scopes whose
+    heading text is equal**. ⛔ Meaured and pinned from both sides: one hunk per side at DIFFERENT line
     ranges with the SAME heading text projects identically and carries end to end
     (`(t20e)`), while the same move into a differently-NAMED scope refuses (`(t20)`).
     ⛔ The boundary is the heading TEXT, not the hunk — an earlier revision of this bullet
