@@ -234,8 +234,18 @@ test('#14907 open P1 (applied at #14918 c16): block 4 describes the SETTING, nev
     'block 4 must describe the SETTING ("When on …"), not assert an observed filing')
   assert.doesNotMatch(block4, /Tortoise files the sessions/,
     'the present-fact sentence claimed filing that has not happened — it must not return')
-  assert.match(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[wizardConnectHarness\]/,
-    'the extra opt-in must be named for the leaves that require it, and only those')
+  // ⛔ The map is keyed by capture SEAM; `wizardConnectHarness` is a chooser LEAF.
+  // Asserting the LEAF form (as this pin first did) certified the wrong keying:
+  // `HARNESS_CAPTURE_REQUIRES_OPT_IN['codexDesktop']` is `undefined` while
+  // `HARNESS_RECORDER['codexDesktop'] === 'codex'`, so the clause silently
+  // disappeared on the one leaf whose recorder is gated by the opt-in. The pin
+  // now requires the indirection, which is what makes it follow the recorder.
+  assert.match(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[HARNESS_RECORDER\[wizardConnectHarness\]\]/,
+    'the opt-in clause must index the SEAM-keyed map through HARNESS_RECORDER — a leaf '
+    + 'lookup is undefined for codexDesktop and drops the clause on the leaf whose '
+    + 'recorder (codex) is the one TORTOISE_CAPTURE gates')
+  assert.doesNotMatch(block4, /HARNESS_CAPTURE_REQUIRES_OPT_IN\[wizardConnectHarness\]/,
+    'a bare LEAF index must not return — it is the bug, not the fix')
   assert.match(block4, /TORTOISE_CAPTURE=1/,
     'the per-leaf clause names the actual opt-in — a vague "opt in" is not the instruction')
 })
@@ -264,4 +274,29 @@ test('#14907 open P1 (applied at #14918 c16): the success line claims no recency
   assert.ok(statusAt < gateClose,
     'the live connection line must render INSIDE the picker gate — outside it, it '
     + 'prints on a page where no harness has been picked (#14907 P1)')
+})
+
+test('#14907 P2-6 (applied at #14918 c18): the capture disclosure survives on the Settings mount', () => {
+  // ⛔ Moving the disclosure to the harness step made it WIZARD-ONLY. Settings →
+  // Memory sources — which #14907 keeps as "the only way to change recording
+  // later" — then rendered the promise NOWHERE, and the three teach-human leaves
+  // (claude-desktop, claude-web, chatgpt) render it nowhere either, because block
+  // 4 requires a recorder.
+  //
+  // Counted, not sliced: there must be exactly TWO render sites — block 4 (the
+  // wizard, where recording is decided) and MemorySources (Settings, and the only
+  // one the teach-human leaves reach) — and the MemorySources one must be guarded
+  // off the wizard mount so each surface shows at most one. Falsifiable: delete the
+  // restored paragraph and the count drops to 1.
+  const sites = mainJsx.match(/className="dim small integration-disclosure"/g) || []
+  assert.equal(sites.length, 2,
+    'exactly two disclosure render sites: block 4 (harness step) and MemorySources '
+    + '(Settings + the teach-human leaves). Got ' + sites.length)
+  const guardAt = mainJsx.indexOf('{surface !== DEMAND_SURFACE_WIZARD && (')
+  assert.notEqual(guardAt, -1, 'the MemorySources disclosure must be guarded off the wizard mount')
+  const afterGuard = mainJsx.slice(guardAt, guardAt + 400)
+  assert.match(afterGuard, /className="dim small integration-disclosure"/,
+    'the guarded arm must be the disclosure itself')
+  assert.match(afterGuard, /Captured sessions are filed to your Organization/,
+    'the disclosure TEXT must be present, not just its class name')
 })

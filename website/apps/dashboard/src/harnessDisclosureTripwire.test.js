@@ -204,7 +204,13 @@ test('#3661: the done screen promises capture only where no opt-in gates it', ()
   // fails here rather than silently shipping a capture promise that cannot hold.
   assert.match(
     done,
-    /HARNESS_CAPTURE_REQUIRES_OPT_IN\[\s*wizardHarness\s*\]\s*\?\s*`[\s\S]*?\$\{\s*CAPTURE_OPT_IN_LINE\s*\}[\s\S]*?`\s*:\s*"Tortoise will capture your agent's sessions\. "/,
+    // ⛔ #14918 review cycle 18: index the map by SEAM, through HARNESS_RECORDER.
+    // `HARNESS_CAPTURE_REQUIRES_OPT_IN` is keyed by capture seam (its key set is
+    // pinned to `HARNESS_CAPTURE_INSTALL`'s four in `harnesses.test.js`) while
+    // `wizardHarness` is a chooser LEAF. The old bare-leaf form was `undefined` on
+    // `codexDesktop` — the one leaf whose recorder IS the `codex` seam that this
+    // opt-in gates — so the done screen promised an un-gated capture there.
+    /HARNESS_CAPTURE_REQUIRES_OPT_IN\[\s*HARNESS_RECORDER\[\s*wizardHarness\s*\]\s*\]\s*\?\s*`[\s\S]*?\$\{\s*CAPTURE_OPT_IN_LINE\s*\}[\s\S]*?`\s*:\s*"Tortoise will capture your agent's sessions\. "/,
     'the future-capture sentence must be the per-seam map choosing between the opt-in ' +
     'sentence (naming CAPTURE_OPT_IN_LINE) and the plain promise — never a blanket clause')
   // The receipt state is deliberately NOT gated: it reports an observed fact.

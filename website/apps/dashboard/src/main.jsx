@@ -10594,7 +10594,7 @@ function claimIntentInFlight() {
                                   <p>
                                     When on, sessions this machine records are filed to your
                                     Organization&apos;s graph and extracted into memory.
-                                    {HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardConnectHarness] && (
+                                    {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardConnectHarness]] && (
                                       <> For {displayName} that also requires{' '}
                                         <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
                                     )}
@@ -10878,7 +10878,17 @@ function claimIntentInFlight() {
                                     what is still required instead of promising the capture. Pi is
                                     the exception (installing the extension IS its opt-in), which is
                                     why the map decides rather than a blanket clause. */}
-                                {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardHarness]
+                                {/* ⛔ #14918 review cycle 18: index the map by SEAM, not by
+                                    leaf. `HARNESS_CAPTURE_REQUIRES_OPT_IN` is keyed by capture
+                                    seam (`harnesses.test.js` pins its key set to
+                                    `HARNESS_CAPTURE_INSTALL`'s four), while `wizardHarness` is a
+                                    chooser LEAF. They differ on exactly one value —
+                                    `HARNESS_RECORDER['codexDesktop'] === 'codex'` — so the direct
+                                    leaf lookup was `undefined` on the Codex Desktop leaf, which
+                                    is precisely the leaf whose recorder IS the codex recorder
+                                    that `TORTOISE_CAPTURE` gates. The indirection is what makes
+                                    the clause follow the recorder the leaf installs. */}
+                                {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardHarness]]
                                   ? `Tortoise will capture your agent's sessions once this machine opts in (export ${CAPTURE_OPT_IN_LINE}). `
                                   : "Tortoise will capture your agent's sessions. ")}
                                 {doneCaptureClaim === 'install-pending' && `Session capture is ${doneCaptureStatusLabel}. `}
@@ -13946,12 +13956,22 @@ function MemorySources(props) {
           {comingSoonShowMoreLabel({ expanded: comingSoonExpanded, hidden: comingSoon.hidden })}
         </button>
       )}
-      {/* #14907: the Organization-wide disclosure MOVED to the harness step,
-          under the recording switch — that is where recording is decided now,
-          and a sentence about captured sessions above a list of issue/document
-          sources described none of them. It is NOT deleted (the promise that you
-          can view and delete captured sessions has to be kept somewhere), so it
-          renders exactly once, on the page that records. */}
+      {/* #14907: the Organization-wide disclosure lives under the recording switch
+          on the harness step — that is where recording is decided now, and a
+          sentence about captured sessions above a list of issue/document sources
+          described none of them.
+          ⛔ #14918 review cycle 18: moving it there made it WIZARD-ONLY, so
+          Settings → Memory sources — the surface #14907 itself keeps as "the only
+          way to change recording later" — rendered the promise NOWHERE, and the
+          three teach-human leaves render it nowhere either (block 4 needs a
+          recorder). The paragraph is restored HERE, guarded off the wizard mount
+          so there is still exactly one per surface. */}
+      {surface !== DEMAND_SURFACE_WIZARD && (
+        <p className="dim small integration-disclosure">
+          Captured sessions are filed to your Organization&rsquo;s graph. View or delete them any time in
+          Settings &rarr; Captured sessions.
+        </p>
+      )}
 
       {/* ── Issues toggle ── */}
       <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={openTile !== 'issues'}>

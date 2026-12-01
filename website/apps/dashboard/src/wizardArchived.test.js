@@ -1699,7 +1699,13 @@ const COPY_READ_CENSUS = Object.freeze({
   // that gate drops `codexDesktop`, the one leaf whose install IS a recorder:
   // `HARNESS_SELF_INSTALL` is back to zero reads in this module and the map is
   // the single live read.)
-  HARNESS_RECORDER: [1, 0],
+  // #14918 c18: 1 → 3. The two opt-in clauses (block 4 and the done screen) now
+  // index the SEAM-keyed `HARNESS_CAPTURE_REQUIRES_OPT_IN` through
+  // `HARNESS_RECORDER[<leaf>]`, because a bare leaf index is `undefined` for
+  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam. Both
+  // are LIVE reads (they decide a shipped sentence), so this is the deliberate
+  // update the census's own message asks for.
+  HARNESS_RECORDER: [3, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
