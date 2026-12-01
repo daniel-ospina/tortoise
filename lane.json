@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-P12-1796093096-p4051100-8d709fce",
+  "_sha": "9b878911e6ec1b4c24182edd3b3e068a8b6028e4",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/P12.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/11609-last-three"
+    },
+    {
+      "kind": "sha",
+      "value": "6e1bfabef306bdba7bdeb54ef1c3504758888556"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.worktrees/P12"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 22200,
+  "duration_s": 21663,
+  "ended_at": 1796114759,
+  "exit_code": 143,
+  "heartbeat_at": 1796114759,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-P12-1796093096-p4051100-8d709fce",
+  "lease_until": 1796136959,
+  "pid": 4051100,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796093096,
+  "state": "FAILED",
+  "tag": "P12",
+  "worktree": "/home/cmux/.worktrees/P12"
+}
