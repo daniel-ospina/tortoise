@@ -787,7 +787,8 @@ and §4.2 records that too, because the log is inclusive).
     //    vendor — an :Object — and has no eventId to put here. `label` ranges over the epistemic four.
     "commitment_id":   "<the commitment's id — `eventId` for an :Event, `id` for :Point/:Object/:Subject>",
     "commitment_node": {"label": "Object", "objectKind": "feature"},   // or {"label":"Event","eventKind":"decision"}
-    "commitment_form": "chain",   // one of: chain | options | both (§6: one type, three topologies)
+    "commitment_form": "both",    // one of: chain | options | both (§6: one type, three topologies).
+                                  //   "both" here: the fixture carries a `chain[]` AND a real flip.
     "since":           "2026-03-14",
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
@@ -827,7 +828,7 @@ and §4.2 records that too, because the log is inclusive).
                                   // ⚠️ §7 step 2's `decision_not_an_event` is NOT a value here: it
                                   //    is the outcome of a measurement on the corpus, not a payload
                                   //    (a decision that is not an :Event cannot supply this
-                                  //    payload's `decision_id`/`decision_node` — §3.1 absence 3).
+                                  //    payload's `commitment_id`/`commitment_node` — §3.1 absence 3).
     "moved_by_withheld": null,    // EVIDENCE-LEVEL: why `moved_by` carries no causal word.
                                   //   TWO closed values, and neither touches the ranking —
                                   //   both leaders keep their values here:
@@ -942,7 +943,7 @@ decision is a `statement` Point, not an `:Event` with `eventKind: "decision"` �
 `reason` value on a payload**: after §6's split, `reason` carries exactly **one** runtime value
 (`insufficient_measured_options`) and `edge_messages_invalidated` lives on `moved_by_withheld` — so
 `decision_not_an_event` is neither field's value, and reading it back into either re-creates the collision
-the split ended. (A decision that is not an `:Event` cannot supply `decision_id`/`decision_node` at all,
+the split ended. (A decision that is not an `:Event` cannot supply `commitment_id`/`commitment_node` at all,
 §3.1 absence 3; §8.11 governs the emit path it would take.) The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
   treats a `statement` Point with an 8-row / 6-operator `IMPL` expansion as a decision with options. It is not: those `IMPL` sources
   are **reasons** (`"ColdPath offers a 9pm cutoff"` ⇒ the decision; `"our own van needs 48k"` ⇒ the decision),
