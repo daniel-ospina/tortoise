@@ -15301,6 +15301,11 @@ ROWED_BY_THIS_FOLD = (
     # variant surviving a round; `test_13826_write_gate.py`'s row records the
     # sibling that was found entirely unregistered).
     "test_13094_graphevent_home.py",
+    # #13094 steps 1–2 (PR #14937) — the record home's own suite, added by that
+    # PR and registered on `core` + `durations:` above. Listed for the reason the
+    # entry above states: the ENTRY-RULE pin iterates THIS tuple, so a file nobody
+    # names is invisible to it and a dropped `durations:` row would be silent.
+    "test_13094_graphevent_record_home.py",
     # #14012 — the pin/outside-view trio. All ADDED by this PR and registered on `core`
     # + `durations:` above. Listed here because the ENTRY-RULE pin above iterates this
     # EXPLICIT tuple: a file nobody names is INVISIBLE to it, so dropping a

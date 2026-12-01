@@ -5210,6 +5210,13 @@ jobs:
           # it collects and skips) AND named here, the DUAL registration the
           # `#14002` entry above describes; this job's leg gate fails on ANY skip,
           # which is what makes it RUN rather than pass by absence (#9551).
+          # #13094 steps 1–2: the change feed's record home. Its four LIVE legs
+          # drive the mirror and the coverage census against this job's DSN as the
+          # app role, and they SKIP on every other lane — so without this line the
+          # file would run only where it cannot execute them and the leg gate
+          # would never see them (review finding 2). Placed BEFORE the capstone for
+          # the same reason every other entry is: D10's policy drill re-applies the
+          # tenancy migration last.
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
@@ -5226,6 +5233,7 @@ jobs:
             tests/test_14002_record_only_journal.py \
             tests/test_14582_creation_hook.py \
             tests/test_9558_record_write_cost.py \
+            tests/test_13094_graphevent_record_home.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \

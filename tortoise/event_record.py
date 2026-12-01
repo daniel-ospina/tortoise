@@ -484,8 +484,27 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     for row in record_rows_:
         key = row.get("type") or ""
         record_types[key] = record_types.get(key, 0) + 1
-    graph_max = max((_seq(row) for row in graph_rows), default=None)
-    record_max = max((_seq(row) for row in record_rows_), default=None)
+    graph_seqs = [_seq(row) for row in graph_rows]
+    record_seqs = [_seq(row) for row in record_rows_]
+    # ⛔ AN UNORDERABLE COORDINATE IS A NO-VERDICT, NOT A TRACEBACK (review
+    # finding 3). `max()` over a population that mixes a parseable and an
+    # unparseable `seq` raises `TypeError` — the census that gates the cutover
+    # would crash instead of answering. The store admits a `seq` stored as a
+    # string (it is one of the three shapes that make an empty page look like the
+    # end of the feed), so the mixed population is reachable and the honest answer
+    # is "no verdict": a feed whose coordinates cannot all be ordered is not a
+    # population any `covered` claim can be made about.
+    unorderable = (graph_seqs.count(None) + record_seqs.count(None))
+    if unorderable:
+        verdict.update({"unorderable_seqs": unorderable})
+        verdict["reason"] = (
+            f"{unorderable} row(s) carry a `seq` that is not an integer, so the two "
+            "populations cannot be ordered against one another — a coordinate that "
+            "cannot be ordered is not a cursor, and no coverage verdict is "
+            "available")
+        return verdict
+    graph_max = max((s for s in graph_seqs if s is not None), default=None)
+    record_max = max((s for s in record_seqs if s is not None), default=None)
 
     verdict.update({
         "graph_max_seq": graph_max,
@@ -514,16 +533,22 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     return verdict
 
 
-def _seq(row: Mapping[str, Any]) -> Any:
+def _seq(row: Mapping[str, Any]) -> int | None:
+    """The row's `seq` as an integer, or ``None`` when it cannot be one.
+
+    ⛔ A NON-INTEGER COORDINATE IS NOT COERCED AND NOT ORDERED (review finding 3).
+    Coercing it to `0` would merge it into the FRONT of the order and could make a
+    short record read as covered; returning the RAW value (this module's first
+    cut) made `max()` over a mixed population raise `TypeError`. `None` fails
+    closed to `no_verdict` at the one caller, which is the only answer a feed whose
+    coordinates cannot all be ordered supports.
+    """
     value = row.get("seq")
+    if isinstance(value, bool):
+        # `bool` IS an `int` subclass, so `True` would otherwise order as 1 — the
+        # same trap `event_store.read_after` names for its own `limit`.
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
-        # A non-numeric `seq` is the shape that makes an empty page
-        # indistinguishable from the end of the feed (`tools/graphevent_home.py`
-        # names it for the journal walk). Coercing it to `0` would merge it into
-        # the FRONT of the order and could make a short record read as covered;
-        # returning the raw value keeps the comparison honest (an all-string
-        # population compares unequal to an all-int one, which is the verdict we
-        # want: no verdict, not a false cover).
-        return value
+        return None

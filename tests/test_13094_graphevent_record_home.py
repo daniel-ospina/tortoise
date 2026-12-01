@@ -379,11 +379,19 @@ def test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_is_broken(m
     mirror fault could reach `append_event`'s `#9208` handler, the read-back
     would find the graph row and report `False` as a "duplicate" — i.e. a mirror
     bug would be reported as a retry artifact on a row that landed. This pin
-    drives the REAL `append_event` with a mirror that raises on every call.
+    drives the REAL `append_event` with a mirror that raises on EVERY call.
+
+    ⛔ THE FAULT IS INJECTED, not hoped for (review finding 4): the first cut
+    defined `explode` and never wired it, so the leg relied on a real connect to
+    the fixture's DSN failing — the stated fault class was untested and the pass
+    condition was environment-coupled (a reachable DSN would have mirrored the row
+    and the assert would have reddened; an unreachable one added a
+    `CONNECT_TIMEOUT_SECONDS` wait per iteration to a `core` shard).
     """
     def explode(_dsn):
         raise RuntimeError("the record is unreachable")
 
+    monkeypatch.setattr("tortoise.record_writer._default_connect", explode)
     with _arm(monkeypatch):
         for i in range(3):
             proj = _proj()
@@ -393,6 +401,7 @@ def test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_is_broken(m
             assert len(proj.g.creates) == 1
     assert len(er.deficits()) == 1 and er.deficits()[0]["lost"] == 3, (
         "every refused mirror row is counted, so the hole is visible")
+    assert er.deficits()[0]["stage"] == "insert"
     assert event_store.degraded(_proj()) is None, (
         "the FEED is healthy: the graph holds all three rows")
 
@@ -466,6 +475,56 @@ def test_a_failed_graph_write_still_mirrors_nothing(monkeypatch):
 def _row(seq: int, eid: str, type_: str = "PointAdded") -> dict:
     return {"seq": seq, "event_id": eid, "type": type_, "ts": "2026-12-01T00:00:00Z",
             "payload": {"n": seq}}
+
+
+def test_a_by_value_tenant_reaches_the_mirror_through_the_emit_door(monkeypatch):
+    """Finding 1's pin: the CARRIED tenant travels with the append.
+
+    The hosted REST lane binds its tenant BY VALUE and enters no ambient scope by
+    design, so an ambient-only resolution answers `no_tenant` there — the mirror
+    would refuse 100% of appends on the one lane built for multi-tenancy, the
+    record would stay empty, and `compare()` reports an empty record as
+    `no_verdict` (not `short`), so the coverage gate could never catch it. That is
+    `#10067` one level over, and the fix is the same: pass the carried tenant.
+
+    ⛔ This drives the REAL `sdk._emit_event` and captures what it hands
+    `append_event`, because asserting the source text would pass for a call site
+    that never executes. The stub supplies the three handles the door touches
+    before and after the append; the append itself is replaced.
+    """
+    from unittest.mock import patch
+
+    from tortoise.sdk import TortoiseSDK
+
+    captured: dict = {}
+
+    def fake_append(proj, seq, type_, payload, event_id, **kwargs):
+        captured.update(kwargs)
+        return True
+
+    class _Stub:
+        _record_tenant = ("org-carried", "graph-carried")
+
+        def _get_proj(self):
+            return object()
+
+        def _ulid(self):
+            return "ev-carried"
+
+        def _get_event_log(self):
+            return None
+
+        def _record_write_without_journal(self, *a, **k):
+            return None
+
+    emit = TortoiseSDK._emit_event.__get__(_Stub(), _Stub)
+    with patch.object(event_store, "append_event", fake_append), \
+            patch.object(event_store, "ensure_event_schema", lambda _p: None), \
+            patch.object(event_store, "next_seq", lambda _p: 1):
+        emit("PointAdded", {"id": "p1"}, point={"id": "p1"})
+    assert captured.get("mirror_tenant") == ("org-carried", "graph-carried"), (
+        f"the emit door passed {captured!r} — without the CARRIED tenant the "
+        "mirror refuses every append on the by-value lane (#10067's shape)")
 
 
 def test_a_fully_mirrored_population_is_covered():
@@ -555,18 +614,30 @@ def test_a_walk_that_contradicts_the_graphs_own_count_is_no_verdict():
 
 
 def test_a_non_numeric_seq_cannot_be_coerced_into_agreement():
-    """A coordinate the store admits but nothing can ORDER must not be zeroed.
+    """A coordinate the store admits but nothing can ORDER is a NO-VERDICT.
 
     A `seq` stored as a string is one of the three shapes that make an empty page
-    indistinguishable from the end of the feed; the honest comparison keeps an
-    unparseable value as it is, so it can never compare equal to a real integer
-    coordinate and quietly certify coverage. A NUMERIC string (`"5"`) is a
-    different case and IS coerced — the cursor it names is the same one.
+    indistinguishable from the end of the feed. Coercing it to `0` would merge it
+    into the front of the order and could certify a short record as covered; the
+    first cut returned the RAW value instead, which made `max()` raise `TypeError`
+    over a MIXED population (review finding 3) — a census that tracebacks cannot
+    gate anything. `None` fails closed to `no_verdict`.
     """
     graph = [{"seq": "abc", "event_id": "a", "type": "T"}]
     record = [{"seq": 0, "event_id": "a", "type": "T"}]
-    assert er.compare(graph, record)["verdict"] == er.SHORT, (
+    assert er.compare(graph, record)["verdict"] == er.NO_VERDICT, (
         "an unparseable coordinate was coerced into agreement")
+    # The mixed population is the reachable shape, and it is the one that used to
+    # raise: `max([5, 'abc'])` is a TypeError, not a verdict.
+    mixed = [{"seq": 5, "event_id": "a", "type": "T"},
+             {"seq": "abc", "event_id": "b", "type": "T"}]
+    verdict = er.compare(mixed, [dict(row) for row in mixed])
+    assert verdict["verdict"] == er.NO_VERDICT and verdict["unorderable_seqs"] == 2, verdict
+    assert "cannot be ordered" in verdict["reason"]
+    # `bool` is an `int` subclass, so `True` must not order as 1 — the same trap
+    # `event_store.read_after` names for its own `limit`.
+    assert er.compare([{"seq": True, "event_id": "a", "type": "T"}],
+                      [{"seq": True, "event_id": "a", "type": "T"}])["verdict"] == er.NO_VERDICT
     numeric = [{"seq": "5", "event_id": "a", "type": "T"}]
     assert er.compare(numeric, [{"seq": 5, "event_id": "a", "type": "T"}])["verdict"] == er.COVERED, (
         "a numeric string names the same cursor as the integer it spells")
