@@ -290,11 +290,20 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   for (let p = mainJsx.lastIndexOf('</>)}', statusAt); p > gateOpen; p = mainJsx.lastIndexOf('</>)}', p - 1)) {
     if (onlyTrivia(mainJsx.slice(p + '</>)}'.length, statusAt))) { gateClose = p; break }
   }
-  assert.ok(gateClose > gateOpen, 'the picker gate close must follow its open')
-  assert.ok(statusAt > gateClose,
-    'the live connection region must render OUTSIDE the picker gate — inside it, it mounts in '
-    + 'the same frame as its child when the pick is already known, so the status announcement '
-    + 'never fires (#14918 cycle 22 / the cycle-6 rule)')
+  // ⛔ THIS IS THE ASSERT THAT CATCHES THE c16 PLACEMENT, and it is the only one that can.
+  // A review measured that the old `statusAt > gateClose` was UNFIREABLE: `gateClose` is found by
+  // searching BACKWARD from `statusAt`, so it is `≤ statusAt` by construction and the assert
+  // could never fail — a dead guard reported as evidence. It is gone. What actually
+  // discriminates is the search itself: the close must exist with nothing but whitespace or
+  // comment text between it and the region. Put the region INSIDE the gate and no such close
+  // exists (`gateClose` stays -1); re-gate the region below the close and the window is no
+  // longer trivia. Both measured red at 11/1, with the message below.
+  assert.ok(gateClose !== -1,
+    'the live connection region must render OUTSIDE the picker gate: no `</>)}` closes the '
+    + 'picker gate before it with only whitespace/comments in between, which means the region is '
+    + 'inside the gate (it mounts in the same frame as its child when the pick is already known, '
+    + 'so the status announcement never fires — #14918 cycle 22 / the cycle-6 rule), or a gate '
+    + 'opened between the close and the region')
   // ── the region's own tag must not depend on the pick ─────────────────────────────────
   // `hidden={!wizardHarness}` / `aria-hidden={!wizardHarness}` / a pick-dependent style all
   // keep the region out of the a11y tree until a harness exists, so its exposure lands in the
@@ -321,8 +330,12 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // A gate on the `.harness-connect` CONTAINER itself is likewise not caught (before the
   // window, self-announcing).
   const connectAt = mainJsx.lastIndexOf('<div className="harness-connect">', gateOpen)
-  assert.ok(connectAt !== -1 && connectAt < gateOpen,
-    'the connect container must open before the picker gate — re-derive this pin')
+  // Only the EXISTENCE half can fail: `lastIndexOf(…, gateOpen)` cannot return a position at or
+  // after `gateOpen`, and the two markers cannot share an offset, so the old `connectAt < gateOpen`
+  // conjunct was unfireable (measured: a second container marker inserted before the gate stayed
+  // 12/0). Asserting the half that can fail instead of pairing it with one that cannot.
+  assert.notEqual(connectAt, -1,
+    'the connect container moved — re-derive this pin')
   assert.doesNotMatch(
     mainJsx.slice(connectAt, gateOpen),
     /\{\s*[^{}]{0,64}?wizardHarness\s*\)*\s*(?:&&|\?)/,
