@@ -22,8 +22,9 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 > wrong most of the time and would read as the tool scolding you. The only honest claim is the narrow one:
 > **the support for this has moved since you committed.**
 >
-> The file was renamed to match its real subject. The old path is recorded here so an inbound link resolves to
-> the right document rather than a 404.
+> The file was renamed to match its real subject. The old path is recorded here, and the rename is relayed on
+> `#14404` — so a lane or a reader holding the old path finds the right document. ⚠️ No stub file exists at the old
+> path, so an inbound **link** to it still 404s; the record here is a pointer for a reader, not a redirect.
 
 **Status:** design record. **No code in this change.** It answers `#14404`'s design question and the
 
@@ -88,7 +89,7 @@ used it. §8 names the interrupt path as deliberately unbuilt.
    `effective_n` per link), not a filter that decides what a customer is told.
 9. **Annulment, supersession and support drift are three different things** (§5). Annulment **as a state** is
    unrepresentable, by ruling (`#13100`). ⚠️ The record can still be **destroyed** (`delete_knowledge` resolves
-   an `:Event` by `eventId` and `_delete_entity` runs `DETACH DELETE`) — deletion is not annulment, and §6 states
+   an `:Event` by `eventId` and `_delete_entity` runs `DETACH DELETE`) — deletion is not annulment, and §5 states
    the difference rather than claiming the record is undeletable.
 10. The design needs **no new kind, no new semantics word, no new predicate, no MCP tool, no SDK method**.
     It needs one reader, two event types, and two entries in `sdk._GRAPH_EVENT_TYPES` — a **tenant-visible
@@ -382,11 +383,11 @@ Three measured absences that shape the design:
    a journal has no per-point history at all. ⇒ the delta's baseline must be **the detector's own previous
    event payload**, not a journal replay.
 2. **No decision-level event exists**, and `GET /v1/entities/{id}/belief` discloses it — the quote below is
-**verbatim**, and it names the phasing type by its own name, not this document's: ⚠️ `hosted_api`'s docstring
-says ``PreferenceFlipped``; **this document proposes `CommitmentSupportMoved`**, so the docstring must be
-updated in the same change that lands the type (otherwise a verifier greps the new name, finds only the old,
-and reads this evidence as fabricated). *"The delta, and a
-   decision-level ``CommitmentSupportMoved`` event, are Phase C and are NOT claimed here."* This document is that
+   **verbatim**, and it names the phasing type by its own name, not this document's: ⚠️ `hosted_api`'s docstring
+   says ``PreferenceFlipped``; **this document proposes `CommitmentSupportMoved`**, so the docstring must be
+   updated in the same change that lands the type (otherwise a verifier greps the new name, finds only the old,
+   and reads this evidence as fabricated). *"The delta, and a
+   decision-level ``PreferenceFlipped`` event, are Phase C and are NOT claimed here."* This document is that
    Phase C's design, narrowed by the owner's scope ruling.
 3. **The `#14592` tool surface could not read the Events**, so `eventKind` is unestablished. `list_knowledge`'s
    kinds are `claim, source, source_reliability, batch, namespace, topic, diary` — no `event`; the run's
