@@ -19,6 +19,21 @@ pi has **two** MCP loaders, and they read **different files**. Neither is a fall
 > (`docs/security.md#understand-project-trust` — a path relative to pi's own `docs/`) is
 > granted. A project entry replaces a user-level entry with the same name."*
 
+⛔ **THE SENTENCE AFTER THAT ONE IS THE OTHER HALF, AND MODELING ONLY THE FIRST WAS A
+FALSE DOWN.** `docs/mcp.md:34`:
+
+> *"A project entry without `command`, `url`, or `type` overrides only `enabled`, `exposure`, and
+> `toolExposure` of the user-level server with the same name and keeps the rest, including `env`,
+> `headers`, and `auth`."*
+
+which is `isOverride()` in `dist/extensions/mcp/config.js` — `command === undefined && url ===
+undefined && type === undefined`. A project layer declaring `{"enabled": false}` therefore turns the
+USER server off; it does not replace it, and it does not make the base disappear. Modeling only the
+replacement arm made `classify` answer `command-missing` ("the harness cannot load it") about a server
+`pi mcp list` reported as loaded. Also from that file: on a validation error the override is
+**discarded and the base kept** (`servers.set` is never reached), so a bad `enabled` in an override is
+not "the tools are NOT present" either.
+
 Its eager mechanism is **`exposure`**, and its default is *not* eager — `docs/mcp.md:195`:
 
 > *"`codemode` (default) — Callable from codemode scripts, but **neither declared to the model nor
@@ -142,7 +157,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 37 tests. The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 39 tests. The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -151,7 +166,7 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `37 passed`.
+At the fix's head: `39 passed`.
 
 ⛔ THE NINE TESTS ADDED SINCE ARE THE TRUST ARMS, AND THEY ARE RED ON THE BASE BY CONSTRUCTION:
 they call `mcp_selfcheck.pi_project_trust`, which does not exist at `c83f59b67d`, so the base run reds

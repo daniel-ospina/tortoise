@@ -934,17 +934,40 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
     if not layers:
         return None, None, read, ENTRY_ABSENT
     if merge_mode == "replace" and len(layers) > 1:
-        # ⛔ THE PROJECT ENTRY WINS WHOLE. pi's built-in does not merge field by field
-        # (`docs/mcp.md`: "A project entry replaces a user-level entry with the same
-        # name"), so the most specific layer IS the effective config. Reading the
-        # pair as a delta manufactured an entry pi never loads — measured with the
-        # documented split (credentials in `~/.pi/agent/mcp.json`, a bare `{"url"}`
-        # requiring the server in `.pi/mcp.json`): the verifier inherited `headers`,
-        # said "carries a credential", probed WITH a bearer pi never sends, and could
-        # print `ok` for an install that gets 401. It also made a project entry that
-        # declares BOTH transports read as an "ambiguous delta" (base stands) while
-        # pi simply runs the project entry over `url`.
-        layers = layers[:1]
+        # ⛔ TWO ARMS, AND SKIPPING THE SECOND WAS A FALSE DOWN. pi's built-in
+        # (`dist/extensions/mcp/config.js`) treats a project entry that declares a
+        # TRANSPORT as a replacement, and one that declares NONE of `command`/`url`/
+        # `type` as an OVERRIDE of the user entry — `isOverride()` — applying only
+        # `enabled`/`exposure`/`toolExposure` and keeping the rest "including `env`,
+        # `headers`, and `auth`" (`docs/mcp.md`, the sentence right after the
+        # replacement one). Replacing on the override arm read a healthy install as
+        # `command-missing` ("the harness cannot load it") about a server pi
+        # connects, and the installer then rewrote the override away.
+        OVERRIDE_KEYS = ("enabled", "exposure", "toolExposure")
+        TRANSPORT_MARKERS = ("command", "url", "type")
+        top_source, top_entry = layers[0]
+        if any(field in top_entry for field in TRANSPORT_MARKERS):
+            # REPLACEMENT: the project entry IS the config, whole. Field-merging here
+            # manufactured an entry pi never loads (round 4: inherited `headers` → a
+            # probe sent a bearer pi never sends).
+            layers = layers[:1]
+        else:
+            # OVERRIDE: the base entry stands, and only a VALID override value is
+            # applied. pi validates the merged result and, when the validator
+            # refuses, pushes a config error and KEEPS THE BASE
+            # (`servers.set(...)` is never reached) — so a bad `enabled` in a project
+            # override must not become "the tools are NOT present" here.
+            base_entry = layers[-1][1]
+            merged = dict(base_entry)
+            for field in OVERRIDE_KEYS:
+                if field not in top_entry:
+                    continue
+                value = top_entry[field]
+                valid = (isinstance(value, bool) if field == "enabled"
+                         else isinstance(value, str))
+                if valid:
+                    merged[field] = value
+            layers = [(top_source, merged)]
     # Merge the way `mergeMcpLayers` does, most specific layer first.
     #
     # ⛔ A FIELD-WISE `dict.update` IS NOT THIS MERGE, and it is not a near miss: the

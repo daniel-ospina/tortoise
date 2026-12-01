@@ -711,3 +711,65 @@ def test_settings_and_extensions_are_resolved_at_the_CWD(project, tmp_path, monk
     (ext / "index.ts").write_text("// vendored\n", encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(sub) is False, (
         "the vendored extension lives at the repo root; `sub` loads `sub/.pi/extensions`")
+
+
+def test_a_project_OVERRIDE_inherits_the_base_and_keeps_it_LIVE(
+        project, tmp_path, monkeypatch):
+    """An entry with NO transport OVERRIDES the user server; it does not replace it.
+
+    ⛔ THIS IS THE REGRESSION THE FIRST REPLACE MODEL INTRODUCED. pi's `isOverride()`
+    is `command === undefined && url === undefined && type === undefined`, and that
+    arm applies only `enabled`/`exposure`/`toolExposure`, keeping \"the rest, including
+    `env`, `headers`, and `auth`\" (`docs/mcp.md:34`). Replacing unconditionally made
+    `classify` answer `command-missing` — \"the harness cannot load it\" — about a
+    server `pi mcp list` reports as loaded, and the installer then rewrote the
+    override away.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://api.example.invalid/mcp",
+            "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}}}),
+        encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+
+    for override in ({"enabled": True}, {"exposure": "direct"},
+                     {"enabled": True, "exposure": "direct"}):
+        (project / ".pi" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": override}}), encoding="utf-8")
+        verdict = mcp_selfcheck.classify("pi", project_dir=project)
+        assert verdict.status != mcp_selfcheck.ENTRY_ABSENT, (
+            f"an override with no transport still names a server pi loads: {verdict.line()}")
+        assert verdict.status != mcp_selfcheck.PROJECT_NOT_TRUSTED, verdict.line()
+        _source, entry, _read, _status = mcp_selfcheck.read_entry(
+            "pi", project_dir=project)
+        assert entry is not None and entry.get("url") == "https://api.example.invalid/mcp", (
+            f"the base transport must be INHERITED by an override, got {entry}")
+        for key, value in override.items():
+            assert entry.get(key) == value, f"the override `{key}` must be applied: {entry}"
+        # ... and a credential the override did not set is still inherited, which is
+        # exactly what the replacement arm must NOT do for a transport-declaring entry.
+        assert "headers" in entry
+
+
+def test_a_REJECTED_override_value_leaves_the_base_LIVE(project, tmp_path, monkeypatch):
+    """pi validates `{...base, ...override}` and KEEPS THE BASE when it refuses.
+
+    ⛔ `servers.set(...)` is never reached on a validation error, so a bad `enabled`
+    in a project override does not remove the server: the earlier text asserted "pi
+    drops the whole entry, so the tools are NOT present" about a server pi still
+    connected.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(project.resolve()): True})
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"url": "https://api.example.invalid/mcp"}}}),
+        encoding="utf-8")
+    (project / ".pi").mkdir(exist_ok=True)
+    (project / ".pi" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"tortoise": {"enabled": "false"}}}), encoding="utf-8")
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert verdict.status not in (mcp_selfcheck.ENTRY_INVALID,
+                                  mcp_selfcheck.ENTRY_DISABLED), (
+        f"the override simply fails to apply; the base entry is still live: {verdict.line()}")
