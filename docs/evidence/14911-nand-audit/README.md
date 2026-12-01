@@ -1,3 +1,15 @@
+---
+title: "#14911 — NAND operator audit: every operator classified, nothing sampled"
+type: evidence
+domain: platform
+doc_status: live
+created: 2026-12-01
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph, epistemic belief layer, NAND operators, mechanism conformance
+aboutObjects: "#14911, #14922, #14910, nand_contradictions, docs/evidence/14911-nand-audit/nand-classification.json"
+ownedBy: epistemic-team
+---
+
 # #14911 — NAND operator audit (evidence bundle)
 
 Settles `#14922`'s claim that *"NAND goes over-firing: 0 → 44–50"* with a measured rate instead of
