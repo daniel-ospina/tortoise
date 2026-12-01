@@ -2994,13 +2994,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             f"MATCH (n:Point) WHERE {_kinds_w('n')} "
             "AND n.validFrom IS NOT NULL AND n.validTo IS NOT NULL "
             "RETURN n.id, n.validFrom, n.validTo, n.status, "
-            "coalesce(n.outdated, false), "
-            # #14796: the POSITION axis rides the same page, so the branch below
-            # asks the two-axis rule — a claim ended only by `isClosed` / a
-            # `terminal` slot is frozen by the same SDK-wide guard (#9649) and the
-            # executable-looking `tortoise_update_point` remedy is unexecutable
-            # for it, which is the whole reason this branch exists.
-            "coalesce(n.isClosed, false), n.pipelineSlot "
+            "coalesce(n.outdated, false) "
             # `n.id` is NOT unique (colliding ids are a tested shape), so
             # ordering by it alone is not a total order. This scan pages with
             # SKIP/LIMIT, and each page is a SEPARATE query, so a tie group
@@ -3014,8 +3008,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             f"SKIP {offset} LIMIT {CHECK8_PAGE}",
             params=params,
         )
-        for wid, w_from, w_to, w_status, w_outdated, w_closed, \
-                w_slot in window_rows:
+        for wid, w_from, w_to, w_status, w_outdated in window_rows:
             k_from = _created_sort_key(w_from)
             k_to = _created_sort_key(w_to)
             if k_from[0] != 0 or k_to[0] != 0:
@@ -3038,9 +3031,21 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
                     # and never PRESCRIBES one: a `tortoise_update_point(...)`
                     # call here would be the unexecutable repair the pre-#7819
                     # text handed out.
-                    if is_terminal_status(w_status, bool(w_outdated),
-                                          is_closed=w_closed,
-                                          stage_slot=w_slot):
+                    # ⛔ #14796 DECLARED EXCEPTION — the WORD axis only, and that
+                    # is the CORRECT read here, not a residual. This branch
+                    # exists to withhold a remedy that CANNOT run: the temporal
+                    # freeze is `_assert_lifecycle_guard`, whose fan-out query
+                    # (`live.LIFECYCLE_FANOUT_QUERY`) selects `is_operator`,
+                    # `status` and `outdated` — NO position column — so
+                    # `update_point(id, {'validTo': …})` SUCCEEDS on a claim
+                    # ended only by `isClosed` / a `terminal` slot. Passing the
+                    # axis here was tried and measured wrong: it told the
+                    # operator "Not repairable through the SDK" about a write
+                    # the SDK accepts. (The finding's severity is unconditional
+                    # — `high` at the `AuditIssue` below on BOTH branches — so
+                    # the axis cannot move it; only the remedy text.) Widening
+                    # the freeze itself is the write guard's residual (#13450).
+                    if is_terminal_status(w_status, bool(w_outdated)):
                         _fix = (
                             f"Not repairable through the SDK: point {wid} is a "
                             "terminal claim, whose temporal record every "

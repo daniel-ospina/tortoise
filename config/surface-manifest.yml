@@ -426,6 +426,19 @@ response_fields:
   unchanged_when_off: yes — the caller has to pass the parameter, so every pre-#2351 call returns rows with no claim_class
     key at all (byte-identical)
 - response: tortoise_search
+  field: isClosed
+  emitted_when: '#14796 — the POSITION axis of the currency rule, carried on the same channel and for the
+    same reason as `outdated` 12 lines down: `isClosed` ends a record while `status` still reads `live`, so a
+    reader that sees only the wire (the ask lane''s D8 decoration gate) could not tell a closed record from a
+    current one. Additive and emitted ONLY when set'
+  unchanged_when_off: n/a — not flag-gated; the key is absent on every hit that is not closed (and on every
+    hit from a graph that stores no marker), so those responses stay byte-identical
+- response: tortoise_search
+  field: pipelineSlot
+  emitted_when: '#14796 — the same POSITION axis, from the pipeline: a stage whose SLOT is `terminal` ends the
+    record (design §6). Emitted only when the point stores a slot'
+  unchanged_when_off: n/a — absent on every point with no pipeline position
+- response: tortoise_search
   field: outdated
   emitted_when: the legacy flag half of the terminal vocabulary is set on the Point (invalidate_point terminalises
     WITHOUT stamping status) — present only when true

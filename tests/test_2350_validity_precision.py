@@ -2204,6 +2204,38 @@ def test_embedded_fallback_decorates_a_falsey_but_present_start(lane):
         assert key not in plain[0], (key, plain[0])
 
 
+def test_embedded_fallback_decorates_the_position_axis_too(lane):
+    """#14796 review P1: the degraded TF-IDF fallback owes the POSITION half of
+    the terminal signal, not only the ``outdated`` flag.
+
+    ``fetch_point_epistemic_state`` returns ``isClosed``/``pipelineSlot`` and
+    ``SearchResult.to_dict`` puts both on the wire, but this mirror copied only
+    the word half. The ask lane's D8 gate then asked ``is_terminal_status(...,
+    is_closed=None)`` on this tier and reported a record ended by ``isClosed``
+    as an undegraded success — exactly the one-axis asymmetry #2294 closed for
+    the flag here. Both keys use ``to_dict``'s gates: the marker when set, the
+    slot whenever the store has one (not only ``terminal``).
+    """
+    from tortoise.sdk import _decorate_fallback_hits
+
+    sdk, _events = lane
+    closed = sdk._create_point("statement", "closed by marker", isClosed=True)
+    hits = _decorate_fallback_hits([{"id": closed["id"]}], sdk._get_proj().g)
+    assert hits[0].get("isClosed") is True, hits[0]
+
+    slotted = sdk._create_point("statement", "parked in a terminal slot",
+                                pipelineSlot="terminal")
+    hits2 = _decorate_fallback_hits([{"id": slotted["id"]}], sdk._get_proj().g)
+    assert hits2[0].get("pipelineSlot") == "terminal", hits2[0]
+
+    # control — neither key appears on a hit that carries neither marker, which
+    # is the additive rule `to_dict` states.
+    plain = sdk._create_point("statement", "no markers")
+    hits3 = _decorate_fallback_hits([{"id": plain["id"]}], sdk._get_proj().g)
+    for key in ("isClosed", "pipelineSlot"):
+        assert key not in hits3[0], (key, hits3[0])
+
+
 def test_assembly_window_rows_carry_the_precision_block(lane):
     sdk, _events = lane
     from tortoise.assembly import docker_walker_port
