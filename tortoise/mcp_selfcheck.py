@@ -1459,9 +1459,10 @@ def _classify(harness: str, *, project_dir: Path | None = None
                         f"loader(s) read "
                         f"{', '.join(active_layers(harness, project_dir)) or 'no layer'} "
                         f"(read: {', '.join(read) or 'none present'})"),
-                fix=(f"write the file the running loader reads: "
-                     f"`tortoise onboard --harness {harness}` (it now targets the "
-                     f"active loader), or enable {loader.name}"),
+                fix=(f"write the file the running loader reads "
+                     f"({', '.join(active_layers(harness, project_dir)) or 'no layer'}): "
+                     f"`tortoise onboard --harness {harness}` targets the active "
+                     f"loader, or enable {loader.name}"),
                 source=str(path),
                 configs_read=read)
         return Verdict(

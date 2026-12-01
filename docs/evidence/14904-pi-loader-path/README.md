@@ -1,0 +1,170 @@
+# #14904 — which file each pi loader reads, and what the installer wrote
+
+**Status:** evidence record for the fix in this PR. Every path and line number below was read at the
+head this document ships in. A line number is a claim about one build: re-check with the `grep`
+command beside each row rather than trusting the integer.
+
+---
+
+## 1 · The two loaders, quoted from their own sources
+
+pi has **two** MCP loaders, and they read **different files**. Neither is a fallback for the other.
+
+### 1a · pi's BUILT-IN loader
+
+`@earendil-works/pi-coding-agent/docs/mcp.md:32`:
+
+> *"Pi reads user-level servers from `~/.pi/agent/mcp.json` and project servers from `.pi/mcp.json`.
+> Project configuration is read only after [project trust](security.md#understand-project-trust) is
+> granted. A project entry replaces a user-level entry with the same name."*
+
+Its eager mechanism is **`exposure`**, and its default is *not* eager — `docs/mcp.md:195`:
+
+> *"`codemode` (default) — Callable from codemode scripts, but **neither declared to the model nor
+> listed in the codemode description**."*
+
+So on this loader an entry that omits `exposure` connects a server whose tools the model never sees —
+the same "present and invisible" failure as `lazy: true` (#14897), one loader over.
+
+⛔ **The project layer is gated.** Measured in an untrusted repo, `pi mcp list`:
+
+```text
+No MCP servers configured. Add them to <HOME>/.pi/agent/mcp.json or .pi/mcp.json.
+<repo>/.pi/mcp.json is ignored because the project is not trusted. Start pi in the project to trust it.
+```
+
+### 1b · the `mcp-client` EXTENSION
+
+`~/.pi/agent/extensions/mcp-client/index.ts` → `resolveMcpConfigPaths` (`grep -n 'export function
+resolveMcpConfigPaths' index.ts` → `:1247`):
+
+* **repo layer** — walk **up** from the cwd looking for `.mcp.json` (`:1268`), stopping at the git
+  top-level when one resolves; absent is normal.
+* **base layer** — `~/.pi/agent/.mcp.json` (`:1288`), resolved **whether or not** a repo file was found.
+* merged **per server, then per field**, the more specific layer winning each field it SETS.
+
+Its eager mechanism is **`lazy`** (tested as `cfg.lazy === true`), plus `timeoutMs`.
+
+### 1c · both run at once
+
+The built-in is replaced only by an extension that registers `/mcp` (`docs/mcp.md` §"Other MCP
+extensions"). `mcp-client` registers tools and hooks, **not** `/mcp` — `grep -n 'registerCommand'
+index.ts` → no match. So on a fleet box **both** loaders are live, each reading its own pair. That is
+why the fix writes ONE pair (the running loader's): the same server name in both pairs is two
+connections and a duplicate `mcp__tortoise__*` surface.
+
+---
+
+## 2 · What the installer wrote, and the delta
+
+Before this PR `tortoise/mcp_selfcheck.py` declared pi's files as the extension's pair only:
+
+```python
+HARNESS_CONFIG_PATHS["pi"] = (".mcp.json", "~/.pi/agent/.mcp.json")
+```
+
+and `HARNESS_LOADER_NOTES["pi"]` said so in prose — *"this proves the ENDPOINT answered, not that this
+install reads the file"*. The installer then wrote `.mcp.json` **on every box**, and the verifier read
+back the file it had just written.
+
+| box | file written (pre-fix) | file the running loader reads | result |
+|---|---|---|---|
+| pi with `mcp-client` | `.mcp.json` | `.mcp.json` | correct |
+| pi **without** it (the customer's) | `.mcp.json` | `.pi/mcp.json` / `~/.pi/agent/mcp.json` | **written, never read** |
+
+Measured on a scratch HOME with no extension, running the real binary:
+
+```text
+$ HOME=/tmp/r-a /usr/local/bin/pi mcp list        # entry in <repo>/.mcp.json
+No MCP servers configured. Add them to /tmp/h-stub/.pi/agent/mcp.json or .pi/mcp.json.
+```
+
+and `tortoise mcp-status` greened the same config, because its live call probes the **endpoint**.
+
+---
+
+## 3 · What the installer writes now
+
+`tortoise/mcp_selfcheck.py`:
+
+* `Loader` (`:148`) — a loader's layers, its **project-trust gate** (`True` / `False` / `None` =
+  not established), and its **tier field**.
+* `HARNESS_LOADERS` (`:190`) — pi has `mcp-client` and `pi-builtin`; the other four harnesses have one
+  loader each, with `trust_gated_project=None` where the harness's gate is **not established** (said,
+  not assumed).
+* `active_loaders` (`:349`) — detection: the extension's directory (user or project root) and pi's
+  `extensions` setting (`-mcp-client`, `-builtin:mcp`), so "installed but disabled" is its own answer.
+* `Verdict.loader` + three classes: `loader-ignores-file` (DOWN, exit 1 — the pre-fix shape),
+  `project-not-trusted` (ABSTENTION, exit 3), `no-loader` (DOWN, exit 1).
+
+`tortoise/harness_onboard.py`:
+
+* `_config_path` (`:462`) — `--scope auto` (`:511`) writes the layer the running loader reads
+  **unconditionally**: the project layer, except where that layer is KNOWN to be trust-gated, where the
+  user layer is the one read on every session. Explicit `--scope project|user` is honoured exactly.
+* `bridge_entry` (`:383`) — the eager key is the **loader's**: `lazy: false` + `timeoutMs` for the
+  extension; `exposure: "direct"` + `timeout: 60` (seconds) for the built-in.
+
+---
+
+## 4 · Proof
+
+### 4a · the loader actually reads it (scratch HOME, real binary)
+
+A minimal local stdio MCP server (one tool, `ping`) stood in for the hosted endpoint, because the
+hosted endpoint refuses this box's stored credential (`401`, see §5) — and the credential is a
+separate axis from the path:
+
+```text
+$ HOME=<scratch> /usr/local/bin/pi mcp list        # <scratch>/.pi/agent/mcp.json
+stub: connected, 1 tool (direct, global)
+  python3 /tmp/mcp_stub.py
+  tools: ping
+```
+
+`(direct, global)` is the loader reporting `exposure: "direct"` — the tools are declared to the model,
+no `mcp_load` and no `tool_search`. The same file written by `tortoise onboard --harness pi` on that
+box carries exactly that key.
+
+### 4b · `tortoise onboard --harness pi`, plain-pi box
+
+```text
+  · loader: pi-builtin (pi's built-in MCP support is enabled (the default)) is the mechanism that reads /tmp/h-e2e/.pi/agent/mcp.json
+wrote: /tmp/h-e2e/.pi/agent/mcp.json
+entry: type/command/args/env + "exposure": "direct", "timeout": 60
+```
+
+### 4c · red pre-fix, green post-fix (the test suite)
+
+`tests/test_14904_pi_loader_path.py` — 18 tests. Run against the **base commit** (a throwaway worktree
+at `c83f59b67d` with only the new test file copied in):
+
+```text
+17 failed, 1 passed
+```
+
+The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
+At the fix's head: `18 passed`.
+
+---
+
+## 5 · Not claimed, and not silently absorbed
+
+* **No recorded model-driven tool call.** The loader was proved to read the file and register the tool
+  (`pi mcp list` → `tools: ping`), but a *model* calling it needs a session and a working credential,
+  and the credential on this box is refused:
+
+  ```text
+  $ tortoise mcp-status --live
+  Tortoise MCP: DOWN [auth-rejected] … 401 Unauthorized … the key is present but invalid, revoked, or
+  for another organization; re-mint it and re-verify
+  ```
+
+  That 401 reproduces **without** this change and is a credential state, not a config state. The
+  product-side proof is the loader reading the file; the credential is a separate, named refusal.
+* **Claude Code / Cursor project-layer trust gates are `None` (UNKNOWN).** They are declared as
+  not-established rather than guessed: a guess here is how a green becomes a false pass.
+* **The dashboard's print-only config blocks** (`website/apps/dashboard/src/harnesses.js`) still emit
+  the extension's shape for pi. They are a copy-paste surface, not the installer; same root, different
+  surface, named here as OPEN rather than half-fixed.
+* **No MCP tool or public SDK surface change.**
