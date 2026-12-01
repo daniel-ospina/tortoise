@@ -9,109 +9,143 @@ Why this module exists
     P(candidate > baseline) = INTEGRAL_0^1 f_candidate(x) * F_baseline(x) dx
 
 The document's recipe for it was reviewed and found scaled by the quadrature
-weight sum (#14909 review, #14923). The reported scale factor was ONE symptom:
-``eval/confidence-comparison/`` measures four independent traps in this class of
-computation, and this module is the arithmetic that satisfies all four.
+weight sum (#14909 review, #14923). The reported scale factor was ONE symptom.
+``eval/confidence-comparison/`` carries a scenario for each trap below, and each
+expected value there is derived independently of this module.
 
-The four traps (each measured; each broken by a plausible implementation)
------------------------------------------------------------------------
+The traps this module is built to survive (each measured)
+---------------------------------------------------------
 1. **The weights are UN-NORMALISED.** ``quadrature.gauss_jacobi_01`` returns the
    raw Beta-kernel weights, which sum to ``2**(a+b-2) * B(a,b)`` — not to 1. A
-   plain weighted sum is not a probability. On the document's own fixture
+   plain weighted sum is not a probability. On the design record's fixture
    (``baseline=Beta(5.4,4.6)``, ``candidate=Beta(8.1,1.9)``) it returns
    ``3.8398587`` where the answer is ``0.9173021``. The factor is the
    *candidate's* own weight sum, so it lands on both sides of 1: a mid-mean
    ``Beta(6,6)`` candidate (sum ``0.369``) makes a true ``0.908`` read
    ``0.335`` — a silent miss, because a deflated value still looks like a
-   probability. Dividing by ``sum(w)`` fixes it.
-
+   probability.
 2. **The grid and the CDF must come from DIFFERENT distributions.**
-   ``P(candidate > baseline) = INTEGRAL f_candidate * F_baseline``, so the nodes
-   must be the CANDIDATE's and the CDF the BASELINE's. The inverted pairing
-   returns ``1 - P`` (``0.0826978`` on the fixture) — a wrong verdict that still
-   looks like a probability; pairing a distribution with itself returns exactly
+   ``P(candidate > baseline) = INTEGRAL f_candidate * F_baseline``. The inverted
+   pairing returns ``1 - P`` (``0.0826978`` on the fixture), which still looks
+   like a probability; pairing a distribution with itself returns exactly
    ``0.5``, which is the giveaway.
+3. **A fixed node count is not convergence.** At ``n=8`` two IDENTICAL options
+   read ``0.500033`` instead of ``0.5``, ``P(B>A) + P(A>B) = 1.0000667``, and the
+   error on a steep pair reaches ``3.7e-4`` — enough to flip the ``0.90`` label
+   on a pair that sits near it.
+4. **The raw weight sum itself overflows.** ``sum(w) = 2**(a+b-2) * B(a,b)``
+   leaves the double range once ``a+b`` exceeds ~1035 for a skewed belief (a
+   ``Beta(1500, 1)`` posterior — a perfectly ordinary well-evidenced certainty —
+   gives ``sum(w) = inf``). Dividing by it yields ``inf/inf = nan``, and a naive
+   ``min(1.0, max(0.0, nan))`` clamp turns that into ``0.0``: a credible option
+   reported as certainly not credible. ⇒ the weights are converted to a
+   PROBABILITY measure by scaling on their maximum before summing, so no
+   intermediate can leave the double range.
+5. **High-order grids go bad, silently.** ``roots_jacobi`` returns non-finite
+   nodes/weights for large ``beta`` at high order (measured: first failing ``n``
+   is 320 for ``(9, 991)`` and 256 for ``(2600, 2400)``). ⇒ every grid is
+   checked for finiteness, and a bad grid is treated as "this orientation is
+   unusable", never as a number.
 
-3. **A fixed node count silently breaks the identities.** At the document's
-   ``n=8`` the estimator is not exact even where the answer is known: two
-   IDENTICAL options must read exactly ``0.5`` by symmetry, and ``Beta(9,1.5)``
-   reads ``0.50003335``; the complement identity ``P(B>A) + P(A>B) = 1`` is off
-   by up to ``6.7e-5``, and the worst measured error on a steep pair is
-   ``3.7e-4``. This module refines the node count until the value stops moving,
-   so the identities hold to the stated tolerance.
+The self-check, and why it REFUSES rather than guesses
+------------------------------------------------------
+A fixed-order rule cannot resolve an integrand with an endpoint singularity — a
+baseline (or candidate) with ``a < 1`` makes its CDF's derivative infinite at 0 —
+and no amount of refinement hides that: the sequence simply stops moving
+somewhere wrong. So this module computes the probability in BOTH orientations,
 
-4. **The coupled (NAND) form is a JOINT probability, not a comparison of
-   marginal moments.** ``quadrature.tilted_moments`` returns the tilted
-   MARGINAL moments of both nodes — there is no pairwise probability in its
-   return value at all, so §7 step 6's "``tilted_moments`` + ``phi_nand``" cannot
-   produce the number the step compares against the independent form. The
-   quantity is instead
+    direct      = INTEGRAL f_candidate * F_baseline      (= the answer)
+    complement  = INTEGRAL f_baseline  * F_candidate      (= 1 - the answer)
 
-       P(c_b > c_a) = INTEGRAL INTEGRAL_{c_b > c_a} f_a f_b phi(c_a,c_b) / Z
+refines each until it stops moving, and then requires the two to agree. If
+neither orientation converges, or they converge to values that are not
+complementary, the answer is **not known** — and the module returns ``None``
+(or raises, with ``strict=True``) instead of a plausible-looking probability.
 
-   and the triangular region must NOT be taken as an upper-triangle sum on the
-   product grid: the indicator's step is a kink the Gauss rule cannot resolve
-   (measured ``~1e-2`` error at ``n=64``, and the ``phi -> 1`` limit then fails
-   to reproduce the independent form). This module integrates ``c_b`` out over
-   ``[c_a, 1]`` per outer node, which is smooth and converges.
+That is deliberate: the failure this lane was opened for was a number that looked
+like a probability and was not. A refusal is visible; a deflation is not. Measured
+reachable pairs this refuses (all of them have ``a < 0.3`` on one side):
+``candidate=Beta(0.2,0.3)`` against ``baseline=Beta(0.1003,30.116)`` — the true
+value is ``0.8969`` and neither orientation converges, so the module reports
+nothing rather than the ``0.9007`` a cap-exit used to return.
+
+The coupled (NAND) form
+-----------------------
+``P(c_b > c_a)`` under a joint belief ``p(c_a, c_b) PROPORTIONAL TO
+f_a(c_a) f_b(c_b) phi(c_a, c_b)``. ``quadrature.tilted_moments`` cannot produce
+it (it returns MARGINAL moments), and an upper-triangle sum on the product grid
+is a step discontinuity in a Gauss rule (~1e-2 wrong). This module integrates the
+candidate out over ``[c_a, 1]`` per outer node, in a variable that carries the
+candidate kernel's ``(1-u)**(b_c-1)`` endpoint weight EXACTLY, so exponential
+convergence survives a ``b_c < 1`` candidate. It calls ``quadrature.phi_nand``
+rather than re-spelling the potential, so a change to the mechanism (#12067)
+cannot leave this file computing a retired one.
 
 What this module deliberately does NOT do
 -----------------------------------------
-* It does not change an EP potential (#12067), and it does not touch confidence
-  propagation (#7813). It only computes a probability over a PAIR.
-* It does not decide what the bar means. ``leader_credible`` is a pairwise
-  measure; it is the field's standard answer for a TWO-option decision and is
-  not, on its own, a rank-stability measure for a multi-option ranking.
-* It does not apply to a comparison of the SAME option across two sweeps. Two
-  posteriors of one option, one derived from the other's evidence, are not
-  independent, so the independence integral does not answer that question.
-  Callers must pass two DISTINCT options (a flip), which is the only case
-  §4.2's ``leader_credible`` is read in.
+* No EP potential changes (#12067), no confidence-propagation changes (#7813).
+* No decision about what the bar means, and no rank-stability claim: a pairwise
+  probability is the field's standard answer for a TWO-option decision and is not
+  a stability measure for a multi-option ranking.
+* It is not for comparing the SAME option across two sweeps. Two posteriors of
+  one option, one derived from the other's evidence, are not independent, so the
+  independence integral does not answer that question. Pass two DISTINCT options
+  (a flip) — the only case §4.2 reads ``leader_credible`` in.
 
-Cost: the independent form is a few hundred ``betainc`` evaluations; the coupled
-form is ``n * m`` exponentials (worst measured case ``256 * 1024``, a few
-milliseconds). Both are per-pair, per-log-line.
+Cost: a few hundred ``betainc`` evaluations; the coupled form is ``n * m``
+exponentials (worst measured case a few milliseconds). Both are per pair.
 """
 from __future__ import annotations
+
+import math
 
 import numpy as np
 
 from tortoise.heavy_imports import import_scipy_special
-from tortoise.quadrature import gauss_jacobi_01
+from tortoise.quadrature import gauss_jacobi_01, phi_nand
 
-# The refinement bounds. `MIN_NODES` is the document's own convention (n_quad=8);
-# it is a STARTING point, not the answer (trap 3). The caps bound the cost of a
-# pathological pair; when a cap governs, the residual is the last measured
-# increment, and the steepest pair measured here (`Beta(0.5,0.5)` against
-# `Beta(30,1)`, whose CDF has a square-root singularity at the endpoints) lands
-# at `1.3e-8` — five orders below anything a 0.90 label can notice.
+_special = import_scipy_special()
+
+#: Refinement bounds. `MIN_NODES` is the design record's own convention (n_quad=8);
+#: it is a STARTING point, not the answer (trap 3). The caps bound the cost of a
+#: pair the rule cannot resolve — and hitting a cap without convergence now
+#: produces a refusal, never a number (see `_refine`).
 MIN_NODES = 8
 MAX_NODES = 512
-DEFAULT_TOL = 1e-10
+DEFAULT_TOL = 1e-11
+#: Two orientations must agree this closely before either is reported.
+AGREEMENT_TOL = 1e-7
+#: The coupled form's two orientations are compared more loosely: one partner being
+#: singular (e.g. `Beta(0.5,0.5)` next to `Beta(1,37.8)`) costs its outer rule accuracy,
+#: measured at 8.8e-4 of complement drift, while every well-conditioned pair is 1e-13.
+COUPLED_AGREEMENT_TOL = 1e-5
 
-#: The coupled form's inner rule is refined over this range.
-MIN_INNER = 64
+MIN_INNER = 32
 MAX_INNER = 1024
 
 
-def _scipy():
-    return import_scipy_special()
+class SuperiorityUnverifiable(ArithmeticError):
+    """Raised (with ``strict=True``) when the probability could not be established.
+
+    The estimator refuses rather than return a value it cannot justify: the class of
+    bug this lane exists for is a number that looked like a probability and was not.
+    """
 
 
-def _validate(belief: tuple[float, float], role: str) -> tuple[float, float]:
+def _validate(belief, role: str) -> tuple[float, float]:
     """A Beta posterior is ``alpha > 0`` and ``beta > 0`` — nothing else is a belief.
 
     A caller that passes a non-positive count gets a ``ValueError`` rather than a
-    plausible-looking probability: `roots_jacobi` raises for these anyway, and a
-    silent fallback (``_beta_mean`` answers 0.5 for a degenerate pair) would make
-    an unrankable option look like a tie — the failure §4.2's
+    plausible-looking probability. `roots_jacobi` raises for these anyway, and a
+    silent fallback (``_beta_mean`` answers 0.5 for a degenerate pair) would make an
+    unrankable option look like a tie — the failure §4.2's
     ``insufficient_measured_options`` exists to prevent.
     """
     try:
-        alpha, beta = (float(belief[0]), float(belief[1]))
-    except (TypeError, IndexError, ValueError) as exc:  # pragma: no cover - shape misuse
+        alpha, beta = float(belief[0]), float(belief[1])
+    except (TypeError, IndexError, ValueError) as exc:
         raise ValueError(f"{role} belief must be an (alpha, beta) pair, got {belief!r}") from exc
-    if not (np.isfinite(alpha) and np.isfinite(beta)):
+    if not (math.isfinite(alpha) and math.isfinite(beta)):
         raise ValueError(f"{role} belief has a non-finite parameter: {(alpha, beta)!r}")
     if alpha <= 0.0 or beta <= 0.0:
         raise ValueError(
@@ -121,16 +155,95 @@ def _validate(belief: tuple[float, float], role: str) -> tuple[float, float]:
     return alpha, beta
 
 
-def _independent_at(n: int, cand: tuple[float, float], base: tuple[float, float]) -> float:
-    """One evaluation of ``P(candidate > baseline)`` on an ``n``-node grid.
+def _probability_weights(n: int, alpha: float, beta: float) -> tuple[np.ndarray, np.ndarray] | None:
+    """Gauss-Jacobi nodes and NORMALISED (probability) weights for ``Beta(alpha, beta)``.
 
-    Trap 1: divide by ``sum(w)``. Trap 2: nodes from the CANDIDATE, CDF from the
-    BASELINE.
+    ``gauss_jacobi_01`` returns the raw kernel weights, which sum to
+    ``2**(a+b-2) * B(a,b)`` — trap 1 — and that sum leaves the double range for a
+    skewed belief with ``a+b`` over ~1035 — trap 4. Scaling on the maximum FIRST
+    makes every intermediate bounded, and the result still satisfies
+    ``E[g] = sum(p * g)`` because a common factor cancels in the ratio.
+
+    Returns ``None`` for a grid that is not finite (trap 5) — the caller treats that
+    orientation as unusable rather than as a number.
     """
-    a_c, b_c = cand
-    a_b, b_b = base
-    x, w = gauss_jacobi_01(n, a_c, b_c)
-    return float(np.sum(w * _scipy().betainc(a_b, b_b, x)) / np.sum(w))
+    x, w = gauss_jacobi_01(n, alpha, beta)
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(w))):
+        return None
+    largest = float(np.max(np.abs(w)))
+    if not math.isfinite(largest) or largest <= 0.0:
+        return None
+    w = w / largest
+    total = float(np.sum(w))
+    if not math.isfinite(total) or total <= 0.0:
+        return None
+    return x, w / total
+
+
+def _at(weight_side, cdf_side, n: int) -> float | None:
+    """``P(cdf_side <= weight_side)`` on an ``n``-node grid, or ``None`` if unusable.
+
+    ``P(candidate > baseline) = P(baseline <= candidate)``, so the ANSWER is
+    ``_at(candidate, baseline, n)`` — the candidate supplies the nodes/weights and the
+    baseline supplies only the CDF (trap 2).
+    """
+    grid = _probability_weights(n, weight_side[0], weight_side[1])
+    if grid is None:
+        return None
+    x, p = grid
+    value = float(np.sum(p * _special.betainc(cdf_side[0], cdf_side[1], x)))
+    return value if math.isfinite(value) else None
+
+
+def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float | None, int]:
+    """Double ``n`` until the value stops moving. Returns ``(value, n)``; ``None`` = no answer."""
+    previous = None
+    n = MIN_NODES
+    while True:
+        current = _at(weight_side, cdf_side, n)
+        if (
+            current is not None
+            and previous is not None
+            and abs(current - previous) <= tol * max(1.0, abs(current))
+        ):
+            return current, n
+        if current is not None:
+            previous = current
+        if n >= max_nodes:
+            # A cap exit is NOT an answer (trap 3, and both review passes on this
+            # module measured a cap exit returning a plausible wrong probability).
+            return None, n
+        n = min(n * 2, max_nodes)
+
+
+def _estimate(
+    candidate: tuple[float, float],
+    baseline: tuple[float, float],
+    *,
+    tol: float,
+    max_nodes: int,
+) -> tuple[float | None, str]:
+    """The cross-checked estimate, with the reason string for a refusal."""
+    direct, n_direct = _refine(candidate, baseline, tol=tol, max_nodes=max_nodes)
+    complement, n_complement = _refine(baseline, candidate, tol=tol, max_nodes=max_nodes)
+
+    if direct is not None and complement is not None:
+        drift = abs(direct + complement - 1.0)
+        if drift > AGREEMENT_TOL:
+            return None, (
+                f"the two orientations disagree: P={direct:.12f} and 1-P={1.0 - complement:.12f} "
+                f"differ by {drift:.2e} at n={n_direct}/{n_complement}"
+            )
+        # Both are consistent; average them, which cancels their residual errors.
+        return 0.5 * (direct + (1.0 - complement)), "both orientations"
+    if direct is not None:
+        return direct, f"candidate-weighted only (n={n_direct})"
+    if complement is not None:
+        return 1.0 - complement, f"baseline-weighted only (n={n_complement})"
+    return None, (
+        f"neither orientation converged by n={max_nodes} — the integrand is not resolved "
+        "at this order (typically a belief with alpha or beta below 1)"
+    )
 
 
 def probability_of_superiority(
@@ -139,31 +252,35 @@ def probability_of_superiority(
     *,
     tol: float = DEFAULT_TOL,
     max_nodes: int = MAX_NODES,
-) -> float:
+    strict: bool = False,
+) -> float | None:
     """``P(candidate > baseline)`` for independent Beta beliefs — the INDEPENDENT form.
 
-    ``candidate`` is the option whose posterior is under test (the document's
-    ``leader_now``); ``baseline`` is the reference it is compared against
-    (``leader_prev``). Both are ``(alpha, beta)``.
+    ``candidate`` is the option whose posterior is under test (the design record's
+    ``leader_now``); ``baseline`` is the reference (``leader_prev``). Both are
+    ``(alpha, beta)``.
 
-    Returns a probability in ``[0, 1]``. Exactly ``0.5`` (to ``tol``) for two
-    identical beliefs, and ``P(B>A) + P(A>B) == 1`` to ``tol`` — both are
-    symmetry identities, not coincidences (trap 3).
+    Returns a probability in ``[0, 1]``, or ``None`` when the estimator cannot
+    establish one (see the module docstring — a refusal is a result, and the caller
+    must record it as one rather than as a label). Pass ``strict=True`` to raise
+    :class:`SuperiorityUnverifiable` instead; either way no unjustified number is
+    returned.
+
+    Two identities hold to ``tol`` on a pair that converges: identical beliefs give
+    ``0.5``, and ``P(B>A) + P(A>B) = 1``.
 
     Raises ``ValueError`` for a belief that is not a Beta posterior.
     """
     cand = _validate(candidate, "candidate")
     base = _validate(baseline, "baseline")
-
-    previous = _independent_at(MIN_NODES, cand, base)
-    n = MIN_NODES
-    while n < max_nodes:
-        n = min(n * 2, max_nodes)
-        current = _independent_at(n, cand, base)
-        if abs(current - previous) <= tol * max(1.0, abs(current)):
-            return float(min(1.0, max(0.0, current)))
-        previous = current
-    return float(min(1.0, max(0.0, previous)))
+    value, reason = _estimate(cand, base, tol=tol, max_nodes=max_nodes)
+    if value is None:
+        if strict:
+            raise SuperiorityUnverifiable(
+                f"P({cand} > {base}) could not be established: {reason}"
+            )
+        return None
+    return float(min(1.0, max(0.0, value)))
 
 
 def coupled_probability_of_superiority(
@@ -171,94 +288,154 @@ def coupled_probability_of_superiority(
     baseline: tuple[float, float],
     *,
     coupling: float = 8.0,
-    tol: float = 1e-9,
-    max_nodes: int = 256,
+    tol: float = DEFAULT_TOL,
+    max_nodes: int = 128,
     max_inner: int = MAX_INNER,
-) -> float:
+    strict: bool = False,
+) -> float | None:
     """``P(c_b > c_a)`` under a NAND contradiction potential — the COUPLED form.
 
     The joint belief over the pair is
 
         p(c_a, c_b)  PROPORTIONAL TO  f_a(c_a) f_b(c_b) phi(c_a, c_b)
 
-    with ``phi(c_a, c_b) = exp(-coupling * c_a * c_b)`` — ``quadrature.phi_nand``'s
-    own potential and default weight, so a caller that uses ``compute_operator_weight``
-    passes its production weight here rather than re-spelling the exponential.
+    with ``phi`` from :func:`tortoise.quadrature.phi_nand` — the production potential
+    and its default weight. A caller using ``compute_operator_weight`` passes that
+    weight as ``coupling``.
 
-    Trap 4: this is a joint probability, and the ``c_b > c_a`` region is integrated
-    by substituting ``c_b = c_a + (1 - c_a) u`` for ``u`` in ``[0, 1]``, which
-    turns the triangle into a rectangle with a smooth integrand. The naive
-    upper-triangle sum on the product grid is a step discontinuity in a Gauss rule
-    and is measurably wrong (`~1e-2`), and it fails its own ``coupling -> 0``
-    limit.
+    The region ``c_b > c_a`` is integrated by substituting
+    ``c_b = c_a + (1 - c_a) * u`` for ``u`` in ``[0, 1]``, which turns the triangle
+    into a rectangle, and the inner rule carries the candidate kernel's
+    ``(1-u)**(b_c-1)`` endpoint weight in its WEIGHTS — so a ``b_c < 1`` candidate
+    (whose density is singular at ``c_b = 1``) converges exponentially instead of
+    biasing the answer. The naive upper-triangle sum this replaces is a step
+    discontinuity in a Gauss rule and is measurably wrong (~1e-2) *and* fails the
+    ``coupling -> 0`` limit below.
 
-    With ``coupling=0`` the potential is flat and this reduces to
-    :func:`probability_of_superiority` — the metamorphic anchor the eval asserts.
+    Metamorphic anchors the eval asserts: ``coupling=0`` must reproduce
+    :func:`probability_of_superiority`, and two IDENTICAL beliefs must give ``1/2``
+    exactly (the joint is symmetric).
 
-    Ties: ``P(c_a == c_b) = 0`` for continuous beliefs, so nothing is assigned to a
-    diagonal. (A discrete grid that sums an upper triangle DOES assign positive
-    weight to the diagonal and must give it half — otherwise two identical options
-    read ``0.483`` instead of ``0.5``. This estimator never forms that diagonal.)
-
-    Returns a probability in ``[0, 1]``.
+    Returns a probability in ``[0, 1]``, or ``None`` (or a raise with
+    ``strict=True``) when it cannot be established.
     """
     cand = _validate(candidate, "candidate")
     base = _validate(baseline, "baseline")
-    if not np.isfinite(coupling) or coupling < 0.0:
+    if not (math.isfinite(coupling) and coupling >= 0.0):
         raise ValueError(f"coupling must be finite and >= 0, got {coupling!r}")
 
-    special = _scipy()
+    forward = _coupled_one(cand, base, coupling, tol, max_nodes, max_inner)
+    # The joint is the same object with the two options renamed, so the two
+    # orientations must be complementary. Measured: 1.0000000000000 on every
+    # well-conditioned pair, and 8.8e-4 of drift when one partner is singular —
+    # which is exactly the case the single orientation cannot be trusted on.
+    backward = _coupled_one(base, cand, coupling, tol, max_nodes, max_inner)
+
+    if forward is not None and backward is not None:
+        drift = abs(forward + backward - 1.0)
+        if drift > COUPLED_AGREEMENT_TOL:
+            if strict:
+                raise SuperiorityUnverifiable(
+                    f"coupled P({cand} > {base}) is not self-consistent: the two orientations "
+                    f"differ by {drift:.2e} (typically a singular partner belief)"
+                )
+            return None
+        return float(min(1.0, max(0.0, 0.5 * (forward + (1.0 - backward)))))
+    if forward is not None:
+        return float(min(1.0, max(0.0, forward)))
+    if backward is not None:
+        return float(min(1.0, max(0.0, 1.0 - backward)))
+    if strict:
+        raise SuperiorityUnverifiable(
+            f"coupled P({cand} > {base}) did not converge by n={max_nodes}, m={max_inner} "
+            "(the integrand is not resolved at this order)"
+        )
+    return None
+
+
+def _coupled_one(
+    cand: tuple[float, float],
+    base: tuple[float, float],
+    coupling: float,
+    tol: float,
+    max_nodes: int,
+    max_inner: int,
+) -> float | None:
+    """One orientation of the coupled probability: ``P(candidate > baseline)``."""
     a_c, b_c = cand
     a_b, b_b = base
-    # The integrand is the CANDIDATE's density, so its normaliser is the one the
-    # inner rule needs (through betaln, so a large effective_n does not underflow
-    # B(a,b) to zero and turn the ratio into inf/0).
-    log_norm_c = special.betaln(a_c, b_c)
+    log_beta_c = float(_special.betaln(a_c, b_c))
 
-    def value_at(n: int, m: int) -> float:
-        # OUTER nodes are the BASELINE's: the outer integral pivots on the
-        # baseline value c_a, and the candidate is integrated above it. (Getting
-        # this backwards returns `1 - P`, the same inverted-verdict signature as
-        # trap 2 — measured, 0.0827 instead of 0.9173 on the fixture.)
-        xa, wa = gauss_jacobi_01(n, a_b, b_b)
-        pa = wa / np.sum(wa)
-        # Z: the full rectangle, on the same rule family. Both weight vectors
-        # carry their own kernel, so the densities are NOT multiplied in again.
-        xc, wc = gauss_jacobi_01(n, a_c, b_c)
-        pc = wc / np.sum(wc)
-        ca_col = xa.reshape(-1, 1)
-        cc_row = xc.reshape(1, -1)
-        z = float(np.sum(pa.reshape(-1, 1) * pc.reshape(1, -1) * np.exp(-coupling * ca_col * cc_row)))
-        if z <= 0.0:  # pragma: no cover - a self-consistent potential cannot do this
-            return 0.5
+    def outer_and_inner(n: int, m: int) -> float | None:
+        outer = _probability_weights(n, a_b, b_b)
+        if outer is None:
+            return None
+        ca, pa = outer
+        ca_col = ca.reshape(-1, 1)
 
-        # Numerator: integrate the CANDIDATE out over [c_a, 1] per outer node,
-        # via c_c = c_a + (1 - c_a) u (so d c_c = (1 - c_a) du). The inner rule is
-        # plain Gauss-Legendre: the candidate kernel is NOT inside its weights, so
-        # it is evaluated explicitly.
-        u, wu = special.roots_legendre(m)
-        u = (u + 1.0) / 2.0
-        wu = wu / 2.0
+        # Z = E_{c_a} [ E_{c_b ~ Beta(a_c,b_c)} [ phi ] ] — the full joint mass.
+        inner_full = _probability_weights(n, a_c, b_c)
+        if inner_full is None:
+            return None
+        cb_row, pb = inner_full
+        joint = phi_nand(ca.reshape(-1, 1), cb_row.reshape(1, -1), coupling)
+        z = float(np.sum(pa.reshape(-1, 1) * pb.reshape(1, -1) * joint))
+        if not math.isfinite(z) or z <= 0.0:
+            return None
+
+        # The candidate, integrated out over [c_a, 1] in u. The measure
+        # `_probability_weights(m, 1, b_c)` is proportional to `(1-u)**(b_c-1) du`,
+        # which is exactly the candidate kernel's endpoint factor, so the remaining
+        # integrand `c_b**(a_c-1) * phi` is smooth.
+        inner_rule = _probability_weights(m, 1.0, b_c)
+        if inner_rule is None:
+            return None
+        u, pu = inner_rule
         u_row = u.reshape(1, -1)
-        cc = ca_col + (1.0 - ca_col) * u_row
+        cb = ca_col + (1.0 - ca_col) * u_row
         with np.errstate(divide="ignore", invalid="ignore"):
-            log_f_c = (a_c - 1.0) * np.log(cc) + (b_c - 1.0) * np.log1p(-cc) - log_norm_c
-        f_c = np.exp(log_f_c)
-        inner = wu.reshape(1, -1) * f_c * np.exp(-coupling * ca_col * cc) * (1.0 - ca_col)
-        num = float(np.sum(pa.reshape(-1, 1) * inner))
-        return num / z
+            # f_c(c_b) * (1 - c_a) du, with the (1-u)**(b_c-1) factor carried by pu.
+            #   INT_0^1 f_c(c_b) (1-c_a) phi du
+            #     = (1-c_a)**b_c / (B(a_c,b_c) * b_c) * E_mu[c_b**(a_c-1) * phi]
+            # The 1/b_c is `INT_0^1 (1-u)**(b_c-1) du`, and it must NOT be dropped:
+            # without it num is b_c times too large, which on the fixture reads 1.77
+            # and clamps to a confident-looking 1.0 (measured on the first run of
+            # this rewrite — the metamorphic anchors catch it).
+            log_scale = b_c * np.log1p(-ca_col) - log_beta_c - math.log(b_c)
+            log_g = (a_c - 1.0) * np.log(cb)
+        g = np.exp(log_g + log_scale) * phi_nand(ca_col, cb, coupling)
+        if not np.all(np.isfinite(g)):
+            return None
+        # NOTE: `pa` is 1-D here on purpose. `pa.reshape(-1, 1) * (g @ pu)` — with
+        # `g @ pu` also 1-D — silently broadcasts to an (n, n) OUTER PRODUCT and the
+        # ratio comes out ~n times too large (measured: 49.8 on the design fixture,
+        # where the answer is 0.933). Pin the shapes.
+        row = g @ pu
+        if row.shape != pa.shape:
+            return None
+        num = float(np.sum(pa * row))
+        if not math.isfinite(num) or num < 0.0:
+            return None
+        value = num / z
+        return value if math.isfinite(value) else None
 
-    n = MIN_NODES * 2
-    m = MIN_INNER
-    previous = value_at(n, m)
-    while n < max_nodes or m < max_inner:
+    previous = None
+    n, m = MIN_NODES * 2, MIN_INNER
+    while True:
+        current = outer_and_inner(n, m)
+        if (
+            current is not None
+            and previous is not None
+            and abs(current - previous) <= tol * max(1.0, abs(current))
+        ):
+            return float(min(1.0, max(0.0, current)))
+        if current is not None:
+            previous = current
+        if n >= max_nodes and m >= max_inner:
+            # A cap exit is not an answer here either (see `_refine`).
+            return None
         n = min(n * 2, max_nodes)
         m = min(m * 2, max_inner)
-        current = value_at(n, m)
-        if abs(current - previous) <= tol * max(1.0, abs(current)):
-            return float(min(1.0, max(0.0, current)))
-        previous = current
-    return float(min(1.0, max(0.0, previous)))
 
 
 def leader_credible(
@@ -269,14 +446,19 @@ def leader_credible(
     coupled: bool = False,
     coupling: float = 8.0,
     tol: float = DEFAULT_TOL,
-) -> bool:
-    """The document's ``leader_credible`` label: ``P(candidate > baseline) >= bar``.
+) -> bool | None:
+    """The design record's ``leader_credible`` label: ``P(candidate > baseline) >= bar``.
 
-    The comparison is ``>=``, and the bar is the caller's policy value
-    (§4.2's ``superiority_min``), not a constant of the arithmetic. Pass
-    ``coupled=True`` only for a NAND-LINKED pair: the independent form is the one
-    the ranking gate uses (§7 step 6), and the coupled form is a calibration for
-    an explicitly contradictory pair.
+    Returns ``None`` when the probability could not be established — a caller must
+    then record the absence of a label, never a ``False`` (``False`` asserts "the
+    leader changed but too thinly to stand behind", which is a different claim from
+    "we do not know").
+
+    The comparison is ``>=`` and the bar is the caller's policy value (§4.2's
+    ``superiority_min``), not a constant of the arithmetic. Pass ``coupled=True``
+    only for a NAND-LINKED pair: the independent form is the one the ranking gate
+    uses (§7 step 6), the coupled form is a calibration for an explicitly
+    contradictory pair.
     """
     if coupled:
         p = coupled_probability_of_superiority(
@@ -284,4 +466,4 @@ def leader_credible(
         )
     else:
         p = probability_of_superiority(candidate, baseline, tol=tol)
-    return bool(p >= bar)
+    return None if p is None else bool(p >= bar)

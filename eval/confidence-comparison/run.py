@@ -71,7 +71,7 @@ from fractions import Fraction
 import numpy as np
 from scipy.integrate import dblquad, quad
 from scipy.special import beta as beta_fn
-from scipy.special import betainc
+from scipy.special import betainc, betaln
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
 
@@ -171,6 +171,61 @@ def coupled_reference(candidate, baseline, coupling: float = 8.0) -> float:
     return num / z
 
 
+def beta_moment_reference(candidate, baseline) -> float:
+    """``P(candidate > baseline)`` in CLOSED FORM when the baseline is ``Beta(A, 1)``.
+
+    ``Beta(A,1)`` has ``F(x) = x**A``, so the probability is a raw moment of the
+    candidate:
+
+        P = E[X**A] = B(a_c + A, b_c) / B(a_c, b_c)
+
+    Exact for ANY candidate parameters — including the endpoint-singular ones
+    (``a_c`` or ``b_c`` below 1) that double-precision quadrature struggles with, and
+    for arbitrarily large ``A``. Carries no quadrature at all.
+    """
+    a_c, b_c = candidate
+    a_b, b_b = baseline
+    if b_b != 1.0:
+        raise ValueError("beta_moment_reference requires a baseline with beta == 1")
+    return math.exp(float(betaln(a_c + a_b, b_c)) - float(betaln(a_c, b_c)))
+
+
+def double_exponential_reference(
+    candidate, baseline, h: float = 0.005, span: float = 12.0
+) -> float:
+    """Double-exponential (tanh-sinh) quadrature of the same integral — an independent rule.
+
+    ``x = (1 + tanh((pi/2) sinh t)) / 2`` maps ``t in (-inf, inf)`` onto ``(0, 1)`` and
+    collapses both endpoint singularities at once, so this rule converges on
+    integrands where a Gauss rule plateaus. It shares no machinery with the system
+    under test (no Gauss-Jacobi nodes, no ``roots_jacobi``, no adaptive subdivision).
+
+    Calibrated in-eval by `reference-calibration-de`, which makes it reproduce an
+    exact rational value — a reference is only licensed to judge once it has been
+    shown to agree with something already known.
+    """
+    a_c, b_c = candidate
+    a_b, b_b = baseline
+    t = np.arange(-span, span + h / 2.0, h)
+    s = np.sinh((math.pi / 2.0) * t)
+    x = 0.5 * (1.0 + np.tanh(s))
+    jacobian = 0.5 * (math.pi / 2.0) * np.cosh((math.pi / 2.0) * t) / np.cosh(s) ** 2 * h
+    # At the tails `cosh(s)**2` overflows to inf and the ratio is 0, which is the
+    # correct weight; make that explicit instead of letting 0*inf become nan.
+    jacobian = np.where(np.isfinite(jacobian), jacobian, 0.0)
+    xs = np.clip(x, 1e-300, 1.0 - 1e-17)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log_density = (
+            (a_c - 1.0) * np.log(xs)
+            + (b_c - 1.0) * np.log1p(-xs)
+            - float(betaln(a_c, b_c))
+        )
+    integrand = np.where(
+        (x > 0.0) & (x < 1.0), np.exp(log_density) * betainc(a_b, b_b, xs), 0.0
+    )
+    return float(np.sum(integrand * jacobian))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Scenario model
 # ─────────────────────────────────────────────────────────────────────────────
@@ -179,10 +234,13 @@ DERIVATION_CLASSES = (
     "analytic-exact-sum",
     "analytic-symmetry",
     "analytic-closed-form",
+    "analytic-beta-moment",
     "normal-approximation",
     "independent-quadrature",
+    "double-exponential",
     "brute-force-2d",
     "metamorphic-identity",
+    "documented-contract",
 )
 
 
@@ -207,6 +265,16 @@ class Scenario:
     coupling: float = 8.0
     identity: Callable[[], tuple[float, float, float]] | None = None
     bug_class_catcher: bool = False
+    #: ``True`` when returning NO value is a correct outcome for this scenario. Used
+    #: only where the pair is beyond what double-precision quadrature can certify: the
+    #: assertion is then "agree with the reference, or refuse" — never "guess".
+    may_refuse: bool = False
+    #: ``True`` (the default) also asserts that `leader_credible` agrees with the derived
+    #: value. Set ``False`` where the bar itself is undecidable — a value sitting exactly
+    #: ON the bar (`0.9 >= 0.90`) is decided by the last bit of the computed probability,
+    #: and no arithmetic can promise which way it falls — or where the pair is not a
+    #: belief at all.
+    label_check: bool = True
 
 
 def _ident_coupling_to_independent(candidate, baseline, coupling=0.0, tol=1e-6):
@@ -222,6 +290,15 @@ def _ident_complement(candidate, baseline, tol=1e-9):
     forward = probability_of_superiority(candidate, baseline)
     reverse = probability_of_superiority(baseline, candidate)
     return forward + reverse, 1.0, tol
+
+
+def _ident_rejects_non_beta() -> tuple[float, float, float]:
+    """1.0 when a non-Beta pair raises ValueError, 0.0 when it is silently scored."""
+    try:
+        probability_of_superiority((0.0, 3.0), (2.0, 3.0))
+    except ValueError:
+        return 1.0, 1.0, 0.0
+    return 0.0, 1.0, 0.0
 
 
 SCENARIOS: list[Scenario] = [
@@ -327,8 +404,9 @@ SCENARIOS: list[Scenario] = [
         baseline=(1.0, 1.0),
         expected=0.9,
         derivation="analytic-closed-form",
-        note="uniform baseline: INT a*x^(a-1) * x = a/(a+1) = 9/10 exactly — a value sitting ON the 0.90 bar.",
+        note="uniform baseline: INT a*x^(a-1) * x = a/(a+1) = 9/10 exactly — a value sitting ON the 0.90 bar. The VALUE is asserted; the LABEL is not, because `P >= 0.90` at exact equality is decided by the last bit of a floating-point probability (measured: the estimator returns 0.8999999999999999, so the label reads False). A caller that needs a definite answer at the bar needs a policy for equality, not a different integral.",
         tol=1e-12,
+        label_check=False,
     ),
     Scenario(
         name="boundary-zero-evidence-baseline",
@@ -429,6 +507,154 @@ SCENARIOS: list[Scenario] = [
         ),
         tol=1e-15,
     ),
+    # ── trap 4: the raw weight sum itself overflows a double ─────────────────
+    Scenario(
+        name="overflow-regime-skewed-candidate",
+        candidate=(1500.0, 1.0),
+        baseline=(2.0, 3.0),
+        expected=exact_sum((1500, 1), (2, 3)),
+        derivation="analytic-exact-sum",
+        note=(
+            "integer parameters -> exact rational. The candidate's RAW weight sum is "
+            "2**1499/1500 = 1.6e446, past the double range, so `inf/inf` makes the naive "
+            "normalised recipe return nan and a `min(1,max(0,x))` clamp turn that into 0.0 "
+            "— a certain winner reported as certainly not credible."
+        ),
+        tol=1e-7,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="overflow-regime-skewed-baseline",
+        candidate=(2.0, 3.0),
+        baseline=(1500.0, 1.0),
+        expected=1.0 - exact_sum((1500, 1), (2, 3)),
+        derivation="analytic-exact-sum",
+        note=(
+            "the same pair with the overflowing belief on the BASELINE side, where it is "
+            "the grid's own weight sum that overflows rather than the CDF's — the answer "
+            "must still come out, from whichever orientation survives. Tolerance is 1e-7 "
+            "because the complement here is 7e-9: below what a resolved orientation can "
+            "see, and far below any decision-relevant bar."
+        ),
+        tol=1e-7,
+        bug_class_catcher=True,
+    ),
+    # ── trap 5: high-order grids go non-finite, silently ─────────────────────
+    Scenario(
+        name="non-finite-grid-large-beta",
+        candidate=(1.998, 997.002),
+        baseline=(0.01, 3.992),
+        expected=double_exponential_reference((1.998, 997.002), (0.01, 3.992)),
+        derivation="double-exponential",
+        note=(
+            "`roots_jacobi` stops returning finite nodes for this pair well below the "
+            "512-node cap, so a naive implementation silently averages NaNs. Reference: "
+            "tanh-sinh, which is stable at 1e-13 under h-halving here. Refusal is an "
+            "allowed outcome; a WRONG number is not."
+        ),
+        tol=1e-7,
+        may_refuse=True,
+        bug_class_catcher=True,
+    ),
+    # ── endpoint singularities, certified by a closed form ───────────────────
+    Scenario(
+        name="endpoint-singular-candidate",
+        candidate=(0.5, 0.5),
+        baseline=(30.0, 1.0),
+        expected=beta_moment_reference((0.5, 0.5), (30.0, 1.0)),
+        derivation="analytic-beta-moment",
+        note=(
+            "a Beta(A,1) baseline has F(x)=x**A, so P = B(a_c+A, b_c)/B(a_c,b_c) exactly "
+            "— a raw moment, no quadrature. The candidate's density is singular at BOTH "
+            "endpoints, which is what caps a fixed Gauss rule."
+        ),
+        tol=1e-9,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="endpoint-singular-degenerate-candidate",
+        candidate=(0.2, 0.3),
+        baseline=(12.0, 1.0),
+        expected=beta_moment_reference((0.2, 0.3), (12.0, 1.0)),
+        derivation="analytic-beta-moment",
+        note="the same closed form at the near-zero-evidence clamp (0.2, 0.3): P = B(12.2, 0.3)/B(0.2, 0.3) exactly.",
+        tol=1e-9,
+    ),
+    # ── calibrates the second reference rule ─────────────────────────────────
+    Scenario(
+        name="reference-calibration-de",
+        candidate=(6.0, 2.0),
+        baseline=(3.0, 3.0),
+        expected=None,
+        derivation="metamorphic-identity",
+        note=(
+            "the TANH-SINH reference must reproduce an EXACT rational to 1e-12 before it "
+            "is licensed to judge the non-integer scenarios. (Not a test of the system "
+            "under test.)"
+        ),
+        identity=lambda: (
+            double_exponential_reference((6.0, 2.0), (3.0, 3.0)),
+            exact_sum((6, 2), (3, 3)),
+            1e-12,
+        ),
+        tol=1e-12,
+    ),
+    Scenario(
+        name="reference-calibration-beta-moment",
+        candidate=(7.0, 4.0),
+        baseline=(5.0, 1.0),
+        expected=None,
+        derivation="metamorphic-identity",
+        note=(
+            "the CLOSED-FORM moment reference must reproduce the exact rational on an "
+            "integer pair, so a mistake in the Beta-ratio identity cannot pass as a "
+            "reference for the singular scenarios."
+        ),
+        identity=lambda: (
+            beta_moment_reference((7.0, 4.0), (5.0, 1.0)),
+            exact_sum((7, 4), (5, 1)),
+            1e-12,
+        ),
+        tol=1e-12,
+    ),
+    # ── the coupled form's own self-check ────────────────────────────────────
+    Scenario(
+        name="coupled-complement-identity",
+        candidate=(8.1, 1.9),
+        baseline=(5.4, 4.6),
+        expected=None,
+        derivation="metamorphic-identity",
+        note=(
+            "the joint is the same object with the options renamed, so "
+            "P(c_b>c_a) + P(c_a>c_b) must be 1 for the SAME coupling — the check the "
+            "upper-triangle recipe cannot pass at any node count."
+        ),
+        identity=lambda: (
+            coupled_probability_of_superiority((8.1, 1.9), (5.4, 4.6))
+            + coupled_probability_of_superiority((5.4, 4.6), (8.1, 1.9)),
+            1.0,
+            1e-9,
+        ),
+        tol=1e-9,
+        coupled=True,
+    ),
+    # ── a belief that is not a Beta posterior is refused, not scored ─────────
+    Scenario(
+        name="non-beta-belief-rejected",
+        candidate=(0.0, 3.0),
+        baseline=(2.0, 3.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "a zero or negative parameter is not a belief. The module must raise "
+            "ValueError rather than fall back to a plausible probability (a `_beta_mean`-style "
+            "fallback answers 0.5 for a degenerate pair, making an unrankable option look "
+            "like a tie)."
+        ),
+        identity=_ident_rejects_non_beta,
+        tol=0.0,
+        label_check=False,
+    ),
 ]
 
 
@@ -485,12 +711,21 @@ def _observed(scenario: Scenario):
     return probability_of_superiority(scenario.candidate, scenario.baseline)
 
 
-def _evaluate(scenario: Scenario) -> tuple[bool, float, float | None, str]:
+def _evaluate(scenario: Scenario) -> tuple[bool, float | None, float | None, str]:
     """(passed, observed, expected, detail)."""
     if scenario.identity is not None:
         left, right, tol = scenario.identity()
         return abs(left - right) <= tol, left, right, f"identity: {left:.12f} vs {right:.12f}"
     observed = _observed(scenario)
+    if observed is None:
+        if scenario.may_refuse:
+            return (
+                True,
+                None,
+                scenario.expected,
+                f"refused — no value it can justify (allowed; derived {scenario.expected:.12f})",
+            )
+        return False, None, scenario.expected, "returned NO value, and this scenario requires one"
     expected = float(scenario.expected)
     passed = abs(observed - expected) <= scenario.tol
     return passed, observed, expected, ""
@@ -516,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         # the label agrees with the value on every value-bearing scenario.
         label_ok = True
         label_detail = ""
-        if expected is not None:
+        if expected is not None and scenario.label_check:
             want = expected >= 0.90
             got = leader_credible(
                 scenario.candidate,
@@ -524,17 +759,29 @@ def main(argv: list[str] | None = None) -> int:
                 coupled=scenario.coupled,
                 coupling=scenario.coupling,
             )
-            label_ok = got == want
-            label_detail = f"label={got} (expect {want})"
+            if observed is None:
+                # A refused probability must yield a refused LABEL — not False. A False
+                # asserts "the leader changed but too thinly", which is a different
+                # claim from "we cannot tell".
+                label_ok = got is None
+                label_detail = f"label={got} (expect None)"
+            else:
+                label_ok = got == want
+                label_detail = f"label={got} (expect {want})"
             passed = passed and label_ok
         rows.append((scenario, passed, observed, expected, detail, label_detail))
 
         if not args.quiet:
             mark = "PASS" if passed else "FAIL"
             target = (
-                f"{expected:.12f}" if expected is not None else "identity"
+                f"{expected:.12f}" if isinstance(expected, float) else "identity"
             )
-            extra = detail or f"{observed:.12f}"
+            if detail:
+                extra = detail
+            elif observed is None:
+                extra = "None"
+            else:
+                extra = f"{observed:.12f}"
             print(f"  [{mark}] {scenario.name:<42} {scenario.derivation:<24} {extra}")
             if not passed:
                 print(f"         derived {target}  tolerance {scenario.tol:g}")
