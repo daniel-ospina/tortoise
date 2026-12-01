@@ -15,7 +15,7 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, knownHarnessName, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, knownHarnessName, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
@@ -9603,8 +9603,9 @@ function claimIntentInFlight() {
   // user's harness, so no row is marked "current" there. The wizard mount
   // OVERRIDES it with the connect-step pick (`harnessPickEstablished ?
   // wizardHarness : null`) — the wizard is the one mount that knows it, and
-  // only when a pick was actually established (a skipped connect step and the
-  // 'claude' default are never presented as a user choice).
+  // only when a pick was actually established (a skipped connect step is never
+  // presented as a user choice, and since #14907 there is no pre-selected
+  // default to present either).
   const memorySourcesProps = {
     state: onboarding,
     loading: onboardingLoading,
@@ -10061,11 +10062,16 @@ function claimIntentInFlight() {
                       const surfaces = activeFamily ? activeFamily.surfaces : []
                       const displayName = harnessDisplayName(wizardConnectHarness)
                       // #14907: the recorder block is offered ONLY where a real
-                      // recorder exists (the same four the installer writes one
-                      // for) — HARNESS_SELF_INSTALL is that set. The three
-                      // teach-human leaves have no recorder at all, so a switch
+                      // recorder exists — `HARNESS_RECORDER` is that map (leaf →
+                      // the harness whose recorder its install writes). It is NOT
+                      // `HARNESS_SELF_INSTALL`: that list is "leaves the agent
+                      // installs for you", and `codexDesktop` is the leaf where the
+                      // two disagree — the human pastes its TOML, yet Codex Desktop
+                      // shares `$CODEX_HOME` and its session store with the CLI, so
+                      // `tortoise install codex`'s recorder files its sessions. The
+                      // three teach-human leaves have no recorder at all, so a switch
                       // there would promise an install that cannot happen.
-                      const recordingCapable = HARNESS_SELF_INSTALL.includes(wizardConnectHarness)
+                      const recordingCapable = Boolean(HARNESS_RECORDER[wizardConnectHarness])
                       // #14907: the recording switch's state. One switch, so it
                       // reads ON only when BOTH halves it writes are on — a user
                       // who left extraction off in Settings sees the switch off,
@@ -10267,7 +10273,7 @@ function claimIntentInFlight() {
                               an empty "1 Get your API key" would promise an
                               action that does not exist there; with no key there
                               is no procedure block to show either. */}
-                          {wizardHarness && (wizardConnectHarness === 'chatgpt' ? (
+                          {wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (
                             /* #9660 owner ruling (2026-10-23): ChatGPT Web is a
                                first-class journey, not a docs hand-off. Three
                                numbered blocks so the order is visible: the
@@ -10445,53 +10451,63 @@ function claimIntentInFlight() {
                                   {procedureTail}
                                 </WizardBlock>
                               )}
-                              {/* #14907 BLOCK 4 — the recording decision, moved
-                                  here from the data-sources page (the wizard is
-                                  where recording is first decided; the pages
-                                  after this one are the ADDITIONAL sources).
-                                  ONE switch, default ON, and it writes
-                                  `session_recording` AND `capture_extract` in a
-                                  single PATCH: a captured session that is not
-                                  extracted is not "into memory", so two
-                                  switches here would ask the same question
-                                  twice. Shown only where a recorder exists. */}
-                              {recordingCapable && (
-                                <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
-                                  <div className="toggle-row">
-                                    <button
-                                      type="button"
-                                      className="switch"
-                                      role="switch"
-                                      aria-checked={wizardRecordingOn}
-                                      data-on={wizardRecordingOn ? 'true' : 'false'}
-                                      aria-label="Extract agent sessions into memory"
-                                      onClick={() => toggleSessionRecordingAndExtract(!wizardRecordingOn)}
-                                      disabled={memoryBusy === 'sessions'}
-                                    />
-                                    <div className="toggle-body">
-                                      <p>
-                                        Tortoise files the sessions {displayName} records on this machine into
-                                        your Organization's memory, and extracts the decisions and findings
-                                        from them. Off means nothing is recorded from {displayName} here.
-                                      </p>
-                                      {/* GAP-7 (moved here by #14907): the
-                                          disclosure is product transparency, not
-                                          a consent gate — it states what is
-                                          recorded and where to view/delete it.
-                                          It used to sit on the data-sources
-                                          page, above sources this switch has
-                                          nothing to do with. */}
-                                      <p className="dim small integration-disclosure">
-                                        Captured sessions are filed to your Organization's graph. View or delete them any time in
-                                        Settings → Captured sessions.
-                                      </p>
-                                      {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
-                                    </div>
-                                  </div>
-                                </WizardBlock>
-                              )}
                             </>
-                          ))}
+                          )}
+                          {/* #14907 BLOCK 4 — the recording decision, moved
+                              here from the data-sources page (the wizard is
+                              where recording is first decided; the pages
+                              after this one are the ADDITIONAL sources).
+                              ONE switch, default ON, and it writes
+                              `session_recording` AND `capture_extract` in a
+                              single PATCH: a captured session that is not
+                              extracted is not "into memory", so two
+                              switches here would ask the same question
+                              twice. Shown only where a recorder exists.
+                              ⛔ RENDERED OUTSIDE the arm chain above, on
+                              purpose: it is the SAME decision for every leaf
+                              whose install writes a recorder, and an
+                              arm-local copy was reachable only from the
+                              final `else` branch — which left the
+                              `codexDesktop` leaf (its install IS the codex
+                              recorder) with no switch anywhere in onboarding.
+                              The gate is `HARNESS_RECORDER`, so a new
+                              recording-capable leaf is one entry. */}
+                          {recordingCapable && (
+                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
+                              <div className="toggle-row">
+                                <button
+                                  type="button"
+                                  className="switch"
+                                  role="switch"
+                                  aria-checked={wizardRecordingOn}
+                                  data-on={wizardRecordingOn ? 'true' : 'false'}
+                                  aria-label="Extract agent sessions into memory"
+                                  onClick={() => toggleSessionRecordingAndExtract(!wizardRecordingOn)}
+                                  disabled={memoryBusy === 'sessions'}
+                                />
+                                <div className="toggle-body">
+                                  <p>
+                                    Tortoise files the sessions {displayName} records on this machine into
+                                    your Organization's memory, and extracts the decisions and findings
+                                    from them. Off means nothing is recorded from {displayName} here.
+                                  </p>
+                                  {/* GAP-7 (moved here by #14907): the
+                                      disclosure is product transparency, not
+                                      a consent gate — it states what is
+                                      recorded and where to view/delete it.
+                                      It used to sit on the data-sources
+                                      page, above sources this switch has
+                                      nothing to do with. */}
+                                  <p className="dim small integration-disclosure">
+                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
+                                    Settings → Captured sessions.
+                                  </p>
+                                  {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
+                                </div>
+                              </div>
+                            </WizardBlock>
+                          )}
+                          </>)}
 
                           {/* #14907: the live connection line. `serverHarnessConnected`
                               is the SERVER-observed edge (never a click), and it can

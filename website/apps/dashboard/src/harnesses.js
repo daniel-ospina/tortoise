@@ -900,6 +900,11 @@ export function harnessFamilyOf(leaf) {
 // already picked when it belongs to the new family (re-clicking a family is
 // non-destructive), else the family's preferred default — the terminal/CLI
 // surface first (self-install, no manual connector steps).
+// #3802 note: this is exported VOCABULARY with no live reader in the render
+// modules since #14907's progressive reveal replaced the family-switch landing
+// (the wizard reveals a clicked family's surfaces without selecting one), so
+// `harnesses.test.js` is its only caller. It is kept because a family switch
+// still has to answer this question if the reveal ever selects again.
 export function preferredSurface(family, current) {
   if (!family) return current
   if (family.surfaces.some((s) => s.id === current)) return current
@@ -1004,6 +1009,34 @@ export function analyticsHarnessOf(leaf) {
 // #1643 wizard render + Memory-sources capture rows depend on them; A0 rollback
 // path).
 export const HARNESS_SELF_INSTALL = ['claude', 'codex', 'cursor', 'pi']
+
+// #14907 BLOCK 4's visibility gate — the REAL recorder map the spec names
+// ("Block 4's visibility is driven by the real recorder map, so OpenClaw later
+// is one line"). Keyed by the wizard LEAF the chooser can select; the value is
+// the harness whose recorder that leaf's install puts on the machine. An absent
+// key means no recorder, so the block must not render.
+//
+// It is NOT `HARNESS_SELF_INSTALL`, and the two differ on exactly one leaf:
+// `codexDesktop` is excluded there (the agent does not install that surface for
+// you — the human pastes the TOML), yet it is the leaf whose recorder EXISTS.
+// Codex Desktop shares `$CODEX_HOME`, its hooks and its session store with the
+// CLI, so `tortoise install codex`'s SessionEnd recorder files Desktop sessions
+// too — which is also why the copy-attribution alias below maps it to `codex`.
+// Gating the switch on the self-install list therefore left the one leaf that
+// installs a recorder with NO recording control anywhere in onboarding (the
+// pre-#14907 data-sources panel was the only one it had).
+//
+// Every value must be a capture seam (`HARNESS_CAPTURE_SEAM`) — pinned in
+// harnesses.test.js, so a leaf cannot claim a recorder nothing files.
+// `openclaw` is deliberately absent: it is not a chooser leaf yet (the spec's
+// "one line" is this entry, added when it joins the chooser).
+export const HARNESS_RECORDER = Object.freeze({
+  claude: 'claude',
+  codex: 'codex',
+  codexDesktop: 'codex',
+  cursor: 'cursor',
+  pi: 'pi',
+})
 
 export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']
 

@@ -27,6 +27,7 @@ import {
   HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
   harnessDisplayName, knownHarnessName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
+  HARNESS_RECORDER,
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
 } from './harnesses.js'
 
@@ -72,6 +73,43 @@ test('DE2E-5: the 7-harness vocabulary — self-install (4) + teach-human (3, in
     'OAuth harnesses are never self-install (no key-mint surface)')
   assert.equal(HARNESS_OAUTH.filter((h) => !HARNESS_TEACH_HUMAN.includes(h)).length, 0,
     'OAuth harnesses are teach-human')
+})
+
+test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate that keeps codexDesktop recordable', () => {
+  // The spec's own line for block 4 is "driven by the real recorder map, so
+  // OpenClaw later is one line". This pin holds that map to the recorder it
+  // names, and holds it apart from HARNESS_SELF_INSTALL — the list the first
+  // attempt at block 4 gated on, which silently dropped the ONE leaf whose
+  // install writes a recorder but which the agent does not install for you.
+  assert.deepEqual(Object.keys(HARNESS_RECORDER).sort(),
+    ['claude', 'codex', 'codexDesktop', 'cursor', 'pi'].sort(),
+    'the recorder map is the four self-install recorders PLUS codexDesktop — the leaf that installs '
+    + 'the codex recorder through a human-pasted TOML (Codex Desktop shares $CODEX_HOME, its hooks and '
+    + 'its session store with the CLI)')
+  assert.equal(HARNESS_RECORDER.codexDesktop, 'codex',
+    'codexDesktop records through the CODEX CLI recorder — that mapping is the whole reason the leaf '
+    + 'must render block 4, and it is the same attribution HARNESS_ANALYTICS_ALIASES already records')
+  // Every leaf maps to a harness that really has a capture seam. A leaf claiming
+  // a recorder that files nothing would render a switch promising a feature no
+  // seam delivers.
+  for (const [leaf, recorder] of Object.entries(HARNESS_RECORDER)) {
+    assert.ok(Object.hasOwn(HARNESS_CAPTURE_SEAM, recorder),
+      `${leaf} → ${recorder} must name a capture seam (HARNESS_CAPTURE_SEAM)`)
+    assert.equal(HARNESS_CAPTURE_SUPPORT[recorder], true,
+      `${leaf} → ${recorder} must be capture-capable, or block 4 would offer a recorder that files nothing`)
+  }
+  // Every key must be a leaf the chooser can actually select — a typo'd key
+  // gates nothing and reads as "this leaf has no recorder".
+  const surfaces = HARNESS_FAMILIES.flatMap((f) => [f.id, ...f.surfaces.map((s) => s.id)])
+  for (const leaf of Object.keys(HARNESS_RECORDER)) {
+    assert.ok(surfaces.includes(leaf), `${leaf} is not a selectable chooser leaf (HARNESS_FAMILIES)`)
+  }
+  // The three teach-human leaves have no recorder at all — the pre-#14907
+  // claim "shown only for the four harnesses that can record" is honoured by
+  // absence, not by a false entry.
+  for (const leaf of HARNESS_TEACH_HUMAN) {
+    assert.ok(!(leaf in HARNESS_RECORDER), `${leaf} has no recorder and must not appear in the map`)
+  }
 })
 
 test('#3430: the ONE rendered config block survives; the unrendered per-harness blocks are gone', () => {

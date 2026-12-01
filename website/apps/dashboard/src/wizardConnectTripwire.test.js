@@ -33,6 +33,9 @@ import { HARNESS_NAMES } from './harnesses.js'
 // inline/trailing `//` — a trailing comment carrying the pinned text kept that
 // pin green (the file-wide unification is #3102's).
 import { stripComments } from './testSupport.js'
+// #14907 block 4: the structural pin at the end of this file walks the JSX tree,
+// so it needs the ONE Babel parse config main.jsx is parsed with (#4885).
+import { parseModule } from './wizardRenderedCopy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -488,8 +491,10 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
   assert.doesNotMatch(src, /setWizardHarness\('pi'\)/,
     "the deleted mount effect forced a leaf (setWizardHarness('pi')); it must not come back")
   // The wrapper: every per-harness surface (the numbered blocks) sits inside a
-  // `wizardHarness &&` guard, so on load the picker is the whole page.
-  assert.match(owner, /\{wizardHarness && \(wizardConnectHarness === 'chatgpt' \? \(/,
+  // `wizardHarness &&` guard, so on load the picker is the whole page. (The
+  // fragment records #14907's block-4 fix: the recording block renders as a
+  // SIBLING of the arm chain, so the wrapper must enclose both.)
+  assert.match(owner, /\{wizardHarness && \(<>\{wizardConnectHarness === 'chatgpt' \? \(/,
     'the per-harness blocks render only once a leaf is picked')
   // The advance gate: picking is what enables Continue.
   assert.match(owner, /disabled=\{wizardConnectBusy \|\| !wizardHarness\}/,
@@ -2006,4 +2011,114 @@ test('#4353: the paste-validation owner remedies APPEND the at-cap clause', () =
   assert.match(mainJsx,
     /import \{[^}]*capRevokeFirstClause[^}]*\} from '\.\/keyAllowance\.js'/,
     'the clause is imported from the pure module')
+})
+
+// ── #14907 block 4: the recording switch belongs to every recorder leaf ──────
+// Review finding: block 4 was rendered ONLY inside the final `else` arm of the
+// connect-step branch chain, so the `codexDesktop` leaf — the one leaf whose
+// install writes a recorder (Codex Desktop shares `$CODEX_HOME`, its hooks and
+// its session store with the CLI, so `tortoise install codex`'s SessionEnd hook
+// files its sessions) — had no recording control anywhere in onboarding while
+// the pre-#14907 data-sources panel had shown it one. Two independent ways to
+// re-break it, and both are pinned here:
+//   1. the GATE — `recordingCapable` must be the recorder MAP, not the
+//      self-install list (which excludes `codexDesktop`);
+//   2. the SHAPE — the block must render outside every ternary arm, so a leaf
+//      cannot be left without it by which arm it happens to take.
+/** Every AST node, keyed to its nearest ancestor (Babel nodes carry no `.parent`). */function parentMapOf(ast) {
+  const parents = new Map()
+  const stack = [[ast, null]]
+  while (stack.length) {
+    const [node, parent] = stack.pop()
+    if (!node || typeof node.type !== 'string') continue
+    parents.set(node, parent)
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue
+      const value = node[key]
+      if (Array.isArray(value)) value.forEach((child) => stack.push([child, node]))
+      else if (value && typeof value.type === 'string') stack.push([value, node])
+    }
+  }
+  return parents
+}
+
+/** Every `Identifier` name read anywhere inside `node`. */
+function identifiersOf(node) {
+  const out = []
+  const stack = [node]
+  while (stack.length) {
+    const n = stack.pop()
+    if (!n || typeof n.type !== 'string') continue
+    if (n.type === 'Identifier') out.push(n.name)
+    for (const key of Object.keys(n)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue
+      const v = n[key]
+      if (Array.isArray(v)) v.forEach((c) => stack.push(c))
+      else if (v && typeof v.type === 'string') stack.push(v)
+    }
+  }
+  return out
+}
+
+/** Every `<WizardBlock title="…">` element whose title is a plain string. */
+function wizardBlocks(ast) {
+  const out = []
+  const stack = [ast]
+  while (stack.length) {
+    const node = stack.pop()
+    if (!node || typeof node.type !== 'string') continue
+    if (node.type === 'JSXElement' && node.openingElement?.name?.name === 'WizardBlock') {
+      for (const attr of node.openingElement.attributes) {
+        if (attr.type !== 'JSXAttribute' || attr.name?.name !== 'title') continue
+        if (attr.value?.type === 'StringLiteral') out.push({ node, title: attr.value.value })
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue
+      const value = node[key]
+      if (Array.isArray(value)) value.forEach((child) => stack.push(child))
+      else if (value && typeof value.type === 'string') stack.push(value)
+    }
+  }
+  return out
+}
+
+test('#14907 block 4: the recording switch is gated on the recorder MAP and rendered outside every arm', () => {
+  const live = stripComments(mainJsx)
+  // 1. the GATE — the recorder map, read once, and NOT the self-install list.
+  assert.match(live, /const recordingCapable = Boolean\(HARNESS_RECORDER\[wizardConnectHarness\]\)/,
+    'block 4 must be gated on `HARNESS_RECORDER` (the real recorder map) — a leaf-list gate that omits '
+    + '`codexDesktop` leaves the one leaf whose install writes a recorder with no control in onboarding')
+  assert.doesNotMatch(live, /HARNESS_SELF_INSTALL\.includes\(wizardConnectHarness\)/,
+    'the self-install list is not the recorder map: codexDesktop is absent from it while its recorder exists')
+  assert.equal((live.match(/recordingCapable && \(/g) || []).length, 1,
+    'exactly ONE render site for block 4 — a second copy is how an arm-local gate came back last time')
+
+  // 2. the SHAPE — no ternary arm may own the block.
+  const ast = parseModule(mainJsx)
+  const parents = parentMapOf(ast)
+  const blocks = wizardBlocks(ast).filter((b) => b.title === 'Extract agent sessions into memory')
+  assert.equal(blocks.length, 1,
+    'exactly ONE `Extract agent sessions into memory` WizardBlock must exist (the block is one decision, '
+    + 'not one copy per arm)')
+  const ancestors = []
+  for (let p = parents.get(blocks[0].node); p; p = parents.get(p)) ancestors.push(p)
+  // Banned: an ancestor ternary that is a rung of the CONNECT-STEP BRANCH CHAIN
+  // (the `chatgpt → keyless → codexDesktop → else` ladder). The outer
+  // `!capNotice ? … : …` ternary is a different question (who may see the step
+  // at all) and block 4 legitimately sits inside the non-capped arm of it.
+  const branchChain = ancestors.find((n) => n.type === 'ConditionalExpression'
+    && identifiersOf(n.test).some((id) => id === 'wizardConnectHarness' || id === 'wizardKeyless'))
+  assert.equal(branchChain, undefined,
+    'block 4 must NOT sit inside an arm of the connect-step branch chain — that is exactly how '
+    + '`codexDesktop` (and any leaf not on the final `else`) lost the switch')
+  // …and it still sits under the outer "nothing renders before a pick" gate.
+  const gate = ancestors.find((n) => n.type === 'LogicalExpression'
+    && n.left?.type === 'Identifier' && n.left.name === 'wizardHarness')
+  assert.ok(gate, 'block 4 must stay INSIDE the `{wizardHarness && (…)}` gate — it may not render before a pick')
+  // The nearest gate is the recorder predicate itself (an `&&`, never a bare render).
+  const nearest = ancestors.find((n) => n.type === 'LogicalExpression')
+  assert.equal(nearest?.left?.name, 'recordingCapable',
+    'the block\'s nearest gate must be `recordingCapable &&` — an ungated render would offer a recorder '
+    + 'to the three teach-human leaves that have none')
 })

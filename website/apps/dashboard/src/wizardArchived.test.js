@@ -1485,10 +1485,12 @@ const COPY_READ_CENSUS = Object.freeze({
   HARNESS_ORDER: [1, 1],
   HARNESS_PERSIST: [0, 2],
   // #14907: the harness page renders block 4 ("Extract agent sessions into
-  // memory") only where a REAL recorder exists — HARNESS_SELF_INSTALL is that
-  // set, so the constant is read live again (it was imported-but-unread until
-  // #3802 dropped the import; this is a deliberate live read site).
-  HARNESS_SELF_INSTALL: [1, 0],
+  // memory") only where a REAL recorder exists — `HARNESS_RECORDER` is that
+  // map, so it is read live. (It was `HARNESS_SELF_INSTALL` until review found
+  // that gate drops `codexDesktop`, the one leaf whose install IS a recorder:
+  // `HARNESS_SELF_INSTALL` is back to zero reads in this module and the map is
+  // the single live read.)
+  HARNESS_RECORDER: [1, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1537,7 +1539,9 @@ test('#3802: every imported copy constant is READ somewhere (no constant that on
   // An import with zero reads is the same defect one step earlier than a
   // reference-only constant: the name is in the module graph, so a reader assumes
   // it is wired, while nothing consumes it. `HARNESS_SELF_INSTALL` was exactly
-  // that (imported at main.jsx:17, never read) until #3802 dropped the import.
+  // that (imported at main.jsx:17, never read) until #3802 dropped the import —
+  // and #14907's review returned it there: the block-4 gate moved to
+  // `HARNESS_RECORDER`, so the self-install list is no longer imported.
   const unread = classified.rows.filter((r) => r.live + r.archived === 0).map((r) => r.name)
   assert.deepEqual(unread, [], 'imported but never read — drop the import or render it')
 })
