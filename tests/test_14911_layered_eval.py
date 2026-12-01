@@ -1210,7 +1210,7 @@ def test_a_receipt_without_the_nand_counter_is_unmeasured_never_zero():
 
 def test_the_committed_row_24_population_is_gradable():
     """The committed run resolved every operator it wrote, so the guard cannot be masking it."""
-    row = [r for r in _score()["thresholds"] if r["ref"] == "24"][0]
+    row = next(r for r in _score()["thresholds"] if r["ref"] == "24")
     assert row["value_written"] == row["value_scored"] + row["value_unscored"]
     assert row["population_ok"] is True
     assert row["value_unscored_share"] == 0.0
