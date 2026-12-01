@@ -388,7 +388,10 @@ def test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_is_broken(m
     and the assert would have reddened; an unreachable one added a
     `CONNECT_TIMEOUT_SECONDS` wait per iteration to a `core` shard).
     """
+    calls: list = []
+
     def explode(_dsn):
+        calls.append(_dsn)
         raise RuntimeError("the record is unreachable")
 
     monkeypatch.setattr("tortoise.record_writer._default_connect", explode)
@@ -399,11 +402,48 @@ def test_the_graph_row_lands_and_the_append_succeeds_when_the_mirror_is_broken(m
                 proj, i + 1, "PointAdded", {"id": f"p{i}"}, f"ev-{i}",
             ) is True, "the graph write landed, so the append is True"
             assert len(proj.g.creates) == 1
+    # ⛔ THE FAULT MUST BE INJECTED, NOT INHERITED FROM THE HOST (review round 2,
+    # finding 2). Without this count, deleting the `setattr` above leaves every
+    # assertion green: on the sharded pool `_default_connect` raises "no Postgres
+    # driver is installed" and on `test-record-postgres` the fixture DSN cannot
+    # reach the provisioned server — both produce `insert` refusals and `lost == 3`
+    # without one line of this test's fault injection. A leg that passes because the
+    # HOST is broken proves nothing about the code.
+    assert len(calls) == 3, (
+        f"the mirror attempted {len(calls)} connection(s) through the injected "
+        "fault — the leg is passing on the host's failure, not on the injection")
     assert len(er.deficits()) == 1 and er.deficits()[0]["lost"] == 3, (
         "every refused mirror row is counted, so the hole is visible")
     assert er.deficits()[0]["stage"] == "insert"
     assert event_store.degraded(_proj()) is None, (
         "the FEED is healthy: the graph holds all three rows")
+
+
+def test_the_armed_CI_job_RUNS_this_file_so_its_live_legs_cannot_skip_green():
+    """The ARMED CI JOB runs this file, so its LIVE legs are not skip-green.
+
+    ⛔ THE ARMING IS PINNED, NOT ONLY THE LEGS (review round 2, finding 1).
+    `TEST_RECORD_DB_URI` is exported by exactly one job, `test-record-postgres`,
+    and that job runs an EXPLICIT file list — so a file it does not name skips its
+    live legs on every lane that does run it and the job's own zero-skip gate
+    cannot see them (`record-postgres-leg-gate.py` reads the junit XML of what
+    RAN). Deleting one line of `python-ci.yml` therefore restores the
+    permanently-unexecuted gate with `core:`/`durations:` registrations, the
+    manifest pins and every other live leg still green. The wiring is read out of
+    the workflow itself, the precedent `tests/test_13337_cache_graph_declaration.py`
+    set for the same class.
+    """
+    import yaml
+
+    wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "python-ci.yml")
+                        .read_text(encoding="utf-8"))
+    steps = wf["jobs"]["test-record-postgres"]["steps"]
+    assert any("tests/test_13094_graphevent_record_home.py" in str(s.get("run", ""))
+               for s in steps), (
+        "no step of test-record-postgres RUNS this file — its four LIVE legs are "
+        "back to skipping everywhere with nothing to notice it")
+    assert any(str(s.get("uses", "")).endswith("postgres-provision") for s in steps), (
+        "this job provisions no record database, so the live legs cannot arm")
 
 
 def test_the_mirror_runs_only_after_the_graph_write(monkeypatch):
