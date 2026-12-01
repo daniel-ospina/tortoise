@@ -423,7 +423,27 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   }
   const REGION_NAMING_SELECTOR = /(?:div)?\[\s*role\s*=\s*["']?status["']?/i
   const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]\s*:\s*empty(?:\s*:\s*[\w-]+(?:\([^)]*\))?)*$/i
-  const unwrapShape = (sel) => sel.replace(/^:(?:is|where)\(\s*([^()]*?)\s*\)$/i, '$1')
+  // Depth-aware and LOOPING: `:is(:is(.harness-connect))` is the same wrapper spelling once more, and
+  // the paren-blind single-pass version left it wrapped — so a nested wrapper red the container as
+  // "premise gone" (measured 11/1) while the CSS was equivalent.
+  const unwrapShape = (sel) => {
+    let out = sel.trim()
+    for (;;) {
+      const m = /^:(?:is|where)\(/i.exec(out)
+      if (!m) return out
+      let depth = 0
+      let end = -1
+      for (let i = m[0].length - 1; i < out.length; i += 1) {
+        if (out[i] === '(') depth += 1
+        else if (out[i] === ')') {
+          depth -= 1
+          if (depth === 0) { end = i; break }
+        }
+      }
+      if (end !== out.length - 1) return out
+      out = out.slice(m[0].length, end).trim()
+    }
+  }
   // ⛔ The LAST compound decides, not the whole selector. A DESCENDANT rule
   // (`.harness-connect > div[role="status"] .wizard-caption { padding-block: 0.8rem }`) merely
   // contains the fragment; reading it as a declaration on the region reds correct code (measured
@@ -612,11 +632,113 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // `.harness-connect > .wizard-nav { margin-top: 0 }` while `.wizard-nav` carries `margin-top:
   // 1.25rem` of its own.
   const premiseOffenders = []
-  let gapDeclarations = 0
-  let navTopDeclarations = 0
+  // ⛔ The CONTAINER is decided by the compound that DECLARES, not by the class appearing anywhere in
+  // the selector (review R1 at `43aec6e`). The whole-part substring test measured BOTH directions
+  // wrong: with the container's own `gap: 1.6rem` deleted and `gap: 1.6rem` parked on a DESCENDANT
+  // (`.harness-connect .harness-chooser`, the nav) the premise still read satisfied at 12/0 — the
+  // false PASS — while the SHIPPED `.harness-chooser { gap: 0.55rem }` under a container anchor read
+  // as a violation at 11/1. `lastCompound` + the class token is the same treatment
+  // `declaresOnRegion` already gives the region.
+  // ⛔ …and EVERY container in that compound counts, never just the first one found: `:is(
+  // .harness-connect, .connect-build) { … gap: 1.6rem }` is behaviour-IDENTICAL to the two blocks it
+  // replaces, but crediting one container and not the other red-ed the other as "premise gone"
+  // (measured 11/1). The inner list of an unwrapped `:is()`/`:where()` is re-split for the same
+  // reason: `unwrapShape` turns `:is(.a, .b)` into ONE part carrying a top-level comma.
+  // ⛔ The declaration that must EXIST is a BASE-STATE one: parking the 1.6rem on
+  // `.harness-connect:hover` left the base state gapped at 0 and still measured 12/0 when a single
+  // counter merely required "some 1.6rem somewhere on the container" — and testing only the LAST
+  // compound let an ANCESTOR state (`.wizard-step:hover .harness-connect { gap: 1.6rem }`) certify
+  // it, also 12/0. So the state test runs over the whole part, and only STRUCTURAL pseudo-classes
+  // (`:first-child`, `:nth-child(2)`, `:not(.x)`) are base-legal — those describe the state every
+  // user sees first; `:empty`, `:hover`, `:focus-visible` and the rest do not. State-qualified
+  // declarations are still READ for disagreement, they just cannot BE the premise.
+  // ⛔ BOTH live containers carry this rhythm, so BOTH are pinned (review R3): the build fork renders
+  // `.connect-build` (`main.jsx:10043`, the `isBuildFork` arm of `wizardStep === 2`), and deleting
+  // its `gap: 1.6rem`, or dropping its `> .wizard-nav { margin-top: 0 }` half, each measured 12/0
+  // while a SINGLE shared counter hid the loss.
+  const CONTAINERS = ['harness-connect', 'connect-build']
+  const premiseCounts = Object.fromEntries(
+    CONTAINERS.map((c) => [c, { gap: 0, gapBase: 0, nav: 0, navBase: 0 }]))
+  // ⛔ NO `i` flag: class selectors are CASE-SENSITIVE in standards mode, so `.HARNESS-CONNECT` matches
+  // no element — crediting it let a dead rule certify a deleted base gap (measured 12/0). Property
+  // names, pseudo-class names and attribute VALUES keep their own flags; class names do not.
+  const containerClass = (name) => new RegExp('\\.' + name + '(?![\\w-])')
+  // `:is(`/`:where(` are FLATTENED so a wrapper group is read by the same shape tests, and quoted
+  // attribute values are blanked first so a benign `aria-label="a:hover"` cannot look like a state.
+  const flatten = (one) => one.replace(/:(?:is|where)\(/gi, '(').replace(/"[^"]*"|'[^']*'/g, '""')
+  // ⛔ A container class inside a FUNCTIONAL PSEUDO'S ARGUMENT is never the declaring compound:
+  // `:not(<container>)` excludes the element, and `:has(<container>)` names a DESCENDANT or ANCESTOR
+  // (`gap`/`margin` do not inherit, so such a rule cannot state this element's premise). Both measured
+  // 12/0 as certificates. The argument is stripped with a DEPTH-AWARE scan, because a `[^()]*` regex
+  // misses a nested argument — `:not(:is(.harness-connect))` and `.wizard:is(.a, .harness-connect)`
+  // both measured 12/0 against the regex version.
+  // The credit tests read `positive()`; `isBaseState` keeps the full pseudo list, because
+  // `:not(:empty)` is exactly the state that must not count as base.
+  const stripArgs = (sel) => {
+    let out = ''
+    let i = 0
+    while (i < sel.length) {
+      const m = /^:(?:not|has)\(/i.exec(sel.slice(i))
+      if (!m) {
+        out += sel[i]
+        i += 1
+        continue
+      }
+      out += sel.slice(i, i + m[0].length - 1) + '()'
+      let depth = 1
+      let j = i + m[0].length
+      while (j < sel.length && depth > 0) {
+        if (sel[j] === '(') depth += 1
+        else if (sel[j] === ')') depth -= 1
+        j += 1
+      }
+      i = j
+    }
+    return out
+  }
+  const positive = (one) => stripArgs(flatten(one))
+  // ⛔ One compound can name a container two ways. A LIST (`:is(.a, .b)` — top-level comma) states
+  // BOTH premises; a CONJUNCTION (`.a.b`) names an element that is both, i.e. neither container's
+  // own rule, and crediting both was a false PASS (measured 12/0). Credit each hit, or none.
+  const creditCompound = (compound) => {
+    // Outside a functional-pseudo argument first (so `:has(...)`/`:not(...)` cannot credit), then the
+    // whole-group case: a compound that IS a wrapper group (`:is(.a, .b)` flattened to `(.a, .b)`) is
+    // a LIST and states BOTH premises; spelled bare with two names (`.a.b`) it is a CONJUNCTION — an
+    // element that is both, i.e. neither container's own rule — so it states NEITHER (crediting both
+    // measured 12/0). A wrapper group's multi-parenthesised forms are handled by the group test.
+    const outside = CONTAINERS.filter((c) => containerClass(c).test(compound.replace(/\([^()]*\)/g, '()')))
+    if (outside.length > 1) return []
+    if (outside.length === 1) return outside
+    // ⛔ A wrapper group followed by structural pseudos (`:is(.harness-connect):not(.x)`) is the same
+    // statement as `.harness-connect:not(.x)` — requiring the group to be the WHOLE compound red-ed it
+    // (measured 11/1, a false RED on equivalent CSS).
+    const lead = /^\(\s*[^()]*\s*\)/.exec(compound)
+    if (lead && /^\(\s*[^()]*\s*\)(?::[\w-]+(?:\([^)]*\))?)*$/.test(compound)) {
+      return CONTAINERS.filter((c) => containerClass(c).test(lead[0]))
+    }
+    return []
+  }
+  // `:has(...)` is deliberately NOT here: whether it matches depends on the rendered subtree, so a
+  // rule qualified by it does not state the base state (an ancestor `:has()` parking spot measured
+  // 12/0 while it was treated as structural).
+  const STRUCTURAL_PSEUDO = /^:(?:first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|nth-child|nth-last-child|nth-of-type|nth-last-of-type|not|root|scope)$/i
+  const isBaseState = (one) => {
+    const pseudos = flatten(one).match(/::?[\w-]+/g) || []
+    if (!pseudos.every((p) => !p.startsWith('::') && STRUCTURAL_PSEUDO.test(p))) return false
+    // ⛔ An ATTRIBUTE qualifier is a state too, and it has no pseudo-class token for the test above:
+    // `.harness-connect[data-busy] { gap: 1.6rem }` — or `[data-compact]` on an ANCESTOR — holds only
+    // while the attribute is present, and each certified a deleted base gap at 12/0. Functional-pseudo
+    // arguments are already stripped by `positive()`, so `:not([hidden])` stays base-legal.
+    return !/\[[^\]]*\]/.test(positive(one))
+  }
+  const declaresOnContainer = (one) => creditCompound(lastCompound(positive(one)))
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
-    const parts = splitSelectorList(selectors).map((one) => unwrapShape(one.trim()))
-    const namesContainer = parts.some((one) => /\.harness-connect\b/.test(one))
+    // Split, unwrap the shape, then split AGAIN: `:is(a, b)` arrives as one part with a top-level
+    // comma and each half declares on its own container.
+    const parts = splitSelectorList(selectors)
+      .map((one) => unwrapShape(one.trim()))
+      .flatMap((one) => splitSelectorList(one))
+      .map((one) => one.trim())
     // A type- or class-qualified spelling (`.harness-connect > div.wizard-nav`) is a REAL
     // higher-specificity override and measured 12/0 against the plain fragment; the DESCENDANT
     // spelling (`.harness-connect .wizard-nav`) is commoner still and measured 12/0 as well. The nav
@@ -624,56 +746,126 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     // own margin is not mistaken for the nav itself (that was a false RED, measured 11/1).
     // Unwrap nested `:is()`/`:where()` first: `:is(.wizard-nav, .wizard-nav-actions)` was measured
     // 12/0 before this, because the literal `.wizard-nav` no longer ends the part.
-    const flat = (one) => one.replace(/:(?:is|where)\(/gi, '(')
-    const namesNav = parts.some((one) => {
-      const p = flat(one)
-      if (!/\.harness-connect\b[\s\S]*?\.wizard-nav\b/i.test(p)) return false
+    // The nav premise belongs to the container that OWNS the nav — every container class before it —
+    // so `.connect-build > .wizard-nav` is the build fork's premise and
+    // `.harness-connect > .wizard-nav` is the connect step's (R3: one shared counter let dropping
+    // EITHER half of the shared rule pass, measured 12/0), and
+    // `:is(.harness-connect, .connect-build) > .wizard-nav` states BOTH.
+    const declaresOnNav = (one) => {
+      const p = positive(one)
+      if (!/\.wizard-nav\b/.test(p)) return []
       // the nav is the declaring compound (`… > .wizard-nav`, `… .wizard-nav`) …
-      if (/\.wizard-nav\s*(?::[\w-]+(?:\([^)]*\))?)*\s*$/i.test(p)) return true
-      // … or it sits in a trailing wrapper group (`> :is(.wizard-nav, .wizard-nav-actions)`)
-      // … only a trailing group whose LAST inner compound is the nav:
-      // `> :is(.wizard-nav, .wizard-nav-actions)`. A bare `/)\)\s*$/` also matched any part ending
-      // in a functional pseudo-class, so an ordinary margin on a nav CHILD
+      const navLast = /\.wizard-nav\s*(?::[\w-]+(?:\([^)]*\))?)*\s*$/.test(p)
+      // … or it sits in a trailing wrapper group (`> :is(.wizard-nav, .wizard-nav-actions)`) — and
+      // only a trailing group whose LAST inner compound is the nav. A bare `/\)\s*$/` also matched
+      // any part ending in a functional pseudo-class, so an ordinary margin on a nav CHILD
       // (`.harness-connect > .wizard-nav button:not(:first-child) { margin-top: 0.4rem }`) was read
-      // as a nav-premise violation — a false RED this delta introduced (parent 12/0, measured 11/1).
-      return /\.wizard-nav\b(?![\w-])(?:\s*,[^()]*)?\s*\)\s*$/i.test(p)
-    })
-    if (!namesContainer && !namesNav) continue
+      // as a nav-premise violation — a false RED this arm introduced (parent 12/0, measured 11/1).
+      const navWrapper = /\.wizard-nav\b(?![\w-])(?:\s*,[^()]*)?\s*\)\s*(?:(?::[\w-]+|\([^()]*\))(?:\([^)]*\))?)*$/.test(p)
+      if (!navLast && !navWrapper) return []
+      const navAt = p.search(/\.wizard-nav\b/)
+      // ⛔ The OWNER is the NEAREST compound to the LEFT of the nav that names a container — every
+      // container in THAT compound (`:is(.harness-connect, .connect-build) > .wizard-nav` states
+      // both), and NOTHING older. Crediting every container anywhere to the left let
+      // `.connect-build .harness-connect > .wizard-nav` certify the build fork's premise, and
+      // `.wizard-step:not(.connect-build) > .wizard-nav` certified it too — both measured 12/0.
+      // ⛔ A SIBLING combinator (`+`/`~`) means the nav is not a descendant of the container at all —
+      // `.harness-connect + .wizard-nav` matches nothing here, so it states no premise (measured 12/0).
+      const near = (p.slice(0, navAt).match(/[>+~\s]+$/) || [''])[0]
+      if (near.includes('+') || near.includes('~')) return []
+      let rest = p.slice(0, navAt)
+      for (;;) {
+        rest = rest.replace(/[\s>+~]+$/, '')
+        if (!rest) return []
+        let depth = 0
+        let cut = 0
+        for (let i = 0; i < rest.length; i += 1) {
+          const ch = rest[i]
+          if (ch === '[' || ch === '(') depth += 1
+          else if (ch === ']' || ch === ')') depth -= 1
+          else if (depth === 0 && /[\s>+~]/.test(ch)) cut = i + 1
+        }
+        const owner = creditCompound(rest.slice(cut))
+        if (owner.length) return owner
+        if (cut === 0) return []
+        rest = rest.slice(0, cut)
+      }
+    }
+    const baseParts = parts.filter(isBaseState)
+    const gapStateOwners = new Set(parts.flatMap(declaresOnContainer))
+    const gapBaseOwners = new Set(baseParts.flatMap(declaresOnContainer))
+    const navStateOwners = new Set(parts.flatMap(declaresOnNav))
+    const navBaseOwners = new Set(baseParts.flatMap(declaresOnNav))
+    if (!gapStateOwners.size && !navStateOwners.size) continue
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
       if (colon === -1) continue
       const prop = decl.slice(0, colon).trim().toLowerCase()
       const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
-      if (namesContainer && /^(?:gap|row-gap|grid-row-gap)$/.test(prop)) {
-        gapDeclarations += 1
-        if (remValue(value.split(/\s+/)[0]) !== 1.6) {
-          premiseOffenders.push({ prop, value, rule: selectors.trim() })
+      // `all:` resets every property including the gap/rhythm, so it is a disagreement by definition
+      // (the region arm already treats it that way); it measured 12/0 when ignored here.
+      if (prop === 'all' && gapStateOwners.size) {
+        for (const c of gapStateOwners) {
+          premiseOffenders.push({ container: c, prop, value, rule: selectors.trim() })
         }
       }
-      if (namesNav && /^(?:margin|margin-block|margin-top|margin-block-start)$/.test(prop)) {
-        navTopDeclarations += 1
-        const parts = value.split(/\s+/)
-        // block-start is the FIRST value of `margin`/`margin-block`; 1 value sets both sides.
-        if (remValue(parts[0]) !== 0) premiseOffenders.push({ prop, value, rule: selectors.trim() })
+      if (gapStateOwners.size && /^(?:gap|grid-gap|row-gap|grid-row-gap)$/.test(prop)) {
+        const first = value.split(/\s+/)[0]
+        for (const c of gapStateOwners) {
+          premiseCounts[c].gap += 1
+          if (gapBaseOwners.has(c)) premiseCounts[c].gapBase += 1
+          if (remValue(first) !== 1.6) {
+            premiseOffenders.push({ container: c, prop, value, rule: selectors.trim() })
+          }
+        }
+      }
+      if (navStateOwners.size && /^(?:margin|margin-block|margin-top|margin-block-start)$/.test(prop)) {
+        const tokens = value.split(/\s+/)
+        for (const c of navStateOwners) {
+          premiseCounts[c].nav += 1
+          if (navBaseOwners.has(c)) premiseCounts[c].navBase += 1
+          // block-start is the FIRST value of `margin`/`margin-block`; 1 value sets both sides.
+          if (remValue(tokens[0]) !== 0) {
+            premiseOffenders.push({ container: c, prop, value, rule: selectors.trim() })
+          }
+        }
       }
     }
   }
-  assert.ok(gapDeclarations > 0,
-    'the `.harness-connect` flex gap declaration is gone — the empty region\'s `-0.8rem` top and '
-    + 'bottom exist to cancel exactly ONE 1.6rem gap, so this premise has to be stated somewhere')
-  assert.ok(navTopDeclarations > 0,
-    'the `.harness-connect > .wizard-nav { margin-top: 0 }` premise rule is gone — the gap owns the '
-    + 'spacing above the nav, and `.wizard-nav` carries a `margin-top` of its own, so dropping this '
-    + 'rule adds a second rhythm to the same step (the arithmetic `1.6 − 0.8 + 0 − 0.8 + 1.6 = 1.6rem` '
-    + 'stops holding while the margin still reads `-0.8rem`)')
+  // Each container is counted ON ITS OWN: dropping one half of a shared rule leaves the OTHER
+  // container's counter at 1, so a shared total cannot answer "is this premise still stated?".
+  for (const c of CONTAINERS) {
+    assert.ok(premiseCounts[c].gapBase > 0,
+      'the `.' + c + '` BASE-STATE flex gap declaration is gone — the empty region\'s `-0.8rem` top '
+      + 'and bottom exist to cancel exactly ONE 1.6rem gap, so this premise has to be stated on the '
+      + 'container itself, in a rule that applies to the state every user sees first. Parking the '
+      + '1.6rem on a DESCENDANT (`.harness-connect .harness-chooser { gap: 1.6rem }`) does not state '
+      + 'it (measured 12/0 against the whole-part substring test); parking it on a STATE, on the '
+      + 'container (`.harness-connect:hover`) or on an ANCESTOR (`.wizard-step:hover '
+      + '.harness-connect`), leaves the base state at gap 0 (both measured 12/0). The build fork\'s '
+      + '`.connect-build` carries the same rhythm (`main.jsx:10043`), so its copy is pinned too '
+      + '(deleting it measured 12/0 while only the connect step was counted)')
+    assert.ok(premiseCounts[c].navBase > 0,
+      'the `.' + c + ' > .wizard-nav { margin-top: 0 }` premise is gone — the gap owns the spacing '
+      + 'above the nav, and `.wizard-nav` carries a `margin-top` of its own, so dropping this rule '
+      + 'adds a second rhythm to the same step (the arithmetic `1.6 − 0.8 + 0 − 0.8 + 1.6 = 1.6rem` '
+      + 'stops holding while the margin still reads `-0.8rem`). It must be a BASE-STATE rule, and it '
+      + 'is counted per container, because dropping the `.connect-build` half of the shared rule '
+      + 'measured 12/0 when both shared one counter')
+  }
   assert.deepEqual(premiseOffenders, [],
-    'the `.harness-connect` gap must be 1.6rem everywhere it is declared and the nav\'s block-start '
-    + 'margin (via `margin`, `margin-block`, `margin-top` or `margin-block-start`) must be 0 — these are the premises the `-0.8rem` cancellation is arithmetic on, '
-    + 'so a different value makes the fix WRONG while the margin still reads `-0.8rem`. A LATER '
-    + '`.harness-connect { gap: 0 }`, `row-gap: 0`, an in-rule `gap: 1.6rem; gap: 0`, a `!important` '
-    + 'override, and changing/deleting the nav rule all measured 12/0 against first-match and absent '
-    + 'reads. Only `rem` literals and unitless zero are read. observed: '
+    'the `.harness-connect` / `.connect-build` gap must be 1.6rem everywhere it is declared and the '
+    + 'nav\'s block-start margin (via `margin`, `margin-block`, `margin-top` or `margin-block-start`) '
+    + 'must be 0 — these are the premises the `-0.8rem` cancellation is arithmetic on, so a different '
+    + 'value makes the fix WRONG while the margin still reads `-0.8rem`. A LATER `.harness-connect '
+    + '{ gap: 0 }`, `row-gap: 0`, `grid-gap: 0`, an `all:` reset, an in-rule `gap: 1.6rem; gap: 0`, a '
+    + '`!important` override, and changing/deleting the nav rule all measured 12/0 against '
+    + 'first-match and absent reads. Both the container and the nav must be the LAST compound '
+    + '(review R1: `.harness-connect .harness-chooser { gap: 0.55rem }` is the chooser\'s own rhythm, '
+    + 'not the container\'s, and it measured 11/1 as a false RED while a parked 1.6rem measured 12/0 '
+    + 'as a false PASS). Only `rem` literals and unitless zero are read. observed: '
     + JSON.stringify(premiseOffenders))
+
   // ⛔ DECLARED RESIDUALS for this arm (each MEASURED, not chased):
   //   · AT-RULE SCOPING. The parse reads `@media`/`@supports`/`@layer` wrappers as one block, so an
   //     override written inside one can be MISSED — measured 12/0 for
@@ -686,6 +878,26 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //     WHOLE; a second file imported after it would be invisible;
   //   · an escaped property name (`m\61 rgin: 0`) is not decoded, so a later same-specificity rule
   //     spelled that way can override at 12/0. Not an authoring shape; listed so it is not a surprise;
+  //   · COMPOUND-QUALIFIER SATISFIABILITY: a rule whose subject IS the container but whose qualifier
+  //     cannot hold (`.harness-connect:not(.harness-connect)`, `.harness-connect:is(.no-such-class)`)
+  //     still credits the premise (12/0). Deciding it needs the DOM's class set, which a source-text
+  //     pin does not have — the same class of limit as matching below (#14941);
+  //   · SPELLING ASYMMETRY in the TOLERANCE direction only (all fail-CLOSED, measured 11/1): a
+  //     wrapper group followed by a tail on the REGION shape
+  //     (`:is(.harness-connect > div[role="status"]:empty):not(.x)`) and on a NESTED group
+  //     (`:is(:is(.harness-connect)):not(.x)`) still red. Widening `unwrapShape` is NOT the fix: an
+  //     unwrapped group is re-split, so `:is(.a, .b):hover` would fork into a base-creditable `.a` —
+  //     a false PASS. The red carries "re-derive this pin", which is the designed response to a
+  //     changed spelling, so these are declared rather than widened;
+  //   · a STATE SPELLED AS A CLASS (`.wizard-step.collapsed .harness-connect`, or a class on the container
+  //     itself) is indistinguishable from a legitimate qualifier, so it is read as base and a gap
+  //     parked behind it satisfies the premise (measured 12/0). A pseudo- or attribute-spelled state
+  //     IS caught; a class-spelled one needs the DOM (#14941);
+  //   · a TOKENISED rhythm (`gap: var(--rhythm)`, `var(--space-4)` = 1.6rem) reds: only `rem` literals
+  //     and unitless zero are read, so this is a declared OVER-BLOCK (fail-closed, 11/1) rather than a
+  //     false PASS. `index.css` uses `var(--` heavily;
+  //   · the nav's OWN block spacing is read for `margin*` only, so a `padding-top: 1.6rem` on
+  //     `.harness-nav` re-adds the same rhythm uncounted (12/0) — outside this arm's stated contract;
   //   · the CONTAINER's own `display: flex; flex-direction: column` is not pinned — `gap` is only a
   //     block-axis rhythm while the container is a column flex box, so `display: block` or
   //     `flex-direction: row` stop the cancellation from meaning anything (measured 12/0). Both
