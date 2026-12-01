@@ -362,13 +362,18 @@ def test_injection_clause_needs_the_injection_artifact_to_have_been_removed(
         "there was no injection half on this box to remove")
 
 
-def test_cli_no_op_does_not_claim_a_live_mcp_connection(cli):
+def test_cli_no_op_does_not_claim_a_live_mcp_connection(cli, home):
     """Mutation: print "still reaches Tortoise memory" on a run that inspected no
     MCP config at all (review round 4, P2)."""
     run, _env = cli
     off = run("record", "off", "--harness", "codex")
     assert off.returncode == 0, off.stderr
     assert "nothing to stop" in off.stdout
+    # …and the root it names is the one it READ: a resolved path, never an
+    # unexpanded `$CODEX_HOME` (which, unset, names /hooks.json — a path that was
+    # never examined). Final review, P2.
+    assert str(home / ".codex" / "hooks.json") in off.stdout, off.stdout
+    assert "$CODEX_HOME/" not in off.stdout
     assert "The MCP connection was not touched." in off.stdout
     assert "still reaches Tortoise memory" not in off.stdout, (
         "an absence of a recorder says nothing about the MCP config")
@@ -748,6 +753,28 @@ def test_a_half_removal_keeps_the_receipt_of_what_it_already_deleted(root, monke
     assert len(deleted) == 1, res.actions
     # and the run stopped where it failed: the other two scripts survive
     assert len(list(hooks.glob("*.sh"))) == 2
+
+
+def test_cli_no_op_names_the_resolved_root_for_every_home_scoped_seam(cli, home):
+    """Every HOME-scoped no-op sentence must name a RESOLVED path, read from the
+    seam's own resolver — never a shell expression (final review, P2)."""
+    run, _env = cli
+    expected = {
+        "codex": home / ".codex" / "hooks.json",
+        "cursor": home / ".cursor" / "hooks.json",
+        "pi": home / ".pi" / "agent" / "extensions",
+    }
+    for harness, path in expected.items():
+        res = run("record", "off", "--harness", harness)
+        assert res.returncode == 0, res.stderr
+        assert str(path) in res.stdout, (harness, res.stdout)
+        # The SCOPE SENTENCE must carry no shell expression — the HINT may name
+        # the variable, because that is the lever the user needs.
+        scope_line = next(line for line in res.stdout.splitlines()
+                          if "recorder found in" in line)
+        scope_only = scope_line.split(" — nothing to stop")[0]
+        assert "$" not in scope_only, (harness, scope_only)
+        assert "~" not in scope_only, (harness, scope_only)
 
 
 def test_mcp_config_is_never_touched(cli, root):
