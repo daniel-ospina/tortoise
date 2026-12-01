@@ -3475,8 +3475,12 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # (+16), `:53059` (+8) and `:63905` (+174) — NEW-side addresses, ONE convention — net **+24**
     # above these rows
     # and **+174** below — 210 − 12 = **+198**, the net the consistency check above measures.
-    # ⛔ RE-DERIVED AGAIN FOR `#13450` (`git diff --numstat origin/main...HEAD -- tortoise/sdk.py`
-    # → `173  44`, net **+129**): that lane converts the eight `sdk.py` arms that asked the terminal
+    # ⛔ RE-DERIVED AGAIN FOR `#13450` — net **+129**, and the numstat PAIR is deliberately NOT
+    # quoted: it drifts with every net-zero text edit in that lane (it read `173  44` when this
+    # paragraph was written, `174  45` after the next one, `176  47` after the one after that, all
+    # net +129), and a figure that has to be re-typed on each edit is exactly the rot this block
+    # exists to refuse. RE-MEASURE it: `git diff --numstat origin/main...HEAD -- tortoise/sdk.py`.
+    # What the lane does: it converts the `sdk.py` arms that asked the terminal
     # question on the WORD axis to the shared `live.ending_axes` predicate, and its twelve hunks
     # SPLIT, so the shift is PER ROW again — MEASURED per hunk boundary, not typed: `+1` from the
     # import hunk, `+26` by the `:18.7k` hunk (which is why `23269` → `23295`), `+37` from the

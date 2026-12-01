@@ -38652,9 +38652,9 @@ class TortoiseSDK:
                                 name, and is no longer read here. The
                                 `detail.status` report names the axis
                                 (`live(isClosed)`, `live(outdated)`) instead of
-                                the status word alone. suggested_action is
-                                "re-point" when a CORRECTS successor exists,
-                                else "prune".
+                                the status word alone. suggested_action is "re-point"
+                                when a CORRECTS successor exists, else "prune" when the
+                                WORD axis ended it, else "review" when only POSITION did.
               * contested     — edge incident to a claim with high posterior
                                 variance (stored EP params only — an
                                 unmeasured uniform prior is NOT contested)
