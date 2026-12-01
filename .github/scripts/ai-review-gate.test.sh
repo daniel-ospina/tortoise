@@ -2118,6 +2118,13 @@ assert_not_contains "(t22) …and the rewrite note does NOT claim a warning that
     "(see the diff/anchor lines above)"
 assert_contains "(t22) …instead it names the SILENT fail-closed arms and says the refusal is gate-side" \
     "SILENT fail-closed arms"
+# ⛔ AND THE ARM LIST MUST RENDER LITERALLY. A backticked span inside a DOUBLE-QUOTED `echo` is
+# COMMAND SUBSTITUTION, not formatting: the first version of this note wrote `` `p_base` `` , which
+# bash EXECUTED (`p_base: command not found`), printed shell noise to the operator, and silently
+# swallowed the variable name out of the message — measured on this PR. Both halves are pinned.
+assert_contains "(t22) …and the arm list renders literally, not as shell substitution" \
+    "(a base sha that is not 40 hex)"
+assert_not_contains "(t22) …and the note emits no shell noise" "command not found"
 # (b2) …and that note must survive an unrelated decoy (§(t27)'s fixture). The guard that
 # prints it used to be `[ -z "$candidates" ]`, which meant "the arm appended nothing" only
 # while the arm could not run with decoys present; once it can (§(t27)), one pasted
@@ -2242,6 +2249,11 @@ assert_rc 1 "(t23) an UNREPRODUCIBLE marker with a later authored commit still r
 assert_not_contains "(t23) …and the note does NOT claim a diff/anchor warning that was never printed" \
     "refused this run (see the diff/anchor lines above)"
 assert_contains "(t23) …instead it names the SILENT fail-closed arms" "SILENT fail-closed arms"
+# ⛔ AND THE SAME LITERAL-RENDER PIN ON THIS NOTE (see `(t22)`'s block): it carries its OWN copy of
+# the arm list, so a backtick regression here would not be caught by that row.
+assert_contains "(t23) …and the arm list renders literally, not as shell substitution" \
+    "(a base sha that is not 40 hex)"
+assert_not_contains "(t23) …and the note emits no shell noise" "command not found"
 # (d) TRUNCATION IS UNVERIFIABLE, NOT A PASS: a page that claims more commits than it
 # returned could hide the authored one.
 STUB_DIFF_FILE="$SAME_SCOPE_LIVE" STUB_BASE_SHA="$BASE_SHA" \
