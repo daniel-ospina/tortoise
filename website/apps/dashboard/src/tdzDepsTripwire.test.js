@@ -386,12 +386,16 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   // #8670: the key-create dialog's containment effect.
   "keyModalOpen",
   "",
-  "",
   "welcomeMode, authed",
   "wizardStep, welcomeMode, authed",
   "wizardStep, welcomeMode, authed, serverHarnessConnected",
   "wizardStep",
-  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg",
+  // #14907: the harness page's live-connection poll (a separate, simpler effect
+  // than the done step's stall/backoff one), and the announcement's deps which
+  // now carry the hoisted `doneHarnessHeadingName` that decides the done step's
+  // "Finish connecting in <harness>" <h1>.
+  "wizardStep, welcomeMode, authed, serverHarnessConnected",
+  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg, doneHarnessHeadingName",
   "",
   "tab",
   "",

@@ -37,10 +37,12 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
   FAMILIES,
+  LOCAL_LITERAL_NAMES,
   WORLD,
   describeNodes,
   extractNodes,
   localLiteralSource,
+  nodeIdentifiersRead,
   parseModule,
   pinnable,
   renderNodes,
@@ -151,11 +153,77 @@ test('#4885: the wizard prose population is exactly the pinned census', () => {
     'the OAuth connector note must be enumerated and rendered')
 })
 
+test('#14918: the UNPICKED harness renders exactly as the claude leaf does', () => {
+  // ⛔ review cycle 6: `null` is what the wizard starts with (#14907), and the
+  // rendered world only enumerated real leaves — so the archived block could
+  // emit `--harness null` with a green rendered pin. The invariant that makes
+  // the leaf fallback safe is that "nothing picked" is INDISTINGUISHABLE from
+  // `claude` in the payload: byte-identical, not merely non-throwing.
+  const node = observed.find((r) => r.family === 'snippet' && r.children.includes('HARNESS_INSTALL'))
+  assert.ok(node, 'the archived snippet must be enumerated')
+  const textFor = (arm) => {
+    const hit = node.renders.find((c) => c.label.startsWith(`wizardHarness=${arm},`))
+    assert.ok(hit, `the world must render the snippet for wizardHarness=${arm}`)
+    return hit.text
+  }
+  const unpicked = textFor('null')
+  assert.equal(unpicked, textFor('"claude"'),
+    'the unpicked arm must render exactly the claude payload (the archived leaf fallback)')
+  assert.ok(!/--harness null|harness null/.test(unpicked),
+    'the unpicked payload must never name a null harness')
+})
+
 test('#4885: the pin records the same world it was rendered in', () => {
   // The snapshot's `world` is the documentation a reviewer reads to know which
   // arms the pin covers; if it is not compared it can drift from the code silently.
   assert.deepEqual(snapshot.world, WORLD,
     'the pin names a different world than the one it was rendered in — regenerate it')
+})
+
+// ── The projection census ──────────────────────────────────────────────────
+// `armsFor` filters the world by what a node READS, so a world entry NOTHING
+// reads selects no arm at all — it is a projection over nothing, and the
+// snapshot goes on carrying it as though it were covered.
+//
+// ⛔ #14918 review cycle 11: exactly that happened. Review cycle 10
+// (`918bb3fb15`) deleted the connect page's per-harness success line, and with it
+// the LAST read of `doneHarnessSentenceName` — the world entry stayed, along with
+// its comment claiming "the live line OPENS a sentence, so it reads
+// `doneHarnessSentenceName`", and the snapshot kept enumerating its two arms. Two
+// commits, two reviews and a green suite later, nothing had noticed. So the class
+// is closed here: a world entry with no enumerated reader REDS, unless it is
+// declared below with the reader that makes it live.
+//
+// A declaration is not an escape hatch: the equality below holds in BOTH
+// directions, so a declared entry that IS read (or that leaves the world) reds
+// too, and the message names the offender.
+const WORLD_READ_OUTSIDE_THE_POPULATION = {
+  // The capture row's loop variable. Its node moved out of main.jsx into
+  // `harnessStatusCard.jsx` (#4915); the remaining `h` reader is the archived
+  // block's `<button className="harness-tab">` row, which is not one of the
+  // anchored prose families. Documented rather than deleted because the world is
+  // also the record of the derivations main.jsx carries.
+  h: 'the harness tab row (a `button.harness-tab`, not an anchored prose family)',
+  // Read by the done step's `<p className="dim">` body — `Head back to
+  // {doneHarnessName}.` and `We haven't seen {doneHarnessName} call Tortoise
+  // yet` — i.e. by the product, but not by anything this gate enumerates.
+  doneHarnessName: 'the done step body (`p.dim`, not an anchored prose family)',
+}
+
+test('#14918: every world projection is READ by an enumerated node, or declared with its reader', () => {
+  const localSources = {}
+  for (const name of LOCAL_LITERAL_NAMES) {
+    localSources[name] = localLiteralSource(mainJsxSrc, name, base.ast)
+  }
+  const read = new Set()
+  for (const node of base.nodes) {
+    for (const name of nodeIdentifiersRead(node, localSources)) read.add(name)
+  }
+  const unread = Object.keys(WORLD).filter((name) => !read.has(name)).sort()
+  assert.deepEqual(unread, Object.keys(WORLD_READ_OUTSIDE_THE_POPULATION).sort(),
+    'a world entry selects no arm: nothing this gate enumerates reads it, so it pins nothing. '
+    + 'Delete it (and its rendered-copy arms) if the read is gone, or declare it in '
+    + 'WORLD_READ_OUTSIDE_THE_POPULATION with the reader that keeps it live')
 })
 
 // ── Falsifiability ─────────────────────────────────────────────────────────
@@ -268,8 +336,12 @@ test('#4885 falsifiability: swapping an inline element fails the pin', async () 
 // Every harness the app offers is a live arm, so the copy is observed for the
 // wizard's DEFAULT harness ('claude'), not just the one a fixture happened to use.
 test('#4885 falsifiability: harness-specific copy in a snippet fails the pin', async () => {
-  const mutated = patch(mainJsxSrc, '{HARNESS_SKILLS(wizardHarness)}',
-    "{wizardHarness === 'claude' ? 'TAMPERED DEFAULT-HARNESS COPY' : HARNESS_SKILLS(wizardHarness)}",
+  // #14918 review cycle 5: the archived snippet now shares ONE leaf with the
+  // install half (`wizardHarness || 'claude'`), so the mutant keeps that shape
+  // and tampers the DEFAULT branch only — which is the arm this pin claims to
+  // observe.
+  const mutated = patch(mainJsxSrc, "{HARNESS_SKILLS(wizardHarness || 'claude')}",
+    "{(wizardHarness || 'claude') === 'claude' ? 'TAMPERED DEFAULT-HARNESS COPY' : HARNESS_SKILLS(wizardHarness || 'claude')}",
     'harness tamper')
   const a = analyse(mutated)
   const { rendered } = await observeOne(a, mutated, byIndex(HARNESS_SNIPPET), 'harness tamper')

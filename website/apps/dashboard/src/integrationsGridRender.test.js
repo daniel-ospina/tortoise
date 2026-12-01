@@ -75,10 +75,18 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
     "the wizard mount must mark the user's own harness row current")
 })
 
-test('#3513: Continue AND Skip both reach done (index 4); Back lands on connect', () => {
+test('#3513/#14918: ONE forward control reaches done (index 4); Back lands on connect', () => {
   const branch = dataSourcesBranch()
-  assert.equal((branch.match(/setWizardStep\(4\)/g) || []).length, 2,
-    'both Continue and Skip must advance to index 4')
+  // ⛔ #14918 review cycle 6: this arm used to render TWO forward controls side
+  // by side — `Skip` (which set `wizardPaused`) and `Continue`, both advancing
+  // to index 4. `wizardStageLabel` no longer selects on `paused`, so the two
+  // were identical in outcome: a redundant control plus a write to state
+  // nothing reads. The count is now 1 DELIBERATELY — `wizardStep(4)` is reached
+  // by the single Continue, and Back is the only other way off the step.
+  assert.equal((branch.match(/setWizardStep\(4\)/g) || []).length, 1,
+    'the grid step must offer exactly ONE control that advances to index 4')
+  assert.doesNotMatch(branch, />Skip</,
+    'a second forward control that reaches the same index is the redundancy #14918 removed')
   assert.match(branch, /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
     'Back from the grid lands on the connect step')
 })
@@ -123,8 +131,24 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
     'Settings + wizard + the dead archived block')
 })
 
+// #14907: the grid's END anchor is resolved FROM the grid's start — the moved
+// "Captured sessions are filed…" disclosure now renders on the harness step,
+// ABOVE the grid, so a bare `indexOf('integration-disclosure')` would slice
+// backwards into an empty window and every assertion below would pass over
+// nothing.
+function gridSlice(source) {
+  const start = source.indexOf('<ul className="integrations-grid"')
+  assert.ok(start > -1, 'the integrations grid must render')
+  // The panel that follows the grid bounds it. (#14907 moved the old
+  // `integration-disclosure` anchor out of this component and onto the harness
+  // step, above the grid, so it can no longer terminate the slice.)
+  const end = source.indexOf('id="integration-panel-issues"', start)
+  assert.ok(end > start, 'the issues panel must follow the grid — refusing a backwards slice')
+  return source.slice(start, end)
+}
+
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
-  const grid = src.slice(src.indexOf('<ul className="integrations-grid"'), src.indexOf('integration-disclosure'))
+  const grid = gridSlice(src)
   assert.match(grid, /<button/, 'a tile is a real interactive control')
   assert.match(grid, /aria-label=\{tileAriaLabel\(t, tileStatusInputs\)\}/,
     'the label names the integration AND its state')
@@ -133,7 +157,7 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
 })
 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
-  const grid = src.slice(src.indexOf('<ul className="integrations-grid"'), src.indexOf('integration-disclosure'))
+  const grid = gridSlice(src)
   assert.match(grid, /Coming soon/, 'the badge is the state signal')
   assert.match(grid, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
@@ -173,7 +197,11 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
 })
 
 test('#3513: the bound is enforced and the expansion resets per open', () => {
-  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded \}\)/, 'the group is bounded')
+  // #14918 review cycle 4: the call also carries the per-mount `exclude` now,
+  // because THIS group (not `orderedTiles`, whose coming-soon arm the page
+  // discards) is what the grid renders — the exclusion has to reach it here.
+  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
+    'the group is bounded, and carries the same per-mount exclusion as the shipped arm')
   assert.match(src, /comingSoon\.overBound && \(/, 'Show more renders only when it reveals something')
   assert.match(src, /const closeComingSoon = \(\) => \{\s*setComingSoonKey\(null\)\s*setComingSoonExpanded\(false\)/,
     'the expanded state resets on close (per-open, never persisted)')
@@ -260,4 +288,33 @@ test('#3513: a collapsed integration panel is ACTUALLY hidden (the [hidden] attr
   // above `.toggle-row` would silently lose and the panels would come back.
   assert.ok(rule.index > css.search(/\.toggle-row\s*\{/),
     'the [hidden] hide rule must follow `.toggle-row` in the sheet (source order is the tiebreak)')
+})
+
+test('#14918: the ARCHIVED rollback mount keeps its recording controls — it must not inherit the WIZARD exclusions', () => {
+  // #14907 keys TWO exclusions on `surface === DEMAND_SURFACE_WIZARD`:
+  //   * `gridExclude = surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : []`
+  //     drops the recording TILE from the grid, and
+  //   * `{surface !== DEMAND_SURFACE_WIZARD && (<> … </>)}` suppresses the
+  //     sessions panel, the per-harness status cards and the extract switch.
+  //
+  // The archived A0 rollback mount declared NO `surface`, so it silently
+  // inherited the fail-closed WIZARD default and lost every recording control —
+  // while still passing an `onToggleSessions` nothing could reach. It has no
+  // block-4 switch (that is the live harness page), so "recording is decided on
+  // the harness step" is not true for it: it is a full page, not the guided
+  // data-sources step, and must declare the full (Settings) presentation.
+  const ARCHIVED_MOUNT = '<MemorySources\n                        state={onboarding}'
+  const start = src.indexOf(ARCHIVED_MOUNT)
+  assert.ok(start > -1,
+    'the archived rollback MemorySources mount moved — re-derive this slice (it is the ONE '
+    + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`)')
+  const mount = src.slice(start, src.indexOf('/>', start) + 2)
+  assert.match(mount, /onToggleSessions=\{toggleSessionRecording\}/,
+    'precondition: this is the mount that exposes a sessions toggle')
+  assert.match(mount, /surface=\{DEMAND_SURFACE_SETTINGS\}/,
+    'the archived mount must declare SETTINGS — inheriting the WIZARD default costs it the '
+    + 'recording tile, the sessions panel and the extract switch (#14918 review cycle 6)')
+  assert.doesNotMatch(mount, /surface=\{DEMAND_SURFACE_WIZARD\}/,
+    'declaring WIZARD here re-applies both #14907 exclusions to a tree that has no block-4 '
+    + 'recording switch, leaving it with no recording control at all')
 })

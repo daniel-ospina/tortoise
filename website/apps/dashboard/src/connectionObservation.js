@@ -1,24 +1,32 @@
-// #3724 — ONE vocabulary for the not-connected OBSERVATION.
+// #14907 — the not-connected vocabulary, after the observation phrases were
+// DELETED from the product.
 //
-// The wizard's step-3 heading and the Overview's connection card state the
-// same server fact: the server has NOT observed a `harness-connected` edge.
-// The wizard moved to OBSERVATION phrasing (#3428/#2937) because the
-// categorical "Not connected" is false for a captured-session user — the
-// capture path files only `capture-disclosed` and can leave visible memories
-// in the graph while the connection edge is absent. The Overview card kept the
-// categorical claim, so the two surfaces stated one condition two different
-// ways — and the card was the dishonest one.
+// This module used to export "No connection observed yet" and its paused
+// variant, shared by the wizard's last page and the Overview's connection card.
+// Both are gone (owner direction): they reported an internal fact in internal
+// words and named no action. What is left is the POSITIVE observation predicate
+// below — which the two surfaces still share, because the divergence that
+// created this module was two surfaces stating one condition differently, and
+// the fix for that is one predicate, not one sentence.
 //
-// The phrase lives HERE, one source consumed by both surfaces, because the
-// divergence was two independent literals drifting apart rather than a wording
-// bug. Keep the wording OBSERVATIONAL ("no connection observed"): it reports
-// what the server saw and never asserts absence.
-export const NO_CONNECTION_OBSERVED = 'No connection observed yet'
-// The paused heading is the SAME observation with a wizard-only prefix —
-// DERIVED from the one phrase, not re-typed, so a change to the base cannot
-// leave the paused arm stale.
-export const SETUP_PAUSED_NO_CONNECTION_OBSERVED =
-  `Setup paused — ${NO_CONNECTION_OBSERVED.charAt(0).toLowerCase()}${NO_CONNECTION_OBSERVED.slice(1)}`
+// Each surface now states the negative arm in its own words, because they are
+// different surfaces with different jobs:
+//   * the wizard's last page names the outstanding ACTION and the harness it
+//     happens in — `Finish connecting in <harness>` (wizardFlow.js).
+//   * the Overview card names the outstanding SETUP — `Finish setup` — with the
+//     detail pointing at Settings → Setup guide.
+// The ban is asserted in overview.test.js: neither phrase may come back.
+
+// The Overview card's negative arm. Short, actionable, and it names the action
+// rather than the absent observation.
+export const FINISH_SETUP = 'Finish setup'
+
+// The same arm's DETAIL line, mid-sentence, for the Setup-guide next-action
+// element. It states what has not happened (the agent has not CONFIRMED the
+// connection — the `harness-connected` edge) without asserting that nothing was
+// filed: a captured-session Organization can have memories while the edge is
+// absent.
+export const NOT_YET_CONFIRMED = "your agent hasn't confirmed the connection yet"
 
 // #4646 — the OBSERVED-CONNECTION predicate: the positive half of the SAME
 // server fact the phrase above reports the absence of. The wizard's step-3

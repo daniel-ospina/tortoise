@@ -10,6 +10,7 @@ import {
   wizardPromptText,
   wizardWorkflowsText,
 } from './wizardPrompts.js'
+import { captureClaimForHarness, captureStatusForHarness } from './captureStatus.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
@@ -27,6 +28,7 @@ import {
   HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
   harnessDisplayName, knownHarnessName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
+  HARNESS_RECORDER,
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
 } from './harnesses.js'
 
@@ -72,6 +74,43 @@ test('DE2E-5: the 7-harness vocabulary — self-install (4) + teach-human (3, in
     'OAuth harnesses are never self-install (no key-mint surface)')
   assert.equal(HARNESS_OAUTH.filter((h) => !HARNESS_TEACH_HUMAN.includes(h)).length, 0,
     'OAuth harnesses are teach-human')
+})
+
+test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate that keeps codexDesktop recordable', () => {
+  // The spec's own line for block 4 is "driven by the real recorder map, so
+  // OpenClaw later is one line". This pin holds that map to the recorder it
+  // names, and holds it apart from HARNESS_SELF_INSTALL — the list the first
+  // attempt at block 4 gated on, which silently dropped the ONE leaf whose
+  // install writes a recorder but which the agent does not install for you.
+  assert.deepEqual(Object.keys(HARNESS_RECORDER).sort(),
+    ['claude', 'codex', 'codexDesktop', 'cursor', 'pi'].sort(),
+    'the recorder map is the four self-install recorders PLUS codexDesktop — the leaf that installs '
+    + 'the codex recorder through a human-pasted TOML (Codex Desktop shares $CODEX_HOME, its hooks and '
+    + 'its session store with the CLI)')
+  assert.equal(HARNESS_RECORDER.codexDesktop, 'codex',
+    'codexDesktop records through the CODEX CLI recorder — that mapping is the whole reason the leaf '
+    + 'must render block 4, and it is the same attribution HARNESS_ANALYTICS_ALIASES already records')
+  // Every leaf maps to a harness that really has a capture seam. A leaf claiming
+  // a recorder that files nothing would render a switch promising a feature no
+  // seam delivers.
+  for (const [leaf, recorder] of Object.entries(HARNESS_RECORDER)) {
+    assert.ok(Object.hasOwn(HARNESS_CAPTURE_SEAM, recorder),
+      `${leaf} → ${recorder} must name a capture seam (HARNESS_CAPTURE_SEAM)`)
+    assert.equal(HARNESS_CAPTURE_SUPPORT[recorder], true,
+      `${leaf} → ${recorder} must be capture-capable, or block 4 would offer a recorder that files nothing`)
+  }
+  // Every key must be a leaf the chooser can actually select — a typo'd key
+  // gates nothing and reads as "this leaf has no recorder".
+  const surfaces = HARNESS_FAMILIES.flatMap((f) => [f.id, ...f.surfaces.map((s) => s.id)])
+  for (const leaf of Object.keys(HARNESS_RECORDER)) {
+    assert.ok(surfaces.includes(leaf), `${leaf} is not a selectable chooser leaf (HARNESS_FAMILIES)`)
+  }
+  // The three teach-human leaves have no recorder at all — the pre-#14907
+  // claim "shown only for the four harnesses that can record" is honoured by
+  // absence, not by a false entry.
+  for (const leaf of HARNESS_TEACH_HUMAN) {
+    assert.ok(!(leaf in HARNESS_RECORDER), `${leaf} has no recorder and must not appear in the map`)
+  }
 })
 
 test('#3430: the ONE rendered config block survives; the unrendered per-harness blocks are gone', () => {
@@ -806,4 +845,70 @@ test('#9660: WORKFLOWS_PROMPT is a pointer to the served skills, never a second 
   // wizardWorkflowsText), so the user-facing prompt cannot lose it silently.
   assert.ok(wizardWorkflowsText('', 'included').includes(WORKFLOWS_PROMPT),
     'the live workflows prompt must still start from WORKFLOWS_PROMPT')
+})
+
+test('#14918 c19: every RECORDABLE leaf is capture-SUPPORTED, or declared silent with its reason', () => {
+  // ⛔ The hole the two existing pins leave. `HARNESS_RECORDER` (this PR) decides
+  // whether the recording control RENDERS; `HARNESS_CAPTURE_SUPPORT` (pre-existing)
+  // decides whether the done screen may print a capture sentence at all, and
+  // `captureClaimForHarness` consults it on its FIRST line. They disagreed about
+  // `codexDesktop`: the control rendered, and the done screen was silent for that
+  // leaf in every state — not even the honest `install-pending` line.
+  //
+  // `#3575`'s derivation loop iterates `HARNESS_ORDER`, which has no `codexDesktop`
+  // row, so the new leaf was outside that invariant entirely. This pin is the
+  // reverse direction: it iterates the RECORDER (the map this PR added) instead.
+  //
+  // Falsifiable: delete `codexDesktop` from `HARNESS_CAPTURE_SUPPORT` and this reds
+  // with the leaf named. Add a new recorder leaf without a support entry and it
+  // reds for that leaf.
+  for (const leaf of Object.keys(HARNESS_RECORDER)) {
+    assert.equal(
+      HARNESS_CAPTURE_SUPPORT[leaf],
+      true,
+      `${leaf}: HARNESS_RECORDER declares this leaf recordable, so `
+      + 'HARNESS_CAPTURE_SUPPORT must not return undefined — undefined means '
+      + "captureClaimForHarness yields 'none' in EVERY state, so the done screen is "
+      + 'silently sentence-less for a leaf whose recorder this product installs '
+      + '(#14918 c19)',
+    )
+  }
+})
+
+test('#14918 c20: the derivation is correct for every recorder SEAM (the call-site pin covers the leaf)', () => {
+  // ⛔ SCOPE, CORRECTED IN CYCLE 21. This pin's first title claimed "no leaf may be
+  // frozen at install-pending" and its comment claimed it "would have caught all
+  // THREE leaf-vs-seam confusions at once". Both were FALSE and cycle 21 proved it
+  // by mutation: this test passes the SEAM itself, so reverting the production call
+  // site to a bare leaf leaves it green. The only pin that reddens on that mutation
+  // is the CALL-SITE pin in `captureExtractTripwire.test.js`.
+  //
+  // What this pin actually proves, and all it claims: for every leaf
+  // `HARNESS_RECORDER` declares recordable, the SEAM-keyed derivation reaches
+  // 'present'/'active' when a receipt exists under that seam. That is worth pinning
+  // — it is the property the call site depends on — but it is not the class
+  // coverage, and saying so is the difference between a pin and a false assurance.
+  //
+  // The residual this deliberately does NOT close: `captureStatusForHarness` takes
+  // one argument that must be a SEAM while `captureClaimForHarness` gates on a
+  // LEAF-keyed map, so a single mis-typed argument still yields a permanent
+  // 'install-pending'. Every live call site is correct today and the call-site pin
+  // guards them; a `resolveRecorderSeam()` helper owned by `captureStatus.js` would
+  // close it by construction (filed as a follow-up, not done in a capped PR).
+  for (const leaf of Object.keys(HARNESS_RECORDER)) {
+    const seam = HARNESS_RECORDER[leaf]
+    const state = { session_recording: true, [`session_capture_receipt_${seam}`]: '2026-12-01T00:00:00Z' }
+    assert.equal(
+      captureClaimForHarness(state, seam),
+      'present',
+      `${leaf}: the derivation must resolve a receipt filed under its recorder's SEAM `
+      + `('${seam}') to a claim — the call site is what passes the seam, and `
+      + 'captureExtractTripwire.test.js pins that it does',
+    )
+    assert.equal(
+      captureStatusForHarness(state, seam),
+      'active',
+      `${leaf}: the status derivation must reach 'active' through the recorder seam`,
+    )
+  }
 })

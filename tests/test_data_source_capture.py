@@ -654,10 +654,35 @@ def test_every_inventory_key_is_accepted(client, telegram):
     assert len(_demand_events(client)) == len(demand.demand_tile_inventory())
 
 
+def _an_unknown_integration_key() -> str:
+    """A key that is valid by CHARSET and absent from the inventory — DERIVED.
+
+    Hardcoding one is a trap. ``demand_tile_inventory()`` is
+    ``DEMAND_DECLARED_TILES`` plus every key in ``config/connector_manifest.yaml``
+    — the manifest is deliberately the ONE source of truth, so adding a
+    connector never needs a second declaration (``tortoise.demand``'s own
+    docstring). That makes a literal "unknown" key a key that becomes KNOWN the
+    moment a connector claims the name: #14907 added the coming-soon Notion tile
+    to the manifest and this row started answering 200 instead of 422. The red
+    was HERE, not in the product — so the case derives its key instead, and
+    keeps meaning what its name says no matter how the inventory grows.
+    """
+    inventory = demand.demand_tile_inventory()
+    base = "zz_no_such_integration_tile"
+    key, n = base, 0
+    while key in inventory:
+        n += 1
+        key = f"{base}_{n}"
+    return key
+
+
+AN_UNKNOWN_INTEGRATION_KEY = _an_unknown_integration_key()
+
+
 @pytest.mark.parametrize("key", [
     "",                      # empty
     "   ",                   # whitespace only
-    "notion",                # unknown (valid charset, not in the inventory)
+    AN_UNKNOWN_INTEGRATION_KEY,  # unknown (valid charset, not in the inventory)
     "slack" + "x" * 64,      # over-length
     "Slack",                 # out of charset (uppercase)
     "slack; DROP",           # out of charset

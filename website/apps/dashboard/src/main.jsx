@@ -14,7 +14,9 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // card, the usage bar, and the at/near-limit nudge). Pure, node --test
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
-import { CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, knownHarnessName, preferredSurface, skillArchiveUrl } from './harnesses.js'
+import {
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, knownHarnessName, skillArchiveUrl,
+} from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
@@ -1922,15 +1924,27 @@ function claimIntentInFlight() {
   // (harness); step-0 Back returns to the orientation card.
   const [wizardStep, setWizardStepRaw] = React.useState(0)
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
-  const [wizardHarness, setWizardHarness] = React.useState('claude')
+  // #14907: NO harness is pre-selected. This used to start as 'claude' (and
+  // the mount effect below re-seated any other value on 'pi'), so the whole
+  // connect page rendered at once — instructions for a harness the user had
+  // not chosen — and the family row visually selected Claude because
+  // `harnessFamilyOf(...) || HARNESS_FAMILIES[0]` always resolved a family.
+  // There is no stored "previous choice" to restore (the only per-harness
+  // record is an analytics beacon), so the default is nothing selected and
+  // every per-harness surface is gated on `wizardHarness` being non-null.
+  const [wizardHarness, setWizardHarness] = React.useState(null)
+  // #14907: which family's surfaces are REVEALED — deliberately separate from
+  // the selection, because a family click opens its surfaces without picking
+  // one, and single-surface families are selected by their own click. It is
+  // also the resume path: returning to this page (the done step links back)
+  // with a harness already chosen falls back to that harness's family below,
+  // so the selection is visible without a stored copy.
+  const [wizardFamilyOpen, setWizardFamilyOpen] = React.useState(null)
 
-  React.useEffect(() => {
-    // #2912: 'codexDesktop' is a first-class leaf now (the Codex chooser's
-    // Desktop surface), so it is a valid value too.
-    if (!['pi', 'cursor', 'claude', 'codex', 'codexDesktop', 'claude-desktop', 'claude-web'].includes(wizardHarness)) {
-      setWizardHarness('pi')
-    }
-  }, [])
+  // ⛔ #14907 — the mount effect that used to force a valid leaf is DELETED.
+  // It existed only because `wizardHarness` could never be null; a null value
+  // IS the "nothing picked yet" state now, and re-seating it on mount would
+  // re-create the pre-selection this change removes.
 
   // ⛔ #2710 — the connect step's auto-open effect was DELETED here. It ran
   // `setKeyModalOpen(true)` on arrival at the connect step when the user had
@@ -2140,29 +2154,79 @@ function claimIntentInFlight() {
   // with no observed edge. The guard that a graph-down `'unavailable'` string
   // never reads as connected lives in the helper.
   const serverHarnessConnected = harnessConnectionObserved(onboarding)
-  // `wizardPaused` is set ONLY by a live Skip escape — the connect step's THREE
-  // "Skip for now" navs (the keyless/owner nav, the cap-remedy nav, and the
-  // main per-harness nav) PLUS the Data-sources step's own Skip
-  // (`setWizardPaused(true)` has exactly FOUR call sites, #3513) — so it means
-  // "the user skipped PAST an optional setup step". `effectivelyPaused` below
-  // combines it with the server observation, so a skipped-but-connected user
-  // still reads as connected (connect → Back → Skip must not read as paused)
-  // and no session-local assertion can suppress it any more. (review cycle 1
-  // P2-7: the count was stated as two, which made the invariant unauditable;
-  // #3513 added the fourth call site and this line had been left stating three.)
+  // ⛔ #14918 review cycles 9-10: the harness page's success line used to NAME the
+  // leaf the user had just clicked. Its PREDICATE is Organization-wide — the
+  // shared connection helper reads `completed_steps.includes('harness-connected')`,
+  // a step the server files off ANY agent-credentialed write and records no
+  // harness for ("An AGENT-credentialed graph write IS the observation") — so the
+  // name was never supported by the fact. Cycle 9 tried to rescue it by requiring
+  // a flip observed during the visit, and cycle 10 falsified that twice: the name
+  // was re-derived from the LIVE pick, so clicking another surface after the edge
+  // landed rewrote the sentence to credit a harness that never ran; and the entry
+  // snapshot froze at app boot rather than at connect-step entry, so an edge that
+  // landed between the boot read and this page was presented as a flip.
+  //
+  // Both defects are the same mistake: upgrading an Organization-scope observation
+  // into a per-harness claim. A sentence about what the ORGANIZATION observed must
+  // not carry a per-harness subject, so this page states it plainly and the name
+  // stays where a pick is actually established (the done step's heading, gated on
+  // `harnessPickEstablished`).
+  // `wizardPaused` is set ONLY by a live Skip escape — the connect step's two
+  // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
+  // the picker's own nav AND the Data-sources step's own Skip were DELETED by
+  // #14907) — so it means "the user skipped PAST an optional setup step".
+  //
+  // ⛔ #14918 review cycle 11: this sentence has now been wrong TWICE, both
+  // times overstating the count ("2 when it was 4", then "THREE" when it is
+  // two), and both times by counting a call site that no longer exists. The
+  // census is two, and `grep -n 'setWizardPaused(true)'` is the check: it
+  // returns the two Skip buttons (the build-fork nav and the mint-cap nav)
+  // plus this comment. ⛔ Review cycle 13: cycle 11 stated the count correctly
+  // but cited LINE NUMBERS for the two buttons — and those numbers were already
+  // wrong when written, because the same edit added lines above them. Line
+  // numbers in a comment are invalidated by the edit that writes them; the
+  // count and the grep are the durable form, so no numbers appear here. A prose
+  // census that no test can fail is the exact class this PR kept
+  // re-introducing — so the number is stated here and nothing downstream
+  // depends on it.
+  //
+  // ⛔ #14918 review cycle 5: state plainly what this now does, because the
+  // rationale above used to claim more than the code delivers. `wizardPaused`
+  // used to SELECT a heading — "Setup paused — no connection observed yet" —
+  // and #14907 DELETED both observation phrases, so `wizardStageLabel`'s
+  // `paused` option is accepted for call-shape compatibility and selects
+  // nothing (`wizardFlow.js` returns the same string either way, and
+  // `wizardFlow.test.js` pins that both readings agree). `effectivelyPaused`
+  // therefore survives as a real value with no string consumer: it is kept
+  // because the two Skip call sites still write it and the announcement
+  // effect's dep array names it, not because anything reads it. If a future
+  // change gives `paused` a consumer again, this is the paragraph to update;
+  // until then do not cite it as load-bearing.
   const effectivelyPaused = wizardPaused && !serverHarnessConnected
   // #3428 (lane B3, option (a)): the success screen's capture sentence is
   // DERIVED, never asserted — 'present' | 'future' | 'install-pending' | 'none'
   // (#3782 added the pending state: nothing observed is not a promise). Computed
   // here so the derivation is a plain value (unit-testable without a React
   // harness, which this repo does not have).
-  const harnessCaptureClaim = captureClaimForHarness(onboarding, wizardHarness)
+  // ⛔ #14918 review cycle 20: resolve the LEAF to its RECORDER SEAM before asking
+  // for a claim. This is the third instance of the same leaf-vs-seam confusion, and
+  // the most costly: `captureStatusForHarness` builds its state keys from whatever
+  // it is handed (`session_capture_receipt_${harness}`), and the server writes them
+  // ONLY for its registered capture values (`hosted_api.py`'s
+  // `session_capture_receipt_{claude, claude-desktop, claude-web, codex, cursor,
+  // pi, openclaw, hermes}` — there is no `codexDesktop`). So asking with the LEAF
+  // read a key nothing ever writes and froze the done screen at
+  // "Session capture is not yet observed." for a leaf whose recorder files under
+  // `codex`. `HARNESS_RECORDER` is the map that says which seam a leaf's recorder
+  // is; `|| wizardHarness` keeps every leaf that IS its own seam unchanged.
+  const captureHarness = HARNESS_RECORDER[wizardHarness] || wizardHarness
+  const harnessCaptureClaim = captureClaimForHarness(onboarding, captureHarness)
   // #3700: the PLAIN per-harness status word (the attribution is rendered
   // separately by `harnessAttribution` below) — the done screen's
   // `install-pending` sentence reads it through the shared label helper. (The
   // Settings pill calls the helper directly; the `present` / `future`
   // sentences are literal prose that names no harness.)
-  const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, wizardHarness)
+  const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, captureHarness)
   const wizardFocusInit = React.useRef(false)
   const lastWizardStepRef = React.useRef(-1)  // #2361 r4: focus only on step change
   const onboardingRefreshedAtDoneRef = React.useRef(false)
@@ -2335,6 +2399,27 @@ function claimIntentInFlight() {
   // #3428/#2937: the declared-before-use ordering #2621's TDZ fix required is
   // gone with connectedOnceRef — `effectivelyPaused` now reads the projection
   // only, so there is no ref to hoist.
+  // #14907: the harness page's LIVE connection line. `serverHarnessConnected`
+  // is the server-observed edge, and the whole point of the line is that it can
+  // arrive WHILE the user is on this page (they just pasted the prompt into
+  // their agent) — without a poll the line would only ever appear after some
+  // unrelated refresh. Deliberately a separate, simpler effect from the done
+  // step's poll: that one owns a stall/backoff contract for a standing promise
+  // ("it shows up here the moment it does"), which this page makes with one
+  // sentence and no timing claim.
+  React.useEffect(() => {
+    if (!(welcomeMode && authed) || wizardStep !== 2 || serverHarnessConnected) return
+    let active = true
+    const wizardHarnessPageTick = () => {
+      if (!active || document.hidden) return
+      Promise.resolve(refreshOnboarding()).catch(() => {})
+    }
+    wizardHarnessPageTick()
+    const handle = setInterval(wizardHarnessPageTick, 5000)
+    return () => { active = false; clearInterval(handle) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wizardStep, welcomeMode, authed, serverHarnessConnected])
+
   const [wizardStepAnnounce, setWizardStepAnnounce] = React.useState('')
 
   // #3428/#2937 (lane B3, review cycle 5 item 4): `wizardForkChosen` and the
@@ -2349,6 +2434,43 @@ function claimIntentInFlight() {
   const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — set once per org (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
   const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
   const isBuildFork = wizardFork === 'build'
+
+  // #14907 (HOISTED, was ~6,800 lines below): whether the connect step actually
+  // OFFERED the harness picker. Two paths reach later steps without one — the
+  // 'unsure' fork answer (handleWizardFork advances straight past step 2) and
+  // the capped owner/admin re-entry (capNotice replaces the chooser with the
+  // mint-cap remedy) — and neither may present the untouched default as a user
+  // choice. It moves up here because the done step's <h1> names the harness,
+  // and a label input read in the announcement effect BODY must also be a legal
+  // DEP (#3728/#2426: a later-declared const in a deps array is the TDZ
+  // white-screen). `capNotice` and `wizardHarness` are both declared above.
+  // ⛔ #14918 review cycle 5: this proxied "the connect step offered a picker"
+  // with `wizardFork === 'self'`, but the picker's own gate is `!isBuildFork &&
+  // !capNotice` — and `handleWizardFork('unsure')` LANDS ON THE DONE STEP
+  // (index 4, `setWizardStep(4)`) and never sets `wizardFork`. That page's own
+  // "← Go back to the setup steps" control calls `setWizardStep(2)`, which
+  // reaches the PICKER with `wizardFork` still `''` — so a user who took the
+  // unsure fork, went back and picked a harness arrived at the done page with
+  // the pick DENIED: the heading degraded to "Finish connecting" and the body
+  // read "We haven't seen your agent call Tortoise yet" after they had named it.
+  // Gate on the fact being claimed — a harness was ACTUALLY picked, and the arm
+  // that offers the picker is the one rendering — so the "never name a harness
+  // the branch did not offer" guarantee still holds: no picker, no
+  // `wizardHarness`, no name.
+  const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness
+  const doneHarnessName = harnessPickEstablished
+    ? (knownHarnessName(wizardHarness) || 'your agent')
+    : 'your agent'
+  // A sentence-INITIAL form of `doneHarnessName` lived here until review cycle 10
+  // (918bb3fb15). Its only reader was the connect page's live line, and that line
+  // no longer names a harness at all — the observation it reports is
+  // Organization-wide, so a per-harness subject cannot be supported. The two
+  // remaining readers below interpolate mid-sentence, which is why
+  // `doneHarnessName` stays lowercase.
+  // The heading arm names a harness ONLY when one was really chosen — a
+  // 'Finish connecting in your agent' title would be worse than no name at all,
+  // so the null arm drops the suffix (`wizardStageLabel`).
+  const doneHarnessHeadingName = harnessPickEstablished ? knownHarnessName(wizardHarness) : null
 
   // #2323 (Option B): name-first first-run — an org exists once the wizard
   // provisioned it (welcomeTeamReady) or the account already held one
@@ -2379,7 +2501,7 @@ function claimIntentInFlight() {
     // screen readers announce four steps while sighted users saw five. The
     // label still comes from the SAME derivation the visible <h1> uses, so the
     // two cannot drift (the #2361/#2912 rule this effect already depended on).
-    setWizardStepAnnounce(wizardStepAnnouncement(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork }))
+    setWizardStepAnnounce(wizardStepAnnouncement(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork, harnessName: doneHarnessHeadingName }))
     if (!wizardFocusInit.current) {
       wizardFocusInit.current = true
       // #3728 review (P2): seed the last-announced step HERE. The init run
@@ -2425,7 +2547,10 @@ function claimIntentInFlight() {
     // (with `teams`), so listing it is legal. Without it a flag flip at step 0
     // re-rendered the <h1> to the organisation variant while the sr-only region
     // kept the create-your-organisation label until some unrelated dep moved.
-  }, [wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg])
+    // #14907: `doneHarnessHeadingName` is the new label input (the done step's
+    // "Finish connecting in <harness>" arm), hoisted above this effect with
+    // `harnessPickEstablished` for exactly the #3728 reason.
+  }, [wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg, doneHarnessHeadingName])
   // ⛔ #2426 e2e catch (P0): `wizardShowPaste` is declared LATER in
   // this giant component — a hook dep array evaluates eagerly DURING render, so
   // listing it here would throw "Cannot access … before initialization" on
@@ -4515,6 +4640,27 @@ function claimIntentInFlight() {
     }
   }, [onboarding, currentOrgId, reposLoadFailed]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // #14907: ONE control, ONE request. The harness step's recording switch decides
+  // both halves of the same decision — whether sessions are recorded at all
+  // (`session_recording`, the Organization-level off-switch) and whether a
+  // recorded session is EXTRACTED into memory (`capture_extract`). Sending them
+  // as one PATCH means the page can never show a half-applied state after a
+  // network error, and the user is never asked the same question twice.
+  async function toggleSessionRecordingAndExtract(next) {
+    if (memoryBusy) return
+    setMemoryBusy('sessions')
+    setRowError('sessions', '')
+    try {
+      await api(`/v1/onboarding/state${onboardingTeamQ()}`, { method: 'PATCH', useSession: true,
+        body: JSON.stringify({ session_recording: next, capture_extract: next }) })
+      await refreshOnboarding()
+    } catch (e) {
+      setRowError('sessions', (e && e.message) || 'Could not update session capture — try again.')
+    } finally {
+      setMemoryBusy('')
+    }
+  }
+
   async function toggleSessionRecording(next) {
     if (memoryBusy) return
     setMemoryBusy('sessions')
@@ -4886,7 +5032,17 @@ function claimIntentInFlight() {
     await refreshOnboarding().catch(() => {})
   }
 
-  async function wizardComplete() {
+  // #14907: the last page's second control. "Open Setup guide" is the SAME exit
+  // as "Go to dashboard" (same state cleanup, same single place) but it LANDS on
+  // Settings, where the served steps and the resume path live. Implemented as a
+  // one-argument form rather than a second copy of the 30-line cleanup, and
+  // called with an explicit target so a click event can never be read as a tab.
+  async function wizardComplete(targetTab) {
+    // #14907: one exit, two destinations. `onClick={wizardComplete}` hands this
+    // function the click EVENT, so the guard is `typeof` rather than a default
+    // parameter (a default only fills `undefined`, and an event would have
+    // become the tab name).
+    const destination = typeof targetTab === 'string' ? targetTab : tab
     setWizardDone(true)
     setWizardPaused(false)
     // #2195/#2246 (durable connect key): the done step ends the connect flow —
@@ -4921,15 +5077,16 @@ function claimIntentInFlight() {
     // step hands off to the graph (accept-and-drop makes a client PATCH
     // inert on node-present orgs; the node's fork-aware gate owns
     // onboarding_complete). The wire follows the node.
-    window.history.replaceState({}, '', '#/' + tab)
+    window.history.replaceState({}, '', '#/' + destination)
     setWelcomeMode(false)
+    if (destination !== tab) setTab(destination)
     // #1842 P1-1: the first-timer flow (org-create provision → welcome
     // wizard → wizardComplete) never ran loadTeams/loadBackups — those fired
     // only in completeLogin/switchTeam (returning users). currentOrgId
     // stayed null → the currentOrgId effect never fired loadMembers/
     // loadGraphs → Graphs/
     // Users/Backups shimmered forever after "Open my dashboard →".
-    await finishWelcomeLoads()
+    await finishWelcomeLoads(destination)
   }
 
   // #1566: in-app first-time provisioning (ported from welcome.html).
@@ -9217,18 +9374,24 @@ function claimIntentInFlight() {
   // reach step 3 without one: the 'unsure' fork answer (handleWizardFork
   // advances straight to step 3, so step 2's chooser never rendered) and the
   // capped owner/admin re-entry (capNotice replaces the chooser with the
-  // mint-cap remedy). On both, `wizardHarness` still holds its untouched
-  // 'claude' default, so naming Claude there is the same defect class the build
-  // fork was fixed for: "names a harness the branch never offered". A pick is
-  // ESTABLISHED only when a self fork was chosen or persisted AND no cap remedy
-  // is standing in for the chooser.
-  const harnessPickEstablished = wizardFork === 'self' && !capNotice
-  // Both done-step claims key on that gate: the name falls back to the neutral
-  // 'your agent', and the capture claim falls to 'none' (silence) rather than
-  // asserting a harness-specific capability for a branch that never ran it.
-  const doneHarnessName = harnessPickEstablished
-    ? (knownHarnessName(wizardHarness) || 'your agent')
-    : 'your agent'
+  // mint-cap remedy). Since #14907 `wizardHarness` starts as `null` on both, a
+  // harness name there would be one the branch never offered — the same defect
+  // class the build fork was fixed for ("names a harness the branch never
+  // offered") — and `harnessPickEstablished` is the gate that keeps the done
+  // step from naming anything. A pick is ESTABLISHED when a harness was
+  // actually picked and neither arm that replaces the chooser is rendering —
+  // the derivation is `!isBuildFork && !capNotice && !!wizardHarness` (above).
+  // ⛔ #14918 review cycle 13: this used to read "only when a self fork was
+  // chosen or persisted", which is the rule #14907 DELETED — the `'unsure'`
+  // fork lands on the done step with `wizardFork === ''` and reaches the picker
+  // through "← Go back to the setup steps", so a fork-choice term rejects a
+  // real pick. The prose taught the deleted rule while the pin asserted the
+  // corrected one.
+  // #14907: `harnessPickEstablished` and `doneHarnessName` are derived ABOVE the
+  // step-announcement effect (they decide the done step's <h1>). Both done-step
+  // claims key on that gate: the name falls back to the neutral 'your agent',
+  // and the capture claim falls to 'none' (silence) rather than asserting a
+  // harness-specific capability for a branch that never ran it.
   const doneCaptureClaim = harnessPickEstablished ? harnessCaptureClaim : 'none'
   const doneCaptureStatusLabel = harnessPickEstablished ? harnessCaptureStatusLabel : ''
   // #3428/#2937 (lane B3, review cycle 2 P2-4 / cycle 3 P1-D + P2-7): the
@@ -9244,8 +9407,9 @@ function claimIntentInFlight() {
   // wizard is not promised a fresh key either. Where the clause is false it is
   // dropped rather than asserted.
   // review cycle 4 (item 12): the remedy derives from the harness ONLY where a
-  // pick was established. `wizardHarness` keeps its untouched 'claude' default
-  // on the 'unsure' fork and the capped re-entry, so with no pick the arms below
+  // pick was established. `wizardHarness` starts `null` on the 'unsure' fork
+  // and the capped re-entry (since #14907 nothing is pre-selected), so with no
+  // established pick the arms below
   // would tell a member to ask for an API key for a surface the branch never
   // showed them, and promise an owner a fresh key for a recipe that may have no
   // command at all. Without an established pick the neutral arm names the one
@@ -9368,7 +9532,7 @@ function claimIntentInFlight() {
     <>
       <p className="dim small">{isBuildFork
         ? 'Create an API key to call the SDK from your application.'
-        : 'Create an API key to see the setup prompt.'}</p>
+        : 'Create an API key to include it in the setup prompt.'}</p>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
         <button type="button" className="btn-primary small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
           {wizardDurableBusy ? 'Creating…' : 'Create an API key'}
@@ -9499,16 +9663,26 @@ function claimIntentInFlight() {
   // ship order) — the component must not rely on the inventory array literal's
   // incidental order.
   //
-  // `wizardHarness: null` is the SETTINGS default: Settings never knows the
-  // user's harness, so no row is marked "current" there. The wizard mount
-  // OVERRIDES it with the connect-step pick (`harnessPickEstablished ?
-  // wizardHarness : null`) — the wizard is the one mount that knows it, and
-  // only when a pick was actually established (a skipped connect step and the
-  // 'claude' default are never presented as a user choice).
+  // `wizardHarness: null` is the SETTINGS default, and it is the value the
+  // Settings bundle RESOLVES. The wizard mount still passes the pick
+  // (`harnessPickEstablished ? wizardHarness : null`) but nothing on that mount
+  // READS it — the seven harness rows left the wizard for the harness page, so
+  // `HarnessStatusCard` (the prop's only reader) now renders Settings-only,
+  // behind `surface !== DEMAND_SURFACE_WIZARD`.
+  //
+  // ⛔ #14918 review cycles 13-14: this paragraph has now been wrong in BOTH
+  // directions. It first said "the wizard is the one mount that knows it" (true
+  // of the VALUE, false of the READ); the cycle-13 fix then said the Settings
+  // null was "the value EVERY live mount resolves", and its own inline comment
+  // said "no live mount PASSES a non-null value" — both false, because the
+  // wizard mount does pass one. The true statement is the narrow one: the value
+  // is computed there and consumed nowhere. The prop is kept (deleting it moves
+  // the world-projection census and its generated snapshot for no behavioural
+  // gain); the archived legacy wizard block is the only other pass and is dead.
   const memorySourcesProps = {
     state: onboarding,
     loading: onboardingLoading,
-    wizardHarness: null,  // Settings default; the wizard mount overrides it
+    wizardHarness: null,  // Settings default; the wizard passes the pick, nothing there READS it (#14918 c14)
     github: wizardGithub,
     issuesWantOn,
     docsWantOn,
@@ -9613,14 +9787,14 @@ function claimIntentInFlight() {
                     <p className="welcome-eyebrow">{shownOrgName}</p>
                   )}
                   <h1 className="welcome-title">
-                    {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork })}
+                    {wizardStageLabel(wizardStep, { hasOrg: welcomeHasOrg, paused: effectivelyPaused, connected: serverHarnessConnected, buildFork: isBuildFork, harnessName: doneHarnessHeadingName })}
                   </h1>
                   {(() => {
                     // Step 0 on an org-holding account is a read-only summary
                     // whose body already says "You're set up in <org>…" — a
                     // second line here would repeat it. Same for step 4 (done)
                     // without an observed connection: its <h1> already names the state
-                    // (wizardStageLabel's paused / not-connected arms) and
+                    // (wizardStageLabel's not-connected arm) and
                     // the body carries the recovery (PR-gate UX: the old paused
                     // lede restated both). Review cycle 1 P1-1: keying this on
                     // `effectivelyPaused` left the DIRECT Continue path
@@ -9948,9 +10122,61 @@ function claimIntentInFlight() {
                       // Cursor/Pi) then the SURFACE (Claude Code/Desktop/Web;
                       // Codex CLI/Desktop). `wizardHarness` stays the leaf id
                       // every payload lookup already keys on.
-                      const activeFamily = harnessFamilyOf(wizardHarness) || HARNESS_FAMILIES[0]
-                      const surfaces = activeFamily.surfaces
+                      // #14907: NOTHING is active on load. `activeFamily` is the
+                      // family whose surfaces are REVEALED (a family click opens
+                      // them without selecting one), falling back to the family
+                      // of an already-made pick so the resume path (the done
+                      // step links back here) shows the existing selection
+                      // without a stored copy. The old
+                      // `|| HARNESS_FAMILIES[0]` fallback is what visually
+                      // selected Claude before the user had clicked anything.
+                      const familyById = (id) => HARNESS_FAMILIES.find((f) => f.id === id) || null
+                      const activeFamily = familyById(wizardFamilyOpen) || harnessFamilyOf(wizardHarness)
+                      const surfaces = activeFamily ? activeFamily.surfaces : []
                       const displayName = harnessDisplayName(wizardConnectHarness)
+                      // #14907: the recorder block is offered ONLY where a real
+                      // recorder exists — `HARNESS_RECORDER` is that map (leaf →
+                      // the harness whose recorder its install writes). It is NOT
+                      // `HARNESS_SELF_INSTALL`: that list is "leaves the agent
+                      // installs for you", and `codexDesktop` is the leaf where the
+                      // two disagree — the human pastes its TOML, yet Codex Desktop
+                      // shares `$CODEX_HOME` and its session store with the CLI, so
+                      // `tortoise install codex`'s recorder files its sessions. The
+                      // three teach-human leaves have no recorder at all, so a switch
+                      // there would promise an install that cannot happen.
+                      const recordingCapable = Boolean(HARNESS_RECORDER[wizardConnectHarness])
+                      // #14907: the recording switch's state. One switch, so it
+                      // reads ON only when BOTH halves it writes are on — a user
+                      // who left extraction off in Settings sees the switch off,
+                      // and turning it on re-enables both in one PATCH.
+                      // ⛔ #14918 review cycle 8: `!!(onboarding && …)` collapses
+                      // "we never read the Organization's settings" into "OFF" —
+                      // and `refreshOnboarding`'s FAILURE path leaves `onboarding`
+                      // null with `onboardingLoading` already false, so it is a
+                      // stable state, not a transient. Both server fields default
+                      // ON, so the fabricated value understates collection: a user
+                      // reads the switch as off and never touches it. The block is
+                      // gated on the projection below and renders the honest error
+                      // instead of a control it cannot know the state of.
+                      const recordingStateKnown = Boolean(onboarding)
+                      const wizardRecordingOn = recordingStateKnown
+                        && !!onboarding.session_recording
+                        && (onboarding.capture_extract !== false)
+                      // #14907: the prompt MODE for `wizardPromptText`. Until a key
+                      // is in hand the prompt must carry the existing KEYLESS
+                      // variant ("I'll give you the API key when you need it") —
+                      // passing 'included' with an empty key rendered a bare
+                      // `Key: ` line.
+                      const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
+                      // #14907: block numbering is DERIVED from the blocks
+                      // actually rendered, never hand-assembled per branch (the
+                      // #3218 defect class: a numbered heading with nothing
+                      // under it, or a skipped ordinal). Each `<WizardBlock
+                      // step={nextBlockStep()}>` draws the next ordinal at
+                      // RENDER time, so a block that is not rendered consumes
+                      // no number and the sequence can neither skip nor repeat.
+                      let blockStep = 0
+                      const nextBlockStep = () => { blockStep += 1; return blockStep }
                       // #3232: Claude Code and Codex join Pi/Cursor in the
                       // two-block handshake (key → set up → restart/verify). They
                       // used to render ONE prompt whose tail called
@@ -9997,7 +10223,7 @@ function claimIntentInFlight() {
                         procedure = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.connect}</p>
-                            <WizardPromptCard text={wizardPromptText(wizardHarness, 1, harnessKey, wizardKeyMode)} label={WIZARD_CAPTIONS.connectLabel}
+                            <WizardPromptCard text={wizardPromptText(wizardHarness, 1, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.connectLabel}
                               onCopied={() => wizardBeacon(wizardConnectHarness, 'both')} />
                           </>
                         )
@@ -10005,7 +10231,7 @@ function claimIntentInFlight() {
                         procedureTail = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.verify}</p>
-                            <WizardPromptCard text={wizardPromptText(wizardHarness, 2, harnessKey, wizardKeyMode)} label={WIZARD_CAPTIONS.verifyLabel}
+                            <WizardPromptCard text={wizardPromptText(wizardHarness, 2, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.verifyLabel}
                               onCopied={() => wizardBeacon(wizardConnectHarness, 'prompt')} />
                           </>
                         )
@@ -10082,20 +10308,35 @@ function claimIntentInFlight() {
                             <div className="harness-families" role="group" aria-label="Harness">
                               {HARNESS_FAMILIES.map((f) => (
                                 <button key={f.id} type="button"
-                                  className={'harness-family' + (activeFamily.id === f.id ? ' active' : '')}
-                                  aria-pressed={activeFamily.id === f.id}
-                                  onClick={() => { setWizardHarness((cur) => preferredSurface(f, cur)); setWizardCopied(''); setCopiedStep(''); setWizardDurableError('') }}>
+                                  className={'harness-family' + (activeFamily && activeFamily.id === f.id ? ' active' : '')}
+                                  aria-pressed={activeFamily ? activeFamily.id === f.id : false}
+                                  onClick={() => {
+                                    setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
+                                    // #14907: a family click REVEALS its surfaces;
+                                    // it does not select one. The two-click rule
+                                    // is what makes "nothing selected yet" a
+                                    // truthful state on a multi-surface family.
+                                    // A selection that belongs to another family
+                                    // is dropped (its procedure is no longer on
+                                    // screen), and a single-surface family IS its
+                                    // surface, so that click is the selection.
+                                    setWizardFamilyOpen(f.id)
+                                    setWizardHarness((cur) => {
+                                      if (cur && (cur === f.id || f.surfaces.some((s) => s.id === cur))) return cur
+                                      return f.surfaces.length === 0 ? f.id : null
+                                    })
+                                  }}>
                                   {f.name}
                                 </button>
                               ))}
                             </div>
-                            {surfaces.length > 0 && (
+                            {activeFamily && surfaces.length > 0 && (
                               <div className="harness-surfaces" role="group" aria-label={`${activeFamily.name} surface`}>
                                 {surfaces.map((s) => (
                                   <button key={s.id} type="button"
                                     className={'harness-surface' + (wizardHarness === s.id ? ' active' : '')}
                                     aria-pressed={wizardHarness === s.id}
-                                    onClick={() => { setWizardHarness(s.id); setWizardCopied(''); setCopiedStep(''); setWizardDurableError('') }}>
+                                    onClick={() => { setWizardFamilyOpen(activeFamily.id); setWizardHarness(s.id); setWizardCopied(''); setCopiedStep(''); setWizardDurableError('') }}>
                                     <span className="harness-surface-name">{s.name}</span>
                                     {s.hint && <span className="harness-surface-hint">{s.hint}</span>}
                                   </button>
@@ -10116,7 +10357,7 @@ function claimIntentInFlight() {
                               an empty "1 Get your API key" would promise an
                               action that does not exist there; with no key there
                               is no procedure block to show either. */}
-                          {wizardConnectHarness === 'chatgpt' ? (
+                          {wizardHarness && (<>{wizardConnectHarness === 'chatgpt' ? (
                             /* #9660 owner ruling (2026-10-23): ChatGPT Web is a
                                first-class journey, not a docs hand-off. Three
                                numbered blocks so the order is visible: the
@@ -10128,13 +10369,15 @@ function claimIntentInFlight() {
                                thing the user actually wants from connecting.
                                No key block: this leaf is key-less OAuth. */
                             <>
-                              <p className="wizard-caption">
-                                Two minutes, all inside ChatGPT — no API key and nothing to install on this machine.
-                              </p>
+                              {/* #14907: the "Two minutes, all inside ChatGPT — no
+                                  API key and nothing to install on this machine."
+                                  headline is REMOVED (the spec bans it). The
+                                  paid-plan note and the three numbered blocks
+                                  stay. */}
                               <p className="wizard-note">
                                 Custom connectors need a paid ChatGPT plan (<strong>Plus</strong> or higher).
                               </p>
-                              <WizardBlock step={1} title="Add the Tortoise connector">
+                              <WizardBlock step={nextBlockStep()} title="Add the Tortoise connector">
                                 <p className="wizard-caption">
                                   Open <code>chatgpt.com/plugins</code> → <strong>Add</strong> (top right) → <strong>Add custom MCP server</strong>, then fill in:
                                 </p>
@@ -10156,7 +10399,7 @@ function claimIntentInFlight() {
                                   then click <strong>Authorize</strong>. That Organization is the one the connector writes to.
                                 </p>
                               </WizardBlock>
-                              <WizardBlock step={2} title="Install the Tortoise skills">
+                              <WizardBlock step={nextBlockStep()} title="Install the Tortoise skills">
                                 <p className="wizard-caption">
                                   One-time — after this they apply to every chat. Download the three files:
                                 </p>
@@ -10174,7 +10417,7 @@ function claimIntentInFlight() {
                                   To update one later, upload that file again and choose <strong>Replace existing</strong>. Pack and taxonomy changes need no update — your agent reads those from Tortoise.
                                 </p>
                               </WizardBlock>
-                              <WizardBlock step={3} title="Give it its first job">
+                              <WizardBlock step={nextBlockStep()} title="Give it its first job">
                                 <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
                                 <WizardPromptCard text={wizardPromptText('chatgpt', 1, '', 'included')} label={WIZARD_CAPTIONS.workflowsLabel}
                                   onCopied={() => wizardBeacon(wizardConnectHarness, 'prompt')} />
@@ -10189,17 +10432,17 @@ function claimIntentInFlight() {
                                count still matches its two parts
                                (connector → prompt). */
                             <>
-                              <WizardBlock step={1} title={procedureTitle}>
+                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
                                 {procedure}
                               </WizardBlock>
                               {procedureTail && (
-                                <WizardBlock step={2} title={procedureTailTitle}>
+                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
                                   {procedureTail}
                                 </WizardBlock>
                               )}
                             </>
                           ) : wizardConnectHarness === 'codexDesktop' ? (
-                            <WizardBlock step={1} title={harnessKey ? procedureTitle : 'Get your API key'}>
+                            <WizardBlock step={nextBlockStep()} title={harnessKey ? procedureTitle : 'Get your API key'}>
                               {harnessKey ? (
                                 <>
                                   {/* PR-gate follow-up: the merged block dropped
@@ -10217,7 +10460,7 @@ function claimIntentInFlight() {
                             </WizardBlock>
                           ) : (
                             <>
-                              <WizardBlock step={1} title="Get your API key">
+                              <WizardBlock step={nextBlockStep()} title="Get your API key">
                                 {harnessKey ? (
                                   <>
                                     <p className="wizard-caption">
@@ -10267,40 +10510,208 @@ function claimIntentInFlight() {
                                 )}
                               </WizardBlock>
 
-                              {harnessKey && (
-                                <>
-                                  <WizardBlock step={2} title={procedureTitle}>
-                                    {procedure}
-                                  </WizardBlock>
-                                  {/* #3218: the tail renders ONLY for the
-                                      procedures that really have a third part
-                                      (Pi/Cursor and #3232 Claude Code/Codex
-                                      restart-and-verify; Claude Desktop/Web hand
-                                      Claude the workflows). Codex Desktop stays
-                                      single-block — a numbered heading with
-                                      nothing under it is the #2912 defect. */}
-                                  {procedureTail && (
-                                    <WizardBlock step={3} title={procedureTailTitle}>
-                                      {procedureTail}
-                                    </WizardBlock>
-                                  )}
-                                </>
+                              {/* #14907: the instructions are NEVER gated on a
+                                  key. Blocks 2 and 3 used to be wrapped in
+                                  `{harnessKey && (…)}`, so for the four keyed
+                                  harnesses nothing below "Get your API key"
+                                  rendered unless a key was in the browser's
+                                  memory — the only user who ever saw them was a
+                                  first-run org creator. The keyless prompt
+                                  variant already exists ("I'll give you the API
+                                  key when you need it"), and the prompt mode is
+                                  derived from the key actually being in hand. */}
+                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
+                                {procedure}
+                              </WizardBlock>
+                              {/* #3218: the tail renders ONLY for the
+                                  procedures that really have a third part
+                                  (Pi/Cursor and #3232 Claude Code/Codex
+                                  restart-and-verify; Claude Desktop/Web hand
+                                  Claude the workflows). Codex Desktop stays
+                                  single-block — a numbered heading with
+                                  nothing under it is the #2912 defect. */}
+                              {procedureTail && (
+                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
+                                  {procedureTail}
+                                </WizardBlock>
                               )}
                             </>
                           )}
+                          {/* #14907 BLOCK 4 — the recording decision, moved
+                              here from the data-sources page (the wizard is
+                              where recording is first decided; the pages
+                              after this one are the ADDITIONAL sources).
+                              ONE switch, default ON, and it writes
+                              `session_recording` AND `capture_extract` in a
+                              single PATCH: a captured session that is not
+                              extracted is not "into memory", so two
+                              switches here would ask the same question
+                              twice. Shown only where a recorder exists.
+                              ⛔ RENDERED OUTSIDE the arm chain above, on
+                              purpose: it is the SAME decision for every leaf
+                              whose install writes a recorder, and an
+                              arm-local copy was reachable only from the
+                              final `else` branch — which left the
+                              `codexDesktop` leaf (its install IS the codex
+                              recorder) with no switch anywhere in onboarding.
+                              The gate is `HARNESS_RECORDER`, so a new
+                              recording-capable leaf is one entry. */}
+                          {/* #14918 review cycle 8: same ordinal on both arms, so the
+                              numbering does not skip when the projection arrives. */}
+                          {/* ⛔ #14918 review cycle 11: `!recordingStateKnown` is
+                              "not read yet" as well as "read failed" —
+                              `onboarding` starts null with `onboardingLoading`
+                              true, and the failure path is the one where
+                              `onboardingLoading` has already gone false. Without
+                              the `!onboardingLoading` arm, a user who picks a
+                              harness before the mount GET resolves sees a red
+                              "Couldn't load … refresh to try again" on a
+                              perfectly healthy page (and the connect step is
+                              where a resume lands, so this is the first thing
+                              they see). While it is loading, the block renders
+                              NOTHING for its arm — a loading line would be a
+                              second claim this page cannot support. */}
+                          {recordingCapable && !recordingStateKnown && !onboardingLoading && (
+                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
+                              <p className="error" role="alert">
+                                Couldn&apos;t load your Organization&apos;s capture settings — refresh to try again.
+                              </p>
+                            </WizardBlock>
+                          )}
+                          {recordingCapable && recordingStateKnown && (
+                            <WizardBlock step={nextBlockStep()} title="Extract agent sessions into memory">
+                              <div className="toggle-row">
+                                <button
+                                  type="button"
+                                  className="switch"
+                                  role="switch"
+                                  aria-checked={wizardRecordingOn}
+                                  data-on={wizardRecordingOn ? 'true' : 'false'}
+                                  aria-label="Extract agent sessions into memory"
+                                  onClick={() => toggleSessionRecordingAndExtract(!wizardRecordingOn)}
+                                  disabled={memoryBusy === 'sessions'}
+                                />
+                                <div className="toggle-body">
+                                  {/* ⛔ #14907 open P1, applied at #14918 cycle 16: this
+                                      paragraph asserted filing as a PRESENT FACT ("Tortoise
+                                      files the sessions …"), which the same page
+                                      contradicts two blocks above — for `claude`, `codex`
+                                      and `cursor` the setup prompt says filing is OFF
+                                      until `export TORTOISE_CAPTURE=1`
+                                      (`harnesses.js` HARNESS_CAPTURE_REQUIRES_OPT_IN), and
+                                      nothing is filed for ANY leaf until the recorder in
+                                      blocks 2/3 is installed. It describes the SETTING
+                                      now, and names the extra opt-in only for the leaves
+                                      that need it — a claim the page can support. */}
+                                  <p>
+                                    When on, sessions this machine records are filed to your
+                                    Organization&apos;s graph and extracted into memory.
+                                    {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardConnectHarness]] && (
+                                      <> For {displayName} that also requires{' '}
+                                        <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
+                                    )}
+                                  </p>
+                                  <p>
+                                    This is the Organization-wide setting, not a per-machine one: off
+                                    stops session recording for every machine and member — not only this
+                                    one — and turns extraction off with it. It reads off whenever either
+                                    half is off, so an Organization that stores sessions without
+                                    extracting them shows off here too.
+                                  </p>
+                                  {/* GAP-7 (moved here by #14907): the
+                                      disclosure is product transparency, not
+                                      a consent gate — it states what is
+                                      recorded and where to view/delete it.
+                                      It used to sit on the data-sources
+                                      page, above sources this switch has
+                                      nothing to do with. */}
+                                  <p className="dim small integration-disclosure">
+                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
+                                    Settings → Captured sessions.
+                                  </p>
+                                  {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
+                                </div>
+                              </div>
+                            </WizardBlock>
+                          )}
+
+                          {/* #14907: the live connection line. `serverHarnessConnected`
+                              is the SERVER-observed edge (never a click), and it can
+                              land while the user is still on this page — the
+                              harness page polls for it below. The advance button is
+                              unchanged.
+                              ⛔ #14918 review cycle 6: a `role="status"` region
+                              mounted WITH its content is committed in ONE paint
+                              frame and is NOT announced — the a11y reason the
+                              done step mounts its region empty up front (see the
+                              #3428/#2937 note above). The REGION is therefore
+                              always mounted and empty; only its CHILD arrives when
+                              the edge lands, which is what makes the announcement
+                              fire.
+                              ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
+                              corrections, both measured:
+                              (a) "just called" asserted RECENCY this input cannot
+                                  support. `serverHarnessConnected` is the standing
+                                  Organization-wide edge, so an org that connected
+                                  weeks ago was told its agent called *just now*
+                                  (reachable: resume → done → Back → Back renders
+                                  this line with nothing having called). The
+                                  recency word is gone.
+                              (b) the region sat AFTER the picker gate's `</>)}`,
+                                  so on that same Back path — where `wizardHarness`
+                                  is null — the page printed the sentence with NO
+                                  harness picked, against "nothing below the picker
+                                  until a harness is picked". It is INSIDE the gate
+                                  now, at the end of it. */}
+                          <div role="status">
+                            {serverHarnessConnected && (
+                              <p className="wizard-caption">
+                                {/* cycles 9-10: the subject is the ORGANIZATION's
+                                    observation, so it is the neutral one — see the
+                                    derivation above. Naming a harness here is the
+                                    per-harness upgrade the server cannot support. */}
+                                Success. Your agent called Tortoise.
+                              </p>
+                            )}
+                          </div>
+                          </>)}
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
                             <div className="wizard-nav-actions">
-                              <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy}>
+                              <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy || !wizardHarness}>
                                 {wizardConnectBusy ? 'Checking…' : (wizardKeyless
                                   ? (HARNESS_CONTINUE_LABEL[wizardHarness] || "I've connected it — Continue →")
-                                  /* #3232: the group is the SAME derivation as the procedure split —
-                                     a second literal leaf list here left the newly two-block Claude
-                                     Code / Codex reading the single-prompt label. */
-                                  : (agentDriven2Step.includes(wizardHarness) ? 'Done — Continue to dashboard' : "I've set it up — Continue →"))}
+                                  /* #3232 HISTORY: the group USED to be keyed on the
+                                     same derivation as the procedure split (`agentDriven2Step`),
+                                     so a second literal leaf list here left the newly two-block
+                                     Claude Code / Codex reading the single-prompt label.
+                                     #14907 made every non-keyless leaf read ONE destination
+                                     literal (`agentDriven2Step` is now read for the procedure
+                                     split only), so the coupling this comment described no longer
+                                     exists — the property that must survive is the destination
+                                     literal, not a shared group key. */
+                                  : 'Done — continue to data sources')}
                               </button>
-                              <button type="button" className="ghost" onClick={() => { setWizardPaused(true); setWizardStep(3) }}>Skip for now</button>
+                              {/* ⛔ #14907 — "Skip for now" is REMOVED from THIS
+                                  arm (the picker/procedure arm). The advance
+                                  button is the only forward control here; Back
+                                  still leaves the step. A skip used to set
+                                  `wizardPaused` and jump to the pages after this
+                                  one, which is the state whose heading the spec
+                                  deletes.
+                                  ⛔ DELIBERATE DEPARTURE (recorded in PR #14918's
+                                  OVERRIDES): the OTHER two connect-step navs —
+                                  the build fork below and the mint-cap remedy
+                                  after it — KEEP their skip, because with no key
+                                  in hand it is the only forward control in
+                                  their nav row: the build fork's advance lives
+                                  INSIDE its `{harnessKey && (…)}` block, and
+                                  the cap arm renders `Continue to data sources`
+                                  only once `wizardDurableKey` exists. Deleting
+                                  the skip would leave a keyless build-fork user
+                                  and a capped owner/admin who cannot mint a key
+                                  with nothing but "← Back". */}
                             </div>
                           </div>
                         </div>
@@ -10325,7 +10736,12 @@ function claimIntentInFlight() {
                         <div className="wizard-nav-actions">
                           {wizardDurableKey && (
                             <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy}>
-                              {wizardConnectBusy ? 'Checking…' : 'Continue to dashboard'}
+                              {/* cycle 9: same correction as the arm above — the
+                                  destination is the data-sources step
+                                  (`wizardHarnessContinue` ends in `setWizardStep(3)`),
+                                  so "Continue to dashboard" named a place the button
+                                  never goes. */}
+                              {wizardConnectBusy ? 'Checking…' : 'Continue to data sources'}
                             </button>
                           )}
                           <button type="button" className="ghost" onClick={() => { setWizardPaused(true); setWizardStep(3) }}>Skip for now</button>
@@ -10339,8 +10755,8 @@ function claimIntentInFlight() {
                       presentation of the source list in the product, no
                       competing toggle list. Continue does NOT block on an
                       incomplete connection (blocking an opt-in wizard is worse
-                      than a partial state); BOTH Continue and Skip advance to
-                      `done` (index 4), and the done step names what did not
+                      than a partial state); Continue advances to `done`
+                      (index 4), and the done step names what did not
                       finish. */}
                   {wizardStep === 3 && (
                     <div className="data-sources">
@@ -10357,7 +10773,14 @@ function claimIntentInFlight() {
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(2)}>← Back</button>
                         <div className="wizard-nav-actions">
-                          <button type="button" className="ghost" onClick={() => { setWizardPaused(true); setWizardStep(4) }}>Skip</button>
+                          {/* ⛔ #14918 review cycle 6: this arm used to render
+                              TWO forward controls side by side. `Skip` wrote
+                              `wizardPaused` and advanced to the SAME step as
+                              `Continue`, and `wizardStageLabel` no longer
+                              selects on `paused` (wizardFlow.js), so the two
+                              were identical in outcome — a redundant control
+                              and a write to state nothing reads. One forward
+                              control; Back is the only way out. */}
                           <button type="button" className="btn-primary" onClick={() => setWizardStep(4)}>Continue →</button>
                         </div>
                       </div>
@@ -10372,10 +10795,11 @@ function claimIntentInFlight() {
                         // call (`POST /v1/points`). The self-fork body is
                         // therefore false twice here: "hasn't filed anything" is
                         // false the moment the user runs the wizard's own curl,
-                        // and the harness name is the untouched 'claude' default
-                        // on a branch that never offered Claude. This body names
-                        // the SDK call the user actually has and asserts nothing
-                        // about filing.
+                        // and a harness name would be one the branch never
+                        // offered (since #14907 `wizardHarness` starts `null` on
+                        // the build fork rather than defaulting to 'claude').
+                        // This body names the SDK call the user actually has and
+                        // asserts nothing about filing.
                         //
                         // #5378: the rationale that used to sit here ("no REST
                         // route reaches `_maybe_onboarding_auto_complete()` —
@@ -10466,7 +10890,17 @@ function claimIntentInFlight() {
                                     what is still required instead of promising the capture. Pi is
                                     the exception (installing the extension IS its opt-in), which is
                                     why the map decides rather than a blanket clause. */}
-                                {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardHarness]
+                                {/* ⛔ #14918 review cycle 18: index the map by SEAM, not by
+                                    leaf. `HARNESS_CAPTURE_REQUIRES_OPT_IN` is keyed by capture
+                                    seam (`harnesses.test.js` pins its key set to
+                                    `HARNESS_CAPTURE_INSTALL`'s four), while `wizardHarness` is a
+                                    chooser LEAF. They differ on exactly one value —
+                                    `HARNESS_RECORDER['codexDesktop'] === 'codex'` — so the direct
+                                    leaf lookup was `undefined` on the Codex Desktop leaf, which
+                                    is precisely the leaf whose recorder IS the codex recorder
+                                    that `TORTOISE_CAPTURE` gates. The indirection is what makes
+                                    the clause follow the recorder the leaf installs. */}
+                                {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardHarness]]
                                   ? `Tortoise will capture your agent's sessions once this machine opts in (export ${CAPTURE_OPT_IN_LINE}). `
                                   : "Tortoise will capture your agent's sessions. ")}
                                 {doneCaptureClaim === 'install-pending' && `Session capture is ${doneCaptureStatusLabel}. `}
@@ -10480,36 +10914,36 @@ function claimIntentInFlight() {
                               </p>
                             </>
                           ) : (
-                            // Not observed — either the user skipped the step, or
-                            // they finished it and their agent has not filed its
-                            // first memory yet. ONE body, true in BOTH cases: it
-                            // asserts nothing about the install and names the two
-                            // real next actions. Deliberately does not claim the
-                            // connection is absent forever, nor that it succeeded.
-                            // review cycle 2 (P2-4): the remedy is the derived
-                            // `doneSetupRemedy`, so this sentence never promises a
-                            // fresh key on a key-less leaf or to a non-minting role.
-                            // review cycle 3 (P1-A): the name is the derived
-                            // `doneHarnessName` (neutral when no picker was offered).
-                            // review cycle 5 (item 6): the body may only state what
-                            // was OBSERVED. "hasn't filed anything to this
-                            // Organization's graph yet" was false for a user whose
-                            // CAPTURED SESSION had already written Session nodes and
-                            // extracted points (that path files only the
-                            // `capture-disclosed` checkpoint, never
-                            // `harness-connected`), while Settings → Captured
-                            // sessions listed the session. State the missing
-                            // observation instead of the graph fact.
-                            // review cycle 5 (item 7): the live-update promise is
-                            // keyed on the stall flag — while the poll cannot check,
-                            // the body must not keep asserting the very promise the
-                            // stall notice below withdraws.
+                            // Not observed. #14907 SLIMS this arm: one line, and a
+                            // LINK back to the harness step. The old body was four
+                            // sentences of explanation, a remedy clause and a
+                            // live-update promise — on the one page whose job is
+                            // to hand the user back to the application they are
+                            // setting up. The prompt is deliberately NOT
+                            // re-printed here: it lives on the page the link goes
+                            // to, and two copies of one prompt is how they drift.
+                            //
+                            // What each clause is still doing:
+                            //   * `doneHarnessName` — the derived name (neutral
+                            //     'your agent' when the connect step never offered
+                            //     a picker), so this can never name a harness the
+                            //     branch did not show;
+                            //   * `doneSetupRemedy` — the derived remedy, so it
+                            //     never promises a fresh key to a non-minting role
+                            //     or on a key-less leaf;
+                            //   * the stall-keyed clause — while the poll cannot
+                            //     check, the body must not assert the very promise
+                            //     the stall notice below withdraws (#3428 cycle 5
+                            //     item 7);
+                            //   * the wording states the missing OBSERVATION, not
+                            //     a graph fact: a captured-session Organization can
+                            //     have memories while `harness-connected` is absent
+                            //     (#3428 cycle 5 item 6).
                             <p className="dim" style={{ lineHeight: 1.6 }}>
-                              We haven't seen your agent's first write through its Tortoise tools yet — so we can't
-                              tell it's connected. If you haven't finished the setup, {doneSetupRemedy}. If you have,
-                              head back to {doneHarnessName} and ask it to file a memory; {wizardConnectPollStalled
+                              We haven't seen {doneHarnessName} call Tortoise yet — if you haven't finished
+                              the setup, {doneSetupRemedy}; then {wizardConnectPollStalled
                                 ? "we'll show it as soon as we can check"
-                                : 'it shows up here the moment it does'}.
+                                : 'this page updates on its own'}.
                             </p>
                           )}
                         </>
@@ -10537,14 +10971,41 @@ function claimIntentInFlight() {
                           <button type="button" className="small" onClick={() => setWizardStep(3)}>Back to sources</button>
                         </p>
                       )}
-                      <div className="wizard-nav">
-                        {/* #3513: Back from `done` lands on the Data-sources step
-                            (index 3) — the step before it — never on connect.
-                            The renumbered guard is regression-tested: it must not
-                            re-fire the advance. */}
-                        <button type="button" className="ghost" onClick={() => setWizardStep(3)}>← Back</button>
-                      </div>
+                      {serverHarnessConnected && (
+                        <div className="wizard-nav">
+                          {/* #3513: Back from `done` lands on the Data-sources step
+                              (index 3) — the step before it — never on connect.
+                              The renumbered guard is regression-tested: it must not
+                              re-fire the advance.
+                              #14918 review: gated to the CONNECTED arm. The
+                              not-connected arm renders its own way back (to the
+                              harness step) immediately below, so leaving this one
+                              too put two identically-styled `←` ghost controls on
+                              one screen pointing at DIFFERENT steps — a mis-click
+                              trap, and the spec's not-connected control set
+                              (the way back + the two exits) does not include it. */}
+                          <button type="button" className="ghost" onClick={() => setWizardStep(3)}>← Back</button>
+                        </div>
+                      )}
+                      {/* #14907: the way BACK. The last page is the handoff, so
+                          its primary recovery path is the step that prints the
+                          prompt — and the harness pick is still selected on
+                          arrival, so the user lands where they left. */}
+                      {!serverHarnessConnected && (
+                        <div className="wizard-nav">
+                          <button type="button" className="ghost small" onClick={() => setWizardStep(2)}>
+                            ← Go back to the setup steps
+                          </button>
+                        </div>
+                      )}
                       <div className="wizard-actions">
+                        {/* #14907: "Open Setup guide" is the second control the
+                            spec keeps. It is the same exit as "Go to dashboard"
+                            (one cleanup, one place) landing on Settings, where the
+                            served steps and the resume path live. */}
+                        <button type="button" className="btn-primary small" onClick={() => wizardComplete('settings')}>
+                          Open Setup guide
+                        </button>
                         {/* #3428 (lane B3): the only real control is deliberately
                             demoted — nothing on this screen IS the next step
                             (the next step happens in another application), so
@@ -10594,7 +11055,7 @@ function claimIntentInFlight() {
                       <div className="harness-tabs">
                         {HARNESS_ORDER.map((h) => (
                           <button key={h} type="button"
-                            className={'harness-tab' + (wizardHarness === h ? ' active' : '')}
+                            className={'harness-tab' + ((wizardHarness || 'claude') === h ? ' active' : '')}
                             onClick={() => { setWizardHarness(h); setWizardCopied(''); setCopiedStep('') }}>
                             {HARNESS_NAMES[h]}
                           </button>
@@ -10621,9 +11082,9 @@ function claimIntentInFlight() {
                         </>
                       ) : (
                         <>
-                      {HARNESS_STEPS(wizardHarness, harnessKey) && (
+                      {HARNESS_STEPS(wizardHarness || 'claude', harnessKey) && (
                         <ol className="harness-steps" style={{ margin: '0.9rem 0 0.25rem 1.1rem', padding: 0, lineHeight: 1.7 }}>
-                          {HARNESS_STEPS(wizardHarness, harnessKey).map((s, i) => (
+                          {HARNESS_STEPS(wizardHarness || 'claude', harnessKey).map((s, i) => (
                             <li key={i} style={{ marginBottom: '0.35rem', fontSize: 14, color: 'var(--text,#e2e8f0)' }}>
                               {typeof s === 'string' ? s : (
                                 <>
@@ -10640,25 +11101,25 @@ function claimIntentInFlight() {
                           ))}
                         </ol>
                       )}
-                      {HARNESS_INTRO[wizardHarness] && (
+                      {HARNESS_INTRO[wizardHarness || 'claude'] && (
                         <p className="dim small" style={{ margin: '0.9rem 0 0', lineHeight: 1.6 }}>
-                          {HARNESS_INTRO[wizardHarness]}
+                          {HARNESS_INTRO[wizardHarness || 'claude']}
                         </p>
                       )}
                       <pre className="snippet" style={{ marginTop: '0.75rem' }}>
-                        {HARNESS_INSTALL[wizardHarness](harnessKey)}
-                        {HARNESS_SKILLS(wizardHarness)}
-                        {welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''}
+                        {HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey)}
+                        {HARNESS_SKILLS(wizardHarness || 'claude')}
+                        {welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness || 'claude') ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''}
                       </pre>
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWelcomeOriented(false)}>← Back</button>
                         <div className="wizard-nav-actions">
                           <button type="button" className={wizardCopied === 'harness' ? 'ghost' : 'btn-primary'}
-                            onClick={() => wizardCopy(HARNESS_INSTALL[wizardHarness](harnessKey) + HARNESS_SKILLS(wizardHarness) + (welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''), 'harness')}>
-                            {wizardCopied === 'harness' ? 'Copied ✓' : (wizardCopied === COPY_FAILED ? 'Copy failed' : (HARNESS_COPY_LABEL[wizardHarness] || 'Copy setup'))}
+                            onClick={() => wizardCopy(HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey) + HARNESS_SKILLS(wizardHarness || 'claude') + (welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness || 'claude') ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''), 'harness')}>
+                            {wizardCopied === 'harness' ? 'Copied ✓' : (wizardCopied === COPY_FAILED ? 'Copy failed' : (HARNESS_COPY_LABEL[wizardHarness || 'claude'] || 'Copy setup'))}
                           </button>
                           {wizardCopied === 'harness' && (
-                            <button type="button" className="btn-primary" onClick={() => setWizardStep(1)}>{HARNESS_CONTINUE_LABEL[wizardHarness] || "I've set it up — Continue →"}</button>
+                            <button type="button" className="btn-primary" onClick={() => setWizardStep(1)}>{HARNESS_CONTINUE_LABEL[wizardHarness || 'claude'] || "I've set it up — Continue →"}</button>
                           )}
                           <button type="button" className="ghost" onClick={() => setWizardStep(1)}>Skip for now</button>
                         </div>
@@ -10697,8 +11158,23 @@ function claimIntentInFlight() {
 
                   {wizardStep === 1 && (
                     <div className="memory-sources">
+                      {/* ⛔ #14918 review cycle 6: this mount declared NO
+                          `surface`, so it inherited the fail-closed default
+                          (`DEMAND_SURFACE_WIZARD`) — and #14907's two wizard
+                          exclusions then applied to it: `gridExclude` dropped
+                          the `agent_sessions` recording tile and the
+                          `surface !== DEMAND_SURFACE_WIZARD` gate suppressed
+                          the sessions panel, the per-harness status cards and
+                          the extract switch. The ARCHIVED A0 rollback tree has
+                          no block-4 recording switch, so it was left with no
+                          recording control anywhere while still passing an
+                          `onToggleSessions` nothing could reach. It is not the
+                          guided wizard's data-sources step — it renders the
+                          full presentation — so declaring SETTINGS here is
+                          truthful, not merely convenient. */}
                       <MemorySources
                         state={onboarding}
+                        surface={DEMAND_SURFACE_SETTINGS}
                         loading={onboardingLoading}
                         wizardHarness={wizardHarness}
                         github={wizardGithub}
@@ -13219,11 +13695,16 @@ function MemorySources(props) {
   // (rules of hooks — the loading/state guards return early below).
   //
   // `openTile` is the one expanded tile's SOURCE id; the recording tile is
-  // expanded by default at both mounts (the pinned sibling-panel contract), so
-  // the Sessions control is reachable without a click. A shipped tile opens ONE
+  // expanded by default at the SETTINGS mount (the pinned sibling-panel contract;
+  // #14907 excludes it from the wizard mount, which decides recording one page
+  // earlier — see the paragraph below), so the Sessions control is reachable
+  // without a click. A shipped tile opens ONE
   // panel at a time; a coming-soon tile opens the demand dialog instead (its
   // activation is the demand signal, #3514) and no panel.
-  const [openTile, setOpenTile] = React.useState('sessions')
+  // #14907: the wizard mount no longer carries the recording panel, so it must
+  // not open on it either (an `openTile` naming a panel that is not rendered is
+  // a permanent no-op that would also keep the first tile from expanding).
+  const [openTile, setOpenTile] = React.useState(surface === DEMAND_SURFACE_WIZARD ? null : 'sessions')
   const [comingSoonKey, setComingSoonKey] = React.useState(null)
   const [comingSoonExpanded, setComingSoonExpanded] = React.useState(false)
   // #2392: restore focus to the tile that opened the dialog (dialogFocus.js),
@@ -13391,8 +13872,21 @@ function MemorySources(props) {
   // values the switches below render, so a tile's state and its panel cannot
   // disagree.
   const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected }
-  const shippedGridTiles = orderedTiles(order).filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
-  const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded })
+  // ⛔ review cycle 4: the exclusion list is derived ONCE, ABOVE both groups.
+  // (It was first written below `shippedGridTiles`, which read it — a temporal
+  // dead zone that only the browser lane caught: 1200 unit tests parse this file
+  // but none can execute it. Declared first, read by both.)
+  const gridExclude = surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : []
+  // #14907: the wizard mount does not show the recording tile — recording is
+  // decided on the harness step (block 4). Settings keeps it: that page is the
+  // only place the choice can be changed later.
+  const shippedGridTiles = orderedTiles(order, { exclude: gridExclude })
+    .filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
+  // ⛔ review cycle 4: the coming-soon group is built HERE, not inside
+  // `orderedTiles` — whose coming-soon arm this page filters away immediately
+  // (`.filter(SHIPPED)` above). So threading `exclude` through `orderedTiles`
+  // alone excluded nothing that RENDERS. The same list goes to both groups.
+  const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded, exclude: gridExclude })
   const gridTiles = [...shippedGridTiles, ...comingSoon.shown]
   const comingSoonTile = comingSoonKey ? tileByKey(comingSoonKey) : null
 
@@ -13434,7 +13928,19 @@ function MemorySources(props) {
                   : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
                 <span className="integration-tile-body">
                   <span className="integration-name">{t.name}</span>
-                  <span className="integration-desc">{t.description}</span>
+                  {/* #14907: the tile SUBTITLE (one-line description) is removed.
+                      It restated the name in a sentence, made every tile two
+                      lines tall, and the state badge below carries the only
+                      thing the user acts on — so the field it rendered is gone
+                      from `INTEGRATION_TILES` too. ⛔ #14918 review cycle 11:
+                      that field used to stay on the tile, kept alive by a
+                      comment claiming "the coming-soon dialog and the demand
+                      record read it". Neither ever did: the dialog renders
+                      `comingSoonTile.name` + `COMING_SOON_DIALOG_BODY`, and
+                      `demandPayload` sends `{integration_key, action,
+                      surface}`. A field whose only reader was a comment is
+                      dead weight that reads as live, so it is deleted rather
+                      than re-justified. */}
                   {/* the state badge: "Coming soon" on an unbuilt tile, the
                       state-derived action label on a shipped one. NEVER an
                       opacity-muted or disabled tile — a faded tile reads as
@@ -13462,14 +13968,22 @@ function MemorySources(props) {
           {comingSoonShowMoreLabel({ expanded: comingSoonExpanded, hidden: comingSoon.hidden })}
         </button>
       )}
-      {/* GAP-7: the disclosure is product transparency, not a consent gate — it
-          states what is recorded and where to view/delete it. The delete path
-          EXISTS: Settings → Captured sessions (SettingsTab home 4). Always
-          visible, on both surfaces, so neither mount can drop the promise. */}
-      <p className="dim small integration-disclosure">
-        Captured sessions are filed to your Organization's graph. View or delete them any time in
-        Settings → Captured sessions.
-      </p>
+      {/* #14907: the Organization-wide disclosure lives under the recording switch
+          on the harness step — that is where recording is decided now, and a
+          sentence about captured sessions above a list of issue/document sources
+          described none of them.
+          ⛔ #14918 review cycle 18: moving it there made it WIZARD-ONLY, so
+          Settings → Memory sources — the surface #14907 itself keeps as "the only
+          way to change recording later" — rendered the promise NOWHERE, and the
+          three teach-human leaves render it nowhere either (block 4 needs a
+          recorder). The paragraph is restored HERE, guarded off the wizard mount
+          so there is still exactly one per surface. */}
+      {surface !== DEMAND_SURFACE_WIZARD && (
+        <p className="dim small integration-disclosure">
+          Captured sessions are filed to your Organization&rsquo;s graph. View or delete them any time in
+          Settings &rarr; Captured sessions.
+        </p>
+      )}
 
       {/* ── Issues toggle ── */}
       <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={openTile !== 'issues'}>
@@ -13687,7 +14201,13 @@ function MemorySources(props) {
         </div>
       </div>
 
-      {/* ── Sessions toggle (off-switch; default ON per ToS — per-harness status) ── */}
+      {/* ── Sessions toggle (off-switch; default ON per ToS — per-harness status) ──
+          #14907: SETTINGS ONLY. The wizard's data-sources step no longer renders
+          it — recording is decided on the harness step (block 4) — and the seven
+          per-harness rows were a DEAD list there (plain <div>s with no handler)
+          sitting under a page about issue/document sources. One presentation of
+          recording, on the page that owns it. */}
+      {surface !== DEMAND_SURFACE_WIZARD && (<>
       <div className="toggle-row integration-panel" id="integration-panel-sessions" hidden={openTile !== 'sessions'}>
         <button
           type="button"
@@ -13757,6 +14277,7 @@ function MemorySources(props) {
       </div>
       )}
       {/* ── End extraction toggle (#4258) ── */}
+      </>)}
 
       {/* #3513: the coming-soon dialog SHELL + a11y contract. The modal contract
           is pinned by the issue: role=dialog, aria-modal, aria-labelledby on the
