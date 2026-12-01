@@ -597,6 +597,13 @@ class InstallResult:
     #: get silence for a dry run, rather than relying on its own `dry_run`
     #: check (which was the only guard until #11584 review round 9).
     changed_artifacts: tuple[str, ...] = ()
+    #: Every path this run INSPECTED, present or absent, in the order it looked
+    #: at them.  Populated by the removal verb (``record off``, #14907), which
+    #: must be able to answer "nothing was removed" with the list it actually
+    #: checked: a no-op that names no path is indistinguishable from a no-op
+    #: that looked in the wrong place, and that difference is the whole reason a
+    #: user runs the command.  Empty for installs, which report only writes.
+    checked: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -1111,6 +1118,78 @@ def merge_cursor_capture_hooks(data: dict, *, command: str,
     return _merge_capture_hooks(
         data, script_name=CURSOR_SCRIPT_NAME, event=CURSOR_EVENT,
         command=command, root=root, hooks_dir=hooks_dir, flat=True)
+
+
+def remove_capture_hooks(data: dict, *, script_name: str, event: str,
+                         hooks_dir: str, root: str | os.PathLike[str],
+                         flat: bool = False) -> int:
+    """Un-merge ONLY the handlers that run our ``script_name``; return how
+    many were removed.  The inverse of :func:`_merge_capture_hooks` (#14907).
+
+    ⛔ OWNERSHIP IS THE SAME TEST THE MERGE USES, not a second opinion:
+    a handler is ours because it EXECUTES our script at the path we install it
+    to (:func:`tortoise.hook_install._entry_command_dicts` →
+    :func:`~tortoise.hook_install._invokes_script`, which confines a resolved
+    token to ``root``).  A foreign hook is therefore not merely preserved by a
+    convention here — it cannot be classified as removable in the first place,
+    and ``$OTHER_PROJECT/.claude/hooks/session-end.sh`` is foreign even though
+    it shares our basename.
+
+    Everything else in the document is left EXACTLY as found: other events,
+    other handlers in the same array (a user hook registered beside ours), a
+    user's own ``matcher`` group, and every unrelated top-level key.  A removal
+    that took a user's hook would be a P0, which is why this function only ever
+    SUBTRACTS from the arrays it was given.
+
+    The containers we created are cleaned up when they become empty — an entry
+    that held nothing but our handler(s) is dropped whole, an event whose list
+    empties is dropped, and a ``hooks`` object that empties is dropped — so a
+    removal leaves the document as close to its pre-install shape as the
+    document allows.  (The Cursor ``version`` key is deliberately KEPT: the
+    installer sets it only when absent, so its presence cannot prove we added
+    it, and an orphan ``version`` next to an empty ``hooks`` object is harmless
+    to Cursor's validator.  Never remove what cannot be proven ours.)
+    """
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return 0
+    entries = hooks.get(event)
+    if not isinstance(entries, list):
+        return 0
+    root_path = Path(root)
+    kept: list = []
+    removed = 0
+    for entry in entries:
+        ours = hook_install._entry_command_dicts(
+            entry, script_name, hooks_dir, root_path, flat=flat)
+        if not ours:
+            kept.append(entry)
+            continue
+        if flat:
+            # Cursor's entry IS the command dict — dropping our handlers means
+            # dropping the entry.
+            removed += 1
+            continue
+        inner = entry.get("hooks")
+        if not isinstance(inner, list):  # unreachable: `ours` came from it
+            kept.append(entry)
+            continue
+        remaining = [h for h in inner if not any(h is o for o in ours)]
+        removed += len(inner) - len(remaining)
+        if remaining:
+            shared = dict(entry)
+            shared["hooks"] = remaining
+            kept.append(shared)
+        # else: the entry held nothing but our handler(s) → drop the entry
+    if not removed:
+        return 0
+    if kept:
+        hooks[event] = kept
+    else:
+        del hooks[event]
+        if not hooks:
+            data.pop("hooks", None)
+    return removed
 
 
 def _install_home_scoped(harness: str, home: Path, *,
@@ -3295,6 +3374,44 @@ def openclaw_home(home: Path) -> Path:
     return root
 
 
+def remove_openclaw_plugin(data: dict) -> list[str]:
+    """Un-merge ``plugins.entries.tortoise`` from ``openclaw.json`` (#14907).
+
+    The inverse of :func:`_merge_openclaw_plugin`, and as narrow: ONLY our own
+    entry key is dropped.  Every other plugin entry, the whole ``plugins``
+    object's other keys and every unrelated top-level key survive untouched.
+
+    ⛔ ``plugins.allow`` IS NOT EDITED, deliberately.  The merge may have added
+    ``tortoise`` to a restrictive allow list — but a user may equally have added
+    it by hand, and the document carries no record of which.  An entry naming an
+    uninstalled plugin is inert, so removing it would be a guess with a downside
+    and no benefit; instead this returns a sentence SAYING it is still there, so
+    the report cannot read as "everything about the plugin is gone".
+
+    Returns the extra sentences the caller prints (never a change log: the
+    caller compares the serialised document, exactly as the merge does).
+    """
+    actions: list[str] = []
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        return actions
+    entries = plugins.get("entries")
+    if isinstance(entries, dict) and OPENCLAW_PLUGIN_DIRNAME in entries:
+        del entries[OPENCLAW_PLUGIN_DIRNAME]
+        if not entries:
+            del plugins["entries"]
+    allow = plugins.get("allow")
+    if isinstance(allow, list) and OPENCLAW_PLUGIN_DIRNAME in allow:
+        actions.append(
+            f"left {OPENCLAW_PLUGIN_DIRNAME!r} in the plugins.allow list — this "
+            "installer cannot prove it added that entry, and an allow entry for "
+            "an uninstalled plugin is inert. Remove it by hand if you want it "
+            "gone")
+    if not plugins:
+        del data["plugins"]
+    return actions
+
+
 def _merge_openclaw_plugin(data: dict) -> list[str]:
     """Merge ``plugins.entries.tortoise.enabled = true`` into ``openclaw.json``.
 
@@ -3476,6 +3593,223 @@ def _install_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
 
+def _removal_refusal(dst: Path, shipped: bytes) -> str:
+    """Refusal when a deletion target is present but not provably ours.
+
+    ⛔ A DELETE HAS NO UNDO, so the test here is the strict one this module
+    already applies before REPLACING a file (:func:`_foreign_install_refusal`)
+    and one step stricter about shape: ``dst`` must be a REGULAR file whose
+    bytes match the shipped artifact or which carries our authorship marker /
+    signature.  A symlink is refused rather than unlinked — unlinking it would
+    destroy a link the user made, and a link at our path is not evidence that
+    the link is ours.  Returns ``""`` when ``dst`` is absent (nothing to
+    refuse) or provably ours.
+    """
+    if dst.is_symlink():
+        return (f"Refusing: {dst} is a symlink, so what it points at is not "
+                "provably the hook this installer wrote — nothing was "
+                "removed. Unlink it yourself if you are sure it is ours.")
+    if not dst.exists():
+        return ""
+    if not dst.is_file():
+        return (f"Refusing: {dst} exists but is not a regular file — nothing "
+                "was removed. Move it aside yourself.")
+    if _is_regular_unchanged(dst, shipped):
+        return ""
+    if hook_install._looks_like_our_script(dst):
+        return ""
+    return (f"Refusing: {dst} exists but does not look like a Tortoise "
+            "artifact — nothing was removed. Move it aside yourself, so "
+            "another product's hook is never deleted.")
+
+
+def _backup_before_remove(dst: Path, shipped: bytes, *, dry_run: bool,
+                          actions: list[str]) -> str:
+    """Preserve a LOCAL EDIT of our own artifact before deleting it.
+
+    Ownership (:func:`_removal_refusal`) proves AUTHORSHIP, not that the bytes
+    on disk are still the shipped ones: a user's edit keeps the
+    ``tortoise-hook-version: N`` marker, so it is provably ours AND provably
+    not what we shipped.  Deleting that with no copy is unrecoverable — the
+    same hazard ``install pi --uninstall`` documents — so a differing copy is
+    preserved as ``<name>.bak`` first.  The ordinary unedited case deletes
+    without a backup.
+
+    Returns ``""`` on success, a refusal message when the backup could not be
+    written (fail closed: no backup, no delete).
+    """
+    if _is_regular_unchanged(dst, shipped):
+        return ""
+    backup = _backup_path(dst)
+    if dry_run:
+        actions.append(f"[dry-run] would back up {dst} → {backup}")
+        return ""
+    try:
+        _atomic_bytes(backup, dst.read_bytes(), 0o600)
+    except OSError as e:
+        return (f"Refusing: cannot preserve the local edits in {dst} before "
+                f"removing it ({e.__class__.__name__}: {e}) — nothing was "
+                f"removed. Move {dst} aside yourself, or re-run once "
+                f"{dst.parent} is writable.")
+    actions.append(f"backed up {dst} → {backup}")
+    return ""
+
+
+def _unlink_artifact(dst: Path, *, dry_run: bool, actions: list[str]) -> str:
+    """Delete ``dst`` (already proven ours); return ``""`` or a refusal."""
+    if not dst.exists() and not dst.is_symlink():
+        return ""
+    if dry_run:
+        actions.append(f"[dry-run] would remove {dst}")
+        return ""
+    try:
+        dst.unlink()
+    except OSError as e:
+        return (f"Cannot remove {dst}: {e.__class__.__name__}: {e}")
+    actions.append(f"removed {dst}")
+    return ""
+
+
+def _remove_hook_seam(harness: str, root: Path, *,
+                      dry_run: bool) -> InstallResult:
+    """Remove the capture seam described by ``harness``'s HarnessLayout.
+
+    ONE implementation for every layout-bearing seam (Claude #3808, Codex
+    #3818, Cursor #3819) — the layout supplies the scripts, their events, the
+    hooks dir, the registration file and the entry shape, so the removal cannot
+    drift from the install.  Adding a harness's recorder therefore adds a
+    ``HARNESS_LAYOUTS`` entry, not a removal branch.
+
+    TWO PASSES, in this order, and the order is the safety contract: pass 1
+    verifies EVERY payload, EVERY target and the registration document, and
+    writes nothing; only a pass 1 that refused nothing can license pass 2 to
+    delete.  A half-removal — scripts gone, registrations live, or worse a
+    user's foreign hook deleted — is the failure mode this exists to prevent.
+    """
+    layout = hook_install.get_layout(harness)
+    hooks_dir = layout.hooks_root(root)
+    settings_path = layout.settings_path(root)
+    assert settings_path is not None  # every layout-bearing seam declares one
+    checked = tuple(str(layout.hooks_root(root) / spec.name)
+                    for spec in layout.scripts) + (str(settings_path),)
+
+    payloads: list[tuple[hook_install.HookScriptSpec, bytes]] = []
+    for spec in layout.scripts:
+        src = spec.source
+        if not src.is_file():
+            # ⛔ THE SHIPPED ARTIFACT IS WHAT PROVES AUTHORSHIP, so its absence
+            # is a REFUSAL, never a skipped check: without the bytes there is
+            # no way to tell our hook from a user's file of the same name, and
+            # this verb deletes.
+            return InstallResult(harness, checked=checked, error=(
+                f"shipped capture hook not found at {src} — this install is "
+                "incomplete (broken package?), so own-vs-foreign cannot be "
+                "decided and NOTHING was removed. Reinstall tortoise."))
+        payloads.append((spec, src.read_bytes()))
+
+    # ── pass 1: verify everything, write nothing ──────────────────────────
+    for spec, payload in payloads:
+        dst = hooks_dir / spec.name
+        escape = _symlink_escape(root, dst, label=f"{harness} config dir")
+        if escape:
+            return InstallResult(harness, checked=checked,
+                                 error=f"Refusing: {escape}")
+        refusal = _removal_refusal(dst, payload)
+        if refusal:
+            return InstallResult(harness, checked=checked, error=refusal)
+    escape = _symlink_escape(root, settings_path, label=f"{harness} config dir")
+    if escape:
+        return InstallResult(harness, checked=checked, error=f"Refusing: {escape}")
+    data, refusal = _load_settings(settings_path)
+    if refusal:
+        return InstallResult(harness, checked=checked,
+                             error=f"Refusing: {refusal}")
+    if data is None:  # unreachable (a refusal is set whenever data is None)
+        return InstallResult(harness, checked=checked, error=(
+            f"Refusing: {settings_path} could not be read — nothing was "
+            "removed. Merge manually."))
+
+    # ── pass 2: subtract our registrations, then our artifacts ────────────
+    actions: list[str] = []
+    changed = False
+    before = json.dumps(data, sort_keys=True)
+    removed_handlers = 0
+    for spec, _payload in payloads:
+        removed_handlers += remove_capture_hooks(
+            data, script_name=spec.name, event=spec.event,
+            hooks_dir=layout.hooks_dir, root=root, flat=layout.flat_entry)
+    if before != json.dumps(data, sort_keys=True):
+        if dry_run:
+            actions.append(f"[dry-run] would remove {removed_handlers} "
+                           f"registration(s) from {settings_path}")
+        else:
+            _atomic_bytes(settings_path,
+                          (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+                          settings_path.stat().st_mode & 0o777)
+            actions.append(f"removed {removed_handlers} registration(s) from "
+                           f"{settings_path}")
+        changed = True
+    for spec, payload in payloads:
+        dst = hooks_dir / spec.name
+        if not dst.exists() and not dst.is_symlink():
+            continue
+        refusal = _backup_before_remove(dst, payload, dry_run=dry_run,
+                                       actions=actions)
+        if refusal:
+            return InstallResult(harness, changed=changed,
+                                 actions=tuple(actions), checked=checked,
+                                 error=refusal)
+        refusal = _unlink_artifact(dst, dry_run=dry_run, actions=actions)
+        if refusal:
+            return InstallResult(harness, changed=changed,
+                                 actions=tuple(actions), checked=checked,
+                                 error=refusal)
+        changed = True
+    return InstallResult(harness, changed=changed, actions=tuple(actions),
+                         checked=checked)
+
+
+def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
+                          artifacts: list[tuple[Path, bytes]]) -> InstallResult:
+    """Remove a NON-shell seam's artifacts (Pi, #14907).
+
+    Same two-pass contract as :func:`_remove_hook_seam` (verify everything,
+    then delete), and the same ownership rule (:func:`_removal_refusal`) — for
+    a seam whose artifact is a FILE rather than a settings entry, an
+    over-broad delete is the P0 this rule exists for: the extensions directory
+    is shared with every other extension the user installed.
+    """
+    checked = tuple(str(dst) for dst, _ in artifacts)
+    missing_src = [dst for dst, shipped in artifacts if shipped is None]
+    if missing_src:  # pragma: no cover - callers pass resolved bytes
+        return InstallResult(harness, checked=checked, error=(
+            f"shipped artifact not found for {missing_src} — this install is "
+            "incomplete (broken package?), so NOTHING was removed."))
+    for dst, shipped in artifacts:
+        refusal = _removal_refusal(dst, shipped)
+        if refusal:
+            return InstallResult(harness, checked=checked, error=refusal)
+    actions: list[str] = []
+    changed = False
+    for dst, shipped in artifacts:
+        if not dst.exists() and not dst.is_symlink():
+            continue
+        refusal = _backup_before_remove(dst, shipped, dry_run=dry_run,
+                                       actions=actions)
+        if refusal:
+            return InstallResult(harness, changed=changed,
+                                 actions=tuple(actions), checked=checked,
+                                 error=refusal)
+        refusal = _unlink_artifact(dst, dry_run=dry_run, actions=actions)
+        if refusal:
+            return InstallResult(harness, changed=changed,
+                                 actions=tuple(actions), checked=checked,
+                                 error=refusal)
+        changed = True
+    return InstallResult(harness, changed=changed, actions=tuple(actions),
+                         checked=checked)
+
+
 def _install_failed(harness: str, e: Exception) -> InstallResult:
     """The populated failure result for ANY failure inside the install.
 
@@ -3608,6 +3942,238 @@ def install_capture(
     return result
 
 
+def remove_capture(
+    harness: str,
+    *,
+    root: str | os.PathLike[str] = ".",
+    home: str | os.PathLike[str] | None = None,
+    dry_run: bool = False,
+) -> InstallResult:
+    """Remove the capture seam for ``harness`` — ``tortoise record off``
+    (#14907).
+
+    The inverse of :func:`install_capture`, and deliberately the SAME shape:
+
+    * ``claude`` — the layout's scripts in ``<root>/.claude/hooks/`` plus their
+      ``SessionStart`` / ``SessionEnd`` / ``UserPromptSubmit`` registrations;
+    * ``codex`` / ``cursor`` — the layout's scripts in the harness's own config
+      dir plus their registrations in its ``hooks.json``;
+    * ``pi`` — ``tortoise-capture.ts`` AND ``tortoise-volunteer.ts`` from
+      ``~/.pi/agent/extensions/``;
+    * ``openclaw`` — the plugin directory and its ``plugins.entries.tortoise``
+      enablement.
+
+    ⛔ WHAT IT DOES NOT REMOVE, because recording and the other seams are
+    separate acts: the MCP configuration, the ``TORTOISE_API_KEY`` export, and
+    the per-turn READ hook (``volunteer-turn.sh`` for Claude/Codex — it injects
+    memory into a prompt, it does not file anything).  The CLI reports these as
+    left in place.  That separation is the point of the command: it divides
+    "stop recording" from "disconnect Tortoise", because a user who asked to
+    stop recording and silently lost their memory injection would have lost
+    more than they asked for.
+
+    NO-OP vs REFUSAL — the two are different answers and neither is success:
+
+    * nothing of ours is present (every ``checked`` path absent) →
+      ``changed=False``, ``error=""``: the machine is already off.  This verb
+      is named for the FUNCTION ("recording off"), so it is DECLARATIVE and
+      idempotent: a second ``off`` changes nothing and says so, naming the
+      paths it looked at.  It never prints a success sentence over that no-op.
+    * a deletion target is present but not provably ours, a registration
+      document cannot be read, or a SHIPPED artifact is missing (so ownership
+      cannot be decided) → a populated :attr:`InstallResult.error` and NOTHING
+      removed: the CLI exits non-zero and prints what was found.
+
+    ``dry_run`` performs every check and every classification, prints what it
+    WOULD remove, and writes nothing — so a user can see the blast radius of the
+    verb that deletes before running it.
+
+    The whole removal runs inside ONE catch-all, for the same reason
+    :func:`install_capture` does: every failure path must populate ``error``
+    rather than escape as a traceback out of a destructive verb.
+    """
+    if harness not in CAPTURE_SEAM:
+        known = ", ".join(sorted(CAPTURE_SEAM))
+        return InstallResult(harness, error=(
+            f"no capture seam for harness {harness!r} (known: {known})"))
+    try:
+        if harness == "claude":
+            # Claude's install is PROJECT-scoped: ``root`` is the directory the
+            # project install went into, exactly as for ``install_capture``.
+            return _remove_hook_seam(harness, Path(root), dry_run=dry_run)
+        if harness in ("codex", "cursor"):
+            layout = hook_install.get_layout(harness)
+            return _remove_hook_seam(
+                harness,
+                hook_install.default_root(
+                    layout, Path(home) if home is not None else Path.home()),
+                dry_run=dry_run)
+        if harness == "openclaw":
+            return _remove_openclaw(
+                Path(home) if home is not None else Path.home(),
+                dry_run=dry_run)
+        return _remove_pi(
+            Path(home) if home is not None else Path.home(), dry_run=dry_run)
+    except MemoryError:
+        raise  # resource exhaustion is not a refusal; the handler allocates
+    except Exception as e:
+        return _install_failed(harness, e)
+
+
+def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
+    """Remove Pi's capture AND read extensions (#14907).
+
+    Pi is the one seam whose "recorder" and "read half" are the same KIND of
+    artifact in the same directory, and whose install writes both in one run
+    (#2119) — so ``off`` takes both back, or ``off`` would leave a Tortoise
+    extension loading in Pi after the user asked recording to stop.
+    """
+    harness = "pi"
+    ident = hook_install.ARTIFACT_CONTRACTS["pi"]
+    root_dir = pi_home(home)
+    artifacts: list[tuple[Path, bytes]] = []
+    missing: list[str] = []
+    for payload in (ident.source, ident.volunteer_source):
+        if payload is None:
+            continue
+        if not payload.is_file():
+            missing.append(str(payload))
+            continue
+        artifacts.append((root_dir / payload.name, payload.read_bytes()))
+    if missing:
+        return InstallResult(harness, error=(
+            f"shipped Pi extension not found at {missing} — this install is "
+            "incomplete (broken package?), so own-vs-foreign cannot be "
+            "decided and NOTHING was removed. Reinstall tortoise."))
+    escape = ""
+    for dst, _shipped in artifacts:
+        escape = _symlink_escape(root_dir, dst, label="pi extensions dir")
+        if escape:
+            return InstallResult(harness, error=f"Refusing: {escape}")
+    return _remove_artifact_seam(harness, root=root_dir, dry_run=dry_run,
+                                 artifacts=artifacts)
+
+
+def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
+    """Remove OpenClaw's plugin directory and its enablement (#14907).
+
+    The plugin dir is a DIRECTORY of ours, so the deletion is guarded per file:
+    every file in it must be provably ours (a shipped plugin file, or bearing
+    our marker), otherwise the whole removal refuses with nothing deleted.  A
+    user's own file dropped into ``~/.openclaw/extensions/tortoise/`` is not
+    ours to delete, and an ``rm -rf`` of the directory would take it.
+    """
+    harness = "openclaw"
+    plugin_dir = openclaw_home(home)
+    state = plugin_dir.parents[1]
+    settings_path = state / OPENCLAW_CONFIG_NAME
+    src_dir = PACKAGE_DIR / "openclaw-plugin"
+    checked = (str(plugin_dir), str(settings_path))
+    if not src_dir.is_dir():
+        return InstallResult(harness, checked=checked, error=(
+            f"shipped capture plugin not found at {src_dir} — this install is "
+            "incomplete (broken package?), so own-vs-foreign cannot be "
+            "decided and NOTHING was removed. Reinstall tortoise."))
+    payloads = _openclaw_plugin_payloads(src_dir)
+    if OPENCLAW_ENTRY_NAME not in payloads:
+        return InstallResult(harness, checked=checked, error=(
+            f"shipped capture plugin at {src_dir} has no "
+            f"{OPENCLAW_ENTRY_NAME} — this install is incomplete (broken "
+            "package?), so NOTHING was removed. Reinstall tortoise."))
+
+    # ── pass 1: verify everything, write nothing ──────────────────────────
+    if plugin_dir.exists() and not plugin_dir.is_dir():
+        return InstallResult(harness, checked=checked, error=(
+            f"Refusing: {plugin_dir} exists but is not a directory — nothing "
+            "was removed. Move it aside yourself."))
+    present: list[str] = []
+    if plugin_dir.is_dir():
+        for path in sorted(plugin_dir.iterdir()):
+            if not path.is_file():
+                return InstallResult(harness, checked=checked, error=(
+                    f"Refusing: {path} is not a file, so it is not something "
+                    "this installer wrote — nothing was removed. Remove it "
+                    "yourself if you are sure it is not yours."))
+            shipped = payloads.get(path.name)
+            if shipped is None:
+                return InstallResult(harness, checked=checked, error=(
+                    f"Refusing: {path} is not a file this installer writes — "
+                    "the plugin directory holds something else, so nothing "
+                    "was removed. Move that file out and re-run."))
+            refusal = _removal_refusal(path, shipped)
+            if refusal:
+                return InstallResult(harness, checked=checked, error=refusal)
+            present.append(path.name)
+    escape = _symlink_escape(state, settings_path,
+                             label="openclaw state dir")
+    if escape:
+        return InstallResult(harness, checked=checked, error=f"Refusing: {escape}")
+    data, refusal = _load_settings(settings_path)
+    if refusal:
+        return InstallResult(harness, checked=checked,
+                             error=f"Refusing: {refusal}")
+    if data is None:  # unreachable (a refusal is set whenever data is None)
+        return InstallResult(harness, checked=checked, error=(
+            f"Refusing: {settings_path} could not be read — nothing was "
+            "removed. Merge manually."))
+
+    # ── pass 2: subtract the enablement, then delete the directory ────────
+    actions: list[str] = []
+    changed = False
+    before = json.dumps(data, sort_keys=True)
+    note_actions = remove_openclaw_plugin(data)
+    if before != json.dumps(data, sort_keys=True):
+        if dry_run:
+            actions.append(f"[dry-run] would disable the tortoise plugin in "
+                           f"{settings_path}")
+        else:
+            _atomic_bytes(settings_path,
+                          (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+                          settings_path.stat().st_mode & 0o777)
+            actions.append(f"disabled the tortoise plugin in {settings_path}")
+        changed = True
+    actions.extend(note_actions)
+    for name in present:
+        path = plugin_dir / name
+        refusal = _backup_before_remove(path, payloads[name], dry_run=dry_run,
+                                       actions=actions)
+        if refusal:
+            return InstallResult(harness, changed=changed,
+                                 actions=tuple(actions), checked=checked,
+                                 error=refusal)
+        refusal = _unlink_artifact(path, dry_run=dry_run, actions=actions)
+        if refusal:
+            return InstallResult(harness, changed=changed,
+                                 actions=tuple(actions), checked=checked,
+                                 error=refusal)
+        changed = True
+    if present:
+        # The directory itself, only once it is empty (a backup left beside a
+        # file keeps it, deliberately: the .bak is the user's only copy).
+        leftovers = [] if dry_run else [p for p in plugin_dir.iterdir()]
+        if not leftovers:
+            if dry_run:
+                actions.append(f"[dry-run] would remove {plugin_dir}")
+            else:
+                try:
+                    plugin_dir.rmdir()
+                except OSError as e:
+                    return InstallResult(
+                        harness, changed=changed, actions=tuple(actions),
+                        checked=checked,
+                        error=(f"Removed every Tortoise file but cannot remove "
+                               f"{plugin_dir}: {e.__class__.__name__}: {e} — "
+                               "it is no longer empty"))
+                actions.append(f"removed {plugin_dir}")
+        else:
+            actions.append(
+                f"left {plugin_dir} in place — it still holds "
+                f"{', '.join(sorted(p.name for p in leftovers))} (a backup of "
+                "an edited file must survive the removal)")
+    return InstallResult(harness, changed=changed, actions=tuple(actions),
+                         checked=checked)
+
+
 __all__ = [
     "CAPTURE_SEAM",
     "CLAUDE_CAPTURE_HOOKS",
@@ -3636,5 +4202,8 @@ __all__ = [
     "merge_cursor_capture_hooks",
     "openclaw_home",
     "pi_home",
+    "remove_capture",
+    "remove_capture_hooks",
+    "remove_openclaw_plugin",
     "startup_seam_report",
 ]
