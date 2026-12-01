@@ -159,6 +159,13 @@ test('#3428: a harness with no capture install path prints NO capture sentence',
   // capture sentence for a leaf whose product installs a recorder. Support is now
   // DERIVED from the codex seam, so the sentence is the honest "nothing observed
   // yet" — the same line every other recorder leaf gets.
+  // ⛔ NEVER call these with a chooser LEAF in production: `harness` is a SEAM and
+  // the state keys are built from it (`session_capture_receipt_${harness}`), while
+  // the server writes only its registered capture values (no `codexDesktop`). This
+  // assertion pins the DERIVATION given a leaf, which is why 'install-pending' is
+  // the right answer here and a permanent false negative if a caller ever does it —
+  // `main.jsx` resolves the leaf through `HARNESS_RECORDER` first, pinned in
+  // `captureExtractTripwire.test.js` (#14918 c20/c21).
   assert.equal(captureClaimForHarness({ session_recording: true }, 'codexDesktop'),
     'install-pending',
     'codexDesktop is recordable (HARNESS_RECORDER) — it gets the honest '

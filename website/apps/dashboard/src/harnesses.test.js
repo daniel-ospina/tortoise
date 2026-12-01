@@ -875,26 +875,35 @@ test('#14918 c19: every RECORDABLE leaf is capture-SUPPORTED, or declared silent
   }
 })
 
-test('#14918 c20: a receipt under a leaf\'s RECORDER yields a claim — no leaf may be frozen at install-pending', () => {
-  // ⛔ The reverse-direction pin the cycle-19 family still lacked, and the one that
-  // would have caught all THREE leaf-vs-seam confusions at once.
+test('#14918 c20: the derivation is correct for every recorder SEAM (the call-site pin covers the leaf)', () => {
+  // ⛔ SCOPE, CORRECTED IN CYCLE 21. This pin's first title claimed "no leaf may be
+  // frozen at install-pending" and its comment claimed it "would have caught all
+  // THREE leaf-vs-seam confusions at once". Both were FALSE and cycle 21 proved it
+  // by mutation: this test passes the SEAM itself, so reverting the production call
+  // site to a bare leaf leaves it green. The only pin that reddens on that mutation
+  // is the CALL-SITE pin in `captureExtractTripwire.test.js`.
   //
-  // `captureStatusForHarness` builds its state keys from the value it is handed
-  // (`session_capture_receipt_${harness}`), and the server writes them only for its
-  // registered capture values — which do NOT include `codexDesktop`. So a claim
-  // asked for with a LEAF is frozen at 'install-pending' for that leaf forever, and
-  // the done screen prints "Session capture is not yet observed." while the user's
-  // recorder is filing. Asking through `HARNESS_RECORDER` is the fix; this pin is
-  // what makes the next leaf that needs it red.
+  // What this pin actually proves, and all it claims: for every leaf
+  // `HARNESS_RECORDER` declares recordable, the SEAM-keyed derivation reaches
+  // 'present'/'active' when a receipt exists under that seam. That is worth pinning
+  // — it is the property the call site depends on — but it is not the class
+  // coverage, and saying so is the difference between a pin and a false assurance.
+  //
+  // The residual this deliberately does NOT close: `captureStatusForHarness` takes
+  // one argument that must be a SEAM while `captureClaimForHarness` gates on a
+  // LEAF-keyed map, so a single mis-typed argument still yields a permanent
+  // 'install-pending'. Every live call site is correct today and the call-site pin
+  // guards them; a `resolveRecorderSeam()` helper owned by `captureStatus.js` would
+  // close it by construction (filed as a follow-up, not done in a capped PR).
   for (const leaf of Object.keys(HARNESS_RECORDER)) {
     const seam = HARNESS_RECORDER[leaf]
     const state = { session_recording: true, [`session_capture_receipt_${seam}`]: '2026-12-01T00:00:00Z' }
     assert.equal(
       captureClaimForHarness(state, seam),
       'present',
-      `${leaf}: a receipt filed by its recorder ('${seam}') must resolve to a claim — `
-      + 'if this is install-pending the leaf is asking under a key the server never '
-      + 'writes, and the done screen will claim nothing was observed forever (#14918 c20)',
+      `${leaf}: the derivation must resolve a receipt filed under its recorder's SEAM `
+      + `('${seam}') to a claim — the call site is what passes the seam, and `
+      + 'captureExtractTripwire.test.js pins that it does',
     )
     assert.equal(
       captureStatusForHarness(state, seam),
