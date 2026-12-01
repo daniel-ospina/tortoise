@@ -15943,6 +15943,97 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "the un-normalised list (pre-#14910 behaviour)")
             _bump_census_class(error_census, "batch_normalisation_failed")
 
+    # ── ADMISSION TEST (#14910 stage 4) — a mention becomes a node only if it
+    # types into a kind the active core/pack DECLARES; everything else is kept
+    # as evidence (quote + source + what it supports) and never materialised.
+    #
+    # It runs BEFORE the connection dispatch on purpose: a dispatch that offered
+    # a demoted mention as an endpoint would propose an edge to a node this
+    # capture will not create (`_endpoint_reason` refuses it downstream, but the
+    # connection would be counted as found and lost).
+    #
+    # ⛔ The universe is the GRAPH's approval set (`graph_installed_namespaces`),
+    # the same resolver the classifier's kind index is gated on (#5163), so the
+    # admission test and the classifier cannot disagree about what this graph
+    # allows. `None` (no records) means the catalog union, and an EMPTY set is a
+    # graph deliberately pinned to core alone (pack_state's own distinction).
+    # ⛔ And the test ABSTAINS rather than deleting: an unreadable vocabulary or
+    # a wholly untyped batch keeps every entity and says so (see
+    # `tortoise/admission.py`'s "abstain, never destroy").
+    admission: dict = {"stats": {}, "evidence": [], "warnings": [],
+                      "applied": False}
+    if complete_list and (complete_list.get("entities") or []):
+        try:
+            from tortoise.admission import admit_entities, declared_kind_universe
+
+            _installed = None
+            if sdk is not None:
+                from tortoise.pack_state import graph_installed_namespaces
+
+                _installed = graph_installed_namespaces(sdk)
+            _adm = admit_entities(
+                complete_list,
+                universe=declared_kind_universe(active=_installed),
+                source=f"session:{session_id}")
+            admission = {k: _adm.get(k) for k in
+                         ("stats", "evidence", "warnings", "applied")}
+            if _adm.get("applied"):
+                # ONE list, so the demoted mentions cannot leak back in through
+                # a later stage that reads `complete_list["entities"]`.
+                complete_list = {**complete_list,
+                                 "entities": list(_adm["entities"])}
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"admission test failed: {type(e).__name__}: {e} — every "
+                "entity was kept (pre-#14910 stage-4 behaviour)")
+            _bump_census_class(error_census, "admission_failed")
+
+    # ── TYPE-DISPATCHED CONNECTION (#14910 stage 3) — each connection type gets
+    # its OWN search (parent identification / declared-relation closed choice /
+    # edge-level mitigation / entailment check / question-scoped NLI triage).
+    #
+    # It runs on the NORMALISED entity set (stage 1's canonical names) and AFTER
+    # the admission test, so a connection is only ever proposed between entities
+    # this capture will actually create.
+    #
+    # ⛔ The output rides the EXISTING write vocabulary — relation rows in the
+    # `#10999` channel's own shape and operator rows in S5's — so no second write
+    # path is created and every edge still passes `plan_relation_edges`'
+    # declared-pair gate. ⛔ No predicate outside the packs' declared set can be
+    # emitted: `connection_dispatch.admissible_predicates()` is the whole
+    # universe the search may answer with.
+    connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
+                                 "warnings": []}
+    if complete_list and (complete_list.get("entities") or []):
+        try:
+            from tortoise.connection_dispatch import dispatch_connections
+
+            _cd = dispatch_connections(complete_list)
+            connection_dispatch = {
+                "stats": _cd.get("stats") or {},
+                "decisions": _cd.get("decisions") or [],
+                "nand": _cd.get("nand") or [],
+                "warnings": _cd.get("warnings") or [],
+            }
+            _new_rel = list(_cd.get("relations") or [])
+            if _new_rel:
+                complete_list = {**complete_list,
+                                 "relations": list(
+                                     complete_list.get("relations") or ())
+                                 + _new_rel}
+            _new_ops = list(_cd.get("operators") or [])
+            if _new_ops:
+                complete_list = {**complete_list,
+                                 "operators": list(
+                                     complete_list.get("operators") or ())
+                                 + _new_ops}
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"connection dispatch failed: {type(e).__name__}: {e} — no "
+                "type-dispatched connection was proposed for this capture "
+                "(pre-#14910 stage-3 behaviour)")
+            _bump_census_class(error_census, "connection_dispatch_failed")
+
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +
     # about_entities/slot refs to canonical existing names so execute_embed's
@@ -16172,6 +16263,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   # is S5's output and nothing upstream can stand in for it.
                   "relations": [],
                   "batch_normalisation": batch_norm,
+                  "admission": admission,
+                  "connection_dispatch": connection_dispatch,
                   "minted_kinds": [], "stats": {},
                   "held": [], "held_drained": [],
                   "hold": {"store_supplied": False, "store": None}}
@@ -16287,6 +16380,30 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # one bound to an existing id and by WHICH rung, so "the batch normalised"
     # is a record rather than a claim.
     result["batch_normalisation"] = batch_norm
+    # #14910 stages 3+4: the ADMISSION record (what was kept as evidence instead
+    # of becoming a node, with its quote and source) and the CONNECTION record
+    # (each connection with the band and rung that decided it, plus the NAND
+    # triage beside its cosine baseline). Both additive, both always present, so
+    # "the mechanism acted" is a record rather than a claim.
+    result["admission"] = admission
+    result["connection_dispatch"] = connection_dispatch
+    if admission.get("warnings") or connection_dispatch.get("warnings"):
+        result.setdefault("warnings", []).extend(
+            list(admission.get("warnings") or ())
+            + list(connection_dispatch.get("warnings") or ()))
+    if isinstance(result.get("stats"), dict):
+        _adm_stats = admission.get("stats") or {}
+        result["stats"]["admission_admitted"] = _adm_stats.get("admitted", 0)
+        result["stats"]["admission_demoted"] = _adm_stats.get("demoted", 0)
+        result["stats"]["admission_applied"] = bool(admission.get("applied"))
+        _cd_stats = connection_dispatch.get("stats") or {}
+        for _k in ("nand", "families"):
+            if _k == "families":
+                for _fam, _n in (_cd_stats.get("families") or {}).items():
+                    result["stats"][f"connections_{_fam}"] = _n
+            else:
+                result["stats"]["nand_contradictions"] = (
+                    (_cd_stats.get("nand") or {}).get("contradiction", 0))
     if batch_norm.get("warnings"):
         # The run-level channel is where a normalisation note belongs (it is
         # not an error: the batch still landed). Appended at PUBLISH time —

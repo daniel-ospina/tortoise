@@ -86,6 +86,7 @@ __all__ = [
     "STORE_BIND_CHOICE_MIN",
     "STORE_BIND_MERGE_MIN",
     "UPDATE",
+    "closed_choice",
     "cluster_mentions",
     "decide_existing_id",
     "identity_outcome",
@@ -560,6 +561,30 @@ def _majority_choice(
             return best, stats
         stats["votes"] = dict(votes)
     return None, stats
+
+
+def closed_choice(
+    item_id: str,
+    text: str,
+    offered: Sequence[str],
+    decider: Callable[..., Any] | None,
+) -> tuple[str | None, dict]:
+    """The PUBLIC name of the ladder's closed-choice rung — ``(answer, stats)``.
+
+    ``#14398``'s self-consistency rung is ONE mechanism, and it must not be
+    re-implemented by every stage that needs a decision over a closed set
+    (``#14910``'s contradiction test: one owner per decision). Stage 3
+    (:mod:`tortoise.connection_dispatch`) consumes this name for its predicate,
+    parent, entailment and NLI decisions, exactly as :func:`decide_existing_id`
+    consumes it for the entity binding — so the round count, the agreement rule
+    and the refusal to average a choice are the same code in every caller.
+
+    ``offered`` is the WHOLE universe the model may answer with (plus the
+    caller's ``none`` escape when it needs one); ``decider`` is the seam's
+    ``classify_decider`` callable. ``(None, stats)`` means no self-consistent
+    answer — the caller escalates or holds, and never averages.
+    """
+    return _majority_choice(item_id, text, offered, decider)
 
 
 def decide_existing_id(

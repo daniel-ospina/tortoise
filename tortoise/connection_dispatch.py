@@ -1,0 +1,1410 @@
+"""Type-dispatched connection search (``#14910`` stage 3) — each connection type
+gets its OWN search, because the search that finds a parent is not the search
+that finds an alternative.
+
+**The measured defect this stage fixes.** ``#14691`` T6 / ``#14911``'s layered
+eval measured three failures on the write path, and none of them is a retrieval
+quality problem:
+
+* **membership collapsed to ``related``** — one undifferentiated edge vocabulary,
+  so *"X belongs to Y"*, *"X is a member of Y"* and *"X mentions Y"* all landed as
+  the same word;
+* **team → role absent** — a declared relation the path never asked about;
+* **NAND never found** — a contradiction stated in plain text was never an edge,
+  because nothing generated *competing answers to one question* as a candidate
+  set. The eval's own numbers: NAND recall under a similarity baseline at
+  τ = 0.80 catches **nothing** (``#14911`` §"What the mechanism does do");
+* **hasPart found only same-sentence; cross-sentence/paragraph stored the arrow
+  BACKWARDS** (``salience decay → Tortoise``) — orientation-agnostic recall 1.000,
+  directional recall 0.000. "Found reversed" is a different defect from "missing"
+  and it is what a dispatch that ignores the DECLARATION produces.
+
+**The five searches, and what each one is allowed to offer.**
+
+======================  =====================================================
+type                    candidate search / constraint / decision
+======================  =====================================================
+``part_of``             structural + **document-context** parent identification;
+                        only CONTAINER kinds the pack declares
+                        (:func:`containment_declarations`); closed choice over
+                        candidates + ``none``
+``declared``            kind-constrained candidates (only entities whose kind is
+                        a declared range of a predicate whose domain is the
+                        subject's kind); **domain/range from the declaration**;
+                        closed choice over the **declared predicates** + ``none``
+``mitigation``          **edge-level** search over operators — the operator's own
+                        endpoints are the candidate; ``mitigated_by`` + a
+                        **strength** chosen from a declared band
+``impl``                same-subject + similarity, same topic; entailment check
+``nand``                **question-scoped**: same subject, competing answers;
+                        NLI triage over (entailment, contradiction, neutral)
+======================  =====================================================
+
+**Three properties are load-bearing and each one is a recorded decision:**
+
+1. **⛔ No free-text predicate, ever.** Every predicate this module can emit is a
+   key of :func:`relation_guards.declared_relation_pairs` — the packs' own
+   declared vocabulary — and it must additionally be *admissible for the two
+   endpoint kinds* per that declaration. The emitted spelling is the DECLARED
+   one (:func:`relation_guards.canonical_predicate`), never the model's. This is
+   the correction of the ``related`` collapse: a closed choice over a declared
+   set **cannot** answer a word the packs do not declare.
+2. **⛔ NAND is never a cosine threshold.** It is a decision over a
+   **question-scoped** candidate set — two assertions that answer the SAME
+   question with DIFFERENT answers cannot both be true — with the model rung
+   adjudicating only when that scope test is inconclusive
+   (:func:`triage_pairs`). The cosine number is computed and REPORTED beside every
+   pair (:data:`BASELINE_COSINE_TAU`) so the eval's ``T-nand`` tier can compare
+   the two mechanisms; it is never an input to the verdict.
+3. **⛔ Decisions stay Events; ``option``/``criterion``/``evidence`` stay not
+   kinds.** Nothing here mints a kind. The NAND scope is derived from the points
+   and entities the capture already produced, and the output rides the EXISTING
+   write vocabulary — a relation row (``src``/``dst``/``predicate``/
+   ``semantics``) or an operator row (``src``/``dst``/``op_type``), the same
+   shapes S5 emits (``#10999``) and ``relation_write.plan_relation_edges``
+   consumes. No second write path is created, so nothing here can reach the graph
+   by a door the guards do not already grade.
+
+**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The
+deterministic band answers the easy majority with no model call; the ambiguous
+band asks a **closed ``choice``** through the existing seam
+(:func:`batch_normalise.closed_choice` → ``s2_decision_seam.classify_tail``);
+no self-consistent answer escalates to the caller's ``escalate`` callable (the
+LLM rung); still nothing → the decision is ``held`` and REPORTED, never guessed.
+Every decision carries ``band`` and ``rung`` so "which decisions need the LLM"
+is a record, not an opinion (``#14911``'s per-decision reliability row).
+
+⛔ **Contradiction checks this module is written against** (``#14910``):
+``dream.py`` stays EP recompute (nothing here consolidates); no MCP/SDK surface
+grows (the module is pure planning, called from the private extractor); the
+record stays the truth (§2.0) — this module only *proposes* edges for the
+existing writer to plan, drop and receipt; and nothing here writes to a graph.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from .relation_guards import (
+    REVERSED_PAIR,
+    canonical_predicate,
+    declared_relation_pairs,
+    relation_pair_verdict,
+)
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "BASELINE_COSINE_TAU",
+    "CONTAINER_FIRST",
+    "CONTAINMENT_DIRECTION",
+    "DECISION_TYPES",
+    "FAMILY_DECLARED",
+    "FAMILY_IMPL",
+    "FAMILY_MITIGATION",
+    "FAMILY_NAND",
+    "FAMILY_PART_OF",
+    "NLI_CONTRADICTION",
+    "NLI_ENTAILMENT",
+    "NLI_LABELS",
+    "NLI_NEUTRAL",
+    "NONE",
+    "PART_FIRST",
+    "REFUTATION_CUES",
+    "STRENGTH_BANDS",
+    "admissible_predicates",
+    "batch_entities",
+    "containment_declarations",
+    "dispatch_connections",
+    "part_of_candidates",
+    "triage_pairs",
+]
+
+# ── the declared vocabulary ────────────────────────────────────────────────
+
+#: The five decision types. Each is a separate search AND a separate row in the
+#: per-type confidence report (:func:`dispatch_connections`' ``stats["bands"]``),
+#: because "which decisions need the LLM" (``#14911``) is a per-TYPE question —
+#: a single accuracy number over all five answers none.
+FAMILY_PART_OF = "part_of"
+FAMILY_DECLARED = "declared"
+FAMILY_MITIGATION = "mitigation"
+FAMILY_IMPL = "impl"
+FAMILY_NAND = "nand"
+DECISION_TYPES: tuple[str, ...] = (
+    FAMILY_PART_OF, FAMILY_DECLARED, FAMILY_MITIGATION, FAMILY_IMPL, FAMILY_NAND,
+)
+
+#: The closed choice's escape. A choice set is ALWAYS ``[… candidates …] +
+#: [NONE]``: a model that can only return an offered member still needs a legal
+#: way to say "none of these", and without it the lowest-ranked candidate wins
+#: by default — which is how an edge gets invented by arithmetic.
+NONE = "none"
+
+#: Which END of a declared containment row is the container. Read off
+#: ``docs/ONTOLOGY.md`` §2 (``hasPart`` is composition, container first) and the
+#: packs' own ``relations[]`` rows; a predicate absent from this map is NOT a
+#: containment predicate as far as this module is concerned, so a pack that
+#: invents one contributes no containment candidate rather than a guessed one.
+CONTAINER_FIRST = "container_first"
+PART_FIRST = "part_first"
+CONTAINMENT_DIRECTION: dict[str, str] = {
+    "hasPart": CONTAINER_FIRST,        # ONTOLOGY §2 — composition
+    "contains": CONTAINER_FIRST,       # product-strategy: product contains feature
+    "decomposesInto": CONTAINER_FIRST,  # dev: epic decomposesInto issue
+    "partOfSprint": CONTAINER_FIRST,   # pm: sprint → card
+    "partOf": PART_FIRST,              # venture: program partOf investment
+}
+
+#: NLI's three labels — the closed set the triage rung chooses among. These are
+#: the standard NLI labels the research names, spelled as data so the seam's
+#: ``choice`` can only answer one of them.
+NLI_ENTAILMENT = "entailment"
+NLI_CONTRADICTION = "contradiction"
+NLI_NEUTRAL = "neutral"
+NLI_LABELS: tuple[str, ...] = (NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL)
+
+#: The COSINE BASELINE's threshold — reported, never decisive.
+#:
+#: ``#14911``'s ``T-nand`` tier exists to compare the two mechanisms, and the
+#: research is unambiguous that similarity cannot separate *"X is"* from *"X is
+#: not"*. This constant is the τ the baseline is scored at (the value the eval
+#: pre-registered); :func:`triage_pairs` computes the baseline number per pair
+#: and reports ``baseline_would_flag`` beside its own verdict, so "NLI beat
+#: cosine" is a measurement on the same pairs rather than a claim.
+#: ⛔ It is NEVER read by the verdict path — see :func:`_triage_one`.
+BASELINE_COSINE_TAU = 0.80
+
+#: The refutation cues a LEXICAL contradiction must show. Declared, closed, and
+#: deliberately narrow — this is a cue list, not a semantics: the model rung owns
+#: everything the cues miss, and a pair the cues cannot decide is escalated or
+#: HELD rather than guessed. ``#14911``'s ``T-nand`` text states its reversal with
+#: *"was wrong … should not ship"*, and ``#14691``'s corpus restates with *"no
+#: longer"* / *"instead"*.
+REFUTATION_CUES: frozenset[str] = frozenset({
+    "not", "no", "never", "cannot", "cant", "instead", "rather", "wrong",
+    "incorrect", "rejected", "reject", "abandoned", "abandon", "refute",
+    "refutes", "refuted", "conflict", "conflicts", "contradicts", "supersede",
+    "superseded", "supersedes", "already", "nor", "fail", "fails", "failed",
+})
+
+#: The declared WEAKENING BAND — a mitigation's ``strength``. ``#14910``'s
+#: contract spells the legal values (``0.1|0.3|0.5``) and this module chooses
+#: among them by a declared rule, never by a score: what the argument ATTACKS is
+#: what sets the strength.
+#:
+#: * ``inference`` — the argument attacks the inference itself (it names the
+#:   inferred connection, or attacks its premise), so the bridge is damaged:
+#:   ``0.5``. This is the ``undercutting`` case the research names.
+#: * ``evidence`` — it narrows the evidence the inference rests on (a sample, a
+#:   timeframe, a cohort): ``0.3``.
+#: * ``doubt`` — a stated reservation that names neither: ``0.1``.
+STRENGTH_BANDS: dict[str, float] = {
+    "inference": 0.5,
+    "evidence": 0.3,
+    "doubt": 0.1,
+}
+
+#: The token classes that make a token a WEAKENING CUE (which strength band a
+#: mitigation lands in). Declared sets, same discipline as :data:`REFUTATION_CUES`.
+INFERENCE_CUES: frozenset[str] = frozenset({
+    "because", "causes", "cause", "implies", "means", "therefore", "thus",
+    "so", "since", "causal", "causation", "connection", "link",
+    "weaker", "weakens", "undercut", "undercuts", "infers", "inference",
+})
+EVIDENCE_CUES: frozenset[str] = frozenset({
+    "sample", "quarter", "cohort", "excludes", "excluded", "covers", "only",
+    "partial", "subset", "period", "window", "range", "measure", "measured",
+    "data", "figure", "figures", "source", "survey", "estimate",
+})
+
+#: Bounds. A dispatch that offers an unbounded candidate set is not a closed
+#: choice, and a batch that pairs every point with every other point is the
+#: quadratic the load policy exists to prevent (``docs/ops/load-policy.md``).
+MAX_CHOICE_CANDIDATES = 5
+MAX_PAIRS_PER_FAMILY = 24
+
+#: Function words excluded from every token comparison here — the same class
+#: ``#14691`` T5 had to exclude before ``the wholesale push`` stopped clearing a
+#: 0.60 overlap band on ``the`` alone. Declared so the comparison is auditable.
+_STOPWORDS: frozenset[str] = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can",
+    "did", "do", "does", "for", "from", "had", "has", "have", "how", "if",
+    "in", "into", "is", "it", "its", "of", "on", "or", "our", "that", "the",
+    "their", "them", "then", "there", "these", "they", "this", "to", "was",
+    "we", "were", "what", "when", "which", "who", "will", "with", "would",
+    "you", "your", "i", "my", "me", "us", "same", "both", "also", "very",
+})
+
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+
+
+# ── the declared declarations, read in one place ───────────────────────────
+
+
+@dataclass(frozen=True)
+class ContainmentDeclaration:
+    """One declared CONTAINMENT row: which kind contains which, and how the edge
+    is spelled.
+
+    ``written_as`` is the fact that fixes the reversed-arrow defect: a
+    declaration states the orientation the EDGE has, and ``partOf``
+    (``venture:program partOf venture:investment``) writes the PART first while
+    ``contains`` writes the CONTAINER first. A dispatch that emitted
+    ``part → container`` for both would store a correct relation backwards, which
+    is what ``#14911`` measured on the cross-sentence tier.
+    """
+    container_kind: str
+    part_kind: str
+    predicate: str
+    written_as: str
+    source: str
+
+
+def containment_declarations(
+    declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+) -> list[ContainmentDeclaration]:
+    """Every CONTAINMENT row the loaded packs declare — and nothing else.
+
+    Two declared homes are read, in this order, and both are the packs' own:
+
+    1. ``declared_relation_pairs()`` rows whose predicate is in
+       :data:`CONTAINMENT_DIRECTION` (``contains``, ``hasPart``, ``partOf`` …);
+    2. ``pack_hierarchy.declared_hierarchy()`` — the ``ontology.hierarchies[]``
+       entries (``Product → Feature``, ``Theme → Epic``), which are the same
+       declaration spelled a second way and therefore contribute the SAME
+       ``(container, part)`` pair rather than a rival one.
+
+    ``declared=None`` reads the process-wide default registry. A pack that
+    declares no containment contributes none: this returns ``[]`` rather than a
+    plausible-looking default, because a default here would be a free-text
+    predicate with extra steps.
+    """
+    if declared is None:
+        declared = declared_relation_pairs()
+    rows: list[ContainmentDeclaration] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(container: str, part: str, predicate: str, written_as: str,
+            source: str) -> None:
+        # ⛔ ONE containment spelling per declared KIND PAIR. Several shipped
+        # packs declare the same composition twice — `product-strategy` has a
+        # `relations[]` row (`contains`) AND an `hierarchies[]` entry
+        # (`Product → Feature`, type `hasPart`) for one `product ⊃ feature` pair.
+        # Both are the same declaration, so offering both would give ONE parent
+        # two candidates, tie the document-context ranking, and send a
+        # single-parent case to a closed choice that can only answer `none` —
+        # measured: the cross-sentence tier held with two identical parents.
+        # The first declared spelling wins (relations rows are read first), and
+        # the choice among spellings is a DECLARATION's business, not a
+        # dispatch's.
+        key = (_kind_key(container), _kind_key(part))
+        if not all(key) or key in seen:
+            return
+        seen.add(key)
+        rows.append(ContainmentDeclaration(
+            container_kind=container.strip(), part_kind=part.strip(),
+            predicate=predicate.strip(), written_as=written_as,
+            source=source))
+
+    if declared is not None:
+        for predicate, pairs in declared.items():
+            direction = CONTAINMENT_DIRECTION.get(predicate)
+            if direction is None:
+                continue
+            for first, second in pairs:
+                if direction == CONTAINER_FIRST:
+                    add(first, second, predicate, CONTAINER_FIRST,
+                        f"relations:{predicate}")
+                else:
+                    add(second, first, predicate, PART_FIRST,
+                        f"relations:{predicate}")
+    try:
+        from .pack_hierarchy import declared_hierarchy
+
+        for h in declared_hierarchy():
+            add(h.from_kind, h.to_kind, h.predicate or "hasPart",
+                CONTAINER_FIRST, f"hierarchy:{h.pack}:{h.path}")
+    except Exception:  # noqa: BLE001, RUF100 — a dispatch must not raise
+        logger.debug("connection_dispatch: hierarchy declarations unreadable",
+                     exc_info=True)
+    return rows
+
+
+def _kind_key(kind: object) -> str:
+    return str(kind or "").strip().casefold()
+
+
+def _kind_matches(left: object, right: object) -> bool:
+    """Are two kind spellings the same kind?
+
+    Both sides are compared as FULL spellings first; failing that, a bare
+    spelling matches a ``ns:kind`` declaration's LOCAL half (``feature`` ≡
+    ``product-strategy:feature``), which is the same fold
+    ``relation_guards._kind_equivalent`` makes — re-stated here because that
+    helper is private and importing it would couple this module to its internals.
+    """
+    a, b = _kind_key(left), _kind_key(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
+def _pair_matches(container: str, part: str,
+                  decl: ContainmentDeclaration) -> bool:
+    return (_kind_matches(container, decl.container_kind)
+            and _kind_matches(part, decl.part_kind))
+
+
+def admissible_predicates(
+    from_kind: object,
+    to_kind: object,
+    declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+) -> list[dict]:
+    """Every DECLARED predicate that may connect these two kinds — with the
+    orientation the declaration requires.
+
+    This is the domain/range constraint, and it is the whole of stage 3's
+    "wrong-kind candidates are never offered": the returned list IS the closed
+    choice set for a pair of endpoints, so a predicate the packs do not declare
+    for this ``(from, to)`` cannot be emitted no matter what a model says.
+
+    Each row is ``{predicate, orientation, semantics}`` where ``orientation`` is
+    ``"forward"`` (written as asked) or ``"reversed"`` (the declaration states the
+    pair for the opposite orientation, so the edge must be written ``to →
+    from`` — the caller swaps the endpoints rather than writing a correct
+    relation backwards). Reads ``relation_pair_verdict``, the repo's ONE
+    declaration verdict, so this module cannot drift from the write path's own
+    reading of the same declarations.
+    """
+    if declared is None:
+        declared = declared_relation_pairs()
+    if declared is None:
+        return []
+    out: list[dict] = []
+    for predicate in declared:
+        verdict = relation_pair_verdict(
+            predicate, from_kind, to_kind, declared=declared)
+        if verdict.accepted:
+            spelling = canonical_predicate(verdict.predicate, declared) \
+                or verdict.predicate
+            out.append({"predicate": spelling, "orientation": "forward"})
+        elif verdict.outcome == REVERSED_PAIR:
+            spelling = canonical_predicate(verdict.predicate, declared) \
+                or verdict.predicate
+            out.append({"predicate": spelling, "orientation": "reversed"})
+    return out
+
+
+# ── batch reading ──────────────────────────────────────────────────────────
+
+
+def _fold(name: object) -> str:
+    return " ".join(str(name or "").strip().casefold().split())
+
+
+def _content_tokens(text: object) -> list[str]:
+    return [t for t in _TOKEN_RE.findall(str(text or "").casefold())
+            if t not in _STOPWORDS]
+
+
+def _content_set(text: object) -> frozenset[str]:
+    return frozenset(_content_tokens(text))
+
+
+def cosine(a: frozenset[str], b: frozenset[str]) -> float:
+    """Token cosine in ``[0, 1]`` — the BASELINE measure, never our verdict.
+
+    ⚠️ Token cosine, not dense embedding cosine: the dense leg is what the eval
+    reports as UNMEASURED on a box without ``sentence-transformers``
+    (``#14911``), and token cosine is the HARDER baseline to beat (it already
+    separates paraphrases well), so beating it is the stronger claim.
+    """
+    if not a or not b:
+        return 0.0
+    shared = len(a & b)
+    return shared / math.sqrt(len(a) * len(b))
+
+
+def batch_entities(embed_list: Mapping) -> list[dict]:
+    """The batch's entities as ``{name, fold, kind, items}``.
+
+    ``items`` is the list of indices of the batch's points/events that mention
+    the entity — the *document context* the parent identification reads. It is
+    NOT a weight: nothing here ranks by popularity.
+    """
+    rows: list[dict] = []
+    index: dict[str, dict] = {}
+    for entity in embed_list.get("entities") or ():
+        if not isinstance(entity, Mapping):
+            continue
+        name = str(entity.get("name") or "").strip()
+        if not name:
+            continue
+        fold = _fold(name)
+        rec = index.get(fold)
+        if rec is None:
+            rec = {"name": name, "fold": fold,
+                   "kind": str(entity.get("kind") or "").strip(), "items": []}
+            index[fold] = rec
+            rows.append(rec)
+        elif not rec["kind"] and entity.get("kind"):
+            # One name, one kind: Layer-1 identity is ``(name, kind)``
+            # (``#11235``). A second row of the same name adds no identity.
+            rec["kind"] = str(entity.get("kind")).strip()
+    mentioning: dict[str, set[int]] = {}
+    for section in ("points", "events"):
+        for i, item in enumerate(embed_list.get(section) or ()):
+            if not isinstance(item, Mapping):
+                continue
+            for raw in item.get("about_entities") or ():
+                fold = _fold(raw)
+                if fold in index:
+                    mentioning.setdefault(fold, set()).add(i)
+    for fold, items in mentioning.items():
+        index[fold]["items"] = sorted(items)
+    return rows
+
+
+def _operator_rows(embed_list: Mapping) -> list[dict]:
+    return [dict(o) for o in (embed_list.get("operators") or ())
+            if isinstance(o, Mapping) and o.get("op_type")]
+
+
+def _existing_edges(embed_list: Mapping) -> set[tuple[str, str, str]]:
+    """``(src, dst, predicate)`` already stated by the capture — the dispatch
+    never re-proposes an edge the narrative already stated."""
+    out: set[tuple[str, str, str]] = set()
+    for rel in embed_list.get("relations") or ():
+        if isinstance(rel, Mapping):
+            out.add((_fold(rel.get("src")), _fold(rel.get("dst")),
+                     str(rel.get("predicate") or "")))
+    return out
+
+
+# ── the closed choice, reused from stage 1's ladder ────────────────────────
+
+
+def _ask(
+    item_id: str,
+    text: str,
+    offered: Sequence[str],
+    *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+) -> tuple[str | None, str, dict]:
+    """One closed decision, in ``#14398``'s order — ``(answer, rung, stats)``.
+
+    The rungs, and the reason the order is this one:
+
+    1. **``band``** — the deterministic caller already knows the answer (it is
+       handed to this function only when it does NOT: see each dispatch below),
+       so the band is decided outside and this function is only reached in the
+       ambiguous band;
+    2. **``jev``** — the seam's closed ``choice`` through
+       :func:`batch_normalise.closed_choice`, which asks
+       :data:`~batch_normalise.CHOICE_ROUNDS` times and accepts
+       :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The offered set
+       INCLUDES :data:`NONE`, so "none of these" is always answerable — without
+       it the choice would have to pick a candidate;
+    3. **``escalated``** — the caller's LLM rung;
+    4. **``held``** — nothing answered. Reported, never guessed.
+
+    A single candidate is never asked about here: a one-element choice is not a
+    choice, and the seam 400s on an empty criteria map (``classify_tail``'s own
+    guard), so asking it would be a call whose only possible answer we already
+    have.
+    """
+    if len(offered) < 2:
+        return None, "unasked", {}
+    from .batch_normalise import closed_choice
+
+    if decider is not None:
+        answer, stats = closed_choice(item_id, text, offered, decider)
+        if answer is not None:
+            return answer, "jev", stats
+    else:
+        stats = {}
+    if escalate is not None:
+        try:
+            answer = escalate(item_id, text, offered)
+        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+            stats = {**stats, "escalation_error": f"{type(exc).__name__}: {exc}"}
+            answer = None
+        if answer in offered:
+            return answer, "escalated", stats
+    return None, "held", stats
+
+
+# ── 1. part_of / hasPart — structural + document-context parent identification ─
+
+
+@dataclass
+class Connection:
+    """One proposed connection, in the EXISTING write vocabulary."""
+    family: str
+    src: str
+    dst: str
+    predicate: str
+    band: str
+    rung: str
+    evidence: str
+    candidates: list[dict] = field(default_factory=list)
+    choice: dict = field(default_factory=dict)
+    semantics: str | None = None
+    extra: dict = field(default_factory=dict)
+
+    def as_relation(self) -> dict:
+        row = {"src": self.src, "dst": self.dst, "predicate": self.predicate}
+        if self.semantics:
+            row["semantics"] = self.semantics
+        return row
+
+    def as_record(self) -> dict:
+        return {
+            "family": self.family, "src": self.src, "dst": self.dst,
+            "predicate": self.predicate, "band": self.band, "rung": self.rung,
+            "evidence": self.evidence, "candidates": self.candidates,
+            "choice": self.choice, **self.extra,
+        }
+
+
+def part_of_candidates(
+    part: Mapping,
+    entities: Sequence[Mapping],
+    declarations: Sequence[ContainmentDeclaration],
+) -> list[dict]:
+    """Every declared CONTAINER this part may belong to — the closed choice set.
+
+    Two constraints, both declared, and both are why this is not a similarity
+    search:
+
+    * the pair must be a **declared containment row** for exactly these two
+      kinds (:func:`containment_declarations`) — a ``feature`` may be contained
+      by a ``product`` because ``product-strategy`` says so, and by nothing else;
+    * the container must be a **different entity in the same batch**, i.e. the
+      same document. The batch boundary is the document
+      (``batch_normalise.BATCH_BOUNDARY``), so the parent a sentence's context
+      identifies is one the document actually names.
+
+    Each candidate carries ``shared_items`` (how many of the batch's points/events
+    mention BOTH ends) — the document-context evidence the band reads. A
+    candidate with no shared item is still OFFERED (cross-sentence and
+    cross-paragraph cases name the parent in an earlier section), it simply
+    ranks below one that shares an item.
+    """
+    out: list[dict] = []
+    part_items = set(part.get("items") or ())
+    seen_parents: set[str] = set()
+    for decl in declarations:
+        if not _pair_matches(decl.container_kind, part.get("kind"), decl):
+            continue
+        for other in entities:
+            if other is part or not other.get("kind"):
+                continue
+            if not _kind_matches(other.get("kind"), decl.container_kind):
+                continue
+            fold = _fold(other.get("name"))
+            if fold == _fold(part.get("name")) or fold in seen_parents:
+                continue
+            seen_parents.add(fold)
+            shared = len(part_items & set(other.get("items") or ()))
+            out.append({
+                "name": other.get("name"),
+                "kind": other.get("kind"),
+                "container_kind": decl.container_kind,
+                "part_kind": decl.part_kind,
+                "predicate": decl.predicate,
+                "written_as": decl.written_as,
+                "declared_by": decl.source,
+                "shared_items": shared,
+            })
+    # Deterministic order: document context FIRST (shared items desc), then the
+    # name, so two runs over one batch produce the same candidate list and the
+    # closed choice is reproducible (the producer's half of idempotence).
+    out.sort(key=lambda c: (-int(c["shared_items"]), str(c["name"]).casefold()))
+    return out
+
+
+def _dispatch_part_of(
+    embed_list: Mapping,
+    entities: Sequence[Mapping],
+    declarations: Sequence[ContainmentDeclaration],
+    *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    stats: dict,
+) -> list[Connection]:
+    """The ``part_of`` search: for every part-candidate entity, identify its
+    parent from DOCUMENT CONTEXT and bind it — or hold it.
+
+    The band, in order, and each arm is a declared rule:
+
+    * **0 candidates** → nothing to connect (not a failure; the pack declares no
+      container for this kind, or the document names none).
+    * **1 candidate** → ``band`` binds it. There is exactly one declared
+      container kind in the document for this part kind, so the answer is not a
+      choice; offering it to a model would let the model answer ``none`` for a
+      relation the declarations and the document both state.
+    * **>1 candidate, one strictly leads on document context** (more shared items
+      than every other) → ``band`` binds the leader. "Strictly leads" is
+      required: a tie means the document does not distinguish them.
+    * **>1 candidate, tied** → the closed choice over names + :data:`NONE`. This
+      is the ``login``-under-two-products shape: the document names two
+      containers and only the text decides which one this mention is under.
+    """
+    by_name = {_fold(e.get("name")): e for e in entities}
+    # Reuse evidence: a document that says "both X and Y use the same Z" declares
+    # Z as shared, so it belongs to BOTH — the ``T-portfolio-reuse`` case, whose
+    # inverse is the over-merge guard. Declared cue set, closed.
+    reuse_items = {
+        i for section in ("points", "events")
+        for i, item in enumerate(embed_list.get(section) or ())
+        if isinstance(item, Mapping)
+        and _content_set(item.get("content")) & REUSE_CUES
+    }
+    out: list[Connection] = []
+    existing = _existing_edges(embed_list)
+    for part in entities:
+        if not part.get("kind"):
+            continue
+        candidates = part_of_candidates(part, entities, declarations)
+        if not candidates:
+            stats["no_candidate"] += 1
+            continue
+        shared_items = set(part.get("items") or ())
+        reuse = bool(shared_items & reuse_items)
+        top = candidates[0]
+        chosen: list[dict]
+        # ⛔ The REUSE statement outranks the tie: a document that says the part
+        # is SHARED ("both Alpha and Beta use the same audit-log module") has
+        # already answered the question the closed choice would ask, so binding
+        # one parent there would be the over-merge guard's inverse failure — one
+        # module split into two fictions (``#14911``'s ``T-portfolio-reuse``,
+        # measured 0/1 before this arm existed).
+        if reuse and len(candidates) > 1:
+            chosen, band, rung = (
+                candidates[:MAX_CHOICE_CANDIDATES], "band_reuse", "band")
+        # ONE candidate, or one that STRICTLY leads on document context: the
+        # band binds it. "Strictly" is required — a tie means the document does
+        # not distinguish them, which is the closed choice's question.
+        elif len(candidates) == 1 or (
+                int(top["shared_items"]) > int(candidates[1]["shared_items"])):
+            chosen, band, rung = [top], "band", "band"
+        else:
+            offered = [str(c["name"]) for c in candidates[:MAX_CHOICE_CANDIDATES]]
+            offered.append(NONE)
+            answer, rung, choice = _ask(
+                f"part_of:{part['name']}",
+                f"{part['name']} ({part['kind']}); candidate parents: "
+                + ", ".join(f"{c['name']} ({c['kind']})" for c in
+                            candidates[:MAX_CHOICE_CANDIDATES]),
+                offered, decider=decider, escalate=escalate)
+            if answer is None or answer == NONE:
+                stats["held"] += 1
+                out.append(Connection(
+                    family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                    predicate="", band="held", rung=rung,
+                    evidence="ambiguous parent: the document names more than "
+                             "one declared container and none leads on context"
+                             if answer is None else "the decision returned none",
+                    candidates=candidates[:MAX_CHOICE_CANDIDATES],
+                    choice=choice))
+                continue
+            picked = next((c for c in candidates
+                           if str(c["name"]) == answer), None)
+            if picked is None:
+                stats["held"] += 1
+                continue
+            chosen, band = [picked], "choice"
+        for cand in chosen:
+            container = str(cand["name"])
+            part_name = str(part["name"])
+            if by_name.get(_fold(container)) is None:
+                continue
+            if cand["written_as"] == PART_FIRST:
+                src, dst = part_name, container
+            else:
+                src, dst = container, part_name
+            if (_fold(src), _fold(dst), str(cand["predicate"])) in existing:
+                continue
+            out.append(Connection(
+                family=FAMILY_PART_OF, src=src, dst=dst,
+                predicate=str(cand["predicate"]), band=band, rung=rung,
+                evidence=(
+                    f"declared containment {cand['declared_by']}: "
+                    f"{cand['container_kind']} ⊃ {cand['part_kind']}; "
+                    f"document context: {cand['shared_items']} shared item(s)"
+                    + ("; stated as shared between containers" if reuse else "")),
+                candidates=candidates[:MAX_CHOICE_CANDIDATES],
+                extra={"container": container, "written_as": cand["written_as"]}))
+    return out
+
+
+#: The words a document uses to state that a part serves MORE THAN ONE
+#: container. Closed set: ``#14911``'s ``T-portfolio-reuse`` text says *"Both
+#: Alpha and Beta use the same audit-log module … consumed by both"*.
+REUSE_CUES: frozenset[str] = frozenset({
+    "both", "same", "shared", "share", "shares", "common", "reuse", "reused",
+    "consumed", "once",
+})
+
+
+# ── 2. declared pack relations — domain/range-constrained closed choice ────
+
+
+def _dispatch_declared(
+    embed_list: Mapping,
+    entities: Sequence[Mapping],
+    declared: Mapping[str, Sequence[tuple[str, str]]] | None,
+    *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    stats: dict,
+) -> list[Connection]:
+    """The generic declared-relation search (``memberOf``, ``performs``,
+    ``owns``, ``dependsOn``, ``addresses`` …).
+
+    **Candidate generation.** A pair is a candidate only when
+
+    * both endpoints are entities of THIS batch,
+    * **some declared predicate admits exactly these two kinds** — the
+      domain/range constraint, so a wrong-kind pair is never offered, and
+    * the two mentions share at least one batch item (the document states them
+      together), which is the kind-constrained *retrieval* leg: the batch's own
+      context is the index, so no store read is needed to propose the pair.
+
+    **Decision.** The closed choice is the pair's own admissible predicate set
+    plus :data:`NONE`. Its SIZE decides the rung:
+
+    * exactly one admissible predicate → ``band``: the declaration leaves no
+      choice, so asking is theatre and the answer cannot differ;
+    * several → closed choice; none answered → ``held`` (reported, no edge).
+
+    The emitted predicate is always the DECLARED spelling
+    (:func:`relation_guards.canonical_predicate`).
+    """
+    if declared is None:
+        declared = declared_relation_pairs() or {}
+    existing = _existing_edges(embed_list)
+
+    pairs: list[tuple[Mapping, Mapping]] = []
+    seen: set[tuple[str, str]] = set()
+    for a in entities:
+        for b in entities:
+            if a is b:
+                continue
+            ka = _fold(a.get("name"))
+            kb = _fold(b.get("name"))
+            if not ka or not kb or (ka, kb) in seen:
+                continue
+            if not (set(a.get("items") or ()) & set(b.get("items") or ())):
+                continue
+            admitted = admissible_predicates(a.get("kind"), b.get("kind"),
+                                             declared)
+            if not admitted:
+                continue
+            seen.add((ka, kb))
+            pairs.append((a, b))
+    pairs.sort(key=lambda p: (str(p[0].get("name")).casefold(),
+                              str(p[1].get("name")).casefold()))
+    if len(pairs) > MAX_PAIRS_PER_FAMILY:
+        pairs = pairs[:MAX_PAIRS_PER_FAMILY]
+        stats["truncated"] += 1
+    out: list[Connection] = []
+    for a, b in pairs:
+        admitted = admissible_predicates(a.get("kind"), b.get("kind"), declared)
+        if not admitted:
+            continue
+        src, dst = str(a["name"]), str(b["name"])
+        # Orientation comes from the DECLARATION, not from the word order: a row
+        # declared for the reverse pair is written reverse-first (the same
+        # correction the write path's orientation leg makes, #14304).
+        # ⛔ Containment is the part_of search's to propose. A pair it owns is
+        # not re-offered here: two searches bidding for one edge is how a capture
+        # ends up with the composition stated twice (once as `contains`, once as
+        # `hasPart`) — which is the same edge saying two different things.
+        admitted = [r for r in admitted
+                    if r["predicate"] not in CONTAINMENT_DIRECTION]
+        if not admitted:
+            continue
+        forward = [r for r in admitted if r["orientation"] == "forward"]
+        reversed_rows = [r for r in admitted if r["orientation"] == "reversed"]
+        rows = forward or reversed_rows
+        if not rows:
+            continue
+        if not forward:
+            src, dst = dst, src
+        offered = sorted({str(r["predicate"]) for r in rows})
+        pair_key = (_fold(src), _fold(dst))
+        if len(offered) == 1:
+            predicate, band, rung, choice = offered[0], "band", "band", {}
+        else:
+            answer, rung, choice = _ask(
+                f"declared:{a['name']}->{b['name']}",
+                f"{a['name']} ({a.get('kind')}) and {b['name']} "
+                f"({b.get('kind')}) are stated together. Which declared "
+                f"relation connects them?",
+                [*offered, NONE], decider=decider, escalate=escalate)
+            if answer is None or answer == NONE:
+                stats["held"] += 1
+                out.append(Connection(
+                    family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
+                    band="held", rung=rung,
+                    evidence=("the declarations offer "
+                              f"{', '.join(offered)} and the choice returned "
+                              f"{'none' if answer == NONE else 'no answer'}"),
+                    choice=choice,
+                    extra={"declared": offered}))
+                continue
+            predicate, band = answer, "choice"
+        if (pair_key[0], pair_key[1], predicate) in existing:
+            continue
+        out.append(Connection(
+            family=FAMILY_DECLARED, src=src, dst=dst, predicate=predicate,
+            band=band, rung=rung,
+            evidence=(f"declared for {a.get('kind')} -> {b.get('kind')}: "
+                      f"{', '.join(offered)}; both named in one batch item"),
+            choice=choice, extra={"declared": offered}))
+    return out
+
+
+# ── 3. mitigation — edge-level search over operators ───────────────────────
+
+
+def _dispatch_mitigation(
+    embed_list: Mapping,
+    entities: Sequence[Mapping],
+    *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    stats: dict,
+) -> list[Connection]:
+    """``mitigated_by`` — an argument that weakens an EXISTING inference must
+    land on the **operator**, never float as a new point.
+
+    **Candidate search is edge-level, not entity-level.** The candidates are the
+    capture's own operators (``IMPL``/``NAND``/``coherence`` rows), and each one's
+    identity is its ENDPOINT PAIR — so ``A supports B`` is a thing an argument can
+    attack, while a point is not. This is the ``undercutting`` shape the research
+    names: attack the inference, not the claim.
+
+    **A candidate is offered only when the attacking text names the operator's
+    topic** — at least one endpoint of the operator, or the subject the operator's
+    endpoints share. A weakening argument that names neither end is not evidence
+    about that operator.
+
+    **Strength is a declared BAND, not a score** (:data:`STRENGTH_BANDS`): what
+    the argument ATTACKS sets the value — the inference (``0.5``), its evidence
+    (``0.3``), or neither (``0.1``). ⛔ It is never a model output: the model may
+    choose WHICH operator is attacked (a closed choice), never how much a
+    weakening weighs.
+
+    **The operator is emitted as the existing ``MITIGATES`` row** that
+    ``commit_ops`` already consumes (``{src, dst, op_type: "MITIGATES",
+    target_edge: {src, dst, op_type}, strength}``) — the mitigation Point and its
+    ``mitigated_by`` edge are the writer's, so ONTOLOGY §3.9's hard rule ("a
+    ``mitigated_by`` edge can ONLY be written by ``mitigate_operator``") is
+    respected by construction.
+    """
+    operators = _operator_rows(embed_list)
+    if not operators:
+        return []
+    attacks: list[tuple[int, str, frozenset[str]]] = []
+    for i, item in enumerate(embed_list.get("points") or ()):
+        if not isinstance(item, Mapping):
+            continue
+        content = str(item.get("content") or "")
+        tokens = _content_set(content)
+        if not tokens & REFUTATION_CUES:
+            continue
+        attacks.append((i, content, tokens))
+    if not attacks:
+        return []
+    out: list[Connection] = []
+    for op_index, op in enumerate(operators[:MAX_PAIRS_PER_FAMILY]):
+        src = str(op.get("src") or "")
+        dst = str(op.get("dst") or "")
+        op_type = str(op.get("op_type") or "")
+        if op_type == "MITIGATES" or not src or not dst:
+            continue
+        topic: frozenset[str] = frozenset()
+        for end in (src, dst):
+            topic |= _content_set(end)
+        for item_index, content, tokens in attacks:
+            if not (tokens & topic):
+                continue
+            if _fold(src) == _fold(_item_entity_name(embed_list, item_index)):
+                # The attack IS one of the operator's ends: it is the operator's
+                # own premise, not a mitigation of it.
+                continue
+            strength_band = _strength_band(tokens, content)
+            out.append(Connection(
+                family=FAMILY_MITIGATION,
+                src=str(_item_subject(embed_list, item_index) or ""),
+                dst=str(item_index), predicate="MITIGATES",
+                band="band", rung="band",
+                evidence=(f"attacks the operator {src!r} -> {dst!r} "
+                          f"({op_type}): names {sorted(tokens & topic)}; "
+                          f"strength band {strength_band}"),
+                extra={
+                    "op_type": "MITIGATES",
+                    "target_edge": {"src": src, "dst": dst, "op_type": op_type},
+                    "strength": STRENGTH_BANDS[strength_band],
+                    "strength_band": strength_band,
+                    "mitigation_content": content,
+                    "operator_index": op_index,
+                }))
+            break
+    return out
+
+
+def _item_subject(embed_list: Mapping, item_index: int) -> str:
+    """The attacking item's own statement — the mitigation Point's content.
+
+    Read from the item, never synthesised: the writer creates a Point from it, and
+    a paraphrase invented here would be a claim the source did not make.
+    """
+    item = _item_at(embed_list, item_index)
+    return str(item.get("content") or "")
+
+
+def _item_entity_name(embed_list: Mapping, item_index: int) -> str:
+    item = _item_at(embed_list, item_index)
+    names = [str(n) for n in (item.get("about_entities") or ())]
+    return names[0] if names else ""
+
+
+def _item_at(embed_list: Mapping, item_index: int) -> Mapping:
+    points = [p for p in (embed_list.get("points") or ())
+              if isinstance(p, Mapping)]
+    if 0 <= item_index < len(points):
+        return points[item_index]
+    return {}
+
+
+def _strength_band(tokens: frozenset[str], content: str) -> str:
+    """Which declared strength band this weakening argument lands in.
+
+    ``inference`` when the text attacks the CONNECTION (the causal word, or an
+    explicit statement that the claim is weaker than it sounds); ``evidence`` when
+    it narrows what the inference rests on (sample, timeframe, cohort);
+    ``doubt`` otherwise. Ordered — the strongest applicable band wins, so an
+    argument that does both is priced as attacking the inference.
+    """
+    if tokens & INFERENCE_CUES:
+        return "inference"
+    if tokens & EVIDENCE_CUES:
+        return "evidence"
+    return "doubt"
+
+
+# ── 4. IMPL — same subject, similarity, entailment check ───────────────────
+
+
+def _dispatch_impl(
+    embed_list: Mapping,
+    entities: Sequence[Mapping],
+    *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    stats: dict,
+) -> list[Connection]:
+    """``IMPL`` — a claim that SUPPORTS another, same subject, same topic.
+
+    **Candidate generation** is same-subject + similarity: two points that share
+    their subject entity and whose content overlaps (``>= IMPL_MIN_SIMILARITY``)
+    are candidates for a support edge. **The decision is an ENTAILMENT check**,
+    not a similarity threshold — a similarity number says the two sentences are
+    about the same thing, never that one entails the other, which is why the
+    choice is offered at all.
+
+    The rungs: a candidate pair whose content is a RESTATEMENT (one side's
+    content tokens are a subset of the other's) is ``band`` — nothing new is
+    claimed, so nothing is supported; it is skipped rather than held, because the
+    correct edge count is zero and it is a known-correct zero. Anything else is a
+    closed choice over ``("supports", none)`` and, unanswered, ``held``.
+
+    ⛔ No edge is emitted without an answered choice: an IMPL edge the model did
+    not confirm would move EP on a claim nobody made.
+    """
+    points = [p for p in (embed_list.get("points") or ())
+              if isinstance(p, Mapping) and str(p.get("content") or "").strip()]
+    if len(points) < 2:
+        return []
+    out: list[Connection] = []
+    pairs = 0
+    for i, a in enumerate(points):
+        for b in points[i + 1:]:
+            if pairs >= MAX_PAIRS_PER_FAMILY:
+                break
+            ta, tb = _content_set(a.get("content")), _content_set(b.get("content"))
+            if not ta or not tb:
+                continue
+            shared_subject = {_fold(n) for n in (a.get("about_entities") or ())} \
+                & {_fold(n) for n in (b.get("about_entities") or ())}
+            sim = cosine(ta, tb)
+            if sim < IMPL_MIN_SIMILARITY or not shared_subject:
+                continue
+            if ta <= tb or tb <= ta:
+                stats["restatement"] += 1
+                continue
+            pairs += 1
+            offered = ["supports", NONE]
+            answer, rung, choice = _ask(
+                f"impl:{i}->{i + 1}",
+                f"A: {a.get('content')}\nB: {b.get('content')}",
+                offered, decider=decider, escalate=escalate)
+            if answer != "supports":
+                stats["held"] += 1
+                out.append(Connection(
+                    family=FAMILY_IMPL, src=str(a.get("content")),
+                    dst=str(b.get("content")), predicate="IMPL", band="held",
+                    rung=rung,
+                    evidence=("the entailment check returned "
+                              f"{answer or 'no answer'} (similarity {sim:.2f})"),
+                    choice=choice, extra={"similarity": round(sim, 3)}))
+                continue
+            out.append(Connection(
+                family=FAMILY_IMPL, src=str(a.get("content")),
+                dst=str(b.get("content")), predicate="IMPL", band="choice",
+                rung=rung,
+                evidence=(f"entailment confirmed by the {rung} rung; same "
+                          f"subject {sorted(shared_subject)}; similarity "
+                          f"{sim:.2f}"),
+                choice=choice, extra={"similarity": round(sim, 3),
+                                      "op_type": "IMPL"}))
+    return out
+
+
+#: The similarity below which two points are not even candidates for an
+#: entailment check — a floor, not a verdict: above it the CHOICE decides, and
+#: below it the two sentences are not about the same statement at all.
+IMPL_MIN_SIMILARITY = 0.30
+
+
+# ── 5. NAND — question-scoped, NLI triage, cosine baseline reported ────────
+
+
+def question_scope(embed_list: Mapping,
+                   entities: Sequence[Mapping]) -> list[dict]:
+    """Group the batch's assertions into QUESTION SCOPES.
+
+    A scope is *one question the batch answers more than once*: the assertions
+    that share a subject entity set and state a value for it. That is the
+    candidate set a contradiction can be found in — *"the battery is
+    replaceable"* and *"the battery is not replaceable"* answer the same
+    question, while *"the battery is replaceable"* and *"blue is the palette"*
+    answer different ones and their dissimilarity means nothing.
+
+    ``subject`` is the shared ``about_entities`` intersection; ``answer`` is each
+    assertion's content tokens MINUS the scope's own vocabulary (the subject
+    names and the tokens every assertion in the scope shares) — i.e. what each
+    side says ABOUT the subject, which is what two sides can disagree about.
+
+    Returns ``[{subject, assertions: [{index, content, answer, tokens}]}]`` with
+    only scopes holding at least TWO assertions (a one-assertion scope cannot
+    contradict anything). Sorted, so the plan is reproducible.
+    """
+    by_subject: dict[frozenset[str], list[dict]] = {}
+    for section in ("points", "events"):
+        for i, item in enumerate(embed_list.get(section) or ()):
+            if not isinstance(item, Mapping):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            names = frozenset(
+                _fold(n) for n in (item.get("about_entities") or ()) if _fold(n))
+            if not names:
+                continue
+            tokens = _content_set(content)
+            if not tokens:
+                continue
+            by_subject.setdefault(names, []).append({
+                "index": i, "section": section, "content": content,
+                "tokens": tokens})
+    scopes: list[dict] = []
+    for names, assertions in by_subject.items():
+        if len(assertions) < 2:
+            continue
+        # The scope's own vocabulary is what ALL sides share — the subject and the
+        # predicate. What is left per side is its ANSWER.
+        common = frozenset.intersection(*(a["tokens"] for a in assertions))
+        subject_vocab = frozenset().union(*(
+            _content_set(n) for n in names)) | common
+        for a in assertions:
+            a["answer"] = frozenset(a["tokens"] - subject_vocab)
+        assertions.sort(key=lambda a: (a["section"], a["index"]))
+        scopes.append({"subject": sorted(names), "assertions": assertions})
+    scopes.sort(key=lambda s: s["subject"])
+    return scopes
+
+
+def triage_pairs(
+    scopes: Sequence[Mapping],
+    *,
+    decider: Callable[..., Any] | None = None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
+) -> tuple[list[dict], dict]:
+    """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
+
+    **⛔ NAND is never a cosine threshold.** For each pair of assertions answering
+    the same question, the verdict is a DECISION over the NLI labels
+    :data:`NLI_LABELS`, taken in this order:
+
+    1. **``scope``** — the mechanical arm, and it is not a similarity measure: two
+       assertions that answer one question with DIFFERENT answers cannot both be
+       true, so the pair is ``contradiction`` when the answers differ AND at
+       least one side carries a refutation cue (:data:`REFUTATION_CUES`). Two
+       sides with the SAME answer are `neutral` (a restatement is not a
+       contradiction — ``#14911``'s high-overlap hard negative).
+    2. **``jev``** — when the scope test is inconclusive (different answers but no
+       cue, or overlapping answers), the closed choice over the three NLI labels.
+    3. **``escalated``** — the caller's LLM rung.
+    4. **``held``** — nothing answered; reported, never guessed. An inconclusive
+       pair is NOT a clean negative and says so (``verdict: "held"``).
+
+    Every verdict carries the **cosine baseline** measured on the same pair
+    (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
+    eval's ``T-nand`` tier compares the two mechanisms on identical inputs. The
+    baseline's number is read by NOTHING in the verdict path — that is the whole
+    point of keeping it.
+    """
+    stats: dict = {"pairs": 0, "scope": 0, "jev": 0, "escalated": 0,
+                   "held": 0, "contradiction": 0, "baseline_flags": 0,
+                   "baseline_misses": 0, "cost_usd": 0.0}
+    verdicts: list[dict] = []
+    for scope in scopes:
+        assertions = list(scope.get("assertions") or ())
+        for i, a in enumerate(assertions):
+            for b in assertions[i + 1:]:
+                if stats["pairs"] >= MAX_PAIRS_PER_FAMILY:
+                    break
+                if a["section"] == b["section"] and a["index"] == b["index"]:
+                    continue
+                stats["pairs"] += 1
+                verdicts.append(_triage_one(
+                    scope, a, b, decider=decider, escalate=escalate,
+                    stats=stats))
+    return verdicts, stats
+
+
+def _triage_one(
+    scope: Mapping, a: Mapping, b: Mapping, *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    stats: dict,
+) -> dict:
+    """One pair's NLI verdict + the cosine baseline it is reported against."""
+    answer_a = frozenset(a.get("answer") or ())
+    answer_b = frozenset(b.get("answer") or ())
+    base = cosine(frozenset(a.get("tokens") or ()),
+                  frozenset(b.get("tokens") or ()))
+    record = {
+        "subject": list(scope.get("subject") or ()),
+        "a": a.get("content"), "b": b.get("content"),
+        "answers_differ": bool(answer_a and answer_b and answer_a != answer_b),
+        "answer_overlap": sorted(answer_a & answer_b),
+        "cosine": round(base, 4),
+        "baseline_tau": BASELINE_COSINE_TAU,
+        "baseline_would_flag": base >= BASELINE_COSINE_TAU,
+        "verdict": None, "label": None, "band": "scope", "rung": "scope",
+        "evidence": "",
+    }
+    cue_a = bool(frozenset(a.get("tokens") or ()) & REFUTATION_CUES)
+    cue_b = bool(frozenset(b.get("tokens") or ()) & REFUTATION_CUES)
+    same_answer = bool(answer_a) and bool(answer_b) and answer_a == answer_b
+    if same_answer:
+        # A RESTATEMENT with high lexical overlap: the pair a similarity
+        # threshold flags first, and the one that is NOT a contradiction.
+        record.update(verdict=NLI_NEUTRAL, label=NLI_NEUTRAL,
+                      evidence="the two assertions state the SAME answer to "
+                               "this question — a restatement, not a "
+                               "contradiction")
+        stats["scope"] += 1
+    elif record["answers_differ"] and (cue_a or cue_b):
+        record.update(verdict=NLI_CONTRADICTION, label=NLI_CONTRADICTION,
+                      evidence=("competing answers to one question "
+                                f"({sorted(answer_a)} vs {sorted(answer_b)}) "
+                                "with a refutation cue — mutually exclusive"))
+        stats["scope"] += 1
+    else:
+        offered = list(NLI_LABELS)
+        answer, rung, choice = _ask(
+            f"nli:{a.get('index')}-{b.get('index')}",
+            f"A: {a.get('content')}\nB: {b.get('content')}",
+            offered, decider=decider, escalate=escalate)
+        record["choice"] = choice
+        record["rung"] = rung
+        if answer is None:
+            record.update(verdict="held", label=None, band="held",
+                          evidence=("the scope test is inconclusive and the "
+                                    "triage returned no label — reported as "
+                                    "unresolved, never as a clean negative"))
+            stats["held"] += 1
+        else:
+            record.update(verdict=answer, label=answer, band="choice",
+                          evidence=f"triage answered {answer} at the {rung} rung")
+            stats[rung if rung in ("jev", "escalated") else "jev"] += 1
+        if choice.get("cost_usd"):
+            stats["cost_usd"] += float(choice["cost_usd"])
+    if record["verdict"] == NLI_CONTRADICTION:
+        stats["contradiction"] += 1
+    if record["baseline_would_flag"]:
+        stats["baseline_flags"] += 1
+    elif record["verdict"] == NLI_CONTRADICTION:
+        stats["baseline_misses"] += 1
+    return record
+
+
+# ── the dispatch over a batch ──────────────────────────────────────────────
+
+
+def dispatch_connections(
+    embed_list: Mapping,
+    *,
+    decider: Callable[..., Any] | None = None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
+    declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+) -> dict:
+    """Run all five type-dispatched searches over ONE batch.
+
+    Returns::
+
+        {
+          "relations":  [ {src, dst, predicate, semantics?}, … ],   # append to
+                        # the capture's relations — the EXISTING row shape
+          "operators":  [ {src, dst, op_type, target_edge?, strength?}, … ],
+          "decisions":  [ per-connection record: family, band, rung, evidence ],
+          "nand":       [ per-pair NLI verdict + cosine baseline ],
+          "stats":      { per-family band counts, cost, truncations, … },
+          "warnings":   [ … ],
+        }
+
+    ⛔ Neither list can contain a predicate the packs do not declare: the relation
+    rows come from :func:`admissible_predicates` (declared-only) and the operator
+    rows are the fixed operator vocabulary (``IMPL``/``NAND``/``MITIGATES``), which
+    is ONTOLOGY §2's own set and not a predicate at all.
+
+    Never raises: a dispatch failure must not lose a capture. A failure is
+    reported in ``warnings`` and the caller keeps its un-dispatched capture
+    (the pre-stage-3 behaviour — a quality regression, not a correctness one).
+    """
+    warnings: list[str] = []
+    stats: dict = {
+        "entities": 0,
+        "no_candidate": 0,
+        "held": 0,
+        "restatement": 0,
+        "truncated": 0,
+        "cost_usd": 0.0,
+        "bands": {family: {"band": 0, "band_reuse": 0, "choice": 0, "held": 0,
+                           "escalated": 0} for family in DECISION_TYPES},
+        "nand": {},
+    }
+    if declared is None:
+        declared = declared_relation_pairs()
+    if declared is None:
+        warnings.append(
+            "connection dispatch: the packs' declared relations could not be "
+            "read, so no connection was proposed — a dispatch must not invent "
+            "the vocabulary it is constrained by")
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "stats": stats, "warnings": warnings}
+    entities = batch_entities(embed_list)
+    stats["entities"] = len(entities)
+    if not entities:
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "stats": stats, "warnings": warnings}
+    per_family: dict[str, int] = {}
+    decisions: list[Connection] = []
+
+    for family, fn in (
+        (FAMILY_PART_OF, lambda: _dispatch_part_of(
+            embed_list, entities, containment_declarations(declared),
+            decider=decider, escalate=escalate, stats=stats)),
+        (FAMILY_DECLARED, lambda: _dispatch_declared(
+            embed_list, entities, declared, decider=decider,
+            escalate=escalate, stats=stats)),
+        (FAMILY_IMPL, lambda: _dispatch_impl(
+            embed_list, entities, decider=decider, escalate=escalate,
+            stats=stats)),
+        (FAMILY_MITIGATION, lambda: _dispatch_mitigation(
+            embed_list, entities, decider=decider, escalate=escalate,
+            stats=stats)),
+    ):
+        before_held = stats["held"]
+        try:
+            found = fn()
+        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+            warnings.append(
+                f"connection dispatch: {family} search failed "
+                f"({type(exc).__name__}: {exc}) — that family contributed no "
+                "connection to this capture")
+            continue
+        per_family[family] = len(found)
+        decisions.extend(found)
+        stats["bands"][family]["held"] += stats["held"] - before_held
+
+    scopes = question_scope(embed_list, entities)
+    nand_verdicts, nand_stats = triage_pairs(
+        scopes, decider=decider, escalate=escalate)
+    stats["nand"] = nand_stats
+    stats["cost_usd"] += float(nand_stats.get("cost_usd") or 0.0)
+
+    relations: list[dict] = []
+    operators: list[dict] = []
+    for conn in decisions:
+        if conn.family == FAMILY_NAND:
+            continue
+        if conn.band == "held" or not conn.predicate:
+            stats["bands"][conn.family]["held"] += 0
+            continue
+        stats["bands"][conn.family][conn.band] = (
+            stats["bands"][conn.family].get(conn.band, 0) + 1)
+        if conn.family == FAMILY_IMPL:
+            operators.append({"src": conn.src, "dst": conn.dst,
+                              "op_type": "IMPL"})
+        elif conn.family == FAMILY_MITIGATION:
+            operators.append({
+                "src": conn.src, "dst": conn.dst, "op_type": "MITIGATES",
+                "target_edge": conn.extra.get("target_edge"),
+                "strength": conn.extra.get("strength"),
+                "mitigation_content": conn.extra.get("mitigation_content"),
+            })
+        else:
+            relations.append(conn.as_relation())
+    # NAND lands as the operator the NLI triage chose — the SAME shape S5 emits.
+    for verdict in nand_verdicts:
+        if verdict.get("verdict") != NLI_CONTRADICTION:
+            continue
+        operators.append({"src": str(verdict.get("a")),
+                          "dst": str(verdict.get("b")),
+                          "op_type": "NAND",
+                          "semantics": "mutuallyExclusive",
+                          "nand_evidence": {
+                              "rung": verdict.get("rung"),
+                              "cosine": verdict.get("cosine"),
+                              "answers": verdict.get("answer_overlap"),
+                          }})
+        stats["bands"][FAMILY_NAND][verdict.get("band") or "scope"] = (
+            stats["bands"][FAMILY_NAND].get(verdict.get("band") or "scope", 0)
+            + 1)
+    for key in ("held",):
+        stats["bands"][FAMILY_NAND][key] = nand_stats.get(key, 0)
+    stats["families"] = per_family
+    return {
+        "relations": relations,
+        "operators": operators,
+        "decisions": [c.as_record() for c in decisions],
+        "nand": nand_verdicts,
+        "stats": stats,
+        "warnings": warnings,
+    }
