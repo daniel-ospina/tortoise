@@ -1455,14 +1455,14 @@ jobs:
               # ⛔ THE `patch_ancestry_unreadable` TERM IS REQUIRED HERE, AND AN EARLIER VERSION OF
               # THIS COMMENT ARGUED THE OPPOSITE — WRONGLY (review of #14930 reproduced it). That
               # version reasoned WITHIN ONE PROBE: `patch_newcommit` is set only inside the
-              # `for p_tok` loop, which runs after the branch-side guards (:1217, :1228-:1229,
-              # :1234, :1243), each of which `return 1`s on a read failure — so in a SINGLE probe
+              # `for p_tok` loop, which runs after the branch-side guards (:1221, :1232-:1233,
+              # :1238, :1247), each of which `return 1`s on a read failure — so in a SINGLE probe
               # the pair cannot occur. But the flags are INITIALISED ONCE, OUTSIDE the probe loop
-              # (:1325-:1329), and `patch_arm_ok "$line"` is called in the SAME SHELL
-              # (:1390 — no subshell, no command substitution), so a guard's `return 1` ends a
-              # PROBE, not a RUN, and never clears what an earlier probe set. With two distinct
-              # signed stale records — the population `PATCH_PROBE_CAP` exists for — probe 1 can
-              # set `patch_newcommit=1` and then fail SILENTLY on the ANCHOR (leaving
+              # (:1329-:1333, `patch_ancestry_unreadable` itself at :1332), and `patch_arm_ok`
+              # is called in the SAME SHELL (:1394 — no subshell, no command substitution), so a
+              # guard's `return 1` ends a PROBE, not a RUN, and never clears what an earlier probe
+              # set. With two distinct signed stale records — the population `PATCH_PROBE_CAP` exists
+              # for — probe 1 can set `patch_newcommit=1` and then fail SILENTLY on the ANCHOR (leaving
               # `patch_diff_rejected` 0), while probe 2 hits a truncated page and sets
               # `patch_ancestry_unreadable=1`. Both are then 1 here, and without this term the
               # note below prints "No diff/anchor warning was printed above … SILENT fail-closed
