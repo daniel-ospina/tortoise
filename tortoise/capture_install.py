@@ -3502,6 +3502,29 @@ def _install_failed(harness: str, e: Exception) -> InstallResult:
         "`tortoise hooks status` reports what is on disk."))
 
 
+def _remove_failed(harness: str, e: Exception,
+                   actions: tuple[str, ...] = ()) -> InstallResult:
+    """The populated failure result for ANY failure inside a REMOVAL.
+
+    The sibling of :func:`_install_failed`, and separate for a reason that is
+    not cosmetic (#14907 stage 5 review, P2): reusing the install wording made
+    `tortoise record off` report "the capture seam is NOT fully installed" about
+    a run whose direction is the opposite — a half-REMOVED seam is not a
+    half-installed one, and the two need opposite next steps.
+
+    ``where`` is the failing filename when the exception carries one (every
+    ``OSError`` does), else the target. ``NOT fully removed`` is load-bearing in
+    the same way the install string is: a removal that stops half-way leaves a
+    recorder the user believes is gone, and this string is the only signal.
+    """
+    where = getattr(e, "filename", None) or "the removal target"
+    return InstallResult(harness, actions=actions, error=(
+        f"stop failed at {where}: {e.__class__.__name__}: {e} — the recorder is "
+        "NOT fully removed; whatever this run already deleted is listed above. "
+        "Re-run once the cause is fixed; `tortoise hooks status` reports what "
+        "is on disk."))
+
+
 def install_capture(
     harness: str,
     *,
@@ -3929,7 +3952,7 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
     except MemoryError:
         raise  # resource exhaustion is not a refusal; the handler allocates
     except Exception as e:
-        return _install_failed(harness, e)
+        return _remove_failed(harness, e)
 
 
 __all__ = [

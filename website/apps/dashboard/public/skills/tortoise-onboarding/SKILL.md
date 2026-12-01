@@ -914,7 +914,15 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   <harness>`: a foreign hook in the same event, a file that does not look like
   ours, and the MCP config are all left untouched. It is idempotent (a
   second run reports there was nothing to stop) and it never removes the
-  per-turn READ hook, which is a separate capability.
+  per-turn READ hook (`volunteer-turn.sh` / `tortoise-volunteer.ts`), which is a
+  separate capability installed by its own verb.
+  ⛔ ON `claude` AND `cursor` THE SEAM ALSO CARRIES A SESSION-START MEMORY
+  INJECTION HOOK, and `record off` removes it, because those two ship as ONE
+  install contract (#2122 grades the pair as one generation) and the claude
+  `SessionStart` hook also DRAINS the capture spool — leaving it behind would
+  keep filing sessions. The CLI says so in its last line, and `tortoise install
+  <harness>` puts both halves back. Tell the user that, rather than claiming only
+  recording changed.
 - **`tortoise record on --harness <harness>`** is its inverse: the same call
   `tortoise install` makes, idempotent, and a re-run is the upgrade path. On
   `claude`, `codex` and `cursor` it prints one more line, because the recorder

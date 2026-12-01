@@ -449,6 +449,75 @@ def test_cli_rejects_an_unknown_harness():
     assert set(capture_install.CONSENT_GATED_SEAMS) == {"claude", "codex", "cursor"}
 
 
+def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
+    """The claude and cursor seams ship a session-start INJECTION hook in the
+    SAME install contract (#2122 grades the pair as one generation), so removing
+    the recorder removes it too. The verb must SAY that where it happens and must
+    not say it where it does not — the first cut printed "still reaches Tortoise
+    memory" over a run that had just deleted the injection (review P1)."""
+    run, _env = cli
+    for harness in ("claude", "cursor"):
+        assert run("record", "on", "--harness", harness).returncode == 0
+        off = run("record", "off", "--harness", harness)
+        assert off.returncode == 0, off.stderr
+        assert "session-start memory INJECTION went with the recorder" in off.stdout, (
+            f"{harness}: the seam's injection half is part of what was removed")
+        assert f"tortoise install {harness}` puts both back" in off.stdout
+    # codex and pi have no injection half in the seam — never claim one.
+    for harness in ("codex", "pi"):
+        assert run("record", "on", "--harness", harness).returncode == 0
+        off = run("record", "off", "--harness", harness)
+        assert off.returncode == 0, off.stderr
+        assert "INJECTION" not in off.stdout, f"{harness}: no injection half exists"
+
+
+def test_pi_off_does_not_claim_a_stop_while_a_producer_still_loads(cli, home):
+    """Mutation: print "no longer records" from `changed` alone, discarding the
+    ⚠️ note `_remove_pi` raised — measured: one run said both. A dot-prefixed
+    legacy directory IS loaded by Pi (only its entry point being renamed retires
+    it), so a box whose install failed at that step can still capture."""
+    from tortoise import capture_install
+
+    run, _env = cli
+    assert run("record", "on", "--harness", "pi").returncode == 0
+    ext = home / ".pi" / "agent" / "extensions"
+    # A legacy producer that Pi still loads: the dot-prefixed directory keeps its
+    # loadable entry point.
+    legacy = ext / capture_install.PI_DISABLED_DIRNAME
+    legacy.mkdir(parents=True, exist_ok=True)
+    (legacy / "index.ts").write_text("// legacy capture producer\n")
+    assert capture_install._pi_entry_is_loadable(legacy) is True
+
+    off = run("record", "off", "--harness", "pi")
+    assert off.returncode == 0, off.stderr
+    assert "still loads and may capture" in off.stdout
+    assert "no longer records" not in off.stdout, (
+        "the recorder is gone but the machine may still record — the clean "
+        "sentence would be false")
+    assert "may STILL record" in off.stdout
+
+
+def test_a_removal_failure_is_not_reported_as_a_failed_install(home, monkeypatch):
+    """Mutation: reuse `_install_failed` for the removal path — the user is told a
+    seam is "NOT fully installed" by a run whose direction is the opposite."""
+    from tortoise import capture_install
+
+    assert install_capture("pi", home=home).ok
+
+    def _boom(self):
+        raise OSError(13, "permission denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", _boom)
+    res = remove_capture("pi", home=home)
+    monkeypatch.undo()
+    assert not res.ok
+    assert "stop failed" in res.error
+    assert "NOT fully removed" in res.error
+    assert "install failed" not in res.error
+    assert "NOT fully installed" not in res.error
+    assert capture_install.PI_EXTENSION_NAME in res.error
+
+
 def test_mcp_config_is_never_touched(cli, root):
     """The copied sentence promises 'Leave the MCP connection in place'."""
     mcp = root / ".mcp.json"

@@ -7405,9 +7405,19 @@ def _cmd_record(args) -> int:
         if harness == "pi" and result.changed:
             print(_PI_RESTART_GUIDANCE)
     else:
-        if result.changed:
+        # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
+        # decoration (#14907 stage 5 review, P1): a box whose install failed at
+        # the retire step can carry a legacy producer Pi still loads, so
+        # printing "no longer records" beside the warning said both things in
+        # one run. Keyed off the notes, the claim is only made when nothing else
+        # at that path still loads.
+        still_loading = [a for a in result.actions if a.startswith("⚠️")]
+        if result.changed and not still_loading:
             print(f"{harness} no longer records Tortoise sessions on this "
                   "machine.")
+        elif result.changed:
+            print(f"Removed the {harness} recorder this verb owns, but this "
+                  "machine may STILL record — see the warning above.")
         elif result.actions:
             # ⛔ NOT a clean no-op (#14907 stage 5 review, P2): `changed` is the
             # wrote-something signal, and a REFUSAL to delete appends an action
@@ -7437,12 +7447,22 @@ def _cmd_record(args) -> int:
                         if harness == "codex" else "HOME is what relocates it")
             print(f"No {harness} recorder found in {scope} — nothing to stop "
                   f"here ({hint}).")
-        # The copied sentence in Settings promises exactly this, so the verb
-        # that carries it must keep the promise (and be seen to).
+        # The copied sentence in Settings promises the MCP line, so the verb that
+        # carries it must keep the promise (and be seen to).
+        # ⛔ AND IT MUST NOT PROMISE WHAT THIS RUN JUST REMOVED (#14907 stage 5
+        # review, P1): the claude and cursor seams ship a session-start INJECTION
+        # hook as part of the SAME install contract (#2122 grades the pair as one
+        # generation), so removing the seam removes that too — `tortoise install
+        # <harness>` is what puts both halves back. Saying "still reaches Tortoise
+        # memory" there was true of the MCP connection and false of the harness.
+        seam_has_injection = harness in ("claude", "cursor")
         print(f"The MCP connection is untouched — {harness} still reaches "
-              "Tortoise memory. To stop capture for the WHOLE Organization "
-              "instead, turn off Agent session recording in Settings → "
-              "Memory sources.")
+              "Tortoise memory through Tortoise's own tools."
+              + (" The seam's session-start memory INJECTION went with the "
+                 "recorder (they ship as one install); `tortoise install "
+                 f"{harness}` puts both back." if seam_has_injection else "")
+              + " To stop capture for the WHOLE Organization instead, turn off "
+              "Agent session recording in Settings → Memory sources.")
     return 0
 
 
