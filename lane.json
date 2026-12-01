@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-rerun-eval-1796131342-p71985-0b862164",
+  "_sha": "dd9878dee982dbb72dac1ac56e95140f7a8fc8fb",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rerun-eval.log"
+    },
+    {
+      "kind": "branch",
+      "value": "run/14911-rerun-stages14"
+    },
+    {
+      "kind": "sha",
+      "value": "b595804c4e6b12c22321e1fd036c6fbcaf707b01"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rerun-eval"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1804,
+  "ended_at": 1796133146,
+  "exit_code": 0,
+  "heartbeat_at": 1796133146,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-rerun-eval-1796131342-p71985-0b862164",
+  "lease_until": 1796169746,
+  "pid": 71985,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796131342,
+  "state": "DONE",
+  "tag": "rerun-eval",
+  "worktree": "/home/cmux/tortoise/.worktrees/rerun-eval"
+}
