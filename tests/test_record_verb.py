@@ -375,6 +375,11 @@ def test_cli_no_op_does_not_claim_a_live_mcp_connection(cli, home):
     assert str(home / ".codex" / "hooks.json") in off.stdout, off.stdout
     assert "$CODEX_HOME/" not in off.stdout
     assert "The MCP connection was not touched." in off.stdout
+    # …and it RECONCILES the dashboard: Settings renders `Recording` from a PAST
+    # receipt this local verb cannot clear, so the sentence must be on THIS path
+    # (a review found the comment claiming it while the verb printed nothing).
+    assert "keeps showing the last session the server saw" in off.stdout
+    assert "made no API call" in off.stdout
     assert "still reaches Tortoise memory" not in off.stdout, (
         "an absence of a recorder says nothing about the MCP config")
 

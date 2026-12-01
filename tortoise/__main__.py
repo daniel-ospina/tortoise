@@ -7539,7 +7539,18 @@ def _cmd_record(args) -> int:
                  "recorder (they ship as one install); `tortoise install "
                  f"{harness}` puts both back." if seam_has_injection else "")
               + " To stop capture for the WHOLE Organization instead, turn off "
-              "Agent session recording in Settings → Memory sources.")
+              "Agent session recording in Settings → Memory sources."
+              # ⛔ AND IT RECONCILES THE DASHBOARD (#14907, review P2): Settings
+              # renders `Recording` from a CAPTURE RECEIPT the server observed in
+              # the PAST, and this verb makes no API call, so nothing clears it —
+              # a user who stops here and then opens that page would read the row
+              # as contradicting this sentence. The reconciling line belongs on
+              # the path that CAUSES the mismatch (`captureStatus.js` names both
+              # carriers, and the served SKILL's "Stopping" bullet is the one that
+              # reaches an agent-mediated user).
+              + " Settings → Memory sources keeps showing the last session the "
+              "server saw; this verb made no API call, so that row cannot change "
+              "until your Organization's recording switch is turned off.")
     return 0
 
 

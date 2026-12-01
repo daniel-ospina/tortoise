@@ -134,13 +134,14 @@ export const CAPTURE_COPY_FAILED_LABEL = 'Copy failed'
 // kept — but it is not live state, and `tortoise record off` (stage 5) is a
 // LOCAL act that makes no API call, so nothing clears this receipt. A user who
 // just stopped recording therefore still sees `Recording` and is still offered
-// the STOP action until the server observes something newer or the Organization
-// switch is turned off. ⛔ Do NOT “fix” that by guessing at the local state: the
-// dashboard cannot stat the user's filesystem, so any local-truth claim here
-// would be the #3502 class (advertising a fact we did not observe). The
-// reconciling sentence lives where the reader is — `tortoise record off`'s
-// output and the served SKILL's “Stopping” section both say the row keeps
-// showing the last session the server saw.
+// the STOP action until the ORGANIZATION switch is turned off. (A newer receipt
+// does NOT clear it: `active` keys on the receipt's PRESENCE, not on its age.)
+// ⛔ Do NOT “fix” that by guessing at the local state: the dashboard cannot stat
+// the user's filesystem, so any local-truth claim here would be the #3502 class
+// (advertising a fact we did not observe). The reconciling sentence lives where
+// its readers are — `tortoise record off`'s OWN OUTPUT (it prints "Settings →
+// Memory sources keeps showing the last session the server saw…") and the served
+// SKILL's “Stopping” section.
 export function captureStatusForHarness(state, harness) {
   if (!state) return 'off'
   if (!state.session_recording) return 'off'
