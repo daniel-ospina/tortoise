@@ -13680,6 +13680,11 @@ function MemorySources(props) {
   // values the switches below render, so a tile's state and its panel cannot
   // disagree.
   const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected }
+  // ⛔ review cycle 4: the exclusion list is derived ONCE, ABOVE both groups.
+  // (It was first written below `shippedGridTiles`, which read it — a temporal
+  // dead zone that only the browser lane caught: 1200 unit tests parse this file
+  // but none can execute it. Declared first, read by both.)
+  const gridExclude = surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : []
   // #14907: the wizard mount does not show the recording tile — recording is
   // decided on the harness step (block 4). Settings keeps it: that page is the
   // only place the choice can be changed later.
@@ -13687,9 +13692,8 @@ function MemorySources(props) {
     .filter((t) => t.state === INTEGRATION_STATE.SHIPPED)
   // ⛔ review cycle 4: the coming-soon group is built HERE, not inside
   // `orderedTiles` — whose coming-soon arm this page filters away immediately
-  // (`.filter(SHIPPED)` below). So threading `exclude` through `orderedTiles`
+  // (`.filter(SHIPPED)` above). So threading `exclude` through `orderedTiles`
   // alone excluded nothing that RENDERS. The same list goes to both groups.
-  const gridExclude = surface === DEMAND_SURFACE_WIZARD ? ['agent_sessions'] : []
   const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded, exclude: gridExclude })
   const gridTiles = [...shippedGridTiles, ...comingSoon.shown]
   const comingSoonTile = comingSoonKey ? tileByKey(comingSoonKey) : null

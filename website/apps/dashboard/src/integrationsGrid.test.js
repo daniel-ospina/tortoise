@@ -217,9 +217,19 @@ test('#14918 review: `exclude` reaches the group the mount actually renders', ()
     'visibleComingSoon must honour `exclude` — it is what the grid renders')
   assert.deepEqual(shown, all.filter((k) => k !== comingSoonKey))
 
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+
   // …and the CALL SITE must actually pass it, with the same list the shipped
   // arm gets (a helper that honours `exclude` is dead if nothing supplies one).
-  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+  // ⛔ AND the list must be DECLARED FIRST: this file parses `main.jsx` as text,
+  // so a `const` read above its own declaration is invisible to every unit test
+  // here — that exact temporal dead zone shipped once (measured: 14 browser e2e
+  // failures, 0 unit failures) and had to be caught by a browser. Order is
+  // asserted here because the class of defect is "parses fine, throws at run".
+  assert.ok(src.indexOf("const gridExclude =") < src.indexOf('orderedTiles(order, { exclude: gridExclude })'),
+    'the exclusion list must be declared before the shipped arm reads it (TDZ at run time)')
+  assert.ok(src.indexOf("const gridExclude =") < src.indexOf('visibleComingSoon({ expanded: comingSoonExpanded, exclude: gridExclude })'),
+    'and before the coming-soon arm reads it')
   assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
     'the wizard/Settings grid must hand the coming-soon group the same exclusion')
   assert.match(src, /orderedTiles\(order, \{ exclude: gridExclude \}\)/,
