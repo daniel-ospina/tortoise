@@ -50,7 +50,7 @@ def fmt(value) -> str:
 def cell(values: list, verdicts: list) -> str:
     """`value **VERDICT**` per sample, one line each — order preserved."""
     out = []
-    for value, verdict in zip(values, verdicts):
+    for value, verdict in zip(values, verdicts, strict=False):
         out.append(f"{fmt(value)} **{verdict}**")
     return "<br>".join(out)
 
@@ -82,16 +82,18 @@ def load(directory: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def rows_of(bundle: dict) -> "OrderedDict[tuple, dict]":
-    key = lambda r: (str(r.get("ref")), r.get("tier"), r.get("profile"), r.get("metric"))
-    return OrderedDict((key(r), r) for r in bundle.get("thresholds") or [])
+def rows_of(bundle: dict) -> OrderedDict[tuple, dict]:
+    def key(row):
+        return (str(row.get("ref")), row.get("tier"), row.get("profile"), row.get("metric"))
+
+    return OrderedDict((key(row), row) for row in bundle.get("thresholds") or [])
 
 
 def tally(bundle: dict) -> Counter:
     return Counter(r.get("verdict") for r in bundle.get("thresholds") or [])
 
 
-def metrics_of(bundle: dict) -> "OrderedDict[tuple, dict]":
+def metrics_of(bundle: dict) -> OrderedDict[tuple, dict]:
     out = OrderedDict()
     for row in bundle.get("scores") or []:
         out[(row.get("tier"), row.get("profile"))] = row.get("measured") or {}
@@ -123,8 +125,6 @@ def stability_table(names: list, bundles: dict, arm: str) -> list[str]:
                             + " | ".join(fmt(v) for v in values) + " |")
     return (header + rows_out
             + ["", f"**{flips} of {len(keys)} rows flip their VERDICT.**"])
-    lines.insert(2, f"\n**{flips} of {len(keys)} rows flip their VERDICT.**\n")
-    return lines
 
 
 def threshold_table(before_names: list, after_names: list, bundles: dict) -> list[str]:
@@ -234,7 +234,8 @@ def main(argv=None) -> int:
     before_names = ["before:" + Path(p).name for p in args.before]
     after_names = ["after:" + Path(p).name for p in args.after]
     bundles = {}
-    for name, path in zip(before_names + after_names, args.before + args.after):
+    for name, path in zip(before_names + after_names, args.before + args.after,
+                          strict=False):
         bundles[name] = load(Path(path))
 
     if args.json:
