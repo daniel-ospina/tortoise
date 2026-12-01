@@ -509,6 +509,41 @@ def test_the_bars_are_the_ones_the_preregistration_fixed():
         "a pre-registration exists to prevent, so this reds rather than reporting the "
         "verdicts against a moved bar.")
 
+    # ⛔ ROWS 19–23 ARE GRADED TOO, and skipping them was a measured hole (#14913 round 3,
+    # P1): the reader used to `continue` on `ref > 18` with the note "graded where they are
+    # applied" — but nothing compared their figures to §3, so retuning row 19's bar from
+    # `≥ 0.60` to `≥ 0.15`, regenerating `scores.json` and updating the report left the
+    # whole file GREEN. They are the ALL-TIER rows, which is exactly where a retune pays.
+    # The live rows are read from the functions that build them, so this compares the code
+    # that runs rather than a transcript of it.
+    live_global = {r["ref"]: r for r in module.global_thresholds(
+        {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0},
+        {"precision": 0.5})}
+    live_jev = {r["ref"]: r for r in module.jev_threshold_rows({"status": "unmeasured"})}
+    live = {**live_global, **live_jev}
+    assert set(live) == {"19", "20", "21", "22", "23a", "23b"}, (
+        f"the global/JEV rows are now {sorted(live)} — re-point this arm at their refs")
+    pre = {}
+    for line in table.splitlines():
+        m = re.match(r"^\|\s*(19|2[0-3])\s*\|\s*([^|]+?)\s*\|[^|]*\|\s*([^|]+?)\s*\|\s*$", line)
+        if not m:
+            continue
+        flat = m.group(3).replace("*", "").replace("`", "").replace(",", "")
+        figures = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", flat)]
+        bars = [1e9 if "000000" in f else float(f) for f in re.findall(r"[\d.]+", flat)]
+        pre[int(m.group(1))] = (m.group(2).strip(), figures, bars)
+    assert set(pre) == {19, 20, 21, 22, 23}, (
+        f"§3 rows 19–23 parsed as {sorted(pre)} — the global rows' table shape moved")
+    # Row 23 states TWO ceilings in one sentence, so it owns refs 23a and 23b.
+    stated_bars = {"19": [pre[19][1][0]],
+                   "20": [pre[20][1][0]], "21": [pre[21][1][0]], "22": [pre[22][1][0]],
+                   "23a": [pre[23][1][0]], "23b": [pre[23][1][1]]}
+    for ref, bars in stated_bars.items():
+        assert live[ref]["bar"] == bars[0], (
+            f"ref {ref}'s bar is {live[ref]['bar']} in the scorer but {bars[0]} in "
+            "PREREGISTRATION.md §3 — a global-JEV/cost bar retuned after the results were "
+            "seen is the same defect as a per-tier one, and this row has no other guard")
+
 
 def test_jev_is_reported_unmeasured_with_the_order_it_tried():
     """Reddens if a credential-less box starts reporting a JEV number, or if the
@@ -579,16 +614,27 @@ def test_scoring_is_a_pure_function_of_committed_files(monkeypatch, capsys):
 
 
 def _report_threshold_rows() -> list[tuple[str, str]]:
-    """The report's verdict TABLE: `(tier, line)` for every `| T-… |` row.
+    """The report's verdict TABLE: `(tier, line)` for every `| T-… |`, `| (all) |`, `| (JEV) |` row.
 
     Bounded to the table's own rows so a tier name mentioned in prose cannot stand in for a
     verdict, which is how the previous version of the drift guard passed over a rewritten tally.
+    ⛔ THE GLOBAL ROWS ARE INCLUDED, and excluding them was measured as a hole (#14913 round 3,
+    P1): with the filter reading `| T-` only, rewriting the `| (all) | relation precision |` row
+    to `**0.800 PASS**` left the suite green, because precision / cost / tokens are exactly the
+    rows a report is most tempted to flatter.
     """
     return [
         (line.split("|")[1].strip(), line)
         for line in _report().splitlines()
-        if line.startswith("| T-") and line.count("|") >= 6
+        if (line.startswith("| T-") or line.startswith("| (all)") or line.startswith("| (JEV)"))
+        and line.count("|") >= 5
     ]
+
+
+#: Which report row group states which refs' verdicts. `(all)` carries ref 19 and the two
+#: cost rows (23a/23b); `(JEV)` carries 20–22 as ONE sentence, which is why that group is
+#: graded by PRESENCE rather than by a token count (three UNMEASURED rows are one word here).
+_REPORT_GROUP_REFS = {"(all)": ("19", "23a", "23b"), "(JEV)": ("20", "21", "22")}
 
 
 def test_the_report_quotes_the_numbers_the_artifacts_hold():
@@ -659,11 +705,35 @@ def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
     for verdict in ("PASS", "FAIL", "UNMEASURED"):
         derived = sum(1 for r in rows if r["verdict"] == verdict
                       and r["tier"] != "(all tiers)")
-        stated = sum(line.count(verdict) for _tier, line in table)
+        stated = sum(line.count(verdict) for tier, line in table if tier.startswith("T-"))
         assert stated == derived, (
             f"the report's verdict table states {verdict} {stated} times but the artifacts "
             f"carry {derived} per-tier rows with that verdict — a row was flipped, added or "
             "dropped, and the table is the report's only per-row claim")
+
+    # ⛔ THE GLOBAL ROWS, graded per GROUP. `(all)` states each of its three rows on its own
+    # line, so the verdict TOKENS are counted against the artifacts exactly as for the
+    # per-tier rows. `(JEV)` states three UNMEASURED rows in ONE word, so it is graded by
+    # presence — a count there would demand the report repeat itself.
+    by_ref = {r["ref"]: r for r in rows}
+    for group, refs in _REPORT_GROUP_REFS.items():
+        lines = [line for tier, line in table if tier.startswith(group)]
+        assert lines, f"the report has no {group} verdict row — re-point this arm"
+        text = " ".join(lines)
+        derived_verdicts = {by_ref[ref]["verdict"] for ref in refs if ref in by_ref}
+        if group == "(JEV)":
+            for verdict in derived_verdicts:
+                assert verdict in text, (
+                    f"the report's {group} row does not state {verdict}, which the artifacts "
+                    f"carry for refs {list(refs)} — the row is the only claim those refs have")
+            continue
+        for verdict in ("PASS", "FAIL", "UNMEASURED"):
+            derived = sum(1 for ref in refs if by_ref.get(ref, {}).get("verdict") == verdict)
+            stated = text.count(verdict)
+            assert stated == derived, (
+                f"the report's {group} rows state {verdict} {stated} times but the artifacts "
+                f"carry {derived} of refs {list(refs)} with that verdict — the global rows "
+                "(precision / cost / tokens) are the ones a report is most tempted to flatter")
 
     for tier, line in table:
         derived_pairs = {(r["verdict"], r["value"]) for r in rows
@@ -680,3 +750,62 @@ def test_the_report_tally_and_every_row_verdict_are_derived_not_asserted():
             assert rendered in tier_text, (
                 f"the report's {tier} rows do not quote the artifact's value {rendered} "
                 f"— the row states a number the scorer did not produce")
+
+
+# ── the two vacuous-pass guards, PINNED (they were unpinned) ────────────────
+
+def test_noop_cannot_pass_over_an_empty_taxonomy_series():
+    """A mutation of the artifact must change the VERDICT, not only a private field.
+
+    ⛔ WHY THIS EXISTS: the guard that stopped `noop_correct` reading 1.0 over an empty
+    series was pinned by NOTHING (#14913 round 3, P2 — `score_tiers.py` even cited a test
+    name that did not exist, which is worse than no citation). `taxonomy_at()` answers
+    `{}` on both sides of a one-element (or empty) series, every delta is `0`, and
+    `correct` would be TRUE by arithmetic. The scorer writes the series AFTER `ingest()`,
+    so a first ingest that fails reaches exactly this state and still scores.
+    """
+    module = _module()
+    tier = {"tier": "T-noop", "expect": {"noop": {"kind": "invariance"}},
+            "docs": []}
+    profile = {"id": "core", "pack": []}
+    for series in ([], [{"Point": 3, "Object": 1, "Subject": 0, "Event": 1, "Source": 1}]):
+        artifact = {"tier": "T-noop", "taxonomy_series": series,
+                    "points": [], "point_relations": [], "entities": []}
+        score = module.score_tier(tier, artifact, profile)
+        assert score["measured"]["noop_correct"] is None, (
+            f"a taxonomy series of {len(series)} snapshot(s) produced noop_correct="
+            f"{score['measured']['noop_correct']!r} — with fewer than two snapshots there is "
+            "nothing to compare, so an invariance verdict would be arithmetic, not measurement")
+        rows = [r for r in module.apply_thresholds([score]) if r["ref"] == "15"]
+        assert rows and all(r["verdict"] == "UNMEASURED" for r in rows), (
+            f"row 15 reads {[r['verdict'] for r in rows]} over an uncomparable series — an "
+            "empty population must not clear a `>= 0.90` bar")
+
+
+def test_the_negative_bar_cannot_pass_without_a_resolved_undisputed_negative():
+    """`nand_false_positives <= 1` is only a test when a negative was actually tested.
+
+    ⛔ WHY THIS EXISTS: the committed run reaches the passing shape with ZERO undisputed
+    negatives — one paraphrase pair unresolved, the other carrying a label the corpus itself
+    concedes — so the row passed on an empty population. Both directions are pinned here,
+    because a guard that never PASSes is a differently broken gate.
+    """
+    module = _module()
+
+    def row(undisputed, fp):
+        score = {"tier": "T-nand", "profile": "core",
+                 "measured": {"nand_false_positives": fp,
+                              "nand_negatives_undisputed": undisputed}}
+        return [r for r in module.apply_thresholds([score]) if r["ref"] == "13"][0]
+
+    empty = row(0, 0)
+    assert empty["verdict"] == "UNMEASURED", (
+        f"row 13 reads {empty['verdict']!r} with zero resolved, undisputed negatives — a zero "
+        "that counts an unexercised population as a pass")
+    exercised = row(1, 0)
+    assert exercised["verdict"] == "PASS", (
+        f"row 13 reads {exercised['verdict']!r} with one undisputed negative and no false "
+        "positive — the guard must not refuse a real pass")
+    breached = row(1, 2)
+    assert breached["verdict"] == "FAIL", (
+        f"row 13 reads {breached['verdict']!r} with two false positives against a `<= 1` bar")

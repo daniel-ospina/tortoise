@@ -191,6 +191,16 @@ The `+1 Source` is expected and not counted as noise. The Point/Object growth is
 failure reproduced at tier granularity: `noop_correct` 0.000 on both profiles, against a
 pre-registered bar of 0.90.
 
+⛔ **WHAT THE BAR GATES, stated because §2.4 and §3 row 15 are not the same sentence** (#14913
+round 3, P2): §2.4 defines the POPULATION as Point/Subject/Object/Event counts and says `Event` is
+not noise, while row 15 fixes the BAR as `ΔPoint == 0 and ΔObject == 0` — so the gate is Point and
+Object, exactly as pre-registered, and `ΔSubject` is computed and reported but NOT gated. That is
+reachable rather than theoretical: `T-enrich` shows `ΔSubject +2` on both profiles (§3.5 below), and
+a run invariant in Point/Object but growing Subjects would still score 1.0. It is disclosed rather
+than fixed because changing the check to cover Subject would move a pre-registered bar after the
+results were seen — the one thing this report's method forbids; the change belongs in a new
+pre-registration.
+
 `T-enrich` fails its second leg in the same direction: the restated fact becomes **3 points on core
 and 2 on the business pack** (`fact_points`), and BOTH profiles grew entities — core `ΔObject 0`,
 `ΔSubject +2`, the business pack `ΔObject +1`, `ΔSubject +2` — so "the same fact, a new source"
@@ -238,13 +248,17 @@ Of the 20 unplanted edges, **6 name an endpoint that is not a declared entity of
 invention axis the issue's T5 asked about:
 
 ⛔ **THE SIX ARE NOT ALL INVENTED TOKENS**, and the earlier spelling of this paragraph said they
-were (corrected on review, #14913 round 2, P2, verified against `corpus/corpus.json`):
-`the launch` and `slow onboarding` ARE substrings of their own tier's text (`Acme is our launch
-customer`; `onboarding is slow`), so what the extractor did there is promote a span to an entity,
-not invent a phrase. The three that name no text at all — `durable memory across redeploys`,
-`agent-memory for production agents` and `customer churn` — are the actual invention signal. The
-population is unchanged (an edge naming no DECLARED entity of its tier), which is why the table
-below is unchanged.
+were — then repeated the error in its own correction, so this version is a substring search against
+`corpus/corpus.json` per tier (#14913 rounds 2–3, P2): exactly TWO of the six endpoints occur
+VERBATIM in their own tier's text — `the launch` (`Who is the launch customer …`) and `slow
+onboarding` (`so slow onboarding causes …`) — so those two rows are a real span PROMOTED to an
+entity, not an invented phrase. Two more are close paraphrases of their tier's own sentence
+(`private deployment in Acme's own region` ← `a private deployment in their own region`;
+`one-year schema freeze` ← `the schema frozen for a year`). The remaining four — `platform teams running
+agents in production`, `durable memory across redeploys`, `agent-memory for production agents`,
+`customer churn` — appear nowhere in their tier's text as written, and those are the invention
+signal. The population is unchanged (an edge naming no DECLARED entity of its tier), which is why
+the table below is unchanged.
 
 | tier | profile | predicate | endpoints |
 |---|---|---|---|
@@ -258,11 +272,12 @@ below is unchanged.
 The remaining 14 are *stated but unplanted* — real phrases from the text that connect entities the
 tier's ground truth does not plant (e.g. `Kimmy → 12 March design review`, `hot-region compaction →
 the read path`). **The 0.200 is therefore a floor, not a verdict on invention**: the precision rule
-is deliberately conservative (it credits only the tier's planted pair), and three of those six
-endpoints name text that does not exist at all — `durable memory across redeploys`,
-`agent-memory for production agents`, `customer churn` — which is the honest signal that the
-extractor still manufactures entities. The other three are spans the text DOES contain, promoted to
-entities (§2's correction), which is a different defect: over-promotion rather than invention.
+is deliberately conservative (it credits only the tier's planted pair), and four of those six
+endpoints name text that does not exist in the tier at all — `platform teams running agents in
+production`, `durable memory across redeploys`, `agent-memory for production agents`,
+`customer churn` — which is the honest signal that the extractor still manufactures entities. The
+other two are spans the text DOES contain, promoted to entities (§4's correction), which is a
+different defect: over-promotion rather than invention.
 
 ## 5. The two baselines, and what they can and cannot support
 
