@@ -443,10 +443,23 @@ def _advance_connect_to_data_sources(page: Page) -> None:
     key-less OAuth leaf reads its own `HARNESS_CONTINUE_LABEL` ("I've connected it
     — Continue →"). Both are matched here so callers do not care which.
     """
-    page.get_by_role(
+    advance = page.get_by_role(
         "button",
-        name=re.compile(r"Done — continue to data sources|I've connected it — Continue"),
-    ).click()
+        name=re.compile(
+            r"Done — continue to data sources"          # keyed leaves (#14907)
+            r"|I've connected it — Continue"             # key-less OAuth leaves
+        ),
+    )
+    if advance.count():
+        advance.first.click()
+    else:
+        # ⛔ #14907 scoped "the advance is the only forward control" to the arm it
+        # describes. The BUILD fork and the mint-cap remedy render NO advance
+        # button at all — measured: the build fork's connect step offers exactly
+        # ['← Back', 'Skip for now'] — so its skip is the only way forward and
+        # reading the spec bullet literally here would strand the user with just
+        # "← Back" (recorded as an OVERRIDES on PR #14918).
+        page.get_by_role("button", name="Skip for now").click()
     expect(page.locator(".welcome-title")).to_have_text(
         "Additional data sources", timeout=10_000)
 
@@ -735,13 +748,17 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
         return page.locator(".integration-panel").evaluate_all(
             "els => els.filter(e => getComputedStyle(e).display !== 'none').length")
 
-    expect(page.locator("#integration-panel-sessions")).to_be_visible()
+    # ⛔ #14907: the sessions panel is SETTINGS ONLY. Recording is decided on the
+    # harness step (block 4), and the recording TILE is excluded from the wizard
+    # mount, so this page must render NO sessions panel at all — the old
+    # "default-open tile shows two panels" premise is gone with the tile.
+    assert page.locator("#integration-panel-sessions").count() == 0, \
+        "the wizard mount must render no sessions panel (#14907: settings only)"
     expect(page.locator("#integration-panel-issues")).to_be_hidden()
-    assert _visible_panel_count() == 2, \
-        "only the default-open tile's panels (sessions + extract) may be in flow at entry"
+    assert _visible_panel_count() == 0, \
+        "no panel is open at entry — the wizard grid presents SOURCES, not recording"
     page.locator('.integration-tile[data-integration-key="github_issues"]').click()
     expect(page.locator("#integration-panel-issues")).to_be_visible()
-    expect(page.locator("#integration-panel-sessions")).to_be_hidden()
     assert _visible_panel_count() == 1, \
         "expanding one tile must collapse the other — never all four panels at once"
     # Continue does not block on an incomplete connection and reaches done.
@@ -1709,6 +1726,10 @@ def test_codex_desktop_hides_the_key_mode_pills(page: Page) -> None:
     group = page.get_by_role("group", name="Codex surface")
     page.get_by_role("button", name="Codex", exact=True).click()
     expect(group).to_be_visible(timeout=10_000)  # sync: the Codex surface row rendered
+    # ⛔ #14907: a family click only REVEALS its surfaces — it selects nothing, and
+    # a leaf from another family is dropped (wizardHarness -> null). The CLI
+    # surface is therefore an explicit pick now, not a default we can inherit.
+    group.get_by_role("button", name="Codex CLI").click()
     expect(pills).to_have_count(2, timeout=5_000)
     # "separate" on the CLI surface shows the separate key row and keeps the key
     # OUT of the prompt card.
@@ -1745,7 +1766,9 @@ def test_codex_desktop_surface_reaches_config_toml_instructions(page: Page) -> N
     group = page.get_by_role("group", name="Codex surface")
     expect(group).to_be_visible(timeout=5_000)
     assert group.locator(".harness-surface").all_inner_texts()[0].startswith("Codex CLI"), \
-        "Codex CLI is the default surface (terminal path)"
+        "Codex CLI leads the surface row (terminal path)"
+    # ⛔ #14907: the family click selects NOTHING, so the leaf is an explicit pick.
+    group.get_by_role("button", name="Codex CLI").click()
     # CLI (default) is the terminal path — no config.toml, no TOML stanza.
     cli_text = page.locator(".wizard-prompt-card").first.inner_text()
     assert "config.toml" not in cli_text, \
