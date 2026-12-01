@@ -671,13 +671,14 @@ _DECLARING_SITES = {
     # — one write, one published verdict, one consumer.
     ("tortoise_diary_write", "_diary_write"): "True",
     # `sdk._assess_source` creates exactly ONE Point per call through the same
-    # `_create_point`. The `outdated` sweep that follows is NOT a fold (#14891
-    # review F2): it marks the older rows with a raw projection
-    # `SET p.outdated = true` (`sdk.py:62136`), never `_update_point` — which DOES
-    # consume a published verdict at its top (`sdk.py:23375`, #13835). So "update"
-    # is not a synonym for "no consumer", and this door's ONE Point write must
-    # stay FIRST: the same sentence the door comment used to carry is what would
-    # let a future lane reorder the two writes and spend the verdict on the sweep.
+    # `_create_point` (`sdk.py:62121`) — the door's ONE write, and therefore its
+    # ONE consumer. The `outdated` sweep that follows has NO consumer at all
+    # (#14891 review rounds 6-7): it is a raw projection `SET p.outdated = true`
+    # (`sdk.py:62136`) plus `_emit_event`/`_mark_dirty`/`_invalidate_*`, never
+    # `_update_point` — which DOES consume a published verdict at its top
+    # (`sdk.py:23375`, #13835). ⛔ "Update" is not a synonym for "no consumer",
+    # and "the sweep would spend the verdict" is not a reason either: one write,
+    # one consumer, both inside `_create_point`.
     ("tortoise_assess_source", "_assess_source"): "True",
 }
 
@@ -703,14 +704,17 @@ def _relays_to_the_chokepoint(callee: str | None) -> bool:
 
     ONE relay hop, deliberately: the chokepoint itself and the container whose
     arms relay are named in `_CHOKEPOINT_CALLEES`, and every other callee is
-    DERIVED from its `TortoiseSDK` body (any LOAD of the name `_create_point`).
+    DERIVED from its `TortoiseSDK` body (any reference to `_create_point`: an
+    attribute, a bare name, or the literal string).
 
-    ⛔ DERIVED ON THE NAME, NOT ON ONE CALL SPELLING (#14891 review round 6,
-    F1). The first cut graded on the substring `"self._create_point("`, which a
-    one-hop relay spelled `writer = self._create_point` + `writer(…)` matches no
-    more than a two-hop relay does — same chokepoint, same single write, invisible
-    to properties 1-4 INCLUDING the exclusion pin. The reference is what makes it
-    a relay; the call spelling is not evidence either way.
+    ⛔ DERIVED ON THE REFERENCE, NOT ON ONE SPELLING (#14891 review rounds 6-7,
+    F1). Grading on the substring `"self._create_point("` missed a one-hop relay
+    that BINDS the chokepoint (`writer = self._create_point` + `writer(…)`), and a
+    name-only match then missed the STRING spelling `getattr(self,
+    "_create_point")` — an idiom this repo uses (`cypher_guard.py`:
+    `raw = getattr(self, "execute_command", None)`). Each is the same chokepoint
+    and the same single write, invisible to properties 1-4 INCLUDING the exclusion
+    pin. What makes it a relay is the reference; the spelling is not evidence.
 
     ⛔ STATED LIMIT, so the next lane does not read this as completeness: a door
     that reaches the chokepoint through TWO hops (a gated callee calling another
@@ -743,6 +747,8 @@ def _relays_to_the_chokepoint(callee: str | None) -> bool:
         if isinstance(node, ast.Attribute) and node.attr == "_create_point":
             return True
         if isinstance(node, ast.Name) and node.id == "_create_point":
+            return True
+        if isinstance(node, ast.Constant) and node.value == "_create_point":
             return True
     return False
 
