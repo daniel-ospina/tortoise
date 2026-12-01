@@ -78,11 +78,19 @@ export const WORLD = Object.freeze({
   team: ['null', '{ max_api_keys: 1 }'],
   keys: ['[]', "[{ id: 'a' }]"],
   // The capture row's loop variable and the wizard's live harness selection.
-  // Every harness the app offers is an arm: the copy is harness-specific, so a
-  // single harness would leave the others unobserved (the wizard's default is
-  // 'claude', not 'pi').
+  // Every harness the app offers is an arm — the copy is harness-specific, so a
+  // single harness would leave the others unobserved.
   h: HARNESS_ORDER.map(jsSource),
-  wizardHarness: HARNESS_ORDER.map(jsSource),
+  // ⛔ #14918 review cycle 6: `null` is an arm because #14907 made it the state
+  // the wizard STARTS in (`useState(null)`), and this world used to enumerate
+  // only real leaves — so the payload the default state actually renders was
+  // observed by no rendered pin at all (which is how the archived block could
+  // emit `--harness null` with a green snapshot). The parenthetical that used to
+  // justify the enumeration — "the wizard's default is 'claude', not 'pi'" — was
+  // no longer true: nothing is selected until the user picks. The invariant is
+  // that the unpicked arm renders IDENTICALLY to the `claude` arm (the archived
+  // block's leaf fallback), pinned in wizardArchived.test.js.
+  wizardHarness: [...HARNESS_ORDER.map(jsSource), 'null'],
   // #14907: the harness page's live connection line names the harness
   // (`Success. <harness> just called Tortoise.`). Both a named harness and the
   // neutral fallback are live values of the derivation.
