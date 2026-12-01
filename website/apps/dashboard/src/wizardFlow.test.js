@@ -142,6 +142,14 @@ test('#14907: the fork answer is changeable until setup is finished', () => {
     'graph down: let the user try; the server answers 503 and the card says so')
   assert.equal(forkAnswerChangeable(null), true, 'an unloaded projection must not disable the card')
   assert.equal(forkAnswerChangeable(undefined), true)
+  // ⛔ A COMPACT Organization inherited its fork at creation and is never asked
+  // the card (#2005 ind.4); `write_fork` refuses a change for it, so the card
+  // must not offer one — regardless of status. Mutation: drop this arm and an
+  // active compact org gets enabled options whose click 409s.
+  assert.equal(forkAnswerChangeable({ status: 'active', compact: true, fork: 'self' }), false,
+    'an inherited answer is not changeable on this card')
+  assert.equal(forkAnswerChangeable({ status: 'active', compact: false }), true,
+    'compact=false is not a lock')
   // `onboarding_complete` is served as the STRING 'unavailable' on a graph-down
   // read, which is truthy — a bare truthiness test on that field would read as
   // complete (right answer, wrong reason) and, worse, a future 'active' string

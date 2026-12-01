@@ -323,10 +323,22 @@ def test_openclaw_is_refused_with_its_own_stop_path(home):
 
 def test_a_harness_with_no_recorder_is_refused(home):
     """Mutation: accept `--harness chatgpt` and invent a removal."""
-    for h in ("chatgpt", "claude-web", "claude-desktop", "codexDesktop"):
+    for h in ("chatgpt", "claude-web", "claude-desktop"):
         res = remove_capture(h, home=home)
         assert not res.ok, h
         assert "no recorder" in res.error
+        assert "nothing to stop" in res.error
+
+
+def test_codex_desktop_is_pointed_at_the_codex_seam_not_told_nothing_records(home):
+    """`codexDesktop` is a wizard LEAF whose recorder IS the codex seam
+    (`HARNESS_RECORDER`), so "nothing records from this harness" would be false
+    on exactly the machines that do record through it. Mutation: fold it into the
+    generic arm (the first cut did)."""
+    res = remove_capture("codexDesktop", home=home)
+    assert not res.ok
+    assert "tortoise record off --harness codex" in res.error
+    assert "nothing to stop" not in res.error
 
 
 # ── the CLI ────────────────────────────────────────────────────────────

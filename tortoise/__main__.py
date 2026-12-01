@@ -7341,8 +7341,18 @@ def _cmd_record(args) -> int:
     if args.state == "on":
         from tortoise.capture_install import install_capture
 
+        # ⛔ `introduce_read_seam=False` (#14907 stage 5 review, P2):
+        # `install_capture` defaults to installing Pi's PER-TURN READ seam as
+        # well (the #2119 pair), which this verb has no business granting —
+        # `record off` deliberately does not remove it, and
+        # `install pi --uninstall` is the verb the user removed it with. Without
+        # this, `record on` would re-install a capability on the way to
+        # starting a recorder, and `on`→`off` would not be a round trip. The
+        # read seam is still REFRESHED when it is already on disk (that is what
+        # the flag means), so a repair path is unaffected.
         result = install_capture(
-            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
+            introduce_read_seam=False)
     else:
         from tortoise.capture_install import remove_capture
 
@@ -7398,15 +7408,35 @@ def _cmd_record(args) -> int:
         if result.changed:
             print(f"{harness} no longer records Tortoise sessions on this "
                   "machine.")
+        elif result.actions:
+            # ⛔ NOT a clean no-op (#14907 stage 5 review, P2): `changed` is the
+            # wrote-something signal, and a REFUSAL to delete appends an action
+            # without setting it. Keying the "nothing to stop" sentence on
+            # `changed` alone printed it directly under a "left … in place"
+            # line — two contradictory sentences about one run.
+            print(f"Nothing of {harness}'s recorder was removed — see the "
+                  "notes above.")
         else:
             # An ABSENCE is not a verdict, and this verb only inspected ONE
             # root: Claude's seam is project-scoped, so "no recorder on this
             # machine" would be a claim about every other checkout made from a
-            # single directory. Name the root that was read.
-            scope = (f"{Path(getattr(args, 'dir', '.')).resolve()}"
-                     if harness == "claude" else "the HOME-scoped config")
+            # single directory. Name the root that was read, and offer only the
+            # lever that actually relocates it (#14907 stage 5 review, P2:
+            # `--dir` is ignored by the three HOME-scoped seams, so advising it
+            # there was an instruction that cannot work).
+            if harness == "claude":
+                scope = f"{Path(getattr(args, 'dir', '.')).resolve()}"
+                hint = "re-run with --dir if it was installed elsewhere"
+            elif harness == "pi":
+                scope = "~/.pi/agent/extensions"
+                hint = "HOME is what relocates it"
+            else:
+                scope = ("$CODEX_HOME/hooks.json" if harness == "codex"
+                         else "~/.cursor/hooks.json")
+                hint = ("$CODEX_HOME is what relocates it"
+                        if harness == "codex" else "HOME is what relocates it")
             print(f"No {harness} recorder found in {scope} — nothing to stop "
-                  "here (re-run with --dir if it was installed elsewhere).")
+                  f"here ({hint}).")
         # The copied sentence in Settings promises exactly this, so the verb
         # that carries it must keep the promise (and be seen to).
         print(f"The MCP connection is untouched — {harness} still reaches "
