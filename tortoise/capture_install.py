@@ -3776,7 +3776,8 @@ def _unlink_artifact(dst: Path, *, dry_run: bool, actions: list[str]) -> str:
 
 
 def _remove_hook_seam(harness: str, root: Path, *,
-                      dry_run: bool) -> InstallResult:
+                      dry_run: bool,
+                      actions: list[str] | None = None) -> InstallResult:
     """Remove the capture seam described by ``harness``'s HarnessLayout.
 
     ONE implementation for every layout-bearing seam (Claude #3808, Codex
@@ -3844,8 +3845,12 @@ def _remove_hook_seam(harness: str, root: Path, *,
                              error=f"Refusing: {shape_refusal}")
 
     # ── pass 2: subtract our registrations, then our artifacts ────────────
-    actions: list[str] = []
+    # ``actions`` is owned by the CALLER when it passes one, so a failure that
+    # escapes this pass still has its landed writes rendered (#10241).
+    if actions is None:
+        actions = []
     changed = False
+    removed: list[str] = []
     before = json.dumps(data, sort_keys=True)
     removed_handlers = 0
     for spec, _payload in payloads:
@@ -3879,12 +3884,15 @@ def _remove_hook_seam(harness: str, root: Path, *,
                                  actions=tuple(actions), checked=checked,
                                  error=refusal)
         changed = True
+        if not dry_run:
+            removed.append(dst.name)
     return InstallResult(harness, changed=changed, actions=tuple(actions),
-                         checked=checked)
+                         checked=checked, changed_artifacts=tuple(removed))
 
 
 def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
-                          artifacts: list[tuple[Path, bytes]]) -> InstallResult:
+                          artifacts: list[tuple[Path, bytes]],
+                          actions: list[str] | None = None) -> InstallResult:
     """Remove a NON-shell seam's artifacts (Pi, #14907).
 
     Same two-pass contract as :func:`_remove_hook_seam` (verify everything,
@@ -3903,8 +3911,10 @@ def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
         refusal = _removal_refusal(dst, shipped)
         if refusal:
             return InstallResult(harness, checked=checked, error=refusal)
-    actions: list[str] = []
+    if actions is None:
+        actions = []
     changed = False
+    removed: list[str] = []
     for dst, shipped in artifacts:
         if not dst.exists() and not dst.is_symlink():
             continue
@@ -3920,8 +3930,10 @@ def _remove_artifact_seam(harness: str, *, root: Path, dry_run: bool,
                                  actions=tuple(actions), checked=checked,
                                  error=refusal)
         changed = True
+        if not dry_run:
+            removed.append(dst.name)
     return InstallResult(harness, changed=changed, actions=tuple(actions),
-                         checked=checked)
+                         checked=checked, changed_artifacts=tuple(removed))
 
 
 def _install_failed(harness: str, e: Exception) -> InstallResult:
@@ -3950,7 +3962,8 @@ def _install_failed(harness: str, e: Exception) -> InstallResult:
         "`tortoise hooks status` reports what is on disk."))
 
 
-def _remove_failed(harness: str, e: Exception) -> InstallResult:
+def _remove_failed(harness: str, e: Exception, *,
+                   actions: tuple[str, ...] = ()) -> InstallResult:
     """The populated failure result for ANY failure inside a REMOVAL.
 
     Same catch-all shape as :func:`_install_failed` (an unenumerated exception
@@ -3959,9 +3972,17 @@ def _remove_failed(harness: str, e: Exception) -> InstallResult:
     pointed at re-running the installer for the thing they had just asked to
     remove (#14935 review). It also does not claim a state it cannot know —
     the passes may have removed some artifacts before the failure.
+
+    ⛔ ``actions`` CARRIES THE WRITES THAT ALREADY LANDED (#10241, the rule
+    this module states in :class:`InstallResult`): returning a FRESH result
+    here would hide them, and the CLI renders actions before the failure line
+    precisely so a user told FAILED can still find what changed. The removal
+    helpers take their action list from :func:`remove_capture`, so the list is
+    still populated when an exception escapes one of them.
     """
     where = getattr(e, "filename", None) or "the removal target"
-    return InstallResult(harness, error=(
+    return InstallResult(harness, changed=bool(actions), actions=actions,
+                         error=(
         f"removal failed at {where}: {e.__class__.__name__}: {e} — recording may "
         "be only partly off; re-run `tortoise record off` once the cause is "
         "fixed, and `tortoise hooks status` reports what is on disk."))
@@ -4150,31 +4171,38 @@ def remove_capture(
         known = ", ".join(sorted(CAPTURE_SEAM))
         return InstallResult(harness, error=(
             f"no capture seam for harness {harness!r} (known: {known})"))
+    # ONE list owned here and handed to the helper, so a failure inside the
+    # removal still renders every write that landed before it (#10241, and see
+    # :func:`_remove_failed`).
+    partial: list[str] = []
     try:
         if harness == "claude":
             # Claude's install is PROJECT-scoped: ``root`` is the directory the
             # project install went into, exactly as for ``install_capture``.
-            return _remove_hook_seam(harness, Path(root), dry_run=dry_run)
+            return _remove_hook_seam(harness, Path(root), dry_run=dry_run,
+                                     actions=partial)
         if harness in ("codex", "cursor"):
             layout = hook_install.get_layout(harness)
             return _remove_hook_seam(
                 harness,
                 hook_install.default_root(
                     layout, Path(home) if home is not None else Path.home()),
-                dry_run=dry_run)
+                dry_run=dry_run, actions=partial)
         if harness == "openclaw":
             return _remove_openclaw(
                 Path(home) if home is not None else Path.home(),
-                dry_run=dry_run)
+                dry_run=dry_run, actions=partial)
         return _remove_pi(
-            Path(home) if home is not None else Path.home(), dry_run=dry_run)
+            Path(home) if home is not None else Path.home(), dry_run=dry_run,
+            actions=partial)
     except MemoryError:
         raise  # resource exhaustion is not a refusal; the handler allocates
     except Exception as e:
-        return _remove_failed(harness, e)
+        return _remove_failed(harness, e, actions=tuple(partial))
 
 
-def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
+def _remove_pi(home: Path, *, dry_run: bool,
+               actions: list[str] | None = None) -> InstallResult:
     """Remove Pi's capture AND read extensions (#14907).
 
     Pi is the one seam whose "recorder" and "read half" are the same KIND of
@@ -4215,10 +4243,11 @@ def _remove_pi(home: Path, *, dry_run: bool) -> InstallResult:
         if escape:
             return InstallResult(harness, error=f"Refusing: {escape}")
     return _remove_artifact_seam(harness, root=root_dir, dry_run=dry_run,
-                                 artifacts=artifacts)
+                                 artifacts=artifacts, actions=actions)
 
 
-def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
+def _remove_openclaw(home: Path, *, dry_run: bool,
+                     actions: list[str] | None = None) -> InstallResult:
     """Remove OpenClaw's plugin directory and its enablement (#14907).
 
     The plugin dir is a DIRECTORY of ours, so the deletion is guarded per file:
@@ -4304,8 +4333,13 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
             "removed. Merge manually."))
 
     # ── pass 2: subtract the enablement, then delete the directory ────────
-    actions: list[str] = []
+    # ``actions`` is owned by the CALLER when it passes one, so a failure that
+    # escapes this pass (``plugin_dir.iterdir()`` below is the unguarded read)
+    # still has its landed writes rendered (#10241).
+    if actions is None:
+        actions = []
     changed = False
+    removed: list[str] = []
     before = json.dumps(data, sort_keys=True)
     note_actions = remove_openclaw_plugin(data)
     if before != json.dumps(data, sort_keys=True):
@@ -4331,8 +4365,11 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
         if refusal:
             return InstallResult(harness, changed=changed,
                                  actions=tuple(actions), checked=checked,
+                                 changed_artifacts=tuple(removed),
                                  error=refusal)
         changed = True
+        if not dry_run:
+            removed.append(path.name)
     if present:
         # The directory itself, only once it is empty (a backup left beside a
         # file keeps it, deliberately: the .bak is the user's only copy).
@@ -4346,7 +4383,7 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
                 except OSError as e:
                     return InstallResult(
                         harness, changed=changed, actions=tuple(actions),
-                        checked=checked,
+                        checked=checked, changed_artifacts=tuple(removed),
                         error=(f"Removed every Tortoise file but cannot remove "
                                f"{plugin_dir}: {e.__class__.__name__}: {e}. "
                                "The files are gone; the directory itself "
@@ -4359,7 +4396,7 @@ def _remove_openclaw(home: Path, *, dry_run: bool) -> InstallResult:
                 f"{', '.join(sorted(p.name for p in leftovers))} (a backup of "
                 "an edited file must survive the removal)")
     return InstallResult(harness, changed=changed, actions=tuple(actions),
-                         checked=checked)
+                         checked=checked, changed_artifacts=tuple(removed))
 
 
 __all__ = [

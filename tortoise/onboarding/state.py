@@ -989,10 +989,11 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
     response, the audit) must be able to tell a first answer from a revision.
 
     Atomic single statement; creates the node on write if absent (the
-    create-on-write seam applies to every FLOW write).  A node with NO
-    ``status`` is read as ACTIVE (``coalesce``) FOR THE CREATED NODE's status:
-    the only way to be complete is the server-owned status, so an absent one is
-    not evidence of completion.
+    create-on-write seam applies to every FLOW write).  The CREATED node's
+    ``status`` is written from ``status_from_mirror`` — ACTIVE unless the
+    caller's jsonb mirror already says complete — and the guard never reads
+    that column back: completion is ``$os_wire_complete``, resolved immediately
+    below so the column cannot be mistaken for the verdict.
 
     ⛔ WHAT "COMPLETE" MEANS HERE IS THE WIRE'S ANSWER, NOT THE NODE COLUMN
     (#14935 review). "Setup is finished" is `resolve_wire_completion` — node

@@ -8781,7 +8781,16 @@ def _cmd_record(args) -> int:
         print(f"[dry-run] {harness} recording would be off; nothing was "
               "removed.")
         return 0
-    print(f"{harness} recording is off — the recorder was removed.")
+    # ⛔ `changed` is the UNION and is not the question this sentence asks
+    # (#14935 review): `_remove_openclaw` sets it for the ENABLEMENT write
+    # alone, so an OpenClaw box whose plugin directory was already gone was
+    # told "the recorder was removed" about a run that unlinked nothing. The
+    # field that answers "what did this run REMOVE" is `changed_artifacts`.
+    if result.changed_artifacts:
+        print(f"{harness} recording is off — the recorder was removed.")
+    else:
+        print(f"{harness} recording is off — no recorder files were present "
+              "to remove; the entry that enabled it was removed.")
     print("Left in place: the MCP configuration and your TORTOISE_API_KEY "
           "export.")
     # #14907: the accounting is DERIVED per harness, because "the read half" is a
@@ -8865,8 +8874,9 @@ def _cmd_record(args) -> int:
                   "`tortoise record on --harness openclaw` to put both back.")
         else:
             print("Nothing else to remove: the per-turn memory READ half "
-                  "(`before_prompt_build`) ships in the plugin entry that was "
-                  "not installed here, so only the recorder was removed.")
+                  "(`before_prompt_build`) ships in the plugin entry, and "
+                  "that entry was not installed here — there was no read half "
+                  "to take back.")
     return 0
 
 

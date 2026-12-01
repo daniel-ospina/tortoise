@@ -1019,3 +1019,98 @@ def test_openclaw_off_does_not_claim_the_read_half_when_the_plugin_was_absent(
         "no plugin was present, so no read half was removed — claiming it is "
         "the false direction of the accounting")
     assert "not installed here" in combined
+
+
+# ── The delete gate: PROOF of authorship, never a body sniff ─────────────
+
+
+def test_a_marked_local_edit_is_still_ours_and_still_removed(cli, root):
+    """The other polarity of the marker gate: the marker survives a user's EDIT
+    (that is what `_backup_before_remove` documents), so an edited artifact is
+    still provably ours and `off` still takes it back — after keeping a copy.
+
+    A gate that demanded byte-identity alone would refuse an edited artifact
+    and leave a Tortoise hook loaded after the user asked recording to stop.
+
+    Mutation: require byte-identity only (drop the marker arm) — this REDs on
+    the return code and on the script surviving the removal."""
+    assert cli("record", "on", "--harness", "claude").returncode == 0
+    hooks = root / ".claude" / "hooks"
+    script = hooks / "session-end.sh"
+    shipped = script.read_text(encoding="utf-8")
+    edited = shipped + "\n# the user's own tweak\n"
+    script.write_text(edited, encoding="utf-8")
+
+    result = cli("record", "off", "--harness", "claude")
+
+    assert result.returncode == 0, result.stderr
+    assert not script.exists(), "an edited artifact is still ours to remove"
+    assert script.with_name("session-end.sh.bak").read_text(
+        encoding="utf-8") == edited, "the edit is preserved, not destroyed"
+
+
+def test_openclaw_off_does_not_say_the_recorder_was_removed_when_none_was(
+        cli, home):
+    """⛔ `changed` IS THE UNION, and the run may have written only the
+    ENABLEMENT.
+
+    An OpenClaw box whose plugin directory is already gone still carries our
+    `plugins.entries.tortoise`, so `remove_capture` reports `changed` and
+    unlinks nothing. `record off` keyed its success sentence on `changed`, so
+    that user was told "the recorder was removed" about files that were not on
+    disk — the same mis-report the per-harness accounting exists to prevent,
+    in the other direction.
+
+    Mutation: key the sentence on `result.changed` again (or on
+    `result.actions` being non-empty, since the enablement write appends an
+    action) — this REDs on the false sentence."""
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(
+        json.dumps({"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    for path in sorted(plugin_dir.iterdir()):
+        path.unlink()
+    plugin_dir.rmdir()
+
+    result = cli("record", "off", "--harness", "openclaw")
+
+    assert result.returncode == 0, result.stderr
+    assert "the recorder was removed" not in result.stdout, (
+        "nothing was unlinked, so the sentence must not say the recorder went; "
+        f"got:\n{result.stdout}")
+    assert "no recorder files were present" in result.stdout, result.stdout
+    assert "so only the recorder was removed" not in result.stdout, (
+        "the accounting arm must not re-assert the removal the sentence just "
+        f"declined to claim; got:\n{result.stdout}")
+
+
+def test_a_removal_that_dies_mid_pass_still_reports_the_writes_that_landed(
+        root, monkeypatch):
+    """#10241, which this module states in `InstallResult` and the CLI relies on
+    ("actions print BEFORE any failure line").
+
+    Pass 2 writes the registration document BEFORE it unlinks the scripts, so a
+    failure between the two has already changed the user's settings file. A
+    catch-all that returned a FRESH result would hide that write, and the user
+    told FAILED could not find what changed.
+
+    Mutation: drop the `actions` threading into `_remove_failed` (return a fresh
+    `InstallResult` from the catch-all) — this REDs on the empty action list."""
+    assert install_capture("claude", root=root).ok
+    real_unlink = capture_install._unlink_artifact
+
+    def boom(dst, *, dry_run, actions):
+        raise RuntimeError("injected mid-removal fault")
+
+    monkeypatch.setattr(capture_install, "_unlink_artifact", boom)
+    result = remove_capture("claude", root=root)
+    monkeypatch.setattr(capture_install, "_unlink_artifact", real_unlink)
+
+    assert not result.ok and "injected mid-removal fault" in result.error
+    assert result.changed is True, (
+        "the settings write landed, so the result must say something changed")
+    assert any("registration(s) from" in action for action in result.actions), (
+        "the landed registration write must be rendered; got "
+        f"{result.actions}")
