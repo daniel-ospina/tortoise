@@ -3453,6 +3453,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   definition changing).
 
 ### 10.44 — `#14910`'s stage-3 dispatch inserts seven hunks in `extractor_v2.py` and eleven in `sdk.py`, and moves every cite below them (2026-12-01, `#14910`)
+> ⛔ **Superseded for the merged tree by §10.45.** §10.44 measured the tree before stage 4 owed
+> Layer-1 its second half; that repair inserts `+79` lines at `:16019`, so every `extractor_v2.py`
+> cite at or above it moved again and the pairs below are frozen history with no live reader.
+> §10.45 carries the tree this record now describes.
 
 - **Why it exists.** `#14910` adds the batch-normalisation, admission and connection-dispatch passes
   that stage 3 of the capture pipeline calls, and wires them into `extract_session_v2` and
@@ -3500,3 +3504,46 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   Re-cutting a digest is a mechanical consequence of an edit to a *cite*; it is not the owner's
   re-registration, which is what §10.5's "the owner's call" covers (a threshold or a control-arm
   definition changing).
+
+### 10.45 — stage 4's Layer-1 strip inserts 79 lines in `extractor_v2.py` and moves every cite at or above `:16019` (2026-12-01, `#14910`)
+
+> This is the NEWEST entry: the bundle's live-cite pins read it against the shipped tree, and no
+> entry supersedes it.
+
+- **Why it exists.** Stage 4 (the admission test) withholds entities from the payload, so it is a
+  *withholder* — and `_strip_reference_sets`'s docstring states what every withholder owes: Layer-1
+  resolves `about_entities` AND the typed `subject`/`object` slots against the emitted `entities[]`,
+  so a hold that strips neither "does not remove one node, it removes the session". `route_mentions`
+  (#11021) and `execute_embed` (#11653) both pay it; stage 4 did not, and measured on the `#5005`
+  corpus one demoted mention made `validate_payload_dict` answer `ok=False`
+  (`about_entities reference unknown entities: ['the plan doc']`). The repair adds the strip (and the
+  sibling `_prune_held_operators` half) immediately after the admission block's own item assignment.
+- **The measured shift.** ONE insertion of **`+79` lines** at `:16019`, inside
+  `extract_session_v2`'s admission block — net `+79`/`−0` in `extractor_v2.py` and nothing in
+  `sdk.py`. It sits ABOVE the two result blocks and above the S2 call site, so every
+  `extractor_v2.py` cite at or above it moves by exactly `+79`; every cite below `:16019` is
+  untouched. The pairs below are MEASURED per cite against this tree, never computed from the
+  constant: `:16384`→`:16463` (`result["classify_later"] = {`), `:16394`→`:16473`
+  (`result["vet"] = {`), `:18840`→`:18919` (the `run_s1` call), `:18925`→`:19004`
+  (`if vet_enabled and embed_list:`), `:18926`→`:19005` and `:15878` (the two `_run_vet_pass` calls),
+  `:18872`→`:18951` (the `run_s2` call), `:16295`→`:16374` (the `execute_embed` call).
+- **⛔ `docs/evidence/5058/REPORT.md` is deliberately NOT moved.** Its §1 states its own pin —
+  *"Line numbers are the PARENT commit `1d950e84ec4df` (the code that produced the zero); the fix
+  moves them"* — so its `:17447`, `:17201`, `:17314` carriers describe a FIXED commit and a `+79`
+  applied to them would be false the moment it was written (measured: shifted to `:17447`/`:17201`/
+  `:17314` they matched neither that pin nor this tree). A cite bound to a commit is re-cut against
+  THAT commit or not at all.
+- **⛔ The cites were re-derived by CONTENT, and one was not a shift at all.**
+  `tests/test_extractor_cost_measure.py` and `tools/extractor_cost_measure.py` cite `_rollup_llm`'s
+  `llm_stats["calls"] += stage_stats.get("attempts", 0)`; that statement is at **`:17644`**, while
+  the cite they carried (`:16778`) named a `contextlib.suppress(TypeError):` line — stale before this
+  change and wrong by far more than the delta. It is re-derived to `:17644`, not shifted. Every other
+  pair was verified the other way: each pre-change line's text was compared with the line `+79` now
+  carries and all agreed, so the uniform delta is a *verified* consequence of one block insertion
+  here, not an assumption — the admission block is the only change, and nothing above it was touched.
+- **What moved: cites and nothing that is a protocol value.** No metric, denominator, threshold,
+  class set, corpus pin, split or salience pin is touched — §1–§9's criterion values and the E4
+  denominator are the ones this record froze. The two `if items:` gates (`:15749`, `:15902`), the two
+  fail-open `except` arms (`:15762`, `:15913`) and `:15293`'s vet flag are all BELOW the insertion
+  and unchanged.
+- **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.

@@ -2034,7 +2034,7 @@ def _row_complete(row: dict) -> bool:
     made = pipe.get("calls")
     # ⛔ `pipeline.calls` is the sum of ATTEMPTS, not of successful calls:
     # `_rollup_llm` does `llm_stats["calls"] += stage_stats.get("attempts", 0)`
-    # (`tortoise/extractor_v2.py:16778`) and `_complete` sets `attempts=attempt`
+    # (`tortoise/extractor_v2.py:17644`) and `_complete` sets `attempts=attempt`
     # only on the SUCCESSFUL attempt. So a transient 429/5xx that succeeds on
     # retry adds +1 here with no call recorded by `_Recording` — and comparing
     # the two WITHOUT the retry count flagged a fully-measured run as INCOMPLETE

@@ -67,8 +67,8 @@ claim nothing supports. **The seam has since LANDED (#9116), so this module no
 longer reports them as unobservable-by-construction.** Pre-seam, ``capture_session``'s
 receipt could not carry them and the failure was ONE LAYER UP from where it was
 first attributed: ``extract_session_v2`` built the surfaces
-(``result["classify_later"]`` at ``tortoise/extractor_v2.py:16384-16390`` and
-``result["vet"]`` at ``:16394-16398``) while the meta fold dropped them with
+(``result["classify_later"]`` at ``tortoise/extractor_v2.py:16463-16469`` and
+``result["vet"]`` at ``:16473-16477``) while the meta fold dropped them with
 ``"stats": out.get("stats") or {}``. The fold now calls
 ``_capture_stats_with_step_witness`` (``tortoise/sdk.py:22342``), which copies each
 stage's own counts onto ``stats["step_witness"]`` and drops no candidate text — so
@@ -1845,7 +1845,7 @@ _IDLE_CITES: dict[str, str] = {
         "BEFORE the `if not edus:` early return that emits {'enabled': "
         "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:15293, the "
         "flag; :15297, the early return; :15328, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:18925), "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:19004), "
         "`if vet_enabled and complete_list:` (:15877) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
@@ -1875,7 +1875,7 @@ def _pass_ran(block: dict) -> bool | None:
     where the two were confused. ``extract_session_v2`` emits ``result["vet"]``
     and ``result["classify_later"]`` UNCONDITIONALLY — on the flag-OFF arm and on
     the early-return path the block is ``{"enabled": False, "s2": {}, "union":
-    {}}`` (:15324-15327, :15328, :16384-16390, :16394-16398) — so an acceptance test of "a non-empty dict"
+    {}}`` (:15324-15327, :15328, :16463-16469, :16473-16477) — so an acceptance test of "a non-empty dict"
     reports S2.2/S2.3 WITNESSED on a run measured with the flags OFF, printing
     ``enabled=false, s2={}`` beside the word WITNESSED.
 
@@ -1886,7 +1886,7 @@ def _pass_ran(block: dict) -> bool | None:
     ``if not edus:`` early return (``:15297``) emits literally ``"vet": {"enabled":
     vet_enabled, "s2": {}, "union": {}}`` (``:15328``) — with the flag ON. The
     passes themselves are gated on the LIST, not the flag: ``if vet_enabled and
-    embed_list:`` (``:18925``) and ``if vet_enabled and complete_list:`` (``:15877``).
+    embed_list:`` (``:19004``) and ``if vet_enabled and complete_list:`` (``:15877``).
     So a session whose conversation produced no list emits
     ``enabled: True`` with empty counters and no pass ever ran; so does a pass
     that FAILED, because ``_run_vet_pass`` returns ``{}`` stats on its fail-open

@@ -1584,7 +1584,7 @@ def test_a_retried_stage_is_not_mistaken_for_lost_calls():
     """⛔ The OVER-BLOCK: `pipeline.calls` counts ATTEMPTS, not successes.
 
     `_rollup_llm` does `llm_stats["calls"] += stage_stats.get("attempts", 0)`
-    (`tortoise/extractor_v2.py:16778`) and `_complete` sets `attempts=attempt`
+    (`tortoise/extractor_v2.py:17644`) and `_complete` sets `attempts=attempt`
     only on the SUCCESSFUL attempt, so a transient 429/5xx that succeeds on
     retry adds +1 to `pipeline.calls` with no call recorded by `_Recording`.
     Comparing the two without the retry count flagged a fully-measured run as
