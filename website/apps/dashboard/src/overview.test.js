@@ -922,14 +922,23 @@ test('#2361 vocab anchor: LIVE surfaces (main.jsx) do not drift back to "point"'
   assert.notEqual(markerAt, -1, 'excision marker not found after anchor — refusing a slice to the file edge')
   const end = markerAt + MARKER.length
   const lineStart = strip.lastIndexOf('\n', anchor) + 1
-  // The same slice is 278 split('\n') elements on the STRIPPED source (end is a
+  // The same slice is 280 split('\n') elements on the STRIPPED source (end is a
   // stripped-source index — slice `strip`, not `src`). Was 279 before #4335
   // replaced the archived wizard's welcome plan-chooser fallback (a marketing
   // "See pricing" link) with the honest disabled UpgradeCta — one line shorter.
+  // Was 278 before #14918 review cycle 6, which is +2 and both deliberate:
+  //   +1  the archived mount now declares `surface={DEMAND_SURFACE_SETTINGS}`.
+  //       It previously inherited the fail-closed WIZARD default, so #14907's
+  //       two wizard exclusions stripped its recording tile, sessions panel and
+  //       extract switch — leaving the A0 rollback tree with no recording
+  //       control at all. The prop is one line.
+  //   +1  the multi-line JSX comment above that prop: stripComments leaves one
+  //       line per comment BLOCK, so the explanation itself is one stripped
+  //       line. (Measured with the comment block removed: the slice is 279.)
   const E = strip.slice(lineStart, end)
   assert.match(E, /^ *\{LEGACY_WIZARD_ARCHIVED && welcomeOriented && \(/m)
   assert.ok(E.trimEnd().endsWith(')}'))
-  assert.equal(E.split('\n').length, 278)
+  assert.equal(E.split('\n').length, 280)
   assert.match(strip.slice(end), /^ *<\/>/)
 
   // Scan = the whole file, minus the archived block when the flag is off. Flip

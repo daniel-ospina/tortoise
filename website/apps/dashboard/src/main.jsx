@@ -10535,12 +10535,24 @@ function claimIntentInFlight() {
                               is the SERVER-observed edge (never a click), and it can
                               land while the user is still on this page — the
                               harness page polls for it below. The advance button is
-                              unchanged. */}
-                          {serverHarnessConnected && (
-                            <p className="wizard-caption" role="status">
-                              Success. {doneHarnessSentenceName} just called Tortoise.
-                            </p>
-                          )}
+                              unchanged.
+                              ⛔ #14918 review cycle 6: a `role="status"` region
+                              mounted WITH its content is committed in ONE paint
+                              frame and is NOT announced — the a11y reason the
+                              done step mounts its region empty up front (see the
+                              #3428/#2937 note above). The REGION is therefore
+                              always mounted and empty; only its CHILD arrives when
+                              the edge lands, which is what makes the announcement
+                              fire. The caption node inside it is byte-identical to
+                              before, so the prose census and its snapshot are
+                              unaffected. */}
+                          <div role="status">
+                            {serverHarnessConnected && (
+                              <p className="wizard-caption">
+                                Success. {doneHarnessSentenceName} just called Tortoise.
+                              </p>
+                            )}
+                          </div>
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
@@ -10612,8 +10624,8 @@ function claimIntentInFlight() {
                       presentation of the source list in the product, no
                       competing toggle list. Continue does NOT block on an
                       incomplete connection (blocking an opt-in wizard is worse
-                      than a partial state); BOTH Continue and Skip advance to
-                      `done` (index 4), and the done step names what did not
+                      than a partial state); Continue advances to `done`
+                      (index 4), and the done step names what did not
                       finish. */}
                   {wizardStep === 3 && (
                     <div className="data-sources">
@@ -10630,7 +10642,14 @@ function claimIntentInFlight() {
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(2)}>← Back</button>
                         <div className="wizard-nav-actions">
-                          <button type="button" className="ghost" onClick={() => { setWizardPaused(true); setWizardStep(4) }}>Skip</button>
+                          {/* ⛔ #14918 review cycle 6: this arm used to render
+                              TWO forward controls side by side. `Skip` wrote
+                              `wizardPaused` and advanced to the SAME step as
+                              `Continue`, and `wizardStageLabel` no longer
+                              selects on `paused` (wizardFlow.js), so the two
+                              were identical in outcome — a redundant control
+                              and a write to state nothing reads. One forward
+                              control; Back is the only way out. */}
                           <button type="button" className="btn-primary" onClick={() => setWizardStep(4)}>Continue →</button>
                         </div>
                       </div>
@@ -10998,8 +11017,23 @@ function claimIntentInFlight() {
 
                   {wizardStep === 1 && (
                     <div className="memory-sources">
+                      {/* ⛔ #14918 review cycle 6: this mount declared NO
+                          `surface`, so it inherited the fail-closed default
+                          (`DEMAND_SURFACE_WIZARD`) — and #14907's two wizard
+                          exclusions then applied to it: `gridExclude` dropped
+                          the `agent_sessions` recording tile and the
+                          `surface !== DEMAND_SURFACE_WIZARD` gate suppressed
+                          the sessions panel, the per-harness status cards and
+                          the extract switch. The ARCHIVED A0 rollback tree has
+                          no block-4 recording switch, so it was left with no
+                          recording control anywhere while still passing an
+                          `onToggleSessions` nothing could reach. It is not the
+                          guided wizard's data-sources step — it renders the
+                          full presentation — so declaring SETTINGS here is
+                          truthful, not merely convenient. */}
                       <MemorySources
                         state={onboarding}
+                        surface={DEMAND_SURFACE_SETTINGS}
                         loading={onboardingLoading}
                         wizardHarness={wizardHarness}
                         github={wizardGithub}
