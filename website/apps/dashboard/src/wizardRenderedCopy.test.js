@@ -268,8 +268,12 @@ test('#4885 falsifiability: swapping an inline element fails the pin', async () 
 // Every harness the app offers is a live arm, so the copy is observed for the
 // wizard's DEFAULT harness ('claude'), not just the one a fixture happened to use.
 test('#4885 falsifiability: harness-specific copy in a snippet fails the pin', async () => {
-  const mutated = patch(mainJsxSrc, '{HARNESS_SKILLS(wizardHarness)}',
-    "{wizardHarness === 'claude' ? 'TAMPERED DEFAULT-HARNESS COPY' : HARNESS_SKILLS(wizardHarness)}",
+  // #14918 review cycle 5: the archived snippet now shares ONE leaf with the
+  // install half (`wizardHarness || 'claude'`), so the mutant keeps that shape
+  // and tampers the DEFAULT branch only — which is the arm this pin claims to
+  // observe.
+  const mutated = patch(mainJsxSrc, "{HARNESS_SKILLS(wizardHarness || 'claude')}",
+    "{(wizardHarness || 'claude') === 'claude' ? 'TAMPERED DEFAULT-HARNESS COPY' : HARNESS_SKILLS(wizardHarness || 'claude')}",
     'harness tamper')
   const a = analyse(mutated)
   const { rendered } = await observeOne(a, mutated, byIndex(HARNESS_SNIPPET), 'harness tamper')

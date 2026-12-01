@@ -1075,9 +1075,19 @@ test('#3428/#2937: the done step names a harness ONLY when the connect step offe
   const src = stripBlockAndWholeLineComments(mainJsx)
   const i = src.indexOf('const harnessPickEstablished =')
   assert.ok(i > -1, 'the pick-established gate exists')
+  // ⛔ #14918 review cycle 5: the gate used to read `wizardFork === 'self'`,
+  // which is NOT the picker's own condition (`!isBuildFork && !capNotice`), and
+  // `handleWizardFork('unsure')` advances to the done step WITHOUT setting a
+  // fork — so 'unsure' → "Go back to the setup steps" → pick a harness reached
+  // the done page with the pick DENIED ("We haven't seen your agent call
+  // Tortoise yet", after the user had named it). The premise recorded here, that
+  // `wizardHarness` keeps its 'claude' default, is gone: #14907 made it start
+  // NULL, so "nothing was picked" is now expressible and the gate can test the
+  // pick itself. It still refuses to name a harness the branch never offered —
+  // no picker, no pick, no name.
   assert.match(src.slice(i, src.indexOf('\n', i)),
-    /const harnessPickEstablished = wizardFork === 'self' && !capNotice/,
-    'a real self fork with no cap remedy standing in for the chooser')
+    /const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness/,
+    'the pick-established gate names a harness only when one was really PICKED')
   assert.match(src, /const doneHarnessName = harnessPickEstablished\n\s*\? \(knownHarnessName\(wizardHarness\) \|\| 'your agent'\)\n\s*: 'your agent'/,
     'the done harness name falls back to the neutral phrase without a pick')
   assert.match(src, /const doneCaptureClaim = harnessPickEstablished \? harnessCaptureClaim : 'none'/,

@@ -2154,19 +2154,24 @@ function claimIntentInFlight() {
   // with no observed edge. The guard that a graph-down `'unavailable'` string
   // never reads as connected lives in the helper.
   const serverHarnessConnected = harnessConnectionObserved(onboarding)
-  // `wizardPaused` is set ONLY by a live Skip escape — the connect step's TWO
+  // `wizardPaused` is set ONLY by a live Skip escape — the connect step's two
   // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
   // the picker's own nav was DELETED by #14907) PLUS the Data-sources step's own
-  // Skip (`setWizardPaused(true)` has exactly THREE call sites, #3513/#14907) —
-  // so it means
-  // "the user skipped PAST an optional setup step". `effectivelyPaused` below
-  // combines it with the server observation, so a skipped-but-connected user
-  // still reads as connected (connect → Back → Skip must not read as paused)
-  // and no session-local assertion can suppress it any more. (review cycle 1
-  // P2-7: the count was stated as two, which made the invariant unauditable;
-  // #3513 added the MAIN PER-HARNESS nav as the fourth call site, and #14907
-  // deleted that nav — so the count is back to three and the enumeration above
-  // is re-derived from the call sites, not restated from this history.)
+  // Skip (`setWizardPaused(true)` has exactly THREE call sites) — so it means
+  // "the user skipped PAST an optional setup step".
+  //
+  // ⛔ #14918 review cycle 5: state plainly what this now does, because the
+  // rationale above used to claim more than the code delivers. `wizardPaused`
+  // used to SELECT a heading — "Setup paused — no connection observed yet" —
+  // and #14907 DELETED both observation phrases, so `wizardStageLabel`'s
+  // `paused` option is accepted for call-shape compatibility and selects
+  // nothing (`wizardFlow.js` returns the same string either way, and
+  // `wizardFlow.test.js` pins that both readings agree). `effectivelyPaused`
+  // therefore survives as a real value with no string consumer: it is kept
+  // because the three Skip call sites still write it and the announcement
+  // effect's dep array names it, not because anything reads it. If a future
+  // change gives `paused` a consumer again, this is the paragraph to update;
+  // until then do not cite it as load-bearing.
   const effectivelyPaused = wizardPaused && !serverHarnessConnected
   // #3428 (lane B3, option (a)): the success screen's capture sentence is
   // DERIVED, never asserted — 'present' | 'future' | 'install-pending' | 'none'
@@ -2397,7 +2402,17 @@ function claimIntentInFlight() {
   // and a label input read in the announcement effect BODY must also be a legal
   // DEP (#3728/#2426: a later-declared const in a deps array is the TDZ
   // white-screen). `capNotice` and `wizardHarness` are both declared above.
-  const harnessPickEstablished = wizardFork === 'self' && !capNotice
+  // ⛔ #14918 review cycle 5: this proxied "the connect step offered a picker"
+  // with `wizardFork === 'self'`, but the picker's own gate is `!isBuildFork &&
+  // !capNotice` — and `handleWizardFork('unsure')` jumps to the connect step
+  // WITHOUT setting `wizardFork`, so a user who took that fork, went back, and
+  // picked a harness reached the done page with the pick denied: the heading
+  // degraded to "Finish connecting" and the body read "We haven't seen your
+  // agent call Tortoise yet" after they had named it. Gate on the fact being
+  // claimed — a harness was ACTUALLY picked, and the arm that offers the picker
+  // is the one rendering — so the "never name a harness the branch did not
+  // offer" guarantee still holds: no picker, no `wizardHarness`, no name.
+  const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness
   const doneHarnessName = harnessPickEstablished
     ? (knownHarnessName(wizardHarness) || 'your agent')
     : 'your agent'
@@ -10907,9 +10922,9 @@ function claimIntentInFlight() {
                         </>
                       ) : (
                         <>
-                      {HARNESS_STEPS(wizardHarness, harnessKey) && (
+                      {HARNESS_STEPS(wizardHarness || 'claude', harnessKey) && (
                         <ol className="harness-steps" style={{ margin: '0.9rem 0 0.25rem 1.1rem', padding: 0, lineHeight: 1.7 }}>
-                          {HARNESS_STEPS(wizardHarness, harnessKey).map((s, i) => (
+                          {HARNESS_STEPS(wizardHarness || 'claude', harnessKey).map((s, i) => (
                             <li key={i} style={{ marginBottom: '0.35rem', fontSize: 14, color: 'var(--text,#e2e8f0)' }}>
                               {typeof s === 'string' ? s : (
                                 <>
@@ -10926,25 +10941,25 @@ function claimIntentInFlight() {
                           ))}
                         </ol>
                       )}
-                      {HARNESS_INTRO[wizardHarness] && (
+                      {HARNESS_INTRO[wizardHarness || 'claude'] && (
                         <p className="dim small" style={{ margin: '0.9rem 0 0', lineHeight: 1.6 }}>
-                          {HARNESS_INTRO[wizardHarness]}
+                          {HARNESS_INTRO[wizardHarness || 'claude']}
                         </p>
                       )}
                       <pre className="snippet" style={{ marginTop: '0.75rem' }}>
                         {HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey)}
-                        {HARNESS_SKILLS(wizardHarness)}
-                        {welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''}
+                        {HARNESS_SKILLS(wizardHarness || 'claude')}
+                        {welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness || 'claude') ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''}
                       </pre>
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWelcomeOriented(false)}>← Back</button>
                         <div className="wizard-nav-actions">
                           <button type="button" className={wizardCopied === 'harness' ? 'ghost' : 'btn-primary'}
-                            onClick={() => wizardCopy(HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey) + HARNESS_SKILLS(wizardHarness) + (welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness) && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness) && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness) ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''), 'harness')}>
-                            {wizardCopied === 'harness' ? 'Copied ✓' : (wizardCopied === COPY_FAILED ? 'Copy failed' : (HARNESS_COPY_LABEL[wizardHarness] || 'Copy setup'))}
+                            onClick={() => wizardCopy(HARNESS_INSTALL[wizardHarness || 'claude'](harnessKey) + HARNESS_SKILLS(wizardHarness || 'claude') + (welcomeKey && !HARNESS_SKILLLESS.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_PROMPT.includes(wizardHarness || 'claude') && !HARNESS_SKILLS_IN_STEPS.includes(wizardHarness || 'claude') ? ('\n\n' + HARNESS_PERSIST(harnessKey)) : ''), 'harness')}>
+                            {wizardCopied === 'harness' ? 'Copied ✓' : (wizardCopied === COPY_FAILED ? 'Copy failed' : (HARNESS_COPY_LABEL[wizardHarness || 'claude'] || 'Copy setup'))}
                           </button>
                           {wizardCopied === 'harness' && (
-                            <button type="button" className="btn-primary" onClick={() => setWizardStep(1)}>{HARNESS_CONTINUE_LABEL[wizardHarness] || "I've set it up — Continue →"}</button>
+                            <button type="button" className="btn-primary" onClick={() => setWizardStep(1)}>{HARNESS_CONTINUE_LABEL[wizardHarness || 'claude'] || "I've set it up — Continue →"}</button>
                           )}
                           <button type="button" className="ghost" onClick={() => setWizardStep(1)}>Skip for now</button>
                         </div>

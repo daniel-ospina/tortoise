@@ -40,6 +40,20 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
     'both HARNESS_INSTALL call sites must fall back to a real leaf on a null pick')
   assert.doesNotMatch(src, /HARNESS_INSTALL\[wizardHarness\]\(/,
     'a bare table lookup on the raw state throws (a white screen on rollback)')
+
+  // ⛔ review cycle 5: "does not throw" is NOT "is safe" on a copy-to-clipboard
+  // surface. `HARNESS_SKILLS(null)` returns its normal string — with
+  // `--harness null` in it — so the install half and the skills half of the SAME
+  // copied payload disagreed (measured: `… --harness null`). Every per-harness
+  // read in the archived block must share ONE leaf.
+  assert.equal((src.match(/HARNESS_SKILLS\(wizardHarness \|\| 'claude'\)/g) || []).length, 2,
+    'the skills half must use the same leaf as the install half')
+  assert.doesNotMatch(src, /HARNESS_SKILLS\(wizardHarness\)/,
+    'a bare HARNESS_SKILLS(raw state) emits `--harness null` into the copied command')
+  for (const tbl of ['HARNESS_SKILLLESS', 'HARNESS_SKILLS_IN_PROMPT', 'HARNESS_SKILLS_IN_STEPS']) {
+    assert.doesNotMatch(src, new RegExp(tbl + '\\.includes\\(wizardHarness\\)'),
+      `${tbl} must read the same leaf (a null membership test silently drops the skills note)`)
+  }
 })
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
