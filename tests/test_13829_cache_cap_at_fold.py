@@ -776,13 +776,25 @@ def _calls_by_reference(source: str, name: str) -> list[int]:
     (resolved to a FIXED POINT, so `w = chokepoint; w2 = w; w2(…)` counts), or the
     string spelling `getattr(x, "<name>")(…)` — the idiom this repo actually uses.
 
-    ⛔ STATED LIMIT, so this does not read as completeness: a reference that
-    reaches the chokepoint through a `functools.partial`, a module-level re-export
-    (`from … import _create_point`) into another file, or a closure built in
-    another function is NOT derived here — this grades ONE method body, which is
-    the unit the pin is about. Over-inclusion is the deliberate failure
-    direction: a bound alias that is never called still counts, because a loud
-    RED is recoverable and a silent skip is not.
+    A func the resolver cannot NAME AT ALL — `DOORS["p"](…)`, `getattr(self,
+    n)(…)`, an inline `functools.partial(self._create_point)(…)` — is COUNTED as a
+    write rather than skipped (#14891 review round 11, F1: measured, those five
+    shapes left this helper returning `[46]`, GREEN on a two-write door). Counting
+    an unnameable func is over-inclusion, the same deliberate failure direction the
+    relay predicate above states: a loud RED is recoverable, a silent skip is not.
+
+    ⛔ STATED LIMIT, ENUMERATED AND MEASURED — not "partial/closure" broadly
+    (#14891 review round 11: the previous sentence named a partial and a
+    module-level re-export, the first of which is now COUNTED and the second of
+    which is vacuous for a helper this pin only ever hands ONE method body). What
+    is still NOT derived is a reference bound to a NAME by a construct this loop
+    does not follow — `for w in [self._create_point]: w(…)`, a conditional binding
+    (`w = self._create_point if flag else other`), a parameter that RECEIVES the
+    reference from its caller, and a closure built in another function. Those are
+    a name-binding analysis over the call graph, not a longer matcher, and every
+    one of them is a `Name` func, which cannot be over-included without counting
+    every ordinary call in the body. Over-inclusion is still the failure direction
+    everywhere it is affordable: a bound alias that is never called counts.
     """
     import ast
     import textwrap
@@ -807,25 +819,99 @@ def _calls_by_reference(source: str, name: str) -> list[int]:
         # `getattr(x, "<name>")(…)`: the func is itself a Call.
         return _is_getattr_string(expr)
 
-    # Fixed point over assignments, so a chain of bindings is resolved however
-    # late each hop is defined.
+    def _bound_names(target, value) -> set[str]:
+        """The names `target = value` binds to the reference.
+
+        Covers the UNPACK form (`w, = (self._create_point,)`) positionally, which
+        is one of the shapes measured GREEN before round 11.
+        """
+        if isinstance(target, ast.Name):
+            return {target.id} if _resolves(value) else set()
+        if (isinstance(target, (ast.Tuple, ast.List))
+                and isinstance(value, (ast.Tuple, ast.List))):
+            found: set[str] = set()
+            for sub_target, sub_value in zip(target.elts, value.elts,
+                                             strict=False):
+                found |= _bound_names(sub_target, sub_value)
+            return found
+        return set()
+
+    def _unnameable(expr) -> bool:
+        """A func this resolver cannot NAME at all — counted as a write."""
+        return not isinstance(expr, (ast.Attribute, ast.Name))
+
+    # Fixed point over bindings — assignments, annotations, the walrus and the
+    # unpack form — so a chain is resolved however late each hop is defined.
     changed = True
     while changed:
         changed = False
         for node in ast.walk(tree):
-            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            if isinstance(node, ast.NamedExpr):
+                pairs = [(node.target, node.value)]
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target])
+                pairs = [(target, node.value) for target in targets]
+            else:
                 continue
-            if not _resolves(getattr(node, "value", None)):
-                continue
-            targets = (node.targets if isinstance(node, ast.Assign)
-                       else [node.target])
-            for target in targets:
-                if isinstance(target, ast.Name) and target.id not in aliases:
-                    aliases.add(target.id)
-                    changed = True
+            for target, value in pairs:
+                for bound in _bound_names(target, value):
+                    if bound not in aliases:
+                        aliases.add(bound)
+                        changed = True
 
     return [node.lineno for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and _resolves(node.func)]
+            if isinstance(node, ast.Call)
+            and (_resolves(node.func) or _unnameable(node.func))]
+
+
+def test_the_one_write_pin_counts_the_shapes_it_cannot_name():
+    """MUTANT: an unnameable func must COUNT, and an ordinary call must not.
+
+    #14891 review round 11 (F1) measured FIVE spellings that a second write can
+    take which left `_calls_by_reference` returning ONE line — the pin GREEN on a
+    two-write door, the exact false PASS it exists to refuse. Each snippet below is
+    a second write the runtime serves identically; the first five must count and
+    the last two must NOT, or the over-inclusion that closes the hole would have
+    turned the pin into "this method calls anything" — a pin that reds for the
+    wrong reason and gets loosened.
+    """
+    from textwrap import dedent
+
+    counted = {
+        "dispatch_table": '''
+            T = {"p": self._create_point}
+            T["p"](self, payload)
+        ''',
+        "getattr_non_literal": '''
+            getattr(self, _which())(self, payload)
+        ''',
+        "inline_partial": '''
+            functools.partial(self._create_point)(self, payload)
+        ''',
+        "unpack": '''
+            w, = (self._create_point,)
+            w(self, payload)
+        ''',
+        "walrus": '''
+            (w := self._create_point)(self, payload)
+        ''',
+    }
+    for label, body in counted.items():
+        assert _calls_by_reference(dedent(body), "_create_point"), (
+            f"`{label}` writes a Point through an alias of `_create_point` and the "
+            "pin does not count it — a second write behind one published verdict "
+            "is the batch shape `_DECLARED_EXCLUDED` refuses (#14891 review F1)")
+
+    not_counted = {
+        "sibling_method": 'self._update_point(tx, payload)',
+        "ordinary_call": 'helper(payload)',
+    }
+    for label, body in not_counted.items():
+        assert not _calls_by_reference(dedent(body), "_create_point"), (
+            f"`{label}` is not a write of `_create_point` but the pin counts it — "
+            "over-inclusion here would red the one-write pin for unrelated "
+            "reasons and invite loosening it (#14891 review round 11)")
 
 
 def _quota_gated_call_sites(source: str | None = None):
@@ -1085,12 +1171,28 @@ def test_every_door_that_writes_a_point_through_the_chokepoint_declares_it():
     unresolvable = sorted(((owner, callee) for owner, callee, truth in sites
                            if getattr(TortoiseSDK, callee or "", None) is None),
                           key=lambda row: (row[0] or "", row[1] or ""))
+    # ⛔ THE DIAGNOSTIC MUST NAME THE SIDE THAT IS ACTUALLY NAMELESS (#14891
+    #    review round 11, F2). A `callee=None` row has TWO causes — an unnameable
+    #    CALLEE (the gate is passed a call expression) and an unnameable FUNC (the
+    #    wrapper reached as `DOORS["qg"](…)`) — and telling the author to
+    #    "re-spell the callee" is wrong-side advice for the second: the callee is
+    #    already correct there. Both sides are named, because the tuple does not
+    #    carry which one it was.
+    _nameless_func = any(callee is None for _owner, callee in unresolvable)
+    _remedy = (
+        "The scan could not name the FUNC being gated (`DOORS['qg'](…)`, "
+        "`getattr(x, y)(…)`, an inline `functools.partial(…)(…)`) and/or the "
+        "CALLEE (a call expression where `sdk.<method>` belongs). Spell the "
+        "wrapper as `_quota_gated(…)` or a direct alias of it, AND the callee as "
+        "`_get_org_sdk().<method>` (or `sdk.<method>`)."
+        if _nameless_func else
+        "Spell the callee as `_get_org_sdk().<method>` (or `sdk.<method>`) so "
+        "the derivation can read it.")
     assert not unresolvable, (
         f"{unresolvable} name a callee this scan cannot RESOLVE to a "
         "`TortoiseSDK` method, so it cannot tell whether the door writes a Point "
         "through the chokepoint — and an ungraded door passes every property "
-        "below. Spell the callee as `_get_org_sdk().<method>` (or `sdk.<method>`) "
-        "so the derivation can read it (#14891 review F1).")
+        f"below. {_remedy} (#14891 review F1/F2).")
 
     # 1. Every point-writing door declares it — or is EXCLUDED by name, with the
     #    reason the declaration would be a bypass.
