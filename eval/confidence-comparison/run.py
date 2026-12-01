@@ -316,6 +316,41 @@ def _ident_rejects_non_beta() -> tuple[float, float, float]:
     return float(rejected), float(len(shapes)), 0.0
 
 
+def _ident_cap_floor_both_ways() -> tuple[float, float, float]:
+    """The refinement caps must REFUSE an unsatisfiable budget and ACCEPT a satisfiable one.
+
+    ⛔ **Both directions**, because the guard's first version was a FALSE BLOCK: it
+    demanded `MIN_NODES * 2**MIN_REFINEMENTS` (64) while the doubling CLAMPS, so the
+    true minimum is `MIN_NODES * 2**(MIN_REFINEMENTS-1) + 1` (33) — every legitimate
+    cap in 33..63 was rejected, and the commit that added the guard cited
+    `max_nodes=33` as its OWN evidence for the bug it was fixing. A row asserting
+    only the rejection passes on that broken guard.
+
+    The same clamp is why the floor must be one past the third grid: a cap INSIDE the
+    doubling sequence makes the loop compare a grid with itself and report a vacuous
+    convergence (measured: `max_nodes=48` "converges" on the coupled fixture).
+    """
+    fixture = ((8.1, 1.9), (5.4, 4.6))
+    checks = (  # (callable, kwargs, must_raise)
+        (probability_of_superiority, {"max_nodes": 32}, True),
+        (probability_of_superiority, {"max_nodes": 33}, False),
+        (coupled_probability_of_superiority, {"max_nodes": 64}, True),
+        (coupled_probability_of_superiority, {"max_nodes": 65}, False),
+        (coupled_probability_of_superiority, {"max_inner": 128}, True),
+        (coupled_probability_of_superiority, {"max_inner": 129}, False),
+    )
+    agreed = 0
+    for fn, kwargs, must_raise in checks:
+        try:
+            value = fn(fixture[0], fixture[1], **kwargs)
+            if not must_raise and isinstance(value, float):
+                agreed += 1
+        except ValueError:
+            if must_raise:
+                agreed += 1
+    return float(agreed), float(len(checks)), 0.0
+
+
 def _ident_bar_policy(candidate, baseline) -> tuple[float, float, float]:
     """``leader_credible`` must honour the CALLER's bar, not a baked-in one.
 
@@ -534,6 +569,26 @@ SCENARIOS: list[Scenario] = [
         derivation="analytic-symmetry",
         note="identical marginals and a symmetric potential make the joint symmetric, so P(c_b>c_a) = 1/2 exactly. Catches a diagonal/ties handling bug.",
         tol=1e-9,
+        coupled=True,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="coupled-identical-overflowing-weights",
+        candidate=(1500.0, 1.0),
+        baseline=(1500.0, 1.0),
+        expected=0.5,
+        derivation="analytic-symmetry",
+        note=(
+            "the symmetry anchor in the regime where the grid cannot answer: identical "
+            "`Beta(1500,1)` has raw weights of `inf`, so `_coupled_one` returns `None` in "
+            "BOTH orientations and the coupled form used to answer `None` where the joint "
+            "is symmetric and the boundary must carry exactly half the mass. ⛔ The "
+            "`coupled-identical-marginals` row above CANNOT catch this: `(4,4)` has finite "
+            "weights and passes on the grid alone (`0.4999999999999904` at tol 1e-9), so "
+            "deleting the short-circuit leaves it green. `phi_nand = exp(-w*ca*cb)` is "
+            "exactly symmetric, so `0.5` is the identity, not an approximation."
+        ),
+        tol=0.0,
         coupled=True,
         bug_class_catcher=True,
     ),
@@ -760,6 +815,24 @@ SCENARIOS: list[Scenario] = [
             "like a tie)."
         ),
         identity=_ident_rejects_non_beta,
+        tol=0.0,
+        label_check=False,
+    ),
+    # ── the refinement caps must refuse an impossible budget AND admit a real one ──
+    Scenario(
+        name="cap-floor-rejects-and-admits",
+        candidate=(8.1, 1.9),
+        baseline=(5.4, 4.6),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "a cap below the distinct-grid floor must raise rather than answer `None` for "
+            "every pair (`None` with a reason blaming the caller's beliefs is the silent "
+            "disable this guard exists to prevent) — and a cap AT the floor must still "
+            "answer, because the first version of this guard refused the legitimate range "
+            "33..63 and called 64 the minimum."
+        ),
+        identity=_ident_cap_floor_both_ways,
         tol=0.0,
         label_check=False,
     ),

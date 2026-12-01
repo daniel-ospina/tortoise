@@ -97,11 +97,17 @@ What this module deliberately does NOT do
   independence integral does not answer that question. Pass two DISTINCT options
   (a flip) — the only case §4.2 reads ``leader_credible`` in.
 
-Cost: a few hundred ``betainc`` evaluations; the coupled form is ``n * m``
-exponentials — re-measured after the `MIN_REFINEMENTS` guard, which moved its
-accept point to ``n=128, m=256`` (32,768 exponentials): ~17 ms on a
-well-conditioned pair and ~43 ms on the worst measured case (one partner
-singular). Both are per pair.
+Cost: a few hundred ``betainc`` evaluations for the independent form. The coupled
+form is ``n * m`` exponentials PER ORIENTATION, and its cost is quoted by case
+because one figure does not cover it (measured here, min of 5 runs, load ~6):
+**~17 ms** for a pair that accepts at ``n=128, m=256`` (the design fixture),
+**~90 ms** when one partner is singular (``(0.5,0.5)`` against ``(1,37.8)``),
+and **~135-150 ms** when BOTH orientations run to the caps — the refusal class,
+e.g. ``(0.2,0.3)`` against ``(0.1003,30.116)``. ⛔ The ``n * m`` product is the
+FINAL inner grid only: one accepted call builds eight phi grids across the two
+orientations, so the exponential count a caller pays is larger than ``32,768``.
+Both forms are per pair, and neither is on a hot path (the module has no product
+caller).
 """
 from __future__ import annotations
 
@@ -314,24 +320,31 @@ def probability_of_superiority(
     """
     cand = _validate(candidate, "candidate")
     base = _validate(baseline, "baseline")
-    # A cap below the first grid the refinement guard can accept is not a tight
-    # budget, it is a silent disable: the estimator would answer `None` for EVERY
-    # pair, and the refusal reason would blame the caller's beliefs. Measured
-    # before this check: `max_nodes=32` returned `None` on the design fixture
-    # while `max_nodes=33` returned the right value.
-    if max_nodes < MIN_NODES * (2 ** MIN_REFINEMENTS):
-        raise ValueError(
-            f"max_nodes must be at least {MIN_NODES * (2 ** MIN_REFINEMENTS)} "
-            f"(MIN_NODES * 2**MIN_REFINEMENTS, the first grid at which a "
-            f"convergence test may be believed), got {max_nodes!r}"
-        )
     if cand == base:
         # Identical beliefs are symmetric, so the answer is EXACTLY one half by the
         # identity this function documents — and no grid should be trusted to
         # re-derive it. Measured: `Beta(1500,1)` against itself returned `None`
         # because its raw weights overflow, i.e. the estimator answered "cannot
-        # tell" to a certainty. Short-circuit before any weights are built.
+        # tell" to a certainty. Short-circuit BEFORE the cap guard: an identity
+        # needs no grid, so no node budget can make it unanswerable.
         return 0.5
+    # A cap below the point where the refinement guard can accept is not a tight
+    # budget, it is a silent disable: the estimator would answer `None` for EVERY
+    # pair, and the refusal reason would blame the caller's beliefs.
+    # ⛔ The floor is the cap at which `MIN_REFINEMENTS` doublings still produce
+    # DISTINCT grids, not `MIN_NODES * 2**MIN_REFINEMENTS`: the doubling CLAMPS at
+    # the cap, so a cap inside the sequence makes the loop compare a grid with
+    # ITSELF and report a vacuous convergence. Measured: the true minimum is 33
+    # here (`_estimate(..., max_nodes=33)` returns the design fixture), while a
+    # cap of 64 refused the legitimate range 33..63.
+    minimum_cap = MIN_NODES * (2 ** (MIN_REFINEMENTS - 1)) + 1
+    if max_nodes < minimum_cap:
+        raise ValueError(
+            f"max_nodes must be at least {minimum_cap} "
+            f"(MIN_NODES * 2**(MIN_REFINEMENTS - 1) + 1 — the cap must admit "
+            f"MIN_REFINEMENTS + 1 DISTINCT grids, or the loop converges against "
+            f"itself), got {max_nodes!r}"
+        )
     value, reason = _estimate(
         cand,
         base,
@@ -394,18 +407,23 @@ def coupled_probability_of_superiority(
     base = _validate(baseline, "baseline")
     if not (math.isfinite(coupling) and coupling >= 0.0):
         raise ValueError(f"coupling must be finite and >= 0, got {coupling!r}")
-    # Same unsatisfiable-cap guard as the independent form, on BOTH axes: the
-    # coupled loop doubles `n` from MIN_NODES*2 and `m` from MIN_INNER, so a cap
-    # that never reaches the MIN_REFINEMENTS-th grid pair disables it entirely.
-    if max_nodes < MIN_NODES * 2 * (2 ** MIN_REFINEMENTS):
+    # Same unsatisfiable-cap guard as the independent form, on BOTH axes, and with
+    # the same distinct-grid reasoning: the coupled loop doubles `n` from
+    # `MIN_NODES*2` and `m` from `MIN_INNER`, so the floors are one past the third
+    # grid on each axis (`MIN_REFINEMENTS - 1` doublings), not `2**MIN_REFINEMENTS`.
+    # Measured: 65 / 129, while 128 / 256 refused legitimate caps.
+    min_nodes_cap = MIN_NODES * 2 * (2 ** (MIN_REFINEMENTS - 1)) + 1
+    min_inner_cap = MIN_INNER * (2 ** (MIN_REFINEMENTS - 1)) + 1
+    if max_nodes < min_nodes_cap:
         raise ValueError(
-            f"max_nodes must be at least {MIN_NODES * 2 * (2 ** MIN_REFINEMENTS)}, "
-            f"got {max_nodes!r}"
+            f"max_nodes must be at least {min_nodes_cap} "
+            f"(MIN_NODES * 2 * 2**(MIN_REFINEMENTS - 1) + 1: the cap must admit "
+            f"MIN_REFINEMENTS + 1 DISTINCT grids), got {max_nodes!r}"
         )
-    if max_inner < MIN_INNER * (2 ** MIN_REFINEMENTS):
+    if max_inner < min_inner_cap:
         raise ValueError(
-            f"max_inner must be at least {MIN_INNER * (2 ** MIN_REFINEMENTS)}, "
-            f"got {max_inner!r}"
+            f"max_inner must be at least {min_inner_cap} "
+            f"(MIN_INNER * 2**(MIN_REFINEMENTS - 1) + 1), got {max_inner!r}"
         )
     if cand == base:
         # The joint is symmetric under swapping the two options, so the triangle
