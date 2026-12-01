@@ -1497,7 +1497,13 @@ class TestNoModuleSpellsAVocabularyMembership:
             ]
         finally:
             _MEMBERSHIP_EXCEPTIONS.clear()
-            _MEMBERSHIP_EXCEPTIONS.update(saved)
+            # Restore by item assignment, NOT `.update(`: an ordinary-word
+            # receiver on a plain dict is an untyped-receiver row, and
+            # `tools/sdk_privatise.py --check` RATCHETS that count (it reds on
+            # a rise, so there is no pin to re-cut) — type the receiver, or
+            # convert the call.
+            for _key, _reason in saved.items():
+                _MEMBERSHIP_EXCEPTIONS[_key] = _reason
         assert offenders, (
             "removing a declared exception produced NO offender — the census "
             "is not reading the register it advertises")
