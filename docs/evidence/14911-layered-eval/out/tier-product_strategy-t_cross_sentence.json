@@ -1,0 +1,3218 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-cross-sentence",
+ "isolates": "candidate generation when the two mentions are NOT adjacent (anaphora `inside it`)",
+ "graph": "t14911_product_strategy_t_cross_sentence",
+ "docs": [
+  "xsent-01"
+ ],
+ "started_at": 1796072584.6599069,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-11-30T21:03:04.840638+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "xsent-01",
+   "title": "Roadmap note \u2014 salience decay",
+   "turns": 2,
+   "chars": 310,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796072584.8821185,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "xsent-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-11-30T21:03:04.882223+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+      "kind": "statement",
+      "text": "Tortoise is the only item on the price list that a customer installs themselves, which is the positioning fact that distinguishes it from everything else we sell.",
+      "props": {
+       "quote": "Tortoise is the only item on the price list that a customer installs themselves",
+       "search_keys": [
+        "self-installed product",
+        "self-install positioning",
+        "only self-serve item on the price list",
+        "Tortoise positioning"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+      "kind": "statement",
+      "text": "The newest capability landing inside Tortoise is salience decay.",
+      "props": {
+       "quote": "The newest capability inside it is salience decay",
+       "search_keys": [
+        "salience decay",
+        "newest capability",
+        "next quarter capability",
+        "what is landing"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+      "kind": "statement",
+      "text": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+      "props": {
+       "quote": "salience decay, which lowers a claim's weight when nothing references it for a full quarter",
+       "search_keys": [
+        "weight decay rule",
+        "full quarter of non-reference",
+        "claim weight decay",
+        "salience decay behavior"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+      "kind": "statement",
+      "text": "Tortoise is the product we sell to agent teams.",
+      "props": {
+       "quote": "Tortoise is the product we sell to agent teams.",
+       "search_keys": [
+        "Tortoise product",
+        "sold to agent teams",
+        "target segment",
+        "agent teams customer"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "xsent-01",
+    "turns": 2,
+    "extracted": 4,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [],
+    "diagnostics": [],
+    "stats": {
+     "entities": 3,
+     "events": 0,
+     "points": 4,
+     "operators": 0,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 12,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 1,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 7.3,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 21725,
+      "completion_tokens": 1285,
+      "prompt_cache_hit_tokens": 16639,
+      "prompt_cache_miss_tokens": 5086,
+      "cost_usd": 0.001119,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1669,
+          "completion_tokens": 177,
+          "prompt_cache_hit_tokens": 1535,
+          "prompt_cache_miss_tokens": 134,
+          "cost_usd": 7.3e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9816,
+          "completion_tokens": 1068,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 344,
+          "cost_usd": 0.000374,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10240,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 4608,
+          "cost_usd": 0.000672,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1068,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 887
+      },
+      "map": {
+       "items": {
+        "entities": 3,
+        "events": 0,
+        "points": 4,
+        "operators": 0
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 12,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 3,
+       "events": 0,
+       "points": 4,
+       "operators": 0,
+       "committed": 4
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a22e44d365-9ced466986f3",
+       "dst_id": "1a22e44d352-68fe1f5af28c",
+       "predicate": "hasPart",
+       "write_path": "structural",
+       "stated_predicate": "hasPart",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 1,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "structural": 1
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+      "label": "Tortoise is the only item on"
+     },
+     {
+      "point_id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+      "label": "The newest capability landing inside Tortoise"
+     },
+     {
+      "point_id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+      "label": "Salience decay lowers a claim's weight"
+     },
+     {
+      "point_id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+      "label": "Tortoise is the product we sell"
+     }
+    ],
+    "graph_ops": {
+     "total": 295,
+     "read": 253,
+     "write": 42,
+     "by_phase": {
+      "session_store": {
+       "read": 19,
+       "write": 10,
+       "total": 29
+      },
+      "extraction": {
+       "read": 188,
+       "write": 0,
+       "total": 188
+      },
+      "commit": {
+       "read": 0,
+       "write": 23,
+       "total": 23
+      },
+      "belief": {
+       "read": 46,
+       "write": 9,
+       "total": 55
+      }
+     }
+    }
+   },
+   "wall_s": 7.82,
+   "taxonomy_after": {
+    "Point": 6,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 3,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 6,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 3,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Roadmap note \u2014 salience decay": [
+   {
+    "id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+    "content": "The newest capability landing inside Tortoise is salience decay.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xsent-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The newest capability landing inside Tortoise is salience decay.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "The newest capability inside it is salience decay",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+    "content": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xsent-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "salience decay, which lowers a claim's weight when nothing references it for a full quarter",
+    "source_turn_id": 1
+   },
+   {
+    "id": "xsent-01_t1",
+    "content": "[assistant] Tortoise is the product we sell to agent teams. It is the only thing on the price list that a customer installs themselves. The newest capability inside it is salience decay, which lowers a claim's weight when nothing references it for a full quarter.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xsent-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Tortoise is the product we sell to agent teams. It is the only thing on the price list that a customer installs themselves. The newest capability inside it is salience decay, which lowers ",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 6,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 3,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 6,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 4,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:xsent-01",
+    "sourceKind": "agentSession",
+    "points": 4
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 6,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 3,
+    "Source": 1
+   },
+   "total_entities": 11
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 6,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-11-30T21:03:12.703174+00:00",
+   "last_pass_output": 4,
+   "last_belief_write_count": 0,
+   "no_op_reason": "no_ep_factors",
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 4,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 4,
+    "operator_less_claims": 4,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 4,
+     "window_reachable": 4,
+     "graph_ep_reachable": 0
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:xsent-01",
+    "sourceKind": "agentSession",
+    "points": 4
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 6,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "taxonomy": {
+   "Point": 6,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 3,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 4,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 6,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 6,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 3,
+    "Source": 1
+   },
+   "total_entities": 11
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a22e44d352-68fe1f5af28c",
+     "content": "Tortoise",
+     "point_kind": "product-strategy:product",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Tortoise",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a22e44d365-9ced466986f3",
+     "content": "salience decay",
+     "point_kind": "product-strategy:feature",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "salience decay",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a22e44d375-2cb4496b719d",
+     "content": "agent teams",
+     "point_kind": "product-strategy:customerSegment",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "agent teams",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a22e44d352-68fe1f5af28c",
+   "kind": "product-strategy:product",
+   "layer": "object",
+   "name": "Tortoise",
+   "row": {
+    "id": "1a22e44d352-68fe1f5af28c",
+    "content": "Tortoise",
+    "point_kind": "product-strategy:product",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Tortoise",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a22e44d365-9ced466986f3",
+   "kind": "product-strategy:feature",
+   "layer": "object",
+   "name": "salience decay",
+   "row": {
+    "id": "1a22e44d365-9ced466986f3",
+    "content": "salience decay",
+    "point_kind": "product-strategy:feature",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "salience decay",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a22e44d375-2cb4496b719d",
+   "kind": "product-strategy:customerSegment",
+   "layer": "object",
+   "name": "agent teams",
+   "row": {
+    "id": "1a22e44d375-2cb4496b719d",
+    "content": "agent teams",
+    "point_kind": "product-strategy:customerSegment",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "agent teams",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a22e44d352-68fe1f5af28c": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "tortoise",
+     "createdAt": "2026-11-30T21:03:12.219471+00:00",
+     "id": "1a22e44d352-68fe1f5af28c",
+     "is_episodic": false,
+     "name": "Tortoise",
+     "objectKind": "product-strategy:product",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "tortoise",
+      "createdAt": "2026-11-30T21:03:12.219471+00:00",
+      "id": "1a22e44d352-68fe1f5af28c",
+      "is_episodic": false,
+      "name": "Tortoise",
+      "objectKind": "product-strategy:product",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+        "content": "Tortoise is the only item on the price list that a customer installs themselves, which is the positioning fact that distinguishes it from everything else we sell.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:03:12.281425+00:00",
+        "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+        "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+        "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xsent-01",
+          "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+         ]
+        ],
+        "session_id": "xsent-01",
+        "extractedFrom": "session:xsent-01",
+        "quote": "Tortoise is the only item on the price list that a customer installs themselves",
+        "search_keys": "self-installed product self-install positioning only self-serve item on the price list Tortoise positioning",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab3429",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "source_session": "xsent-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       },
+       {
+        "id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "content": "The newest capability landing inside Tortoise is salience decay.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:03:12.317844+00:00",
+        "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+        "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+        "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xsent-01",
+          "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+         ]
+        ],
+        "session_id": "xsent-01",
+        "extractedFrom": "session:xsent-01",
+        "quote": "The newest capability inside it is salience decay",
+        "search_keys": "salience decay newest capability next quarter capability what is landing",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba8c",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "source_session": "xsent-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       },
+       {
+        "id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "content": "Tortoise is the product we sell to agent teams.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:03:12.420933+00:00",
+        "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+        "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+        "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xsent-01",
+          "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+         ]
+        ],
+        "session_id": "xsent-01",
+        "extractedFrom": "session:xsent-01",
+        "quote": "Tortoise is the product we sell to agent teams.",
+        "search_keys": "Tortoise product sold to agent teams target segment agent teams customer",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385b9",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "source_session": "xsent-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e44d365-9ced466986f3",
+        "name": "salience decay",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-11-30T21:03:12.236479+00:00",
+        "title": "",
+        "canonical_name": "salience decay",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a22e44d365-9ced466986f3",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a22e44d365-9ced466986f3": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "salience decay",
+     "createdAt": "2026-11-30T21:03:12.236479+00:00",
+     "id": "1a22e44d365-9ced466986f3",
+     "is_episodic": false,
+     "name": "salience decay",
+     "objectKind": "product-strategy:feature",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "salience decay",
+      "createdAt": "2026-11-30T21:03:12.236479+00:00",
+      "id": "1a22e44d365-9ced466986f3",
+      "is_episodic": false,
+      "name": "salience decay",
+      "objectKind": "product-strategy:feature",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "content": "The newest capability landing inside Tortoise is salience decay.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:03:12.317844+00:00",
+        "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+        "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+        "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xsent-01",
+          "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+         ]
+        ],
+        "session_id": "xsent-01",
+        "extractedFrom": "session:xsent-01",
+        "quote": "The newest capability inside it is salience decay",
+        "search_keys": "salience decay newest capability next quarter capability what is landing",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba8c",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "source_session": "xsent-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "_to": "1a22e44d365-9ced466986f3"
+       },
+       {
+        "id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+        "content": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:03:12.383532+00:00",
+        "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+        "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+        "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xsent-01",
+          "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+         ]
+        ],
+        "session_id": "xsent-01",
+        "extractedFrom": "session:xsent-01",
+        "quote": "salience decay, which lowers a claim's weight when nothing references it for a full quarter",
+        "search_keys": "weight decay rule full quarter of non-reference claim weight decay salience decay behavior",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7fe",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "source_session": "xsent-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+        "_to": "1a22e44d365-9ced466986f3"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e44d352-68fe1f5af28c",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:03:12.219471+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a22e44d365-9ced466986f3",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a22e44d375-2cb4496b719d": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "agent teams",
+     "createdAt": "2026-11-30T21:03:12.251825+00:00",
+     "id": "1a22e44d375-2cb4496b719d",
+     "is_episodic": false,
+     "name": "agent teams",
+     "objectKind": "product-strategy:customerSegment",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "agent teams",
+      "createdAt": "2026-11-30T21:03:12.251825+00:00",
+      "id": "1a22e44d375-2cb4496b719d",
+      "is_episodic": false,
+      "name": "agent teams",
+      "objectKind": "product-strategy:customerSegment",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "content": "Tortoise is the product we sell to agent teams.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:03:12.420933+00:00",
+        "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+        "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+        "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xsent-01",
+          "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+         ]
+        ],
+        "session_id": "xsent-01",
+        "extractedFrom": "session:xsent-01",
+        "quote": "Tortoise is the product we sell to agent teams.",
+        "search_keys": "Tortoise product sold to agent teams target segment agent teams customer",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385b9",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "source_session": "xsent-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "_to": "1a22e44d375-2cb4496b719d"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise is the only item on the price list that a customer installs themselves, which is the positioning fact that distinguishes it from everything else we sell.",
+     "content_hash": "df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab3429",
+     "createdAt": "2026-11-30T21:03:12.281425+00:00",
+     "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+     "extractedFrom": "session:xsent-01",
+     "id": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+     "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+     "pointKind": "statement",
+     "quote": "Tortoise is the only item on the price list that a customer installs themselves",
+     "search_keys": "self-installed product self-install positioning only self-serve item on the price list Tortoise positioning",
+     "session_id": "xsent-01",
+     "sourceVersionTransit": [
+      [
+       "session:xsent-01",
+       "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xsent-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-11-30T21:03:12.617657+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise is the only item on the price list that a customer installs themselves, which is the positioning fact that distinguishes it from everything else we sell.",
+      "content_hash": "df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab3429",
+      "createdAt": "2026-11-30T21:03:12.281425+00:00",
+      "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+      "extractedFrom": "session:xsent-01",
+      "id": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+      "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+      "pointKind": "statement",
+      "quote": "Tortoise is the only item on the price list that a customer installs themselves",
+      "search_keys": "self-installed product self-install positioning only self-serve item on the price list Tortoise positioning",
+      "session_id": "xsent-01",
+      "sourceVersionTransit": [
+       [
+        "session:xsent-01",
+        "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xsent-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xsent-01",
+        "sourceKind": "agentSession",
+        "title": "session:xsent-01",
+        "canonicalUrl": "session:xsent-01",
+        "urlAliases": [
+         "session:xsent-01"
+        ],
+        "contentHash": "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e",
+        "ingestedAt": "2026-11-30T21:03:04.882223+00:00",
+        "is_episodic": true,
+        "sessionId": "xsent-01",
+        "capturedAt": "2026-11-30T21:03:04.882223+00:00",
+        "updatedAt": "2026-11-30T21:03:04.882223+00:00",
+        "summary": "session capture topics: quarter, actually, agent, capability, claim, customer",
+        "topics": [
+         "quarter",
+         "actually",
+         "agent",
+         "capability",
+         "claim",
+         "customer"
+        ],
+        "_searchText": "quarter, actually, agent, capability, claim, customer",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "id": "session:xsent-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+        "_to": "session:xsent-01"
+       },
+       {
+        "id": "xsent-01",
+        "created_at": "2026-11-30T21:03:04.882223+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xsent-01",
+        "_to": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e44d352-68fe1f5af28c",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:03:12.219471+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The newest capability landing inside Tortoise is salience decay.",
+     "content_hash": "ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba8c",
+     "createdAt": "2026-11-30T21:03:12.317844+00:00",
+     "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+     "extractedFrom": "session:xsent-01",
+     "id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+     "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+     "pointKind": "statement",
+     "quote": "The newest capability inside it is salience decay",
+     "search_keys": "salience decay newest capability next quarter capability what is landing",
+     "session_id": "xsent-01",
+     "sourceVersionTransit": [
+      [
+       "session:xsent-01",
+       "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xsent-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-11-30T21:03:12.617657+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The newest capability landing inside Tortoise is salience decay.",
+      "content_hash": "ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba8c",
+      "createdAt": "2026-11-30T21:03:12.317844+00:00",
+      "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+      "extractedFrom": "session:xsent-01",
+      "id": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+      "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+      "pointKind": "statement",
+      "quote": "The newest capability inside it is salience decay",
+      "search_keys": "salience decay newest capability next quarter capability what is landing",
+      "session_id": "xsent-01",
+      "sourceVersionTransit": [
+       [
+        "session:xsent-01",
+        "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xsent-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xsent-01",
+        "sourceKind": "agentSession",
+        "title": "session:xsent-01",
+        "canonicalUrl": "session:xsent-01",
+        "urlAliases": [
+         "session:xsent-01"
+        ],
+        "contentHash": "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e",
+        "ingestedAt": "2026-11-30T21:03:04.882223+00:00",
+        "is_episodic": true,
+        "sessionId": "xsent-01",
+        "capturedAt": "2026-11-30T21:03:04.882223+00:00",
+        "updatedAt": "2026-11-30T21:03:04.882223+00:00",
+        "summary": "session capture topics: quarter, actually, agent, capability, claim, customer",
+        "topics": [
+         "quarter",
+         "actually",
+         "agent",
+         "capability",
+         "claim",
+         "customer"
+        ],
+        "_searchText": "quarter, actually, agent, capability, claim, customer",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "id": "session:xsent-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "_to": "session:xsent-01"
+       },
+       {
+        "id": "xsent-01",
+        "created_at": "2026-11-30T21:03:04.882223+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xsent-01",
+        "_to": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e44d352-68fe1f5af28c",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:03:12.219471+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       },
+       {
+        "id": "1a22e44d365-9ced466986f3",
+        "name": "salience decay",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-11-30T21:03:12.236479+00:00",
+        "title": "",
+        "canonical_name": "salience decay",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba",
+        "_to": "1a22e44d365-9ced466986f3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+     "content_hash": "7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7fe",
+     "createdAt": "2026-11-30T21:03:12.383532+00:00",
+     "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+     "extractedFrom": "session:xsent-01",
+     "id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+     "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+     "pointKind": "statement",
+     "quote": "salience decay, which lowers a claim's weight when nothing references it for a full quarter",
+     "search_keys": "weight decay rule full quarter of non-reference claim weight decay salience decay behavior",
+     "session_id": "xsent-01",
+     "sourceVersionTransit": [
+      [
+       "session:xsent-01",
+       "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xsent-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-11-30T21:03:12.617657+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Salience decay lowers a claim's weight when nothing references it for a full quarter.",
+      "content_hash": "7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7fe",
+      "createdAt": "2026-11-30T21:03:12.383532+00:00",
+      "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+      "extractedFrom": "session:xsent-01",
+      "id": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+      "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+      "pointKind": "statement",
+      "quote": "salience decay, which lowers a claim's weight when nothing references it for a full quarter",
+      "search_keys": "weight decay rule full quarter of non-reference claim weight decay salience decay behavior",
+      "session_id": "xsent-01",
+      "sourceVersionTransit": [
+       [
+        "session:xsent-01",
+        "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xsent-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xsent-01",
+        "sourceKind": "agentSession",
+        "title": "session:xsent-01",
+        "canonicalUrl": "session:xsent-01",
+        "urlAliases": [
+         "session:xsent-01"
+        ],
+        "contentHash": "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e",
+        "ingestedAt": "2026-11-30T21:03:04.882223+00:00",
+        "is_episodic": true,
+        "sessionId": "xsent-01",
+        "capturedAt": "2026-11-30T21:03:04.882223+00:00",
+        "updatedAt": "2026-11-30T21:03:04.882223+00:00",
+        "summary": "session capture topics: quarter, actually, agent, capability, claim, customer",
+        "topics": [
+         "quarter",
+         "actually",
+         "agent",
+         "capability",
+         "claim",
+         "customer"
+        ],
+        "_searchText": "quarter, actually, agent, capability, claim, customer",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "id": "session:xsent-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+        "_to": "session:xsent-01"
+       },
+       {
+        "id": "xsent-01",
+        "created_at": "2026-11-30T21:03:04.882223+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xsent-01",
+        "_to": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e44d365-9ced466986f3",
+        "name": "salience decay",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-11-30T21:03:12.236479+00:00",
+        "title": "",
+        "canonical_name": "salience decay",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7",
+        "_to": "1a22e44d365-9ced466986f3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise is the product we sell to agent teams.",
+     "content_hash": "f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385b9",
+     "createdAt": "2026-11-30T21:03:12.420933+00:00",
+     "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+     "extractedFrom": "session:xsent-01",
+     "id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+     "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+     "pointKind": "statement",
+     "quote": "Tortoise is the product we sell to agent teams.",
+     "search_keys": "Tortoise product sold to agent teams target segment agent teams customer",
+     "session_id": "xsent-01",
+     "sourceVersionTransit": [
+      [
+       "session:xsent-01",
+       "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xsent-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-11-30T21:03:12.617657+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise is the product we sell to agent teams.",
+      "content_hash": "f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385b9",
+      "createdAt": "2026-11-30T21:03:12.420933+00:00",
+      "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+      "extractedFrom": "session:xsent-01",
+      "id": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+      "ingested_at": "2026-11-30T21:03:04.882223+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:03:12.617657+00:00",
+      "pointKind": "statement",
+      "quote": "Tortoise is the product we sell to agent teams.",
+      "search_keys": "Tortoise product sold to agent teams target segment agent teams customer",
+      "session_id": "xsent-01",
+      "sourceVersionTransit": [
+       [
+        "session:xsent-01",
+        "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xsent-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-11-30T21:03:12.617657+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xsent-01",
+        "sourceKind": "agentSession",
+        "title": "session:xsent-01",
+        "canonicalUrl": "session:xsent-01",
+        "urlAliases": [
+         "session:xsent-01"
+        ],
+        "contentHash": "d6a3b5b077eba34e4cff005009371d47ab6e6586ae0609bd87b39abbab87579e",
+        "ingestedAt": "2026-11-30T21:03:04.882223+00:00",
+        "is_episodic": true,
+        "sessionId": "xsent-01",
+        "capturedAt": "2026-11-30T21:03:04.882223+00:00",
+        "updatedAt": "2026-11-30T21:03:04.882223+00:00",
+        "summary": "session capture topics: quarter, actually, agent, capability, claim, customer",
+        "topics": [
+         "quarter",
+         "actually",
+         "agent",
+         "capability",
+         "claim",
+         "customer"
+        ],
+        "_searchText": "quarter, actually, agent, capability, claim, customer",
+        "eventId": "ev_3e52de4ceab718e5b310a7521317f4555cf175203c131d0049d39af322b358",
+        "id": "session:xsent-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "_to": "session:xsent-01"
+       },
+       {
+        "id": "xsent-01",
+        "created_at": "2026-11-30T21:03:04.882223+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xsent-01",
+        "_to": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e44d352-68fe1f5af28c",
+        "name": "Tortoise",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:03:12.219471+00:00",
+        "title": "",
+        "canonical_name": "tortoise",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "_to": "1a22e44d352-68fe1f5af28c"
+       },
+       {
+        "id": "1a22e44d375-2cb4496b719d",
+        "name": "agent teams",
+        "objectKind": "product-strategy:customerSegment",
+        "createdAt": "2026-11-30T21:03:12.251825+00:00",
+        "title": "",
+        "canonical_name": "agent teams",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385",
+        "_to": "1a22e44d375-2cb4496b719d"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a22e44d365-9ced466986f3": [],
+  "1a22e44d352-68fe1f5af28c": [],
+  "pt_df54c987d4fa894318a6cf8018d7b2caeb21531ec1b6fa7edfdc54e987ab34": [],
+  "pt_ff4b20c73b9d8eef43f1e5ebe1110a1f6baeb6543c4d7d0a37f01227fa79ba": [],
+  "pt_7ba15109b7df74fc875a3f23d152811e674a1c3d456b5eaf3b880f24baa5a7": [],
+  "pt_f5a90e43dc33ce7e9f1f7c2749355c1a2b439b7df544f2252fd6d4441ec385": [],
+  "1a22e44d375-2cb4496b719d": []
+ },
+ "sources": [
+  {
+   "url": "session:xsent-01",
+   "sourceKind": "agentSession",
+   "points": 4
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 6,
+  "Event": 1,
+  "Subject": 0,
+  "Object": 3,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 9.26,
+ "usage": {
+  "prompt_tokens": 21725,
+  "completion_tokens": 1285,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001119
+ }
+}

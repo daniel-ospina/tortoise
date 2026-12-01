@@ -1,0 +1,4448 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-portfolio-reuse",
+ "isolates": "the INVERSE of over-merge: one module genuinely serves two products, so it must be ONE entity with TWO edges",
+ "graph": "t14911_product_strategy_t_portfolio_reuse",
+ "docs": [
+  "reuse-01"
+ ],
+ "started_at": 1796072657.5439327,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-11-30T21:04:17.692057+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "reuse-01",
+   "title": "Shared module \u2014 audit log",
+   "turns": 2,
+   "chars": 223,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796072657.705209,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "reuse-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "kind": "statement",
+      "text": "Alpha and Beta were believed to be separate products with independent codebases.",
+      "props": {
+       "quote": "We believed Alpha and Beta were separate products with independent codebases.",
+       "search_keys": [
+        "independent codebases",
+        "separate products",
+        "Alpha Beta independence",
+        "prior belief"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+      "kind": "statement",
+      "text": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+      "props": {
+       "quote": "they deliberately share the audit-log module \u2014 built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+       "search_keys": [
+        "shared audit-log module",
+        "shared code",
+        "common module",
+        "fix ships to both"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+      "kind": "statement",
+      "text": "The sharing of the audit-log module is intentional, not accidental duplication.",
+      "props": {
+       "quote": "The reasoning: the sharing is intentional (not accidental duplication)",
+       "search_keys": [
+        "intentional sharing",
+        "not accidental duplication",
+        "deliberate reuse"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+      "kind": "statement",
+      "text": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+      "props": {
+       "quote": "which supports treating the platform team as the owner of that module",
+       "search_keys": [
+        "platform team owns audit-log",
+        "module ownership",
+        "owner of audit-log module"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+      "kind": "statement",
+      "text": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+      "props": {
+       "quote": "they are not fully independent, and the shared audit-log module is a single point of maintenance and a shared blast radius for fixes",
+       "search_keys": [
+        "shared blast radius",
+        "single point of maintenance",
+        "product coupling",
+        "not fully independent"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+      "kind": "statement",
+      "text": "A change to audit-logging in one product is not isolated from the other.",
+      "props": {
+       "quote": "tempers any assumption that a change to audit-logging in one product is isolated from the other",
+       "search_keys": [
+        "audit-logging change isolation",
+        "cross-product impact",
+        "coupled change"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "reuse-01",
+    "turns": 2,
+    "extracted": 6,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'Alpha and Beta were believed to be separ' has no resolvable source turn (no quote match)",
+     "point 'The sharing of the audit-log module is i' has no resolvable source turn (no quote match)",
+     "point 'The intentional sharing supports treatin' has no resolvable source turn (no quote match)",
+     "point 'Alpha and Beta are not fully independent' has no resolvable source turn (no quote match)",
+     "point 'A change to audit-logging in one product' has no resolvable source turn (no quote match)",
+     "UnapprovedKindNamespace: entity write failed for the audit-log module: refused objectKind='dev:code': it names the ontology pack namespace 'dev', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (product-strategy); with user approval, add the 'dev' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "1 extracted entit(y/ies) failed to write",
+     "narrative relation not written (#11237): dependsOn 'Alpha' \u2192 'the audit-log module' \u2014 the endpoint 'the audit-log module' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): dependsOn 'Beta' \u2192 'the audit-log module' \u2014 the endpoint 'the audit-log module' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): ownedBy 'the platform team' \u2192 'the audit-log module' \u2014 the endpoint 'the audit-log module' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 4,
+     "events": 0,
+     "points": 6,
+     "operators": 5,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 1,
+     "search_queries": 14,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 3,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 9.7,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22660,
+      "completion_tokens": 2119,
+      "prompt_cache_hit_tokens": 16384,
+      "prompt_cache_miss_tokens": 6276,
+      "cost_usd": 0.001517,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1654,
+          "completion_tokens": 131,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 246,
+          "cost_usd": 7.5e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9757,
+          "completion_tokens": 1948,
+          "prompt_cache_hit_tokens": 9344,
+          "prompt_cache_miss_tokens": 413,
+          "cost_usd": 0.000629,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11249,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5617,
+          "cost_usd": 0.000813,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1948,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 692
+      },
+      "map": {
+       "items": {
+        "entities": 4,
+        "events": 0,
+        "points": 6,
+        "operators": 5
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 14,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 4,
+       "events": 0,
+       "points": 6,
+       "operators": 5,
+       "committed": 6
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [],
+     "drops": [
+      {
+       "src": "Alpha",
+       "dst": "the audit-log module",
+       "predicate": "dependsOn",
+       "reason": "the endpoint 'the audit-log module' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "Beta",
+       "dst": "the audit-log module",
+       "predicate": "dependsOn",
+       "reason": "the endpoint 'the audit-log module' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "the platform team",
+       "dst": "the audit-log module",
+       "predicate": "ownedBy",
+       "reason": "the endpoint 'the audit-log module' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      }
+     ],
+     "collapsed": [],
+     "written": 0,
+     "dropped": 3,
+     "folded": 0,
+     "write_paths": {},
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "label": "Alpha and Beta were believed to"
+     },
+     {
+      "point_id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+      "label": "Alpha and Beta deliberately share the"
+     },
+     {
+      "point_id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+      "label": "The sharing of the audit-log module"
+     },
+     {
+      "point_id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+      "label": "The intentional sharing supports treating the"
+     },
+     {
+      "point_id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+      "label": "Alpha and Beta are not fully"
+     },
+     {
+      "point_id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+      "label": "A change to audit-logging in one"
+     }
+    ],
+    "graph_ops": {
+     "total": 645,
+     "read": 559,
+     "write": 86,
+     "by_phase": {
+      "session_store": {
+       "read": 21,
+       "write": 10,
+       "total": 31
+      },
+      "extraction": {
+       "read": 367,
+       "write": 0,
+       "total": 367
+      },
+      "commit": {
+       "read": 0,
+       "write": 53,
+       "total": 53
+      },
+      "belief": {
+       "read": 171,
+       "write": 23,
+       "total": 194
+      }
+     }
+    }
+   },
+   "wall_s": 10.59,
+   "taxonomy_after": {
+    "Point": 13,
+    "Event": 1,
+    "Subject": 1,
+    "Object": 2,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 13,
+   "Event": 1,
+   "Subject": 1,
+   "Object": 2,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Shared module \u2014 audit log": [
+   {
+    "id": "reuse-01_t0",
+    "content": "[user] Do Alpha and Beta share any code?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "[user] Do Alpha and Beta share any code?",
+    "scores": {
+     "fts": 1.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 1.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+    "content": "A change to audit-logging in one product is not isolated from the other.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a22e45fada-03fcdf89f8ec",
+      "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.077991,
+       "variance": 0.007146,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:04:27.506802+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.75,
+    "snippet": "A change to audit-logging in one product is not isolated from the other.",
+    "scores": {
+     "fts": 0.75,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.75
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "tempers any assumption that a change to audit-logging in one product is isolated from the other"
+   },
+   {
+    "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+    "content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a22e45fa65-15fe46db8e81",
+      "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.077991,
+       "variance": 0.007146,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:04:27.506802+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a22e45faa5-1c1914c8d8ff",
+      "related_id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:04:27.622513+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.2,
+    "snippet": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+    "scores": {
+     "fts": 0.2,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.2
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.07091,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "they deliberately share the audit-log module \u2014 built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+    "content": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a22e45faa5-1c1914c8d8ff",
+      "related_id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07091,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:04:27.548105+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject": {
+     "id": "1a22e45f968-f4986cc37ea9",
+     "name": "the platform team",
+     "kind": "core:team",
+     "status": "live"
+    },
+    "quote": "which supports treating the platform team as the owner of that module"
+   },
+   {
+    "id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+    "content": "The sharing of the audit-log module is intentional, not accidental duplication.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a22e45fa89-f42fd8cf5d7f",
+      "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.077991,
+       "variance": 0.007146,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:04:27.506802+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The sharing of the audit-log module is intentional, not accidental duplication.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "The reasoning: the sharing is intentional (not accidental duplication)"
+   },
+   {
+    "id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+    "content": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a22e45fac0-491e6c4c3075",
+      "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.077991,
+       "variance": 0.007146,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:04:27.506802+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "they are not fully independent, and the shared audit-log module is a single point of maintenance and a shared blast radius for fixes"
+   },
+   {
+    "id": "reuse-01_t1",
+    "content": "[assistant] Yes, and deliberately so. Both Alpha and Beta use the same audit-log module. It is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "reuse-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Yes, and deliberately so. Both Alpha and Beta use the same audit-log module. It is built and maintained once by the platform team and consumed by both products, so a fix to it ships to bot",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 13,
+   "Event": 1,
+   "Subject": 1,
+   "Object": 2,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 8,
+   "operators": 5,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:reuse-01",
+    "sourceKind": "agentSession",
+    "points": 6
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 13,
+    "Event": 1,
+    "Subject": 1,
+    "Object": 2,
+    "Source": 1
+   },
+   "total_entities": 18
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 13,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 6,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'Alpha and Beta were believed to be separate products with independent codebases.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'The sharing of the audit-log module is intentional, not accidental duplication.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'The intentional sharing supports treating the platform team as the owner of the audit-log module.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'A change to audit-logging in one product is not isolated from the other.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 6,
+    "high": 0,
+    "medium": 6,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-11-30T21:04:28.290071+00:00",
+   "last_pass_output": 6,
+   "last_belief_write_count": 6,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 5,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 6,
+    "ep_reachable_claims": 6,
+    "belief_present": 6,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 6,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 6,
+     "window_reachable": 6,
+     "graph_ep_reachable": 6
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:reuse-01",
+    "sourceKind": "agentSession",
+    "points": 6
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 13,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 6,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'Alpha and Beta were believed to be separate products with independent codebases.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'The sharing of the audit-log module is intentional, not accidental duplication.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'The intentional sharing supports treating the platform team as the owner of the audit-log module.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:reuse-01",
+       "detail": "Source 'session:reuse-01' (backing evidence 'A change to audit-logging in one product is not isolated from the other.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:reuse-01', tier='T0'..'T4') or tortoise_register_source('session:reuse-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 6,
+    "high": 0,
+    "medium": 6,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 13,
+   "Event": 1,
+   "Subject": 1,
+   "Object": 2,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 8,
+   "operators": 5,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 13,
+    "Event": 1,
+    "Subject": 1,
+    "Object": 2,
+    "Source": 1
+   },
+   "total_entities": 18
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a22e45f968-f4986cc37ea9",
+     "content": "the platform team",
+     "point_kind": "core:team",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "the platform team",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     }
+    }
+   ]
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 2,
+   "rows": [
+    {
+     "id": "1a22e45f94d-34fcb523b34e",
+     "content": "Beta",
+     "point_kind": "product-strategy:product",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Beta",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    },
+    {
+     "id": "1a22e45f93b-551ebcad6f37",
+     "content": "Alpha",
+     "point_kind": "product-strategy:product",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Alpha",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a22e45f968-f4986cc37ea9",
+   "kind": "core:team",
+   "layer": "subject",
+   "name": "the platform team",
+   "row": {
+    "id": "1a22e45f968-f4986cc37ea9",
+    "content": "the platform team",
+    "point_kind": "core:team",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "the platform team",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    }
+   }
+  },
+  {
+   "id": "1a22e45f94d-34fcb523b34e",
+   "kind": "product-strategy:product",
+   "layer": "object",
+   "name": "Beta",
+   "row": {
+    "id": "1a22e45f94d-34fcb523b34e",
+    "content": "Beta",
+    "point_kind": "product-strategy:product",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Beta",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a22e45f93b-551ebcad6f37",
+   "kind": "product-strategy:product",
+   "layer": "object",
+   "name": "Alpha",
+   "row": {
+    "id": "1a22e45f93b-551ebcad6f37",
+    "content": "Alpha",
+    "point_kind": "product-strategy:product",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Alpha",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a22e45f968-f4986cc37ea9": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "platform team",
+     "createdAt": "2026-11-30T21:04:27.496255+00:00",
+     "id": "1a22e45f968-f4986cc37ea9",
+     "is_episodic": false,
+     "name": "the platform team",
+     "subjectKind": "core:team"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "platform team",
+      "createdAt": "2026-11-30T21:04:27.496255+00:00",
+      "id": "1a22e45f968-f4986cc37ea9",
+      "is_episodic": false,
+      "name": "the platform team",
+      "subjectKind": "core:team",
+      "type": "Subject"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+        "content": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.622513+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "which supports treating the platform team as the owner of that module",
+        "search_keys": "platform team owns audit-log module ownership owner of audit-log module",
+        "is_episodic": false,
+        "content_hash": "d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922dedff",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+        "_to": "1a22e45f968-f4986cc37ea9"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a22e45f94d-34fcb523b34e": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "beta",
+     "createdAt": "2026-11-30T21:04:27.476199+00:00",
+     "id": "1a22e45f94d-34fcb523b34e",
+     "is_episodic": false,
+     "name": "Beta",
+     "objectKind": "product-strategy:product",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "beta",
+      "createdAt": "2026-11-30T21:04:27.476199+00:00",
+      "id": "1a22e45f94d-34fcb523b34e",
+      "is_episodic": false,
+      "name": "Beta",
+      "objectKind": "product-strategy:product",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "content": "Alpha and Beta were believed to be separate products with independent codebases.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.506802+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 8.35645835196592,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "We believed Alpha and Beta were separate products with independent codebases.",
+        "search_keys": "independent codebases separate products Alpha Beta independence prior belief",
+        "is_episodic": false,
+        "content_hash": "7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e84703627b",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.0779914625939918,
+        "posterior_alpha": 0.706861577235709,
+        "posterior_beta": 8.35645835196592,
+        "ep_alpha": 0.706861577235709,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       },
+       {
+        "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.548105+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.26280221741305,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "they deliberately share the audit-log module \u2014 built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+        "search_keys": "shared audit-log module shared code common module fix ships to both",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb21070f",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26280221741304,
+        "posterior_beta": 1.26280221741305,
+        "ep_alpha": 1.26280221741304,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       },
+       {
+        "id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "content": "The sharing of the audit-log module is intentional, not accidental duplication.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.589193+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "The reasoning: the sharing is intentional (not accidental duplication)",
+        "search_keys": "intentional sharing not accidental duplication deliberate reuse",
+        "is_episodic": false,
+        "content_hash": "264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e9788",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       },
+       {
+        "id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "content": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.666208+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "they are not fully independent, and the shared audit-log module is a single point of maintenance and a shared blast radius for fixes",
+        "search_keys": "shared blast radius single point of maintenance product coupling not fully independent",
+        "is_episodic": false,
+        "content_hash": "07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e871299",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       },
+       {
+        "id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "content": "A change to audit-logging in one product is not isolated from the other.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.708179+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "tempers any assumption that a change to audit-logging in one product is isolated from the other",
+        "search_keys": "audit-logging change isolation cross-product impact coupled change",
+        "is_episodic": false,
+        "content_hash": "84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1ce",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a22e45f93b-551ebcad6f37": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "alpha",
+     "createdAt": "2026-11-30T21:04:27.459546+00:00",
+     "id": "1a22e45f93b-551ebcad6f37",
+     "is_episodic": false,
+     "name": "Alpha",
+     "objectKind": "product-strategy:product",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "alpha",
+      "createdAt": "2026-11-30T21:04:27.459546+00:00",
+      "id": "1a22e45f93b-551ebcad6f37",
+      "is_episodic": false,
+      "name": "Alpha",
+      "objectKind": "product-strategy:product",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "content": "Alpha and Beta were believed to be separate products with independent codebases.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.506802+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 8.35645835196592,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "We believed Alpha and Beta were separate products with independent codebases.",
+        "search_keys": "independent codebases separate products Alpha Beta independence prior belief",
+        "is_episodic": false,
+        "content_hash": "7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e84703627b",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.0779914625939918,
+        "posterior_alpha": 0.706861577235709,
+        "posterior_beta": 8.35645835196592,
+        "ep_alpha": 0.706861577235709,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.548105+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.26280221741305,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "they deliberately share the audit-log module \u2014 built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+        "search_keys": "shared audit-log module shared code common module fix ships to both",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb21070f",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26280221741304,
+        "posterior_beta": 1.26280221741305,
+        "ep_alpha": 1.26280221741304,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "content": "The sharing of the audit-log module is intentional, not accidental duplication.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.589193+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "The reasoning: the sharing is intentional (not accidental duplication)",
+        "search_keys": "intentional sharing not accidental duplication deliberate reuse",
+        "is_episodic": false,
+        "content_hash": "264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e9788",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "content": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.666208+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "they are not fully independent, and the shared audit-log module is a single point of maintenance and a shared blast radius for fixes",
+        "search_keys": "shared blast radius single point of maintenance product coupling not fully independent",
+        "is_episodic": false,
+        "content_hash": "07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e871299",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "content": "A change to audit-logging in one product is not isolated from the other.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:04:27.708179+00:00",
+        "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:reuse-01",
+          "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+         ]
+        ],
+        "session_id": "reuse-01",
+        "extractedFrom": "session:reuse-01",
+        "quote": "tempers any assumption that a change to audit-logging in one product is isolated from the other",
+        "search_keys": "audit-logging change isolation cross-product impact coupled change",
+        "is_episodic": false,
+        "content_hash": "84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1ce",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.0779914625939918,
+     "content": "Alpha and Beta were believed to be separate products with independent codebases.",
+     "content_hash": "7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e84703627b",
+     "createdAt": "2026-11-30T21:04:27.506802+00:00",
+     "ep_alpha": 0.706861577235709,
+     "ep_beta": 8.35645835196592,
+     "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+     "extractedFrom": "session:reuse-01",
+     "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.706861577235709,
+     "posterior_beta": 8.35645835196592,
+     "quote": "We believed Alpha and Beta were separate products with independent codebases.",
+     "search_keys": "independent codebases separate products Alpha Beta independence prior belief",
+     "session_id": "reuse-01",
+     "sourceVersionTransit": [
+      [
+       "session:reuse-01",
+       "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "reuse-01",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:04:28.235715+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.0779914625939918,
+      "content": "Alpha and Beta were believed to be separate products with independent codebases.",
+      "content_hash": "7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e84703627b",
+      "createdAt": "2026-11-30T21:04:27.506802+00:00",
+      "ep_alpha": 0.706861577235709,
+      "ep_beta": 8.35645835196592,
+      "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+      "extractedFrom": "session:reuse-01",
+      "id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+      "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.706861577235709,
+      "posterior_beta": 8.35645835196592,
+      "quote": "We believed Alpha and Beta were separate products with independent codebases.",
+      "search_keys": "independent codebases separate products Alpha Beta independence prior belief",
+      "session_id": "reuse-01",
+      "sourceVersionTransit": [
+       [
+        "session:reuse-01",
+        "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "reuse-01",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:reuse-01",
+        "sourceKind": "agentSession",
+        "title": "session:reuse-01",
+        "canonicalUrl": "session:reuse-01",
+        "urlAliases": [
+         "session:reuse-01"
+        ],
+        "contentHash": "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f",
+        "ingestedAt": "2026-11-30T21:04:17.705304+00:00",
+        "is_episodic": true,
+        "sessionId": "reuse-01",
+        "capturedAt": "2026-11-30T21:04:17.705304+00:00",
+        "updatedAt": "2026-11-30T21:04:17.705304+00:00",
+        "summary": "session capture topics: alpha, beta, audit-log, built, code, consumed",
+        "topics": [
+         "alpha",
+         "beta",
+         "audit-log",
+         "built",
+         "code",
+         "consumed"
+        ],
+        "_searchText": "alpha, beta, audit-log, built, code, consumed",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "id": "session:reuse-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "session:reuse-01"
+       },
+       {
+        "id": "1a22e45fa65-15fe46db8e81",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45fa65-15fe46db8e81"
+       },
+       {
+        "id": "1a22e45fa89-f42fd8cf5d7f",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45fa89-f42fd8cf5d7f"
+       },
+       {
+        "id": "1a22e45fac0-491e6c4c3075",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45fac0-491e6c4c3075"
+       },
+       {
+        "id": "1a22e45fada-03fcdf89f8ec",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45fada-03fcdf89f8ec"
+       },
+       {
+        "id": "reuse-01",
+        "created_at": "2026-11-30T21:04:17.705304+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "reuse-01",
+        "_to": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e45f93b-551ebcad6f37",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.459546+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "1a22e45f94d-34fcb523b34e",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.476199+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+     "content_hash": "ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb21070f",
+     "createdAt": "2026-11-30T21:04:27.548105+00:00",
+     "ep_alpha": 1.26280221741304,
+     "ep_beta": 1.26280221741305,
+     "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+     "extractedFrom": "session:reuse-01",
+     "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.26280221741304,
+     "posterior_beta": 1.26280221741305,
+     "quote": "they deliberately share the audit-log module \u2014 built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+     "search_keys": "shared audit-log module shared code common module fix ships to both",
+     "session_id": "reuse-01",
+     "sourceVersionTransit": [
+      [
+       "session:reuse-01",
+       "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "reuse-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-11-30T21:04:28.235715+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+      "content_hash": "ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb21070f",
+      "createdAt": "2026-11-30T21:04:27.548105+00:00",
+      "ep_alpha": 1.26280221741304,
+      "ep_beta": 1.26280221741305,
+      "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+      "extractedFrom": "session:reuse-01",
+      "id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+      "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.26280221741304,
+      "posterior_beta": 1.26280221741305,
+      "quote": "they deliberately share the audit-log module \u2014 built and maintained once by the platform team and consumed by both products, so a fix to it ships to both",
+      "search_keys": "shared audit-log module shared code common module fix ships to both",
+      "session_id": "reuse-01",
+      "sourceVersionTransit": [
+       [
+        "session:reuse-01",
+        "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "reuse-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:reuse-01",
+        "sourceKind": "agentSession",
+        "title": "session:reuse-01",
+        "canonicalUrl": "session:reuse-01",
+        "urlAliases": [
+         "session:reuse-01"
+        ],
+        "contentHash": "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f",
+        "ingestedAt": "2026-11-30T21:04:17.705304+00:00",
+        "is_episodic": true,
+        "sessionId": "reuse-01",
+        "capturedAt": "2026-11-30T21:04:17.705304+00:00",
+        "updatedAt": "2026-11-30T21:04:17.705304+00:00",
+        "summary": "session capture topics: alpha, beta, audit-log, built, code, consumed",
+        "topics": [
+         "alpha",
+         "beta",
+         "audit-log",
+         "built",
+         "code",
+         "consumed"
+        ],
+        "_searchText": "alpha, beta, audit-log, built, code, consumed",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "id": "session:reuse-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "session:reuse-01"
+       },
+       {
+        "id": "1a22e45fa65-15fe46db8e81",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "1a22e45fa65-15fe46db8e81"
+       },
+       {
+        "id": "1a22e45faa5-1c1914c8d8ff",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "1a22e45faa5-1c1914c8d8ff"
+       },
+       {
+        "id": "reuse-01",
+        "created_at": "2026-11-30T21:04:17.705304+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "reuse-01",
+        "_to": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e45f93b-551ebcad6f37",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.459546+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "1a22e45f94d-34fcb523b34e",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.476199+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The sharing of the audit-log module is intentional, not accidental duplication.",
+     "content_hash": "264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e9788",
+     "createdAt": "2026-11-30T21:04:27.589193+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+     "extractedFrom": "session:reuse-01",
+     "id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "The reasoning: the sharing is intentional (not accidental duplication)",
+     "search_keys": "intentional sharing not accidental duplication deliberate reuse",
+     "session_id": "reuse-01",
+     "sourceVersionTransit": [
+      [
+       "session:reuse-01",
+       "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "reuse-01",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:04:28.235715+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The sharing of the audit-log module is intentional, not accidental duplication.",
+      "content_hash": "264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e9788",
+      "createdAt": "2026-11-30T21:04:27.589193+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+      "extractedFrom": "session:reuse-01",
+      "id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+      "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "The reasoning: the sharing is intentional (not accidental duplication)",
+      "search_keys": "intentional sharing not accidental duplication deliberate reuse",
+      "session_id": "reuse-01",
+      "sourceVersionTransit": [
+       [
+        "session:reuse-01",
+        "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "reuse-01",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:reuse-01",
+        "sourceKind": "agentSession",
+        "title": "session:reuse-01",
+        "canonicalUrl": "session:reuse-01",
+        "urlAliases": [
+         "session:reuse-01"
+        ],
+        "contentHash": "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f",
+        "ingestedAt": "2026-11-30T21:04:17.705304+00:00",
+        "is_episodic": true,
+        "sessionId": "reuse-01",
+        "capturedAt": "2026-11-30T21:04:17.705304+00:00",
+        "updatedAt": "2026-11-30T21:04:17.705304+00:00",
+        "summary": "session capture topics: alpha, beta, audit-log, built, code, consumed",
+        "topics": [
+         "alpha",
+         "beta",
+         "audit-log",
+         "built",
+         "code",
+         "consumed"
+        ],
+        "_searchText": "alpha, beta, audit-log, built, code, consumed",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "id": "session:reuse-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "_to": "session:reuse-01"
+       },
+       {
+        "id": "1a22e45fa89-f42fd8cf5d7f",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "_to": "1a22e45fa89-f42fd8cf5d7f"
+       },
+       {
+        "id": "reuse-01",
+        "created_at": "2026-11-30T21:04:17.705304+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "reuse-01",
+        "_to": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e45f93b-551ebcad6f37",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.459546+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "1a22e45f94d-34fcb523b34e",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.476199+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+     "content_hash": "d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922dedff",
+     "createdAt": "2026-11-30T21:04:27.622513+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+     "extractedFrom": "session:reuse-01",
+     "id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "which supports treating the platform team as the owner of that module",
+     "search_keys": "platform team owns audit-log module ownership owner of audit-log module",
+     "session_id": "reuse-01",
+     "sourceVersionTransit": [
+      [
+       "session:reuse-01",
+       "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "reuse-01",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:04:28.235715+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+      "content_hash": "d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922dedff",
+      "createdAt": "2026-11-30T21:04:27.622513+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+      "extractedFrom": "session:reuse-01",
+      "id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+      "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "which supports treating the platform team as the owner of that module",
+      "search_keys": "platform team owns audit-log module ownership owner of audit-log module",
+      "session_id": "reuse-01",
+      "sourceVersionTransit": [
+       [
+        "session:reuse-01",
+        "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "reuse-01",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:reuse-01",
+        "sourceKind": "agentSession",
+        "title": "session:reuse-01",
+        "canonicalUrl": "session:reuse-01",
+        "urlAliases": [
+         "session:reuse-01"
+        ],
+        "contentHash": "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f",
+        "ingestedAt": "2026-11-30T21:04:17.705304+00:00",
+        "is_episodic": true,
+        "sessionId": "reuse-01",
+        "capturedAt": "2026-11-30T21:04:17.705304+00:00",
+        "updatedAt": "2026-11-30T21:04:17.705304+00:00",
+        "summary": "session capture topics: alpha, beta, audit-log, built, code, consumed",
+        "topics": [
+         "alpha",
+         "beta",
+         "audit-log",
+         "built",
+         "code",
+         "consumed"
+        ],
+        "_searchText": "alpha, beta, audit-log, built, code, consumed",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "id": "session:reuse-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+        "_to": "session:reuse-01"
+       },
+       {
+        "id": "1a22e45faa5-1c1914c8d8ff",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+        "_to": "1a22e45faa5-1c1914c8d8ff"
+       },
+       {
+        "id": "reuse-01",
+        "created_at": "2026-11-30T21:04:17.705304+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "reuse-01",
+        "_to": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a22e45f968-f4986cc37ea9",
+        "name": "the platform team",
+        "subjectKind": "core:team",
+        "createdAt": "2026-11-30T21:04:27.496255+00:00",
+        "canonical_name": "platform team",
+        "is_episodic": false,
+        "type": "Subject",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+        "_to": "1a22e45f968-f4986cc37ea9"
+       }
+      ],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+     "content_hash": "07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e871299",
+     "createdAt": "2026-11-30T21:04:27.666208+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+     "extractedFrom": "session:reuse-01",
+     "id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "they are not fully independent, and the shared audit-log module is a single point of maintenance and a shared blast radius for fixes",
+     "search_keys": "shared blast radius single point of maintenance product coupling not fully independent",
+     "session_id": "reuse-01",
+     "sourceVersionTransit": [
+      [
+       "session:reuse-01",
+       "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "reuse-01",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:04:28.235715+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+      "content_hash": "07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e871299",
+      "createdAt": "2026-11-30T21:04:27.666208+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+      "extractedFrom": "session:reuse-01",
+      "id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+      "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "they are not fully independent, and the shared audit-log module is a single point of maintenance and a shared blast radius for fixes",
+      "search_keys": "shared blast radius single point of maintenance product coupling not fully independent",
+      "session_id": "reuse-01",
+      "sourceVersionTransit": [
+       [
+        "session:reuse-01",
+        "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "reuse-01",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:reuse-01",
+        "sourceKind": "agentSession",
+        "title": "session:reuse-01",
+        "canonicalUrl": "session:reuse-01",
+        "urlAliases": [
+         "session:reuse-01"
+        ],
+        "contentHash": "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f",
+        "ingestedAt": "2026-11-30T21:04:17.705304+00:00",
+        "is_episodic": true,
+        "sessionId": "reuse-01",
+        "capturedAt": "2026-11-30T21:04:17.705304+00:00",
+        "updatedAt": "2026-11-30T21:04:17.705304+00:00",
+        "summary": "session capture topics: alpha, beta, audit-log, built, code, consumed",
+        "topics": [
+         "alpha",
+         "beta",
+         "audit-log",
+         "built",
+         "code",
+         "consumed"
+        ],
+        "_searchText": "alpha, beta, audit-log, built, code, consumed",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "id": "session:reuse-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "_to": "session:reuse-01"
+       },
+       {
+        "id": "1a22e45fac0-491e6c4c3075",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "_to": "1a22e45fac0-491e6c4c3075"
+       },
+       {
+        "id": "reuse-01",
+        "created_at": "2026-11-30T21:04:17.705304+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "reuse-01",
+        "_to": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e45f93b-551ebcad6f37",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.459546+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "1a22e45f94d-34fcb523b34e",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.476199+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "A change to audit-logging in one product is not isolated from the other.",
+     "content_hash": "84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1ce",
+     "createdAt": "2026-11-30T21:04:27.708179+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+     "extractedFrom": "session:reuse-01",
+     "id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+     "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "tempers any assumption that a change to audit-logging in one product is isolated from the other",
+     "search_keys": "audit-logging change isolation cross-product impact coupled change",
+     "session_id": "reuse-01",
+     "sourceVersionTransit": [
+      [
+       "session:reuse-01",
+       "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "reuse-01",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:04:28.235715+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "A change to audit-logging in one product is not isolated from the other.",
+      "content_hash": "84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1ce",
+      "createdAt": "2026-11-30T21:04:27.708179+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+      "extractedFrom": "session:reuse-01",
+      "id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+      "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:04:28.235715+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "tempers any assumption that a change to audit-logging in one product is isolated from the other",
+      "search_keys": "audit-logging change isolation cross-product impact coupled change",
+      "session_id": "reuse-01",
+      "sourceVersionTransit": [
+       [
+        "session:reuse-01",
+        "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "reuse-01",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:04:28.235715+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:reuse-01",
+        "sourceKind": "agentSession",
+        "title": "session:reuse-01",
+        "canonicalUrl": "session:reuse-01",
+        "urlAliases": [
+         "session:reuse-01"
+        ],
+        "contentHash": "f63789741b8c498b57b04f2cb348c56dff077b8b15652e509dffb1f46cbfe13f",
+        "ingestedAt": "2026-11-30T21:04:17.705304+00:00",
+        "is_episodic": true,
+        "sessionId": "reuse-01",
+        "capturedAt": "2026-11-30T21:04:17.705304+00:00",
+        "updatedAt": "2026-11-30T21:04:17.705304+00:00",
+        "summary": "session capture topics: alpha, beta, audit-log, built, code, consumed",
+        "topics": [
+         "alpha",
+         "beta",
+         "audit-log",
+         "built",
+         "code",
+         "consumed"
+        ],
+        "_searchText": "alpha, beta, audit-log, built, code, consumed",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "id": "session:reuse-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "_to": "session:reuse-01"
+       },
+       {
+        "id": "1a22e45fada-03fcdf89f8ec",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_86279cce9a7a19d27eed119db36b60772725586652f7e09125ab37e45d1aa9",
+        "source_session": "reuse-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:04:17.705304+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "_to": "1a22e45fada-03fcdf89f8ec"
+       },
+       {
+        "id": "reuse-01",
+        "created_at": "2026-11-30T21:04:17.705304+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "reuse-01",
+        "_to": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e45f93b-551ebcad6f37",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.459546+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "_to": "1a22e45f93b-551ebcad6f37"
+       },
+       {
+        "id": "1a22e45f94d-34fcb523b34e",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-11-30T21:04:27.476199+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+        "_to": "1a22e45f94d-34fcb523b34e"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+    "direction": "incoming",
+    "operator_id": "1a22e45fa65-15fe46db8e81",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97",
+    "related_kind": "statement",
+    "related_content": "The sharing of the audit-log module is intentional, not accidental duplication.",
+    "direction": "incoming",
+    "operator_id": "1a22e45fa89-f42fd8cf5d7f",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta are not fully independent: the shared audit-log module is a single point of maintenance and a shared blast radius for fixes.",
+    "direction": "incoming",
+    "operator_id": "1a22e45fac0-491e6c4c3075",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1",
+    "related_kind": "statement",
+    "related_content": "A change to audit-logging in one product is not isolated from the other.",
+    "direction": "incoming",
+    "operator_id": "1a22e45fada-03fcdf89f8ec",
+    "related_status": "live"
+   }
+  ],
+  "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta were believed to be separate products with independent codebases.",
+    "direction": "outgoing",
+    "operator_id": "1a22e45fa65-15fe46db8e81",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded",
+    "related_kind": "statement",
+    "related_content": "The intentional sharing supports treating the platform team as the owner of the audit-log module.",
+    "direction": "incoming",
+    "operator_id": "1a22e45faa5-1c1914c8d8ff",
+    "related_status": "live"
+   }
+  ],
+  "pt_264234c090752e4bdb3d64b866282668ed4519c283799cc987a93eab8b0e97": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta were believed to be separate products with independent codebases.",
+    "direction": "outgoing",
+    "operator_id": "1a22e45fa89-f42fd8cf5d7f",
+    "related_status": "live"
+   }
+  ],
+  "pt_d6d614cb8e110aa3c65d7e1c4118f3a5696afb3e61d2e30445793d68922ded": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_ebeae87ae4976e02a09c8ff942b8fe358149a05932eb72b9a23f5493fb2107",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta deliberately share the audit-log module, which is built and maintained once by the platform team and consumed by both products, so a fix to it ships to both.",
+    "direction": "outgoing",
+    "operator_id": "1a22e45faa5-1c1914c8d8ff",
+    "related_status": "live"
+   }
+  ],
+  "pt_07d7a42538e61432ed56a4ad7887a86f87ab3eae9e1e83a2d9d9cd7e3e8712": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta were believed to be separate products with independent codebases.",
+    "direction": "outgoing",
+    "operator_id": "1a22e45fac0-491e6c4c3075",
+    "related_status": "live"
+   }
+  ],
+  "pt_84c1d8d3b278f8c32d0b8f387697faa3c8a2adc17a5e49bdcd61b751adddd1": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_7b2c4924dca46405734e1739b16f52a43bf8a4f1d84a2390ee6852e8470362",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta were believed to be separate products with independent codebases.",
+    "direction": "outgoing",
+    "operator_id": "1a22e45fada-03fcdf89f8ec",
+    "related_status": "live"
+   }
+  ],
+  "1a22e45f968-f4986cc37ea9": [],
+  "1a22e45f94d-34fcb523b34e": [],
+  "1a22e45f93b-551ebcad6f37": []
+ },
+ "sources": [
+  {
+   "url": "session:reuse-01",
+   "sourceKind": "agentSession",
+   "points": 6
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 13,
+  "Event": 1,
+  "Subject": 1,
+  "Object": 2,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 11.81,
+ "usage": {
+  "prompt_tokens": 22660,
+  "completion_tokens": 2119,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001517
+ }
+}

@@ -95,22 +95,26 @@ version: 1
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and this PR registers ONE row of its OWN on
-# top of them: `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk` (three
-# registrations, ONE pool member — the pool is a SET).
+# top of them: `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the
+# header default applies). ⛔ `main`'s rows include `#8694`'s
+# `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
+# member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
+# as this PR's delta would credit this PR's pool move to a row it did not add.
 # With `main`'s rows AND this PR's registration on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
-# `tests/test_14858_register_owner_delete.py`) and its `tests/test_relation_orientation_14304.py`
-# (`core`, `#14790`), beside this PR's `tests/test_key_revocation_cascade_8694.py` on
-# `api`/`core`/`sdk` — the verb packs six shards at 789.9 s (a, g, i, d, k, h) and six at
-# 790.0 s (j, e, l, f, c, b), so `ceil(790.0/60 x 2)` = 27 m
+# `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
+# (`core`, `#14790`) and its `tests/test_key_revocation_cascade_8694.py`, beside this PR's
+# `tests/test_14911_layered_eval.py` (`core`) — the verb packs ten shards at 790.1 s
+# (a, d, e, f, g, h, i, j, k, l) and two at 790.2 s (b, c), so `ceil(790.2/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 790.0 = 2.0506) on every one of the twelve shards, so the two agree by construction
+# (1620 / 790.2 = 2.05011) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# `#14858`'s and `#14860`'s rows moved the bins; the previous spellings of this sentence were this
-# branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's
-# pre-fold `six at 789.5 / six at 789.4` and the pre-`#14858` fold's `six at 789.8 / two at 789.7`,
-# NONE of which describes the merged tree — a carried figure is the class
+# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins; the previous spellings of this sentence
+# were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
+# `six at 789.8 / two at 789.7`, and `main`'s pre-`#14911` `six at 789.9 / six at 790.0` — NONE of
+# which describes this tree, and a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
@@ -3463,6 +3467,7 @@ surfaces:
   - test_14858_register_owner_delete.py
   - test_14860_non_ulid_id_two_stores.py
   - test_14860_record_loss_vs_lag.py
+  - test_14911_layered_eval.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
   # own `tools/ci_selection.py:1620` `#2938` note, restated at `tests/test_ci_selection.py:1545`),
