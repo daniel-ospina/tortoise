@@ -10039,20 +10039,34 @@ function claimIntentInFlight() {
                         </p>
                       )}
                       <div className="fork-options" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1rem' }}>
-                        {WIZARD_FORK_OPTIONS.map((opt) => (
+                        {WIZARD_FORK_OPTIONS.map((opt) => {
+                          // #14907: 'unsure' is a DEFERRAL for an UNANSWERED card — it
+                          // posts `fork_unsure_at` and leaves `fork` NULL, and the server
+                          // refuses that once a fork exists ("never asked / already
+                          // answered"). On an ANSWERED card the control could therefore
+                          // only ever fail, and its 409 message ("This organization
+                          // already chose…") contradicts the "you can change this until
+                          // setup is finished" sentence directly above it. Before #14907
+                          // every button was disabled after an answer, so this state was
+                          // unreachable; it has to be stated now. ONE condition feeds both
+                          // `disabled` and the cursor, so they cannot disagree.
+                          const optDisabled = wizardForkBusy || wizardForkLocked
+                            || (opt.id === 'unsure' && !!wizardFork)
+                          return (
                           <button
                             key={opt.id}
                             type="button"
                             className={wizardFork === opt.id ? 'fork-option active' : 'fork-option'}
                             aria-pressed={wizardFork === opt.id}
-                            disabled={wizardForkBusy || wizardForkLocked}
+                            disabled={optDisabled}
                             onClick={() => handleWizardFork(opt.id)}
-                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: wizardForkBusy || wizardForkLocked ? 'default' : 'pointer' }}
+                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: optDisabled ? 'default' : 'pointer' }}
                           >
                             <strong>{opt.label}</strong>
                             <span className="dim small">{opt.description}</span>
                           </button>
-                        ))}
+                          )
+                        })}
                       </div>
                       {wizardFork === 'build' && (
                         <div className="catalog-placeholder" style={{ marginBottom: '1rem', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8 }}>
