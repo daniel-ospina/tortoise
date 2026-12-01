@@ -68,17 +68,26 @@ complementary, the answer is **not known** — and the module returns ``None``
 (or raises, with ``strict=True``) instead of a plausible-looking probability.
 
 That is deliberate: the failure this lane was opened for was a number that looked
-like a probability and was not. A refusal is visible; a deflation is not. Measured
-reachable pairs this refuses (typically a belief with ``alpha`` or ``beta``
-below 1 — the endpoint-singularity class — and also a well-conditioned pair whose
-probability falls below the rule's resolution limit: ``Beta(1,1e5)`` against
-``Beta(1,1)`` has truth ``1e-5`` and is refused, while ``Beta(1,1e3)`` against it
-is answered ``9.99000999e-4``):
+like a probability and was not. A refusal is visible; a deflation is not.
+
+Measured reachable pairs this refuses, with the CAUSE named for each, because the
+causes are not interchangeable:
 ``candidate=Beta(0.2,0.3)`` against ``baseline=Beta(0.1003,30.116)`` — the true
 value is ``0.896765`` and neither orientation converges, so the module reports
 nothing rather than the ``0.9007`` a cap-exit used to return. ⛔ The bound is
 NOT ``alpha < 0.3``: ``Beta(0.5,0.5)`` against ``Beta(66.7574,1.9)`` also
 refuses in both orientations, and every one of its four parameters is ≥ 0.5.
+
+⛔ Two further causes, neither an endpoint singularity, and both measured.
+``Beta(1,1e5)`` against ``Beta(1,1)`` is refused because its ``a+b`` is ``1e5``,
+so the raw weights are ``inf`` at EVERY order and that orientation is unusable
+outright (trap 4) — the surviving orientation then plateaus at exactly ``1.0``,
+so the answer would have been ``0.0`` against a truth of ``1e-5``. And
+``Beta(1,1000)`` against ``Beta(300,1)`` — every parameter ≥ 1, BOTH grids finite,
+truth ``1000*B(301,1000) = 3.9e-304`` — is refused on the resolution rule alone,
+because no figure at that scale can be certified above ``tol``. (``Beta(1,1e3)``
+against ``Beta(1,1)`` is answered ``9.99000999e-4``: small is not the same as
+unresolvable.)
 
 The coupled (NAND) form
 -----------------------
@@ -110,8 +119,10 @@ because one figure does not cover it (measured here, min of 5 runs, load ~6):
 **~90 ms** when one partner is singular (``(0.5,0.5)`` against ``(1,37.8)``),
 and **~135-150 ms** when BOTH orientations run to the caps — the refusal class,
 e.g. ``(0.2,0.3)`` against ``(0.1003,30.116)``. ⛔ The ``n * m`` product is the
-FINAL inner grid only: one accepted call builds eight phi grids across the two
-orientations, so the exponential count a caller pays is larger than ``32,768``.
+FINAL inner grid only: one accepted call builds sixteen phi grids — eight per
+orientation, the ``n x n`` inner grid and the ``g`` kernel at each of the four
+doublings — so the exponential count a caller pays is ``130,560`` at the design
+fixture, not ``32,768``.
 Both forms are per pair, and neither is on a hot path (the module has no product
 caller).
 """
@@ -146,7 +157,10 @@ DEFAULT_TOL = 1e-11
 AGREEMENT_TOL = 1e-7
 #: The coupled form's two orientations are compared more loosely: one partner being
 #: singular (e.g. `Beta(0.5,0.5)` next to `Beta(1,37.8)`) costs its outer rule accuracy,
-#: measured at 8.8e-4 of complement drift, while every well-conditioned pair is 1e-13.
+#: measured at 8.8e-7 of complement drift, while the well-conditioned pairs measured stay
+#: under 3e-12. `1e-5` still refuses a pair that genuinely disagrees — measured 2.7e-5 for
+#: `Beta(5,0.5)` against `Beta(20,0.5)` — so the looser bound buys the singular case
+#: without admitting an inconsistent one.
 COUPLED_AGREEMENT_TOL = 1e-5
 
 MIN_INNER = 32
@@ -457,9 +471,11 @@ def coupled_probability_of_superiority(
 
     forward = _coupled_one(cand, base, coupling, tol, max_nodes, max_inner)
     # The joint is the same object with the two options renamed, so the two
-    # orientations must be complementary. Measured: 1.0000000000000 on every
-    # well-conditioned pair, and 8.8e-4 of drift when one partner is singular —
-    # which is exactly the case the single orientation cannot be trusted on.
+    # orientations must be complementary. Measured: agreement to under 3e-12 on the
+    # well-conditioned pairs, and 8.8e-7 of drift when one partner is singular
+    # (`Beta(0.5,0.5)` next to `Beta(1,37.8)`) — which is exactly the case the single
+    # orientation cannot be trusted on — against 2.7e-5 for a pair that genuinely
+    # disagrees (`Beta(5,0.5)` against `Beta(20,0.5)`), which is refused.
     backward = _coupled_one(base, cand, coupling, tol, max_nodes, max_inner)
 
     if forward is not None and backward is not None:

@@ -295,9 +295,18 @@ def _ident_complement(candidate, baseline, tol=1e-9):
 def _ident_rejects_non_beta() -> tuple[float, float, float]:
     """``_validate`` must reject a non-Beta pair on EITHER side, on either parameter.
 
-    ⛔ Six shapes, not one: a guard that checks only ``alpha``, or only the candidate,
+    ⛔ Eight shapes, not one: a guard that checks only ``alpha``, or only the candidate,
     passes a single-shape row while leaving the other half of the contract unasserted —
     the same "a guard no row can redden" class this file keeps having to close.
+
+    ⛔ The last two are IDENTICAL on both sides, and they are the shapes that make this
+    row redden DELETION of the guard rather than only a wrong exception type. Without
+    them the mutation "delete ``_validate``" left all 37 rows green: `roots_jacobi`
+    raises for a non-positive parameter by itself, so the six one-sided shapes were
+    satisfied by scipy's own ``ValueError``. But an IDENTICAL pair is short-circuited to
+    ``0.5`` before any grid is built, so the guard is the only thing standing between an
+    unrankable option and a confident coin flip — measured with `_validate` deleted in
+    memory: ``P((0,3),(0,3))`` and ``P((inf,3),(inf,3))`` both returned ``0.5``.
     """
     shapes = [
         ((0.0, 3.0), (2.0, 3.0)),  # candidate alpha
@@ -306,6 +315,8 @@ def _ident_rejects_non_beta() -> tuple[float, float, float]:
         ((2.0, 3.0), (0.0, 3.0)),  # baseline alpha
         ((2.0, 3.0), (2.0, 0.0)),  # baseline beta
         ((2.0, 3.0), (2.0, -1.0)),  # baseline beta, negative
+        ((0.0, 3.0), (0.0, 3.0)),  # IDENTICAL and unrankable — no grid, so no scipy raise
+        ((math.inf, 3.0), (math.inf, 3.0)),  # identical and non-finite, same trap
     ]
     rejected = 0
     for candidate, baseline in shapes:
@@ -892,6 +903,60 @@ SCENARIOS: list[Scenario] = [
         identity=_ident_cap_floor_both_ways,
         tol=0.0,
         label_check=False,
+    ),
+    # ── the "the two orientations disagree" refusal, in BOTH forms ───────────
+    Scenario(
+        name="orientation-disagreement-refused-independent",
+        candidate=(1.0, 37.8),
+        baseline=(0.5, 0.5),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE AGREEMENT TEST IS THE DOCSTRING'S STATED SELF-CHECK — `requires the two "
+            "orientations to agree; otherwise the answer is not known` — and before this row NO "
+            "scenario asserted it: disarming `if drift > AGREEMENT_TOL` left all rows green. With "
+            "a coarse caller `tol` the singular partner's two orientations converge to "
+            "0.0914672 and 0.9085375, a drift of 4.7e-6, above `AGREEMENT_TOL = 1e-7`, so the "
+            "call must refuse. Asserted by IDENTITY (1.0 when it refuses, 0.0 when it returns "
+            "anything) so that a returned 0.09146 — the wrong answer — reddens the row rather "
+            "than passing a value comparison. At the default `tol` the same pair answers "
+            "0.0914625, which is why the coarse `tol` is the witness."
+        ),
+        identity=lambda: (
+            float(
+                probability_of_superiority((1.0, 37.8), (0.5, 0.5), tol=1e-3) is None
+            ),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="orientation-disagreement-refused-coupled",
+        candidate=(5.0, 0.5),
+        baseline=(20.0, 0.5),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "the coupled form's counterpart of the row above, and the witness that "
+            "`COUPLED_AGREEMENT_TOL = 1e-5` refuses rather than merely tolerates: the two "
+            "orientations measure a drift of 2.7135e-5, so the call must refuse. Disarming "
+            "`if drift > COUPLED_AGREEMENT_TOL` left every row green before this one; returning "
+            "the averaged value reddens it by identity."
+        ),
+        identity=lambda: (
+            float(
+                coupled_probability_of_superiority((5.0, 0.5), (20.0, 0.5)) is None
+            ),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        coupled=True,
+        label_check=False,
+        bug_class_catcher=True,
     ),
 ]
 
