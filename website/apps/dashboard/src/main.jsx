@@ -10649,8 +10649,8 @@ function claimIntentInFlight() {
                               protects (the edge landing while the user is on this
                               page) it is already in the tree and only its CHILD
                               arrives when the edge lands — which is what makes the
-                              announcement fire. (A RE-ENTRY path is the exception
-                              and commits both together; see below.)
+                              announcement fire. On a RE-ENTRY path nothing
+                              transitions at all; see below.
                               ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
                               corrections, both measured:
                               (a) "just called" asserted RECENCY this input cannot
@@ -10676,10 +10676,13 @@ function claimIntentInFlight() {
                               the user is on this page) it is already mounted and
                               only its CHILD arrives. The picker requirement moved
                               onto the CHILD condition below, so no sentence prints
-                              without a harness picked. On a RE-ENTRY path
-                              (step 3 → Back) the pick is already known, so region
-                              and child commit together — nothing transitioned on
-                              that path, so there is nothing to announce. */}
+                              without a harness picked. On a RE-ENTRY path nothing
+                              transitions, so there is nothing to announce: where
+                              the pick is known (step 3 → Back after one), region
+                              and child were already committed together before the
+                              user arrived; where it is null (resume, or "Skip for
+                              now" — the same Back path note (b) above records),
+                              no child renders at all. */}
                           </>)}
                           <div role="status">
                             {wizardHarness && serverHarnessConnected && (
