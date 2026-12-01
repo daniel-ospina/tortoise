@@ -864,6 +864,35 @@ def test_wide_leg_exclusions_are_tracked_too(client, monkeypatch):
     assert body["detail"]["recall_attempted_after_memory"] is None, body["detail"]
 
 
+def _archived_mcp_tool_names() -> set[str]:
+    """The `mcp-tool` symbols `archive/MANIFEST.json` records as removed.
+
+    The THIRD resolution state this file's allowlist pin has to know about: an archived
+    name is in neither `TOOL_REGISTRY` nor `RETIRED_TOOL_REGISTRY` (an archive removes the
+    name outright — the #11609 owner ruling of 2026-11-12: outside the approved 27 is
+    removed, not forwarded), yet it names calls a HISTORICAL telemetry read must still
+    count. Read from the manifest rather than hard-coded so the allowance cannot widen by
+    hand: an invented name is in no manifest row and still reds.
+
+    A missing or unreadable manifest answers the empty set rather than failing — its own
+    grader (`tools/archive_surface.py check`) refuses that, and the assertions here go red
+    on the name they can no longer resolve, naming the allowlist entry.
+    """
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "archive" / "MANIFEST.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
+    except (OSError, ValueError, KeyError):
+        return set()
+    return {
+        e["symbol"]
+        for e in entries
+        if isinstance(e, dict) and e.get("kind") == "mcp-tool" and e.get("symbol")
+    }
+
+
 def test_retrieval_allowlist_is_pinned_by_name_and_cannot_be_silently_widened():
     """The allowlist must be pinned BY NAME, never derived from
     ``readOnlyHint`` or from the ``graphs:read`` tier family — that family covers
@@ -883,7 +912,17 @@ def test_retrieval_allowlist_is_pinned_by_name_and_cannot_be_silently_widened():
     # and still emits `mcp_tool_call`, and the retirement warning's purpose is to
     # MEASURE who still calls the old name. Dropping it here would stop counting
     # exactly the legacy traffic the retirement is meant to expose.
+    # ⛔ A name can also be ARCHIVED (`archive/MANIFEST.json`, an `mcp-tool` row), and
+    # that is a THIRD resolution state, not a fourth allowance: an archived name answers
+    # through NEITHER registry, but it still names traffic the scorecard must keep
+    # counting — a call recorded before the archive is a retrieval call, and dropping the
+    # name would re-bucket history (the denominator would move for reasons that have
+    # nothing to do with activation). So the evidence rule becomes "live, retired-forward,
+    # or archived with a manifest row", which is strictly wider than `names >= allowlist`
+    # was and keeps the property this pin exists for: a name invented out of thin air, or
+    # a rename nobody recorded, still reds.
     names = {t.name for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)}
+    names |= _archived_mcp_tool_names()
     assert names >= RETRIEVAL_TOOL_ALLOWLIST, RETRIEVAL_TOOL_ALLOWLIST - names
     assert names >= RETRIEVAL_TOOL_ALLOWLIST_WIDE, RETRIEVAL_TOOL_ALLOWLIST_WIDE - names
 
