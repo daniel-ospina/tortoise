@@ -214,9 +214,12 @@ Two further findings make "where must the cascade escalate?" answerable in a way
    credential would not have measured anything — the per-decision question is not "is JEV good
    enough here", it is "there is no path from this decision to JEV at all".
 2. **Stage 1 has aggregate counters, but no per-decision record.** The eval's write receipt carries
-   `admission` and `connection_dispatch` (stages 3–4) — **both with per-decision rows**
-   (`connection_dispatch.decisions` is non-empty in 51 of the 68 after receipts; `admission.evidence`
-   is per-entity) — and stage 1's five `stats.batch_norm_*` counters (34 of 34 in each after run),
+   `admission` and `connection_dispatch` (stages 3–4) — `connection_dispatch` **with per-decision
+   rows** (`connection_dispatch.decisions` is non-empty in 51 of the 68 after receipts) and
+   `admission` with **counts** (`stats`) plus an anomaly row per **demoted** mention
+   (`admission.evidence`, non-empty in 8 of the 68 — 5 of 34 in run 1, 3 of 34 in run 2, 11 rows
+   in all; `tortoise/admission.py:365` builds it from `demoted` only, so an admitted mention emits
+   none) — and stage 1's five `stats.batch_norm_*` counters (34 of 34 in each after run),
    but **no per-decision breakdown of stage 1** — and `identity_outcome` sits on one nested point
    record in the whole bundle (§4) rather than at the decision level. So even the *deterministic proxy*
    below cannot be broken down per entity-match decision; the gap is stage 1's, and it is in the
