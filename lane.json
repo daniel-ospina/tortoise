@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796141261,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-14904-onboard-1796141261-p458041-6dd66ead",
+  "lease_until": 1796177861,
+  "pid": 458041,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796141261,
+  "state": "RUNNING",
+  "tag": "14904-onboard",
+  "worktree": "/home/cmux/tortoise/.worktrees/14904-onboard"
+}
