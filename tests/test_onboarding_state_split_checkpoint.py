@@ -208,7 +208,7 @@ class TestCheckpoint:
 
         Mutation: drop `legacy_complete=legacy_mirror` from the checkpoint
         handler (this REDs with 200)."""
-        from tortoise import hosted_api as hosted  # noqa: PLC0415 — test seam
+        from tortoise import hosted_api as hosted
 
         tc, org_id = _registered_client()
         try:
