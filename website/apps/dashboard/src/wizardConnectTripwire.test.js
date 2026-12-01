@@ -218,24 +218,42 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // whitespace, a wrapping paren and any bang count — which is the property the
   // guarantee is about, not a spelling of it.
   //
-  // RESIDUAL, stated so this is never read as airtight: a gate that buries
-  // `harnessKey` inside a BIGGER expression (`{ready && harnessKey && (…)}`) is
-  // outside a brace-keyed census. Closing that needs a JS parser, not a regex;
-  // the runtime nets for it are the e2e walk and review. Every spelling measured
-  // on PR #14918 (space, ternary, `Boolean(…)`, `(harnessKey)`, `!`, `!!`,
-  // `( !harnessKey && … ) ? (…)`) reds.
-  assert.equal((owner.match(/\{\s*\(*\s*harnessKey\s*(?![}])/g) || []).length, 3,
+  // RESIDUAL, stated so this is never read as airtight: these patterns only see a
+  // brace expression that BEGINS with the key token (however parens, bangs and
+  // whitespace are interleaved around it). A gate that does not — a bigger
+  // expression (`{ready && harnessKey && (…)}`, `{[harnessKey].length > 0 && (…)}`)
+  // or an ALIAS/derived boolean — is outside the three PATTERNS, which need a JS
+  // parser to follow. The token census below is the catch-all for all of it: ANY
+  // new mention of `harnessKey` in this slice moves it and asks for a deliberate
+  // decision — including an alias's own declaration (`const hasKey =
+  // !!harnessKey`), which is why an alias gate reds the census. Only a derived
+  // value whose declaration lives OUTSIDE this slice is out of reach.
+  // Every spelling measured on PR #14918 reds: space, ternary, `Boolean(…)`
+  // (with or without the space), `(harnessKey)`, `!`, `!!`, `!(harnessKey)`,
+  // `!((harnessKey))`, `!!Boolean(harnessKey)`, `Boolean(!!harnessKey)`,
+  // `! Boolean(harnessKey)`, `( !harnessKey && … ) ? (…)`.
+  assert.equal((owner.match(/\{\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 3,
     'exactly three brace-wrapped `harnessKey` gate expressions may exist in the owner ' +
     'connect branch (two codexDesktop gates + one shared key-block gate) — a fourth is a ' +
     'new gate, and #14907 requires the instructions never be key-gated.')
   // Wrappers a brace-keyed count cannot see, counted separately at ZERO.
-  assert.equal((owner.match(/\{\s*Boolean\s*\(\s*harnessKey\s*\)/g) || []).length, 0,
+  assert.equal((owner.match(/\{\s*[(!\s]*Boolean\s*\(\s*[(!\s]*harnessKey\s*\)/g) || []).length, 0,
     'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a brace-keyed count')
   // A NEGATED gate is its own ban: it hides the instructions from exactly the
   // user who HAS a key. `!+` (any bang count) after an optional wrapping paren.
-  assert.equal((owner.match(/\{\s*\(*\s*!+\s*harnessKey\s*(?![}])/g) || []).length, 0,
+  assert.equal((owner.match(/\{\s*[(!\s]*!+\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 0,
     'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
     'the setup instructions from exactly the user who HAS a key')
+  // The catch-all the three patterns above cannot be: EVERY mention of the token in
+  // this slice is counted (10 at #14907). A re-gate in a shape no pattern above
+  // sees — a bigger expression, an extra wrapper, a nested form — still has to
+  // spell `harnessKey`, so it moves this number and forces a deliberate decision
+  // instead of passing quietly. Only an ALIAS (`const hasKey = !!harnessKey`) is
+  // out of its reach, which is the residual stated above.
+  assert.equal((owner.match(/harnessKey/g) || []).length, 10,
+    'the `harnessKey` token census in the owner connect branch moved — a new mention is ' +
+    'a new gate (or a new derivation) in #14907\'s "instructions are never key-gated" ' +
+    'region; confirm it is not a gate, then update this count deliberately')
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
     'the procedure body renders unconditionally inside its block')
   assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
