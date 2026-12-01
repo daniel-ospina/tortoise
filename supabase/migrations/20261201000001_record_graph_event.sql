@@ -130,26 +130,40 @@ CREATE POLICY graph_event_service_role_all ON public.graph_event
 -- the feed is append-only, so SELECT+INSERT and NO update/delete. The graph is
 -- still the authority, so an erasure is the cascade's job, not this role's.
 --
--- The role is created by `20261025000001` (earlier by filename), so on any
--- normal apply it exists. The DO guard is what makes this file applyable on a
--- container whose tenancy migration has not run yet INSTEAD of aborting after
--- the table and its read policies are already committed — a partial apply that
--- leaves a table nobody alerted on.
+-- ⛔ THE MISSING ROLE IS A REFUSAL, NOT A SKIP (review round 6, P3-1). This file's
+-- first cut guarded the whole block on the role's existence so it could apply on
+-- a container whose tenancy migration had not run — and that is the wrong trade
+-- here: a table with no app-role policy is a tenancy hole the census cannot see
+-- (`test_record_tenancy_guc` reads migration TEXT, so it is green on both shapes),
+-- and the feed would fail closed only later, one refused INSERT at a time, as a
+-- deficit nobody traced back to a skipped grant. `20261116000001_record_cursor_
+-- allocator.sql` — the sibling record table added in its own file, for the same
+-- append-only-history reason — already chose the opposite and said why, and two
+-- siblings taking opposite shapes is how the third gets decided by whoever reads it
+-- last. So this file RAISEs, like that one.
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tortoise_record_app') THEN
-        DROP POLICY IF EXISTS graph_event_app_tenant ON public.graph_event;
-        CREATE POLICY graph_event_app_tenant ON public.graph_event
-            FOR ALL TO tortoise_record_app
-            USING (org_id = current_setting('app.current_org_id', true))
-            WITH CHECK (org_id = current_setting('app.current_org_id', true));
-        EXECUTE 'GRANT SELECT, INSERT ON public.graph_event TO tortoise_record_app';
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tortoise_record_app') THEN
+        RAISE EXCEPTION 'tortoise_record_app does not exist — apply '
+            '20261025000001_record_tenancy_role_and_guc.sql before this file';
     END IF;
+    DROP POLICY IF EXISTS graph_event_app_tenant ON public.graph_event;
+    CREATE POLICY graph_event_app_tenant ON public.graph_event
+        FOR ALL TO tortoise_record_app
+        USING (org_id = current_setting('app.current_org_id', true))
+        WITH CHECK (org_id = current_setting('app.current_org_id', true));
+    EXECUTE 'GRANT SELECT, INSERT ON public.graph_event TO tortoise_record_app';
 END $$;
 
 -- `authenticated` is SELECT-only: every write goes through the single write path
 -- (#7951, Interface C). RLS is the tenancy boundary; the grant is the second
 -- lock on the same door.
+-- ⚠️ THIS guard IS a skip, and the difference from the block above is deliberate:
+-- `anon`/`authenticated` belong to the PLATFORM (Supabase provisions them), while
+-- `tortoise_record_app` is created by this record's own migration history — so a
+-- host without the Supabase roles has no browser-facing door to lose, and one
+-- without the app role has a record nobody can write. Failing on the former would
+-- make this file unapplyable on a plain Postgres for no security gain.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN

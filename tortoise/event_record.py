@@ -53,9 +53,14 @@ establishes for the ordinal cutover:
 
 ⛔ DEFAULT OFF IS NOT A PREFERENCE. Unarmed is byte-identical for every
 deployment: zero statements, no socket, no fold (§2.0's "the cache stays fully
-populated while the sequence lands"). An armed mirror costs ONE INSERT per
-append — a real cost, paid only by a deployment that asked for it, which is why
-the flag is per-box and explicit rather than implied by the DSN alone.
+populated while the sequence lands"). An armed mirror costs THREE statements plus a commit per
+append — the tenant-scope prologue (`set_config` + its read-back/role-posture
+verify, `record_projection.scope_connection`) and then the INSERT, on a possibly
+POOLED borrow. A real cost, paid only by a deployment that asked for it, which is
+why the flag is per-box and explicit rather than implied by the DSN alone. ⛔ The
+prologue is not removable: it is what makes the INSERT legal under RLS (measured —
+without it the policy refuses the row), and hoisting it to a per-connection
+decision is step 3's call, not this module's.
 
 ──────────────────────────────────────────────────────────────────────────────
 A MIRROR FAILURE LOSES NOTHING *YET*, AND IS STILL NEVER SILENT
