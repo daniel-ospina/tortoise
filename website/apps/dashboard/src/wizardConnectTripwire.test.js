@@ -202,14 +202,16 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   //     so wrapping the procedure block as `{harnessKey ? ( … ) : null}` kept
   //     the count at 0 and stayed green.
   // Both bypasses were measured on review, and both satisfied the positive body
-  // pin below (its regex matches INSIDE a gate). So this counts `harnessKey` in
-  // ANY expression position — `&&`, `?`, a comparison, `Boolean(...)` — via a
-  // negative lookahead that excludes the bare `{harnessKey}` value render.
+  // pin below (its regex matches INSIDE a gate). So the positive assertion counts
+  // a `harnessKey` EXPRESSION between braces (any spacing, wrapping paren and bang
+  // count) via a negative lookahead that excludes the bare `{harnessKey}` value
+  // render, and two companion assertions ban the `Boolean(...)` wrapper and the
+  // NEGATED form outright.
   //
   // The three that legitimately exist in the owner connect branch are two
   // `codexDesktop` gates (`main.jsx:10361` a title ternary, `:10362` a body gate)
   // and one SHARED key-block gate (`:10380`); any FOURTH is a new gate, in
-  // whatever spelling, and that is what reds this pin.
+  // whatever spelling, and the positive census below is what reds it.
   //
   // ⛔ SHAPE-BLIND is the whole claim, and it took four review cycles to get
   // there. Each earlier form was keyed on a SHAPE and each was measured green
@@ -233,8 +235,8 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   // COVERED — a gate whose brace expression BEGINS with the key token, with any
   // interleaving of `(`, `!` and whitespace: `{harnessKey &&`, `{ harnessKey ?`,
   // `{Boolean(harnessKey)`, `{Boolean (harnessKey)`, `{(harnessKey)`,
-  // `{!(harnessKey)`, `{!((harnessKey))`, `{??Boolean(harnessKey)`,
-  // `{Boolean(??harnessKey)`, `{! Boolean(harnessKey)` — every one measured RED at
+  // `{!(harnessKey)`, `{!((harnessKey))`, `{!!Boolean(harnessKey)`,
+  // `{Boolean(!!harnessKey)`, `{! Boolean(harnessKey)` — every one measured RED at
   // PR #14918 review cycles 3–7.
   //
   // COVERED — ANY new mention of `harnessKey` in this slice, via the token census
@@ -254,11 +256,31 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   //   • OTHER key sources already in scope: `{wizardDurableKey && (…)}`,
   //     `{durableConnect.key && (…)}`, `{welcomeKey && (…)}` are GREEN today.
   //   • a gate that does not BEGIN with a covered token
-  //     (`{ready && keyRowVisible && (…)}`, `{(void 0, harnessKey) && (…)}`).
+  //     (`{ready && keyRowVisible && (…)}`). (Note: `{(void 0, harnessKey) && (…)}`
+  //     IS caught — by the census, since it still spells the token.)
   //   • a derived boolean declared OUTSIDE this slice, and any future derivation
   //     this list does not name.
   // If another cycle of this shape arrives, fix the NET — or move the guarantee to
   // a runtime assertion — rather than adding an eighth spelling to this list.
+  // ① the positive census: three brace-wrapped `harnessKey` gate expressions, in
+  // any spelling — a FOURTH is a new gate and this is what reds it. (⛔ This
+  // assertion — and the two companions below — was accidentally DELETED in
+  // ef414111d9777 while the coverage prose was rewritten; the deletion was caught
+  // by review cycle 8, which measured the setup instructions key-gated with the
+  // whole 1197-test suite green. It is restored here; the token census alone
+  // cannot replace it, because re-using an EXISTING mention in a new gate leaves
+  // the count unchanged.)
+  assert.equal((owner.match(/\{\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 3,
+    'exactly three brace-wrapped `harnessKey` gate expressions may exist in the owner ' +
+    'connect branch (two codexDesktop gates + one shared key-block gate) — a fourth is a ' +
+    'new gate, and #14907 requires the instructions never be key-gated.')
+  // ② the `Boolean(...)` wrapper a brace-keyed count cannot see.
+  assert.equal((owner.match(/\{\s*[(!\s]*Boolean\s*\(\s*[(!\s]*harnessKey\s*\)/g) || []).length, 0,
+    'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a brace-keyed count')
+  // ③ a NEGATED gate — it hides the instructions from exactly the user who HAS a key.
+  assert.equal((owner.match(/\{\s*[(!\s]*!+\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 0,
+    'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
+    'the setup instructions from exactly the user who HAS a key')
   for (const [name, why] of [
     ['keyRowVisible', '`harnessKey && …` — gating on it hides the instructions from the keyless user'],
     ['promptKeyMode', '`harnessKey ? … : "separate"` — `=== "included"` is a pure key gate'],
