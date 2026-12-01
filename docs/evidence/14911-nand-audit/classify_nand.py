@@ -31,7 +31,14 @@ can check. A row whose two roles are not both recognised FAILS the run
 
 Usage:
     python classify_nand.py                  # writes nand-classification.json + TABLE.md
-    python classify_nand.py --check          # non-zero if any row is unclassified
+    python classify_nand.py --check          # writes nothing; non-zero if any row is unclassified
+                                             # OR if either committed artifact has drifted
+
+⛔ `--check` WRITES NOTHING (review of dcfac07, P2-1). It already refused to write when a row
+was unclassified, but on SUCCESS it rewrote both artifacts instead of comparing them, so it could
+never report drift against the committed labels and a "check" left a substituted classification on
+disk. Both payloads are now built in memory, compared to the committed bytes, and written only when
+the flag is absent — the pattern `sync_corpus_ground_truth.py` uses.
 """
 
 from __future__ import annotations
@@ -581,7 +588,7 @@ def main(argv: list[str]) -> int:
         "per_tier": per_tier,
         "operators": rows,
     }
-    LABELS.write_text(json.dumps(report, indent=1))
+    labels_text = json.dumps(report, indent=1)
 
     overall = report["overall"]
     lines = [
@@ -656,14 +663,37 @@ def main(argv: list[str]) -> int:
             extra.append("triage: " + (", ".join(held) if held else "never saw this pair"))
         if extra:
             lines.append(f"  - {' · '.join(extra)}")
-    TABLE.write_text("\n".join(lines) + "\n")
+    table_text = "\n".join(lines) + "\n"
+
+    # ⛔ Nothing is written before this point. In `--check` mode the two payloads are compared to
+    # the committed bytes and nothing is touched; the flag can therefore report DRIFT, which a
+    # writer-first check structurally cannot.
+    if "--check" in argv:
+        bad = 0
+        for path, fresh in ((LABELS, labels_text), (TABLE, table_text)):
+            committed = path.read_text() if path.exists() else None
+            if committed is None:
+                print(f"MISSING — {path.name} is not committed; run without --check to write it",
+                      file=sys.stderr)
+                bad += 1
+            elif committed != fresh:
+                print(f"DRIFT — {path.name} does not match what this tool builds from "
+                      f"nand-operators.json; run without --check to rewrite it", file=sys.stderr)
+                bad += 1
+        if overall["unclassified"]:
+            bad += 1
+        if bad:
+            return 1
+    else:
+        LABELS.write_text(labels_text)
+        TABLE.write_text(table_text)
 
     print(f"rows={overall['total']} a={overall['a']} b={overall['b']} c={overall['c']} "
           f"unclassified={overall['unclassified']} precision={overall['precision']}")
     for source, row in report["by_source"].items():
         print(f"  {source}: rows={row['total']} a={row['a']} b={row['b']} c={row['c']} "
               f"precision={row['precision']}")
-    return 0 if (overall["unclassified"] == 0 or "--check" not in argv) else 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -32,8 +32,11 @@ carries and the sentence that justifies it.
 
 **The headline numbers.** The counted population is **4.3 %** correct (4 of 94); the population the
 counter cannot see is **70.3 %** correct (26 of 37). Class (b) — "the count is right and the
-denominator was wrong because NAND also means mutually exclusive options" — is **zero**: **exactly one
-question in the corpus poses competing answers** (the palette, *k* = 2), so the option reading supplies
-at most one correct operator per run — two across both runs — against 90 spurious ones in the counted
-population. NAND precision over every operator written drops **0.565 / 0.609 → 0.295 / 0.235** across the
+denominator was wrong because NAND also means mutually exclusive options" — is **zero in the counted
+population** (the option pair was never written by the after runs), though not zero in the instrument:
+the layered eval's own run scores one class-(b) operator (`out/scores.json` row 24, `by_class` b = 1),
+so the class is real and the row's falsifier has an instance. The conclusion is unchanged — **exactly
+one question in the corpus poses competing answers** (the palette, *k* = 2), so the option reading
+supplies at most one correct operator per run — two across both runs — against 90 spurious ones in the
+counted population. NAND precision over every operator written drops **0.565 / 0.609 → 0.295 / 0.235** across the
 regression, and fails the new pre-registered bar (≥ 0.90) in every sample.

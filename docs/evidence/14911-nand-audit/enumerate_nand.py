@@ -29,7 +29,15 @@ committed artifacts, so a reviewer can recompute every row.
 
 Usage:
     python enumerate_nand.py               # writes nand-operators.json + prints a census
-    python enumerate_nand.py --check       # structural self-check, non-zero on a broken artifact
+    python enumerate_nand.py --check       # structural self-check AND drift vs the committed
+                                           # artifact; writes nothing, non-zero on either
+
+⛔ `--check` WRITES NOTHING (review of dcfac07, P2-1). It used to rebuild the report and
+`OUT.write_text()` it unconditionally, so a "check" replaced the committed population before
+testing it: drift against the committed artifact could never be reported, and a run that DID
+find a defect left a substituted population on disk next to a non-zero exit. The check mode
+now builds in memory, compares the exact bytes it would write, and writes only when the flag
+is absent — the pattern `sync_corpus_ground_truth.py` already used.
 """
 
 from __future__ import annotations
@@ -194,6 +202,11 @@ def pair_in_graph(row: dict, ops: list[dict]) -> list[dict]:
 def build() -> dict:
     corpus = json.loads(CORPUS.read_text())
     tiers = {t["tier"]: t for t in corpus["tiers"]}
+    # ⛔ The tiers that DECLARE contradicting pairs (`expect.nand_pairs`) — read from the corpus
+    # rather than named here, so the census below can report the spread BOTH ways: over every
+    # tier-profile row and over the rows that are not the two the declaration already scopes.
+    declaring = {name for name, t in tiers.items()
+                 if (t.get("expect") or {}).get("nand_pairs")}
     operators: list[dict] = []
     per_artifact: list[dict] = []
 
@@ -286,7 +299,14 @@ def build() -> dict:
                 and r.get("dispatch_verdicts") and "contradiction" not in r["dispatch_verdicts"]),
             "distinct_graph_operators": len(distinct),
             "attributed_graph_operator_slots": sum(len(r["operator_ids"]) for r in rows if r["in_graph"]),
-            "tiers_with_operators": len({(r["tier"], r["profile"]) for r in rows}),
+            "tier_profiles_with_operators": len({(r["tier"], r["profile"]) for r in rows}),
+            # ⛔ The field above counts (tier, profile) ROWS — there are 13 tiers, so 20 of them
+            # cannot be tiers. It ALSO includes the two tiers that declare contradicting pairs,
+            # which is the far side of the contrast §4.2 draws ("spread across many rows rather
+            # than sitting on the declaring tiers"), so the measured contrast is this second figure.
+            "tier_profiles_with_operators_non_declaring": len({
+                (r["tier"], r["profile"]) for r in rows if r["tier"] not in declaring}),
+            "declaring_tiers": sorted(declaring),
         }
 
     return {
@@ -329,14 +349,30 @@ def check(report: dict) -> int:
               f"(in graph {row['dispatch_rows_in_graph']}) "
               f"graph_only={row['graph_only_rows']} "
               f"distinct_graph_ops={row['distinct_graph_operators']} held_by_triage={row['graph_only_held_by_triage']} "
-              f"tier-profiles={row['tiers_with_operators']}")
+              f"tier-profiles={row['tier_profiles_with_operators']} "
+              f"non-declaring={row['tier_profiles_with_operators_non_declaring']}")
     print("OK" if not bad else f"{bad} defect(s)")
     return 0 if not bad else 1
 
 
 def main(argv: list[str]) -> int:
     report = build()
-    OUT.write_text(json.dumps(report, indent=1))
+    fresh = json.dumps(report, indent=1)
+    if "--check" in argv:
+        # ⛔ compare BEFORE anything is written: a check that rewrites the artifact first can
+        # never report drift, and a failing check would still have replaced the population.
+        committed = OUT.read_text() if OUT.exists() else None
+        bad = check(report)
+        if committed is None:
+            print(f"MISSING — {OUT.name} is not committed; run without --check to write it",
+                  file=sys.stderr)
+            return 1
+        if committed != fresh:
+            print(f"DRIFT — {OUT.name} does not match what this tool builds from the committed "
+                  f"artifacts; run without --check to rewrite it", file=sys.stderr)
+            return 1
+        return bad
+    OUT.write_text(fresh)
     print(f"wrote {OUT.relative_to(HERE.parent.parent.parent.parent)}")
     return check(report)
 

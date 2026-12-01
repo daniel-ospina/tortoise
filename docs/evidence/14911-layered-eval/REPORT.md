@@ -466,6 +466,16 @@ fails if the corpus and that adjudication drift.
 (the bar is 0.90). The same metric re-scored on the #14922 after runs reads **0.295** and **0.235** —
 see `docs/evidence/14911-nand-audit/REPORT.md` §3, which is where the over-firing is measured.
 
+**The denominator has a declared floor.** Substring matching over hand-written prose means one
+re-worded document can make a whole tier's operators unscored, and the row already refused to grade
+**zero** resolved operators. Grading **one** was still possible, and that is the same vacuous pass in
+a narrower form: the row could read PASS at ≥ 0.90 over the remainder while a tier's NANDs were
+invisible. Row 24 is therefore **UNMEASURED when the unscored share of written operators exceeds
+20 %** (`NAND_UNSCORED_SHARE_MAX` in `score_tiers.py`), and it reports `value_unscored_share`, the
+bound it was held to, and `unscored_by_tier`. This is an admissibility rule, not a bar: the bar is
+unchanged at ≥ 0.90, **this run is unaffected** (0 unscored of 23 written), and the rule is recorded
+in PREREGISTRATION §8.2 because it is a rule about what the row may grade at all.
+
 **9.4 What did not change.** The 42 original thresholds, their bars, and every ground-truth
 expectation. The bundle's tally moved 14/20/8 → 15/21/7 for the two reasons above (ref 13 PASS on one
 profile; row 24 added FAIL), and the deterministic NLI-triage denominator moved n=7 → n=8 because the

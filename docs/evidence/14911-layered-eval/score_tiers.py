@@ -93,7 +93,17 @@ RULE_NAND_PRECISION = (
     "(b) options of one decision are CORRECT, (c) spurious is not. An operator whose two "
     "statements do not both resolve to a declared role is UNSCORED and reported; it is "
     "counted in neither the numerator nor the denominator, because assuming it correct "
-    "would hide the defect and assuming it spurious would manufacture one.")
+    "would hide the defect and assuming it spurious would manufacture one. When the unscored "
+    "share of the written operators exceeds NAND_UNSCORED_SHARE_MAX the bar is UNMEASURED: a "
+    "denominator the declaration cannot resolve is not a population this row can grade.")
+
+# ⛔ ROW 24'S DENOMINATOR GUARD (review of dcfac07, P2-2). Matching is substring-based over
+# hand-written prose, so ONE re-worded document can make a whole tier's operators unscored. The
+# population was already UNMEASURED at zero resolved operators; with a lower bound of one, the
+# row could PASS at >= 0.90 on the remainder while a tier's NANDs were invisible. Same doctrine as
+# rows 8/13/15 (`unexercised` is never a pass), and the share is declared HERE so it is one datum
+# the row and its test both read.
+NAND_UNSCORED_SHARE_MAX = 0.20
 RULE_JEV = ("JEV reliability = agreement between the cheap model's closed-choice answer and the "
             "adjudicated ground truth, per decision type. UNMEASURED when no credential "
             "resolves, never replaced by a deterministic proxy.")
@@ -1483,6 +1493,10 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
     precision = aggregate.get("precision")
     prereg = aggregate.get("precision_preregistered")
     cost = round(usage.get("cost_usd") or 0.0, 6)
+    # Row 24's gated value: the precision only when the denominator is a population the
+    # declaration can actually resolve (see `_nand_population_guard`).
+    guard = _nand_population_guard(nand or {})
+    nand_precision = (nand or {}).get("precision") if guard["population_ok"] else None
     return [
         # Row 19 carries TWO reported ratios (see the docstring): the implemented rule
         # sets the verdict, and the pre-registration's own wording is reported beside it
@@ -1502,11 +1516,18 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
                   "than one standing in for the other")},
         {"ref": "24", "tier": "(all tiers)", "profile": "(all)",
          "metric": "nand_precision", "op": ">=", "bar": 0.90,
-         "value": (nand or {}).get("precision"),
-         "verdict": _grade(">=", 0.90, (nand or {}).get("precision")),
+         # ⛔ the GUARD is applied to the VALUE, so `_grade` — the one place a bar becomes a
+         # verdict — is still the only site that decides. A share the declaration cannot resolve
+         # makes the population UNMEASURED; it never silently grades the remainder.
+         "value": nand_precision,
+         "verdict": _grade(">=", 0.90, nand_precision),
          "value_written": (nand or {}).get("written"),
          "value_scored": (nand or {}).get("scored"),
          "value_unscored": (nand or {}).get("unscored"),
+         "value_unscored_share": guard["unscored_share"],
+         "value_unscored_share_max": guard["unscored_share_max"],
+         "population_ok": guard["population_ok"],
+         "unscored_by_tier": (nand or {}).get("unscored_by_tier"),
          "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
          "by_class": (nand or {}).get("by_class"),
          "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
@@ -1515,12 +1536,44 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
                   "ROW ADDED 2026-12-01 (PREREGISTRATION §8) AFTER row 13 was found never "
                   "to have fired; no existing bar was changed. `value_unscored` counts "
                   "operators whose statements the declaration cannot resolve — they are "
-                  "reported and excluded, never assumed either way")},
+                  "reported and excluded, never assumed either way. ⛔ UNMEASURED when the "
+                  "unscored share exceeds `value_unscored_share_max` "
+                  f"({NAND_UNSCORED_SHARE_MAX:.0%}): a denominator the declaration cannot "
+                  "resolve is not a population this row can grade, and grading the "
+                  "remainder is how a tier whose text no longer matches the declared "
+                  "needles PASSes at ≥ 0.90 with its NANDs invisible. `unscored_by_tier` "
+                  "names which tiers lost their operators")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
                  "prompt+completion over every write receipt"),
     ]
+
+
+def _nand_population_guard(nand: dict) -> dict:
+    """Row 24's denominator guard: is the population the declaration can resolve a population
+    this row may grade?
+
+    ⛔ WHY THIS EXISTS (review of dcfac07, P2-2). The aggregation already refuses to render a
+    missing counter as `0` and refuses to grade zero resolved operators, but ONE resolved operator
+    out of two hundred graded normally: `UNSCORED` left the denominator with no lower bound and no
+    note, so `value_unscored` could absorb an arbitrary share of the population the row says it is
+    about. `nand_ground_truth_role` is substring matching over hand-written prose, so a single
+    re-worded document is enough to make a whole tier unscored — and row 24 would then PASS at
+    ≥ 0.90 on the remainder with that tier's NANDs invisible. This is the same doctrine rows 8
+    (over-merge), 13 (undisputed negatives) and 15 (two snapshots) enforce: an unexercised
+    population is not a passed test.
+
+    `population_ok` is False when nothing was written (nothing to grade) and when the unscored
+    share exceeds `NAND_UNSCORED_SHARE_MAX` (too little of the written population resolves).
+    """
+    written = int(nand.get("written") or 0)
+    unscored = int(nand.get("unscored") or 0)
+    share = round(unscored / written, 4) if written else None
+    return {"unscored_share": share,
+            "unscored_share_max": NAND_UNSCORED_SHARE_MAX,
+            "population_ok": bool(written) and share is not None
+                             and share <= NAND_UNSCORED_SHARE_MAX}
 
 
 def _aggregate_nand(scores: list[dict]) -> dict:
@@ -1554,8 +1607,15 @@ def _aggregate_nand(scores: list[dict]) -> dict:
     # `None` means the counter does not exist at that head for at least one tier —
     # UNMEASURED, never a measured zero.
     dispatch = None if dispatch_absent else dispatch_total
+    # ⛔ the unscored share travels WITH the total, and per tier, so the reader can see WHICH
+    # tiers the denominator dropped rather than only that it shrank.
     return {"written": written, "scored": scored, "correct": correct,
-            "unscored": unscored, "dispatch_contradictions": dispatch,
+            "unscored": unscored,
+            "unscored_by_tier": {str(s.get("tier")): int((s.get("measured") or {})
+                                                        .get("nand_operators_unscored") or 0)
+                                 for s in scores
+                                 if (s.get("measured") or {}).get("nand_operators_unscored")},
+            "dispatch_contradictions": dispatch,
             "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
             "by_class": by_class, "spurious_by_subtype": by_subtype,
             "precision": round(correct / scored, 4) if scored else None}

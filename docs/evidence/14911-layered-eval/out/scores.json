@@ -3425,6 +3425,10 @@
    "value_written": 23,
    "value_scored": 23,
    "value_unscored": 0,
+   "value_unscored_share": 0.0,
+   "value_unscored_share_max": 0.2,
+   "population_ok": true,
+   "unscored_by_tier": {},
    "value_dispatch_contradictions": null,
    "by_class": {
     "a": 13,
@@ -3437,7 +3441,7 @@
     "qualification": 3,
     "unrelated": 1
    },
-   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way"
+   "note": "correct NAND operators / every scored NAND operator the run wrote, against each tier's declared adjudication (`expect.nand_ground_truth`). ROW ADDED 2026-12-01 (PREREGISTRATION \u00a78) AFTER row 13 was found never to have fired; no existing bar was changed. `value_unscored` counts operators whose statements the declaration cannot resolve \u2014 they are reported and excluded, never assumed either way. \u26d4 UNMEASURED when the unscored share exceeds `value_unscored_share_max` (20%): a denominator the declaration cannot resolve is not a population this row can grade, and grading the remainder is how a tier whose text no longer matches the declared needles PASSes at \u2265 0.90 with its NANDs invisible. `unscored_by_tier` names which tiers lost their operators"
   },
   {
    "ref": "23a",
@@ -3825,6 +3829,7 @@
   "scored": 23,
   "correct": 14,
   "unscored": 0,
+  "unscored_by_tier": {},
   "dispatch_contradictions": null,
   "dispatch_contradictions_unmeasured_tiers": 26,
   "by_class": {

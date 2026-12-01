@@ -1117,3 +1117,147 @@ def test_provenance_edges_are_not_counted_as_relations():
     assert [e["predicate"] for e in mixed] == ["hasPart"], (
         f"the real relation beside a provenance edge was lost or the provenance edge survived: "
         f"{mixed!r}")
+
+
+def _nand_artifact(resolved: bool, unresolved: int = 0) -> dict:
+    """One artibrary tier artifact carrying NAND operators between points.
+
+    `resolved` emits the pair the declaration can score; `unresolved` emits that many
+    operators whose statements no declared role matches — the shape a re-worded document
+    produces, because `nand_ground_truth_role` is substring matching over prose.
+    """
+    points = [{"id": "pa", "text": "The dashboard palette is red."},
+              {"id": "pb", "text": "The dashboard palette is blue."}]
+    expanded: dict = {}
+    if resolved:
+        expanded.setdefault("pa", []).append({"mechanism": "NAND", "related_id": "pb"})
+    for i in range(unresolved):
+        pid = f"u{i}"
+        points.append({"id": pid, "text": f"Agency note {i} about the quarterly renewal."})
+        expanded.setdefault("pa", []).append({"mechanism": "NAND", "related_id": pid})
+    return artifact(points=points, expanded=expanded)
+
+
+_NAND_GT = {"roles": [{"role": "RED", "all_of": [["palette is red"]]},
+                      {"role": "BLUE", "all_of": [["palette is blue"]]}],
+            "classes": {"RED|BLUE": {"class": "b", "why": "k=2, C(k,2)=1"}}}
+
+
+def _nand_row(module, score: dict) -> dict:
+    """Row 24 is a GLOBAL row, so it comes from `global_thresholds` over the aggregate —
+    read through the same seam `_aggregate_nand` the bundle uses, not rebuilt by hand."""
+    rows = module.global_thresholds({}, {}, module._aggregate_nand([score]))
+    return next(r for r in rows if r["ref"] == "24")
+
+
+def test_nand_precision_is_unmeasured_when_the_declaration_resolves_too_little():
+    """⛔ PRE-FIX ONE scored operator graded normally: the unscored share had no bound, so a
+    tier whose prose no longer matches the declared needles left the denominator and row 24
+    PASSed at 1.0 over a population that had shrunk to what happened to resolve.
+
+    Mutation that reds this: delete the `population_ok` gate in `global_thresholds` (or raise
+    `NAND_UNSCORED_SHARE_MAX` above 0.8) — the verdict becomes PASS at 1.0.
+    """
+    module = _module()
+    art = _nand_artifact(resolved=True, unresolved=4)
+    score = module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-nand"), art, PROFILE)
+    assert score["measured"]["nand_operators_scored"] == 1
+    assert score["measured"]["nand_operators_unscored"] == 4
+    row = _nand_row(module, score)
+    assert row["value_scored"] == 1 and row["value_unscored"] == 4
+    assert row["value_unscored_share"] == 0.8
+    assert row["population_ok"] is False, (
+        "4 of 5 operators resolved by the declaration is not a population row 24 may grade")
+    assert row["value"] is None, "the gated value must be absent, never the remainder's ratio"
+    assert row["verdict"] == "UNMEASURED", (
+        f"a denominator of 1-of-5 graded as {row['verdict']} — the guard is what stops a PASS "
+        "over a tier whose NANDs the declaration can no longer see")
+    assert row["unscored_by_tier"] == {"T-nand": 4}
+
+
+def test_nand_precision_grades_normally_when_the_population_resolves():
+    """The guard must not be a wall: 0 unscored is measured, and the bar still decides."""
+    module = _module()
+    art = _nand_artifact(resolved=True, unresolved=0)
+    score = module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-nand"), art, PROFILE)
+    row = _nand_row(module, score)
+    assert row["population_ok"] is True
+    assert row["value"] == 1.0
+    assert row["verdict"] == "PASS"
+
+
+def test_a_receipt_without_the_nand_counter_is_unmeasured_never_zero():
+    """⛔ `stats.nand_contradictions` arrives with #14912, so a run of an older head cannot carry
+    it. Rendering that absence as `0` is the defect the #14922 §6 polices; the aggregate must
+    answer `None` and say how many tiers it could not read.
+
+    Mutation that reds this: drop the `dispatch_absent` guard in `_aggregate_nand` (sum the
+    `or 0` values unconditionally) — the committed counter reads 3 instead of None.
+    """
+    module = _module()
+    agg = module._aggregate_nand([
+        {"tier": "T-a", "measured": {"nand_dispatch_contradictions": None}},
+        {"tier": "T-b", "measured": {"nand_dispatch_contradictions": 3}}])
+    assert agg["dispatch_contradictions"] is None, (
+        "one unreadable receipt made the whole counter look measured")
+    assert agg["dispatch_contradictions_unmeasured_tiers"] == 1
+    both = module._aggregate_nand([
+        {"tier": "T-a", "measured": {"nand_dispatch_contradictions": 2}},
+        {"tier": "T-b", "measured": {"nand_dispatch_contradictions": 3}}])
+    assert both["dispatch_contradictions"] == 5
+    assert both["dispatch_contradictions_unmeasured_tiers"] == 0
+
+
+def test_the_committed_row_24_population_is_gradable():
+    """The committed run resolved every operator it wrote, so the guard cannot be masking it."""
+    row = [r for r in _score()["thresholds"] if r["ref"] == "24"][0]
+    assert row["value_written"] == row["value_scored"] + row["value_unscored"]
+    assert row["population_ok"] is True
+    assert row["value_unscored_share"] == 0.0
+    assert row["value_unscored_share_max"] == 0.20
+
+
+def test_the_audit_scripts_check_mode_reports_drift_and_writes_nothing(tmp_path):
+    """⛔ PRE-FIX `--check` REBUILT the artifact and wrote it before checking it, so the mode
+    could never report drift against the committed population and a failed check still left a
+    substituted file on disk next to a non-zero exit.
+
+    The fixture is a COPY of the bundle with one artifact perturbed, and the sibling evidence
+    directories symlinked: a correct `--check` exits non-zero and leaves the perturbed file
+    exactly as it found it. The pre-fix scripts overwrite it with a fresh build, so the byte
+    assertion is what separates the two behaviours — running this against the pristine tree
+    would pass either way.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    bundle = REPO / "docs" / "evidence"
+    audit = bundle / "14911-nand-audit"
+    copy = tmp_path / "14911-nand-audit"
+    shutil.copytree(audit, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    for sibling in ("14911-rerun-stages14", "14911-layered-eval"):
+        (tmp_path / sibling).symlink_to(bundle / sibling)
+
+    # perturb both artifacts so the build and the committed bytes MUST disagree
+    operators = copy / "nand-operators.json"
+    perturbed = operators.read_text().replace('"tier_profiles_with_operators": 20',
+                                               '"tier_profiles_with_operators": 19', 1)
+    assert '"tier_profiles_with_operators": 19' in perturbed, (
+        "the fixture did not perturb the census — pick a field the build writes")
+    operators.write_text(perturbed)
+    table = copy / "TABLE.md"
+    table.write_text(table.read_text() + "\na line this tool did not write\n")
+
+    for script, artifact in (("enumerate_nand.py", operators),
+                             ("classify_nand.py", table)):
+        before = artifact.read_bytes()
+        done = subprocess.run([sys.executable, str(copy / script), "--check"],
+                              capture_output=True, text=True)
+        assert done.returncode == 1, (
+            f"{script} --check accepted a drifted artifact "
+            f"(rc={done.returncode}):\n{done.stdout}\n{done.stderr}")
+        assert "DRIFT" in (done.stdout + done.stderr), done.stdout + done.stderr
+        assert artifact.read_bytes() == before, (
+            f"{script} --check REWROTE {artifact.name} — a check that writes can never "
+            "report drift, and a failing check leaves a substituted artifact behind")

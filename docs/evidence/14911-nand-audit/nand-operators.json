@@ -13,7 +13,12 @@
    "graph_only_held_by_triage": 3,
    "distinct_graph_operators": 63,
    "attributed_graph_operator_slots": 70,
-   "tiers_with_operators": 20
+   "tier_profiles_with_operators": 20,
+   "tier_profiles_with_operators_non_declaring": 16,
+   "declaring_tiers": [
+    "T-evidence-ordering",
+    "T-nand"
+   ]
   },
   "after-run2": {
    "dispatch_rows": 44,
@@ -22,7 +27,12 @@
    "graph_only_held_by_triage": 1,
    "distinct_graph_operators": 52,
    "attributed_graph_operator_slots": 55,
-   "tiers_with_operators": 17
+   "tier_profiles_with_operators": 17,
+   "tier_profiles_with_operators_non_declaring": 13,
+   "declaring_tiers": [
+    "T-evidence-ordering",
+    "T-nand"
+   ]
   }
  },
  "duplicate_writes": [

@@ -84,9 +84,17 @@ was believed to be just routine maintenance"* ↔ *"it performs hot-region compa
 
 ### 2.1 The denominator explanation is refuted, not diluted
 
-Class (b) is **zero in the counted population and zero overall**. The claim was that a decision with
-*k* options legitimately yields C(k,2) NANDs, so a few 3–4-option decisions might produce dozens of
-*correct* operators. It cannot:
+Class (b) is **zero in the counted population** — the option pair was never written by the two
+after runs — but it is **not zero in the instrument**, and this report should not claim otherwise:
+the declaration writes **two class-(b) cells** into `T-nand` (`BLUE_ASSERT|RED_BELIEF`,
+`RED_ONGINAL|BLUE_ASSERT`) and the layered eval's own run scores one of them
+(`out/scores.json` row 24 → `by_class {"a": 13, "b": 1, "c": 9}`, the `RED_BELIEF ↔ BLUE_ASSERT`
+operator, `correct: true`). So the row's own falsifier — *"if a reviewer finds a counted operator
+that is a legitimately-hypothetical option pair … the (b) class is non-zero"* — has an instance, just
+not in the 131 rows the audit counts. The denominator conclusion does not move: it goes from **94**
+to at most **95** counted operators (5/94 = 0.053), because the option reading still supplies at most
+C(2,2) = 1 correct operator per run. The claim was that a few 3–4-option decisions might produce
+dozens of *correct* operators. It cannot:
 
 - **Exactly ONE decision in the corpus poses competing answers: the palette, with `k = 2`** — the tier
   asks *"Which palette are we shipping for the dashboard?"* and is answered `red`, then `blue`. Every
@@ -104,8 +112,9 @@ Class (b) is **zero in the counted population and zero overall**. The claim was 
   already counted where it belongs: **5 are (a) stated alternatives** (the red belief and the blue
   correction — the corpus states the reversal outright) and **3 are (c) `agreement`**, because their
   second side is the *refutation* of the first rather than an alternative to it (*"red is wrong for an
-  alerting surface"* ↔ *"blue is the right palette for the dashboard"* — both true together). Not one
-  of the 8 asserts two options as jointly-exclusive alternatives.
+  alerting surface"* ↔ *"blue is the right palette for the dashboard"* — both true together). None of
+  these 8 asserts two options as jointly-exclusive alternatives. The one operator that DOES pair them
+  as option values is in the layered eval's own run, not in these 131, and is classed **(b)** there.
 
   Reproduce: those 8 rows are in `TABLE.md` under `T-nand` / `T-evidence-ordering`; the palette
   question and its two answers are in `corpus/corpus.json` under `T-nand`.
@@ -247,10 +256,14 @@ set, never a similarity threshold*). Three measurements of the rule failing:
   merely inaccurate here — it did not run.
 
 **4.2 The scope.** The same rule is applied to **every pair of statements sharing a subject**, not to
-option sets or to question-scoped candidate answers. That is why the damage is spread across 20
-tier-profile rows in R1 and 17 in R2 rather than sitting on the two tiers that declare contradictions,
-and why the worst tiers are the ones whose design point is *agreement* (`T-enrich`) or *mitigation*
-(`T-mitigation`).
+option sets or to question-scoped candidate answers. That is why the damage is spread across **16
+tier-profile rows in R1 and 13 in R2** rather than sitting on the two tiers that declare
+contradictions, and why the worst tiers are the ones whose design point is *agreement* (`T-enrich`)
+or *mitigation* (`T-mitigation`). The census's own total is 20 and 17 — that figure counts **every**
+`(tier, profile)` row that wrote an operator, `T-nand` and `T-evidence-ordering` included (four rows
+across two profiles), so it cannot be the number that measures the *spread* away from them; the
+non-declaring count is the one `nand-operators.json` → `census.tier_profiles_with_operators_non_declaring`
+records, and 56 of 72 operators in R1 (43 of 59 in R2) are in those rows.
 
 **4.3 What the audit does NOT say.** It does not say the extractor got worse at contradictions: the
 uncounted extraction-emitted NANDs are 70 % correct, and the tier that declares a contradiction still
