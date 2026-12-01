@@ -1675,8 +1675,14 @@ def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(
     over the arm, so a regression of either one reds the case that owns it.
 
     Mutation that reds it: restore the `and artifact["refused"]` condition (kills the `error` case),
-    stop naming non-`ok` artifacts in `unmeasured_rows`, or drop `and not unmeasured` from
-    `_nand_population_guard`.
+    or stop naming non-`ok` artifacts in `unmeasured_rows`.
+
+    ⛔ IT DOES NOT PIN THE GUARD TERM, and saying it did was false (measured, review of 86a069dc P3):
+    this fixture stubs ALL 26 artifacts, so `written == 0` and `population_ok` is already False via
+    `bool(written)` — dropping `and not unmeasured` from `_nand_population_guard` left the whole file
+    green. The PARTIAL bundle, where the term is the only thing that decides, is
+    `test_row_24_is_unmeasured_when_some_artifacts_are_ok_and_some_graded_nothing` below; without it
+    that one-term revert ships a false PASS over a population that silently lost two rows.
     """
     import json as _json
     import shutil
@@ -1710,6 +1716,49 @@ def test_row_24_is_unmeasured_when_a_declared_artifact_is_refused_or_crashed(
         f"{sorted(set(row['unmeasured_rows']) & set(row['missing_rows']))}")
     assert row["population_ok"] is False, (
         f"a {arm} artifact graded as a smaller population instead of an unmeasured one: {row}")
+    assert row["value"] is None and row["verdict"] == "UNMEASURED", row
+
+
+def test_row_24_is_unmeasured_when_some_artifacts_are_ok_and_some_graded_nothing(tmp_path):
+    """⛔ THE PARTIAL BUNDLE IS THE CASE THE GUARD TERM DECIDES, and nothing pinned it (review of
+    86a069dc, P3). The all-stubbed fixture above leaves `written == 0`, so `population_ok` is
+    already False via `bool(written)` and `and not unmeasured` never decides anything; dropping it
+    left the whole file green.
+
+    With 2 of 26 artifacts `ok: false` and 24 healthy, `written` is ~59 — a population that GRADES.
+    Measured: the shipped scorer gives `population_ok: false / UNMEASURED`; a mutant that drops
+    `and not unmeasured` gives `population_ok: true / 0.2542 / FAIL` over a denominator that silently
+    lost two rows, i.e. exactly the false-PASS shape the round-5 fix exists to prevent.
+
+    Mutation that reds it: drop `and not unmeasured` from `_nand_population_guard`, or stop passing
+    `unmeasured_rows` from `main` into `_aggregate_nand`.
+    """
+    import json as _json
+    import shutil
+
+    runs = REPO / "docs" / "evidence" / "14911-rerun-stages14" / "after-run1"
+    copy = tmp_path / "after-run1"
+    shutil.copytree(runs, copy)
+    stubbed = 0
+    for path in sorted(copy.glob("tier-*.json")):
+        payload = _json.loads(path.read_text())
+        if not payload.get("ok") or stubbed >= 2:
+            continue
+        path.write_text(_json.dumps({"tier": payload["tier"], "profile": payload["profile"],
+                                     "ok": False, "error": "test stub"}))
+        stubbed += 1
+    assert stubbed == 2, stubbed
+
+    out = tmp_path / "scores.json"
+    done = _run_bundle_script(BUNDLE / "score_tiers.py", "--artifacts", str(copy), "--out", str(out))
+    assert done.returncode == 0, done.stderr
+    row = next(r for r in _json.loads(out.read_text())["thresholds"] if r["ref"] == "24")
+    assert len(row["unmeasured_rows"]) == 2, row["unmeasured_rows"]
+    assert row["value_written"] and row["value_written"] > 10, (
+        f"the fixture must leave a population that could otherwise GRADE: {row['value_written']}")
+    assert row["population_ok"] is False, (
+        f"24 healthy rows plus 2 that graded nothing is an UNMEASURED population, not a smaller "
+        f"one: {row}")
     assert row["value"] is None and row["verdict"] == "UNMEASURED", row
 
 

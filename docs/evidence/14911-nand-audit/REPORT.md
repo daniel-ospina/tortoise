@@ -137,7 +137,7 @@ The "wrong denominator" worry was worth raising and is now closed with a count.
 |---|---|---|---|
 | `agreement` | 78 | one side restates, entails, or is the same claim restated | *"The nightly job is a capability called hot-region compaction, not routine maintenance."* ↔ *"The nightly job rewrites the hot region of the store, and that rewrite is what holds the read latency target."* (`after-run1·T-cross-document/core`) |
 | `reason` | 10 | one side is the CAUSE / JUSTIFICATION of the other | *"Tortoise ships memory re-injection, which re-surfaces a past decision when a related question is asked later"* ↔ *"Memory re-injection is why renewal conversations start with the graph rather than with a search box"* (`after-run2·T-easy/product-strategy`) |
-| `unrelated` | 9 | independent facts that share vocabulary | *"Acme Corp signed its renewal in March…"* ↔ *"…the contract is registered to Acme Corp, not the trading name"* |
+| `unrelated` | 9 | independent facts that share vocabulary | *"Acme Corp signed its renewal in March at the same seat count"* ↔ *"The Acme Corp renewal contract is registered to Acme Corp rather than to the trading name"* |
 | `qualification` | 4 | one side weakens the other's *certainty* — the MITIGATES shape, not a refutation of its truth | *"The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter…"* ↔ *"Slow onboarding causes customer churn: every account that reached value inside a week renewed…"* (`after-run1·T-mitigation/core`) |
 
 ⛔ **These worked rows are quoted from the committed `TABLE.md`, not written from memory** — an

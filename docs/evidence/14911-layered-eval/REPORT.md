@@ -483,7 +483,10 @@ a narrower form. Two rules now bound it:
   **20 %** (`NAND_UNSCORED_SHARE_MAX`), which catches diffuse degradation across many rows.
 
 Row 24 reports `value_unscored_share`, the bound it was held to, `population_ok`, `unscored_by_tier`
-(the unscored count summed per tier) and `fully_unscored`. This is an admissibility rule, not a bar:
+(the unscored count summed per tier), `fully_unscored`, and — for the rows that graded nothing at all —
+`missing_rows` (a declared `(tier, profile)` that wrote no artifact) and `unmeasured_rows` (one whose
+artifact exists but is not `ok`: refused as stale, or crashed before writing). The last two are
+disjoint and each makes the row UNMEASURED. This is an admissibility rule, not a bar:
 the bar is unchanged at ≥ 0.90, **this run is unaffected** (0 unscored of 23 written), and the rule is
 recorded in PREREGISTRATION §8.2 because it is a rule about what the row may grade at all.
 

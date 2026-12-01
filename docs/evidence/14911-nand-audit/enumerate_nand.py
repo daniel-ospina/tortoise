@@ -405,8 +405,18 @@ def main(argv: list[str]) -> int:
             return 1
         print("OK")
         return 0
+    # ⛔ NO ARGUMENT MEANS WRITE, AND NOTHING ELSE DOES (review of 86a069dc, P3). This used to
+    # fall through to the write for ANY argv that was not `--check`, so `--help`, a typo, or any
+    # future flag SILENTLY REWROTE the committed population — the same "it wrote what it was
+    # asked to check" family as the round-3 fix, which guarded only `--check`. Measured: with
+    # `nand-operators.json` perturbed, `enumerate_nand.py --help` rewrote it, printed `OK` and
+    # exited 0. An unrecognised argument is now a usage error that writes nothing.
+    if argv:
+        print(f"unknown argument(s) {argv!r} — usage: enumerate_nand.py (write) | "
+              f"enumerate_nand.py --check (verify, never writes)", file=sys.stderr)
+        return 2
     OUT.write_text(fresh)
-    print(f"wrote {OUT.relative_to(HERE.parent.parent.parent.parent)}")
+    print(f"wrote {OUT}")
     return check(report)
 
 
