@@ -417,6 +417,85 @@ class TestNand:
         assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL]
         assert dispatch_connections(batch)["operators"] == []
 
+    # ⛔ The over-fire the eval recorded: `stats.nand_contradictions` summed to
+    # 50 across `#14911`'s corpus, which declares TWO contradictions, in 10 of 13
+    # tiers — because the arm's only other condition is "the answers differ",
+    # which is true of almost any two differently-worded sentences. The measured
+    # cause is a cue that does not scope over a disputed proposition.
+
+    def test_a_disjunction_cue_is_not_a_refutation(self) -> None:
+        """`rather than` is a PREFERENCE, not a refutation — and on the corpus's
+        own `T-easy` text it alone turned an agreeing pair into a NAND.
+
+        FAILS IF the cue is read as a bare set intersection again: the old test
+        (`frozenset(tokens) & REFUTATION_CUES`) answers True here, the pair comes
+        out `contradiction` at cosine 0.48, and a NAND operator is minted — and a
+        NAND MOVES EP.
+        """
+        batch = {
+            "entities": [{"name": "Tortoise",
+                          "kind": "product-strategy:product"}],
+            "points": [
+                # Both quoted from `#14911`'s `corpus.json` `T-easy` doc.
+                {"content": "Tortoise ships a capability called memory "
+                            "re-injection, which re-surfaces a past decision "
+                            "when a related question is asked later.",
+                 "about_entities": ["Tortoise"]},
+                {"content": "That capability is why renewal conversations "
+                            "start with the graph rather than with a search "
+                            "box.",
+                 "about_entities": ["Tortoise"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        scopes = question_scope(batch, [])
+        verdicts, stats = triage_pairs(scopes)
+        assert stats["contradiction"] == 0, [v["evidence"] for v in verdicts]
+        assert dispatch_connections(batch)["operators"] == [], (
+            "a disjunction minted a NAND operator")
+
+    def test_an_additive_cue_is_not_a_refutation(self) -> None:
+        """`not only X` ADDS a case; it refutes nothing. FAILS IF `not` is read
+        without its collocation — the pair then reads `contradiction`."""
+        batch = {
+            "entities": [{"name": "decision entry",
+                          "kind": "core:decision"}],
+            "points": [
+                {"content": "The decision entry re-surfaces a past decision "
+                            "when a related question is asked later.",
+                 "about_entities": ["decision entry"]},
+                {"content": "The decision entry re-surfaces when a related "
+                            "question is asked later, not only on a keyword "
+                            "search.",
+                 "about_entities": ["decision entry"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        verdicts, stats = triage_pairs(question_scope(batch, []))
+        assert stats["contradiction"] == 0, [v["evidence"] for v in verdicts]
+
+    def test_the_gate_does_not_suppress_a_genuine_reversal(self) -> None:
+        """The other half, so the fix cannot be a broad narrowing: `no longer`
+        is `no` + `longer`, a real reversal (`#14691`'s restatement shape), and
+        it must still fire.
+
+        FAILS IF a non-refuting collocation is declared for `no`, or the gate is
+        widened beyond the two measured constructions.
+        """
+        batch = {
+            "entities": [{"name": "retry policy", "kind": "core:decision"}],
+            "points": [
+                {"content": "The retry policy no longer retries 5xx responses.",
+                 "about_entities": ["retry policy"]},
+                {"content": "The retry policy retries 5xx up to three times.",
+                 "about_entities": ["retry policy"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        verdicts, stats = triage_pairs(question_scope(batch, []))
+        assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
+        assert stats["contradiction"] == 1
+
     def test_an_inconclusive_pair_is_held_not_read_as_a_clean_negative(self) -> None:
         """Different answers, no refutation cue, no decider: `held`. ``#14911``
         says an unresolved side is *reported as unresolved, never as a clean

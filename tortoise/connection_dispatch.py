@@ -113,6 +113,7 @@ __all__ = [
     "NLI_LABELS",
     "NLI_NEUTRAL",
     "NONE",
+    "NON_REFUTING_COLLOCATIONS",
     "PART_FIRST",
     "REFUTATION_CUES",
     "STRENGTH_BANDS",
@@ -227,6 +228,30 @@ REFUTATION_CUES: frozenset[str] = frozenset({
 #: differently-worded sentences. Measured: *"The retry policy already excludes
 #: 4xx responses"* vs *"…retries 5xx up to three times"* produced a NAND, and a
 #: NAND moves EP. A pair the cues cannot decide is the model rung's, by design.
+
+#: Collocations in which a :data:`REFUTATION_CUES` token is NOT a refutation.
+#: Same discipline and the same measured class as the `already` removal above:
+#: the cue word is present, but it does not scope over a disputed proposition, so
+#: it must not license a NAND. Read by :func:`_refutation_cues_in`, keyed
+#: ``cue -> the token that follows it``.
+#:
+#: * ``rather than`` — a DISJUNCTION, i.e. a preference, not a refutation.
+#:   Measured on ``#14911``'s own ``T-easy`` corpus text: *"renewal conversations
+#:   start with the graph **rather than** with a search box"* shares no claim
+#:   with the tier's other assertions, yet the bare cue flipped the pair to
+#:   ``contradiction`` (cosine 0.48, band ``scope``) and minted a NAND — which
+#:   moves EP. The corpus declares **two** contradictions; the run reported 50.
+#: * ``not only`` — ADDITIVE ("not only on a keyword search" *adds* a case; it
+#:   refutes nothing). Reproduced the same way.
+#:
+#: ⛔ Deliberately NOT listed: ``no longer`` (``no`` + ``longer``) is a genuine
+#: reversal and is the shape ``#14691``'s corpus restates with. A collocation
+#: list is a scope approximation, not a licence to narrow the cue set broadly —
+#: the model rung still owns every pair these cues cannot decide.
+NON_REFUTING_COLLOCATIONS: dict[str, frozenset[str]] = {
+    "rather": frozenset({"than"}),
+    "not": frozenset({"only"}),
+}
 
 #: The declared WEAKENING BAND — a mitigation's ``strength``. ``#14910``'s
 #: contract spells the legal values (``0.1|0.3|0.5``) and this module chooses
@@ -470,6 +495,28 @@ def _content_tokens(text: object) -> list[str]:
 
 def _content_set(text: object) -> frozenset[str]:
     return frozenset(_content_tokens(text))
+
+
+def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
+    """The :data:`REFUTATION_CUES` present in ``tokens`` as ACTUAL refutations.
+
+    A cue word that sits inside a declared :data:`NON_REFUTING_COLLOCATIONS`
+    construction is dropped: it is present but it does not scope over a disputed
+    proposition, so it must not license a NAND (see that declaration's own note
+    for the two measured instances). Order matters, so this reads the token
+    SEQUENCE — a set cannot see ``rather than``.
+    """
+    seq = list(tokens)
+    found: set[str] = set()
+    for i, token in enumerate(seq):
+        if token not in REFUTATION_CUES:
+            continue
+        following = seq[i + 1] if i + 1 < len(seq) else None
+        if following is not None and following in NON_REFUTING_COLLOCATIONS.get(
+                token, frozenset()):
+            continue
+        found.add(token)
+    return frozenset(found)
 
 
 def _raw_tokens(text: object) -> frozenset[str]:
@@ -1294,7 +1341,11 @@ def question_scope(embed_list: Mapping,
                 continue
             by_subject.setdefault(names, []).append({
                 "index": i, "section": section, "content": content,
-                "tokens": tokens})
+                "tokens": tokens,
+                # The ORDERED view, which `_refutation_cues_in` needs: whether a
+                # cue is a refutation depends on the token that follows it
+                # (`rather than`, `not only`), and a set cannot see adjacency.
+                "token_seq": tuple(_content_tokens(content))})
     scopes: list[dict] = []
     for names, assertions in by_subject.items():
         if len(assertions) < 2:
@@ -1387,8 +1438,14 @@ def _triage_one(
         "verdict": None, "label": None, "band": "scope", "rung": "scope",
         "evidence": "",
     }
-    cue_a = bool(frozenset(a.get("tokens") or ()) & REFUTATION_CUES)
-    cue_b = bool(frozenset(b.get("tokens") or ()) & REFUTATION_CUES)
+    # ⛔ Read the cue through `_refutation_cues_in`, never as a bare set
+    # intersection: a cue inside a non-refuting collocation (`rather than`,
+    # `not only`) is PRESENT but does not refute, and letting it through is what
+    # turned an agreeing pair into a NAND on `#14911`'s `T-easy` text.
+    cue_a = bool(_refutation_cues_in(
+        a.get("token_seq") or _content_tokens(a.get("content"))))
+    cue_b = bool(_refutation_cues_in(
+        b.get("token_seq") or _content_tokens(b.get("content"))))
     # ⛔ BOTH EMPTY is a restatement, not a missing comparison: an assertion whose
     # answer set is empty says nothing the subject vocabulary and the connectives
     # have not already said, so two such assertions do not disagree.
