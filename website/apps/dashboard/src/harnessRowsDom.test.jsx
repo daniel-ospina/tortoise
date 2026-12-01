@@ -477,9 +477,11 @@ test('#14907: the Off row still offers the machine-level START sentence', () => 
 test('#3700 / #4896 (retained): a failed attempt still renders its alert, gated on support', () => {
   // The per-harness failure sub-line is unrelated to the deleted disclosure and
   // stays: it renders the recorded server detail inside a `role="alert"`, only
-  // on a supported row, and it no longer needs an `aria-describedby` pointing at
-  // an attribution that does not exist — the alert names its row through the
-  // row it sits in.
+  // on a supported row. It NAMES its harness through a name-only target — never
+  // the row group, which carries the state word (describing with that made the
+  // announcement restate the row). Without the reference, two rows that each
+  // recorded an error announce the identical "Last attempt — timed out" and a
+  // screen-reader user cannot tell which harness failed (#14935 review).
   const DETAIL = 'timed out'
   const state = { session_recording: true, [`session_capture_last_error_${SUPPORTED}`]: DETAIL }
   const { container } = render(
@@ -494,4 +496,16 @@ test('#3700 / #4896 (retained): a failed attempt still renders its alert, gated 
     'the failure sentence must not carry the deleted caveat either')
   assert.equal(rowOf(container, SUPPORTED).querySelector('[role="alert"]'), alert,
     'the alert is a child of the row it belongs to')
+  // POSITIVE wiring: the reference must exist AND resolve to the harness name
+  // alone. Asserting only that the id exists left the attribute deletable with
+  // every suite green.
+  const describedBy = alert.getAttribute('aria-describedby') || ''
+  assert.match(describedBy, /^harness-alert-name-/,
+    'the alert describes itself with the name-only target, not the row group')
+  assert.equal(describedBy.includes(`harness-note-${SUPPORTED}`), false,
+    'describing with the row group restates the state word in the announcement')
+  const describedTarget = container.querySelector(`#${describedBy}`)
+  assert.ok(describedTarget, `aria-describedby="${describedBy}" must resolve in THIS container`)
+  assert.equal(norm(describedTarget.textContent), HARNESS_NAMES[SUPPORTED],
+    'the description must be the harness NAME alone — no state word, no sentence')
 })
