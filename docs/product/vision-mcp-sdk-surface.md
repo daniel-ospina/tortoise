@@ -121,14 +121,14 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 
 | | |
 |---|---|
-| Registry tools | **111** |
-| Absorbed into the 27 MCP targets | **110** |
+| Registry tools | **110** |
+| Absorbed into the 27 MCP targets | **109** |
 | Absorbed into a builder-only SDK method (not on the MCP) | **1** |
 | Tenancy (SDK/REST only) | **0** |
 | Retired | **0** |
 | MCP target tools | **27** |
 
-**The four bucket rows sum to 111.** (The last row is the target *surface*, not a bucket —
+**The four bucket rows sum to 110.** (The last row is the target *surface*, not a bucket —
 27 targets received those 110 absorbed tools many-to-one, so it is not part of the sum.)
 
 > ✅ **These bucket rows are the GENERATED split, not a hand cut.** They are read out of

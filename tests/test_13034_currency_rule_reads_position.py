@@ -736,13 +736,15 @@ class TestTheMcpTagArm:
             _current_org_limits.set(None)
 
     def test_the_tag_arm_excludes_every_ending(self, tool):
-        served = {r["id"] for r in tool.tortoise_query(tag="t")}
+        # ⛔ #11609 lane P12: `tool.tortoise_query(tag=...)` was ARCHIVED; the tag arm
+        # lives on the container now, and this is the arm its retired pointers name.
+        served = {r["id"] for r in tool.tortoise_search_knowledge(mode="tag", tag="t")}
         assert served == {"live", "no-status", "draft", "active-stage"}, (
             f"the tag arm served ended rows as current: {sorted(served)}")
 
     def test_include_retracted_still_surfaces_everything(self, tool):
-        served = {r["id"] for r in tool.tortoise_query(
-            tag="t", include_retracted=True)}
+        served = {r["id"] for r in tool.tortoise_search_knowledge(
+            mode="tag", tag="t", include_retracted=True)}
         assert served == {r["id"] for r in self._ROWS}
 
 

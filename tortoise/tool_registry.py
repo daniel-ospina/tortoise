@@ -303,37 +303,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         # the route from the registry-derived set while the surface still
         # claimed it.
     ),
-    ToolDefinition(
-        name="tortoise_query",
-        id="surface.query",
-        description="Query points by pointKind and/or property filters — structural exact-match "
-                    "retrieval for known shapes (Epic #888: paginated_query + query_points_by_tag "
-                    "merged in). BOTH the structural read and the `tag=` arm return at most `limit` "
-                    "rows — default 100, or 20 when you page (`offset=`/`page=`) without an explicit "
-                    "`limit`. The RESPONSE is what is bounded (and a truncated answer is not "
-                    "distinguishable from a complete one): on the structural read, walk "
-                    "offset=/limit= — or 1-based page= — until hasMore is false when you need "
-                    "every row; a bare `limit=` bounds the answer but gives you no "
-                    "hasMore/total. On the `tag=` arm that walk is NOT lossless yet — its "
-                    "accessor has no total order (#5346/#11062) — so treat a walked tag as "
-                    "approximate, not as the complete set. The `tag=` read itself "
-                    "still scans the whole tagged population before slicing, so a very large tag "
-                    "can still be slow. "
-                    "include_retracted=True surfaces tombstones. For "
-                    "semantic relevance use tortoise_search_knowledge; for a single "
-                    "known ID use tortoise_get_point.",
-        risk="read",
-        http_policy=True,
-        # #10602: `query` → `paginated_query`. The un-paginated path used to call
-        # `sdk.query`, which has no LIMIT in its Cypher (`MATCH (n:Point) WHERE …
-        # RETURN properties(n)`), so `tortoise_query(kind="statement", limit=3)`
-        # returned the whole 15,708-row label and blew the 10 s transport wait
-        # bound with `-32009`. The bound now reaches the accessor that APPLIES a
-        # limit; `sdk.query` is no longer on this tool's path. No tool was
-        # added, removed or renamed — this is the declared binding corrected to
-        # match the handler the AST guard reads.
-        sdk_method="_paginated_query",
-    ),
+    # ⛔ `tortoise_query` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+    # Its two retired pointers (`tortoise_paginated_query`,
+    # `tortoise_query_points_by_tag`) now name `tortoise_search_knowledge(mode=…)`
+    # directly, which runs the SAME accessors the door bound to
+    # (`_paginated_query` / `_query_points_by_tag`), so no caller lands on a name
+    # that no longer resolves. Code: `archive/mcp-tools/b12-last-three/
+    # tortoise_query.py`; reason: `tools/bridge_table.py` `REMOVED_IN_LAST_THREE`.
     ToolDefinition(
         name="tortoise_paginated_query",
         id="surface.paginated_query",
@@ -2898,14 +2874,25 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # read-tier tool; the container keeps that arm and says so.
     "tortoise_get_source_reliability": 'tortoise_list_knowledge(kind="source_reliability", url=...)',
     # Tier 2 — the entry's own description already named its replacement.
-    "tortoise_paginated_query": "tortoise_query(offset=..., limit=...)",
+    # ⛔ #11609 lane P12 RE-POINTED THIS PAIR because `tortoise_query` is ARCHIVED, so a
+    # pointer naming it would land on a name that no longer resolves. Both now name the
+    # container ARM that runs the very accessor the door ran, plus the discriminator that
+    # selects it: `mode="full_text"` is `list_knowledge(kind="claim")` →
+    # `sdk._paginated_query(skip=offset, limit=limit)` — the identical path
+    # `tortoise_query(offset=, limit=)` took on its structural arm, so the walk survives.
+    "tortoise_paginated_query":
+        'tortoise_search_knowledge(mode="full_text", offset=..., limit=...)',
     # #11057 review F3: the walk, not the bare read. `tortoise_query(tag=...)`
     # caps its RESPONSE at the un-paginated default and answers a plain list with
     # no `hasMore`/`total`, so pointing a retired-tool caller at it lands them on a
     # truncated answer they cannot distinguish from a complete one — the #8447 §1
     # shape the alias's own `Migrate to:` text repudiates 1000 lines away. The
     # paged form is the only destination that can be walked to the whole population.
-    "tortoise_query_points_by_tag": "tortoise_query(tag=..., offset=..., limit=...)",
+    # #11609 lane P12: `mode="tag"` keeps BOTH halves — the paged page
+    # (`{results,total,hasMore}`) and the accessor (`_query_points_by_tag`) the tag door
+    # ran, so the walk survives the archive of `tortoise_query`.
+    "tortoise_query_points_by_tag":
+        'tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)',
     # #12948 review F1: these two pointed at `tortoise_index_files`, which THIS batch
     # also retires — so the pointer resolved to a retired name and dead-ended in two
     # hops, the rule `TestEveryPointerResolvesInOneHop` states and neither test covered
