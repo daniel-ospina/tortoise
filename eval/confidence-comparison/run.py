@@ -400,7 +400,7 @@ SCENARIOS: list[Scenario] = [
         derivation="analytic-symmetry",
         note=(
             "the same identity in the regime where the raw weights are themselves `inf` "
-            "(2**1499/1500 = 1.6e446). Trap (iv)'s grid check marks the orientation "
+            "(2**1499/1500 = 1.17e448). Trap (iv)'s grid check marks the orientation "
             "unusable, and with BOTH sides unusable the estimator used to answer `None` "
             "— 'cannot tell' for a certainty that is exactly one half. The symmetry "
             "short-circuit answers it before any weights are built; a grid must never "
@@ -433,7 +433,7 @@ SCENARIOS: list[Scenario] = [
         baseline=(1.0, 200.0),
         expected=exact_sum((200, 1), (1, 200)),
         derivation="analytic-exact-sum",
-        note="integer parameters, so the closed-form finite sum gives an exact rational (P is 1 minus ~1e-60).",
+        note="integer parameters, so the closed-form finite sum gives an exact rational (P is 1 minus ~1e-120).",
         tol=1e-12,
     ),
     Scenario(
@@ -658,7 +658,7 @@ SCENARIOS: list[Scenario] = [
         derivation="analytic-exact-sum",
         note=(
             "integer parameters -> exact rational. The candidate's RAW weight sum is "
-            "2**1499/1500 = 1.6e446, past the double range, so `inf/inf` makes the naive "
+            "2**1499/1500 = 1.17e448, past the double range, so `inf/inf` makes the naive "
             "normalised recipe return nan and a `min(1,max(0,x))` clamp turn that into 0.0 "
             "— a certain winner reported as certainly not credible."
         ),
@@ -956,6 +956,30 @@ SCENARIOS: list[Scenario] = [
         tol=0.0,
         coupled=True,
         label_check=False,
+        bug_class_catcher=True,
+    ),
+    # ── `leader_credible`'s `coupled=` dispatch: the one behaviour whose mutant
+    #    reddened nothing, and the only route from the design record's label to the
+    #    coupled estimator ────────────────────────────────────────────────────────
+    Scenario(
+        name="label-follows-the-coupled-form",
+        candidate=(9.0, 1.0),
+        baseline=(1.0, 1.0),
+        expected=coupled_reference((9.0, 1.0), (1.0, 1.0), 8.0),
+        derivation="brute-force-2d",
+        note=(
+            "⛔ THE DISPATCH ROW. `leader_credible` is the API §4.2 actually consumes, and "
+            "`coupled=True` is the only route from it to the coupled estimator — yet no row "
+            "distinguished the two forms across the bar, so mutating `if coupled:` to "
+            "`if False:` left the eval GREEN. This pair is chosen because it straddles the "
+            "bar in OPPOSITE directions: coupled is 0.9956979672 (credible) while the "
+            "independent form is 0.8999999999999988 (exactly the `0.9` representation "
+            "boundary, so not credible), so disarming the dispatch hands a caller on the "
+            "calibration path the opposite label. Expected value is a 2-D dblquad of the "
+            "joint, independent of the module."
+        ),
+        tol=1e-7,
+        coupled=True,
         bug_class_catcher=True,
     ),
 ]

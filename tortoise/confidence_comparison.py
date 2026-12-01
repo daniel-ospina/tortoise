@@ -158,9 +158,13 @@ AGREEMENT_TOL = 1e-7
 #: The coupled form's two orientations are compared more loosely: one partner being
 #: singular (e.g. `Beta(0.5,0.5)` next to `Beta(1,37.8)`) costs its outer rule accuracy,
 #: measured at 8.8e-7 of complement drift, while the well-conditioned pairs measured stay
-#: under 3e-12. `1e-5` still refuses a pair that genuinely disagrees — measured 2.7e-5 for
-#: `Beta(5,0.5)` against `Beta(20,0.5)` — so the looser bound buys the singular case
-#: without admitting an inconsistent one.
+#: under 3e-12. `1e-5` still refuses a pair whose orientations drift past the bound —
+#: measured 2.7e-5 for `Beta(5,0.5)` against `Beta(20,0.5)` — so the looser bound buys the
+#: singular case and keeps the refusal for anything that drifts further.
+#: ⛔ Do NOT read a refusal here as "the two orientations computed different truths": on
+#: that measured pair each orientation is individually within 1.4e-5 of an independent
+#: 2-D dblquad (`0.10057627`) and their mean is within 7.3e-7, so the drift is numerical
+#: noise at the bound rather than a disagreement about the answer.
 COUPLED_AGREEMENT_TOL = 1e-5
 
 MIN_INNER = 32
@@ -474,8 +478,11 @@ def coupled_probability_of_superiority(
     # orientations must be complementary. Measured: agreement to under 3e-12 on the
     # well-conditioned pairs, and 8.8e-7 of drift when one partner is singular
     # (`Beta(0.5,0.5)` next to `Beta(1,37.8)`) — which is exactly the case the single
-    # orientation cannot be trusted on — against 2.7e-5 for a pair that genuinely
-    # disagrees (`Beta(5,0.5)` against `Beta(20,0.5)`), which is refused.
+    # orientation cannot be trusted on — against 2.7e-5 for a pair that drifts further
+    # (`Beta(5,0.5)` against `Beta(20,0.5)`), which is refused. That second pair's
+    # orientations are each individually right (within 1.4e-5 of an independent 2-D
+    # `dblquad`), so the refusal withholds a value accurate to 7.3e-7: the bound is a
+    # filter for drift at the singular-partner scale, NOT a detector of disagreement.
     backward = _coupled_one(base, cand, coupling, tol, max_nodes, max_inner)
 
     if forward is not None and backward is not None:
