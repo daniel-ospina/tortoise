@@ -265,8 +265,10 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   //     this list does not name.
   // If another cycle of this shape arrives, fix the NET — or move the guarantee to
   // a runtime assertion — rather than adding an eighth spelling to this list.
-  // ① the positive census: three brace-wrapped `harnessKey` gate expressions, in
-  // any spelling — a FOURTH is a new gate and this is what reds it. (⛔ This
+  // (1) the positive census: three brace-wrapped `harnessKey` gate expressions, in
+  // any spelling it can see — a FOURTH is a new gate and one of the assertions
+  // below reds it (this one when the wrapper is a shape it can see, (2)/(3) when
+  // it is not). (⛔ This
   // assertion — and the two companions below — was accidentally DELETED in
   // ef414111d9777 while the coverage prose was rewritten; the deletion was caught
   // by review cycle 8, which measured the setup instructions key-gated with the
@@ -277,10 +279,10 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
     'exactly three brace-wrapped `harnessKey` gate expressions may exist in the owner ' +
     'connect branch (two codexDesktop gates + one shared key-block gate) — a fourth is a ' +
     'new gate, and #14907 requires the instructions never be key-gated.')
-  // ② the `Boolean(...)` wrapper a brace-keyed count cannot see.
+  // (2) the `Boolean(...)` wrapper a brace-keyed count cannot see.
   assert.equal((owner.match(/\{\s*[(!\s]*Boolean\s*\(\s*[(!\s]*harnessKey\s*\)/g) || []).length, 0,
     'no `{Boolean(harnessKey) …}` gate: a wrapper spelling defeats a brace-keyed count')
-  // ③ a NEGATED gate — it hides the instructions from exactly the user who HAS a key.
+  // (3) a NEGATED gate — it hides the instructions from exactly the user who HAS a key.
   assert.equal((owner.match(/\{\s*[(!\s]*!+\s*[(!\s]*harnessKey\s*(?![}])/g) || []).length, 0,
     'no NEGATED `harnessKey` gate may stand in the owner connect branch — it would hide ' +
     'the setup instructions from exactly the user who HAS a key')
