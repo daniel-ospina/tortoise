@@ -1183,8 +1183,9 @@ def test_every_declaring_door_s_unit_spends_the_verdict():
 
     Mutants this reddens on: drop any declaring unit from
     `_SPENDS_THE_VERDICT_UNITS_13829` (e.g. `_create_point`, which is how F4
-    shipped), or wrap a `_DECLARED_EXCLUDED` callee, whose doors publish nothing
-    for it to spend.
+    shipped), ADD a unit no declaring row reaches (the guard would hold a duty
+    nobody declared), or wrap a `_DECLARED_EXCLUDED` callee, whose doors publish
+    nothing for it to spend.
     """
     from tortoise.sdk import _SPENDS_THE_VERDICT_UNITS_13829, TortoiseSDK
 
@@ -1203,6 +1204,19 @@ def test_every_declaring_door_s_unit_spends_the_verdict():
         f"the guard wraps {sorted(guarded & excluded)!r}, which `_DECLARED_EXCLUDED` "
         f"names as a door that deliberately publishes NOTHING (one verdict cannot "
         f"cover a loop of writes) — wrapping it claims a duty it does not have")
+
+    # ⛔ BOTH DIRECTIONS, because `missing` alone is a false PASS in the shape
+    # this test exists for: a guard that wraps a unit NO declaring door reaches
+    # claims a duty it does not have (it spends a verdict the door never
+    # published), and the docstring's "the guard's set IS that set" was not what
+    # the code asserted — an EXTRA unit passed green (#14891, the same two-lists
+    # disagreement as F4, caught one round later).
+    extra = guarded - declared_units
+    assert not extra, (
+        f"the verdict guard wraps {sorted(extra)!r}, which NO `_DECLARING_SITES` row "
+        f"reaches: that unit publishes no verdict for it to spend, so the guard is "
+        f"holding a duty nobody declared (and `_DECLARED_EXCLUDED` is the table for "
+        f"a batch door that must publish nothing on purpose) (#13829 / #14891)")
 
     for unit in sorted(guarded):
         assert getattr(getattr(TortoiseSDK, unit), "__wrapped__", None) is not None, (
