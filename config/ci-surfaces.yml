@@ -128,6 +128,37 @@ version: 1
 # pre-`#14911` `six at 789.9 / six at 790.0`, and the `ten at 791.3 / two at 791.2` and
 # `ten at 791.1 / two at 791.2` this block stated before these registrations re-packed the bins —
 # NONE of which describes this tree, and a carried figure is the class
+# (1620 / 791.3 = 2.0473) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree, after
+# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
+# `tests/test_13094_graphevent_record_home.py` row joined the pool — MEASURED: either row ALONE leaves
+# the partition at `main`'s `ten at 791.1 / two at 791.2`, and only BOTH together pack 791.3, so this
+# is the union effect the paragraph above describes and not one row's doing. ⛔ THIS CLAUSE CREDITED
+# `tests/test_record_verb.py` when the fold first wrote it, which was FALSE here: that registration is
+# in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the pre-fold head both
+# contain it) and joined neither, so it moved no bin at this delta — the TWO rows that moved are
+# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
+# `tests/test_13094_graphevent_record_home.py` row, and NEITHER alone moves the partition; this PR's
+# own is the one the clause it replaced had named and the fold dropped (#14937 conflict-resolution
+# review, P3, verified by measurement). The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
+# pre-`#14938` fold), the pre-registration `two at 790.7 / ten at 790.8`, this branch's
+# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins; the previous spellings of this sentence
+# `tests/test_14911_layered_eval.py` (`core`) — the verb packs ten shards at 790.1 s
+# (b, c, d, e, f, g, h, j, k, l) and two at 790.0 s (a, i), so `ceil(790.1/60 x 2)` = 27 m
+# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
+# `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
+# (1620 / 790.1 = 2.05037) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree after
+# `#11609` lane P12 ARCHIVED `tortoise_query` and moved four suite FILES out of the pool
+# (`test_12372_entity_type_dropped`, `test_12455_text_filters_dropped`,
+# `test_12500_query_args_dropped`, `test_12582_kind_typeerror`) beside the one it ADDS
+# (`tests/test_11609_p12_query_destination.py`); the previous spellings of this sentence
+# were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
+# `six at 789.8 / two at 789.7`, `main`'s pre-`#14911` `six at 789.9 / six at 790.0`, and the
+# `two at 791.2 / ten at 791.1` this block stated BEFORE this PR folded `main` in — NONE of
+# which describes this tree, and a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
@@ -2542,27 +2573,24 @@ surfaces:
   - test_mcp_route_challenge.py  # #2864: RFC 9728 challenge on /mcp 401s + /mcp route canonicalization (docker lane)
   - test_mcp_server.py
   - test_mcp_server_auth_modes.py
-  # The #12500/#12455/#12372 refusal pins all drive `mcp_server.tortoise_query`
-  # through an http-transport fixture that SETS `tortoise/mcp_auth.py`'s
-  # contextvars (`_transport_mode`, `_current_org_id`, `_current_org_limits`) —
-  # and `mcp_auth.py` is an exact `api` SOURCE_PATTERN, not a SHARED_MODULE, so a
-  # named match REPLACES the `core` fallback. Measured: `--changed-files
-  # tortoise/mcp_auth.py` selects this surface and did NOT include any of the
-  # three, so a transport-context regression (the flag that decides whether
-  # `_get_org_sdk` is the accessor those pins stub) ran them zero times. The same
-  # measurement the `test_wait_bound_write_ack.py` row BELOW records (below, not
-  # above: this sentence was copied from the `#11892` note later in this list,
-  # where the sibling really is above the row it annotates), and why these sit beside
-  # `test_mcp_server.py` rather than under `core` alone.
-  - test_12500_query_args_dropped.py
-  - test_12455_text_filters_dropped.py
-  - test_12372_entity_type_dropped.py
-  # #12582: the non-str `kind` crash — same fixture and same reason: it drives
-  # `mcp_server.tortoise_query` with `mcp_auth`'s transport contextvars set, and
-  # `tortoise/mcp_auth.py` is an exact `api` SOURCE_PATTERN whose named match
-  # REPLACES the `core` fallback. Measured: `--changed-files
-  # tortoise/mcp_auth.py` did not include it while only the `core` row existed.
-  - test_12582_kind_typeerror.py
+  # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`, and with it FOUR suite files whose every
+  # case drove `mcp_server.tortoise_query`'s argument surface (`filters=`, `text=`,
+  # `entity_type=`, a non-str `kind`) — `test_12500_query_args_dropped.py`,
+  # `test_12455_text_filters_dropped.py`, `test_12372_entity_type_dropped.py`,
+  # `test_12582_kind_typeerror.py`. `tortoise_search_knowledge` does not accept those
+  # arguments, so the defect each forbade is no longer EXPRESSIBLE rather than fixed
+  # elsewhere and left untested; the invariants that were never about the spelling (the
+  # bounded accessor, the non-str `kind` refusal, one-hop pointers and alias dispatch) moved
+  # to the destination pin below. Deleting a suite is only honest with that replacement in
+  # the tree, which is why it is registered HERE (api) — it drives `mcp_server` and
+  # `mcp_auth`'s transport contextvars, the same reason the four sat beside
+  # `test_mcp_server.py`.
+  - test_11609_p12_query_destination.py
+  # #10602: the bounded read — now the CONTAINER's arm, not the archived door's. The file
+  # also holds three FILE-reading subjects that no archive can invalidate (the #8447 census
+  # row, the served skills, the retirement pointer), which is why it keeps its `core` and
+  # `onboarding` arms below: those subjects match no `api` pattern at all.
+  - test_10602_query_limit_bound.py
   # #10849 (found by the fold's own `ci_selection.py --integrity`, NOT by CI — the gate
   # cannot see an unregistered file, only its absence): #10856 adds this file and registered
   # no surface, so `manifest-integrity` (a required `python-ci-gate.needs` leg) reddened by
@@ -2575,19 +2603,6 @@ surfaces:
   # #2938 silent-drop class does NOT bite here: it needs a named-surface match that REPLACES
   # the `core` fallback, and `mcp_auth.py` selects `api`, which is this arm.
   - test_wait_bound_write_ack.py
-  # #10602: `tortoise_query`'s structural path dropped its `limit` and read the
-  # whole label (15,708 statements), outliving the 10 s transport wait bound and
-  # returning `-32009` — the bound is now pushed to `paginated_query`. Registered
-  # on `api` like the rest of the mcp_server family, and unregistered it reds
-  # `manifest-integrity` (a required `python-ci-gate.needs` leg) by name — the
-  # #10856 class. ⚠️ This arm is NOT what makes the guard run on the claims it
-  # pins: `tortoise/mcp_server.py` / `tortoise/tool_registry.py` are
-  # SHARED_MODULEs, so their own diffs already take the FULL matrix, and the
-  # file's OTHER subjects (the #8447 census doc, a served SKILL.md, the served-
-  # skill pin) match no `api` pattern at all. Review round 7 (P1, measured) found
-  # three of the four subjects selecting nothing; the `core` and `onboarding`
-  # registrations below are those arms. Do not delete one believing this covers it.
-  - test_10602_query_limit_bound.py
   - test_mcp_telemetry.py
   # #3675: the result-bearing `mcp_tool_call` prop. Dual-registered like the
   # rest of the mcp_server family (`tortoise/mcp_server.py` is a SHARED_MODULE,
@@ -3899,52 +3914,22 @@ surfaces:
   # home; adding the `durations:` row below keeps the file's own doctrine ("a default
   # is not a reading") satisfied.
   - test_env_file_divergence.py
-  # #12372: the `tortoise_query` `entity_type` guard, its per-type remedies and
-  # the refusals that keep a caller from being served the Points population while
-  # asking for another layer. `tortoise/mcp_server.py` is a SHARED_MODULE, so its
-  # own diffs already take the full matrix — this row is the CLASSIFICATION
-  # `tools/ci_selection.integrity()` requires of every `tests/**/test_*.py`
-  # (measured: unclassified, `--integrity` reported the file as manifest drift
-  # and every `test_integrity_covers_all_test_files`-shaped pin in
-  # `tests/test_ci_selection.py` redded, which would have failed `test-slow`
-  # BEFORE the merge could happen). Its only SELECTION effect is on a diff to the
-  # test file itself, which selects `core` beside the `api` row this file later
-  # gained, so that row reaches it too (re-derived after that row landed:
-  # `--changed-files tests/test_12372_entity_type_dropped.py` -> `surfaces=['api',
-  # 'core']`; it was `['core']` alone when this note was first written); an
-  # `mcp_server.py` diff reaches every test file through the FULL matrix that a
-  # SHARED_MODULES path forces (`--changed-files tortoise/mcp_server.py` ->
-  # `full: true, test_files: ALL`), not through this row.
-  - test_12372_entity_type_dropped.py
+  # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; FOUR `core` registrations left with it
+  # (`test_12372_entity_type_dropped`, `test_12455_text_filters_dropped`,
+  # `test_12500_query_args_dropped`, `test_12582_kind_typeerror`). Each drove the archived
+  # door's ARGUMENT SURFACE, and the container does not accept those arguments, so the
+  # defect is unrepresentable rather than fixed elsewhere and left untested — the
+  # invariants that outlived the spelling live in `test_11609_p12_query_destination.py`
+  # (registered on `api`, where the `mcp_server`/`mcp_auth` arms reach it).
+  # ⚠️ `test_12360_underscore_or_terms.py` sat between those rows and is NOT theirs — it
+  # pins the `_` OR-term read, is still live, and keeps its `core` home here (it was
+  # collateral of the deletion range until `--integrity` named it).
   - test_12360_underscore_or_terms.py
-  # #12455: the `tortoise_query(text=…)` + `filters=` refusal — the same
-  # accepted-and-dropped class as the row above, one argument over. Registered
-  # for the same two reasons: `integrity()` requires every `tests/**/test_*.py`
-  # to be classified (unclassified is reported as manifest drift and reds the
-  # `test_ci_selection.py` pins in `test-slow`, BEFORE a merge); and a diff to
-  # this file must select `core`, where it runs. An `mcp_server.py` diff reaches
-  # it through the FULL matrix a SHARED_MODULES path forces, not through this row.
-  - test_12455_text_filters_dropped.py
-  # #12500: the `min_confidence`/`order_by`/`kind` refusals on the arms that
-  # cannot apply them. Registered for the same two reasons as the rows above:
-  # `integrity()` requires every `tests/**/test_*.py` to be classified (an
-  # unclassified file is reported as manifest drift and reds the
-  # `test_ci_selection.py` pins in `test-slow`), and a diff to this file must
-  # select `core`, where it runs.
-  - test_12500_query_args_dropped.py
-  # #12582: a falsy non-str `kind` (`False`, `0`) raised a bare TypeError out of
-  # `tortoise_query` instead of serving the read — the empty-structural tail sent
-  # it to `compute_suggestion`, whose `":" not in kind` is a string-only test.
-  # Registered for the same two reasons as the row above, plus this one:
-  # `tortoise/query_suggestions.py` — the module holding the `compute_suggestion`
-  # half of this fix — matches no SOURCE_PATTERN, so its own diffs take the `core`
-  # fallback. Measured: `--changed-files tortoise/query_suggestions.py` selects
-  # `core`, and with this row removed THIS file is absent from that selection's
-  # `test_files` (863 vs 864) — i.e. the NEW test would not run on the diff that
-  # changes `compute_suggestion`. The module's own `test_query_suggestions.py`
-  # does run there (it is a `core` row too) and calls `compute_suggestion`, but
-  # through string inputs only, so it cannot see this half of the fix.
-  - test_12582_kind_typeerror.py
+  # ⚠️ ONE subject did NOT go with them: `#12582`'s second half needed `tortoise/
+  # query_suggestions.py` — a module matching NO source pattern, so its own diffs fall to
+  # this `core` fallback, and `test_query_suggestions.py` calls `compute_suggestion` with
+  # strings only. That residual is real and is tracked on #11609's report rather than
+  # papered over by a registration for a deleted file.
   # #12477: the health surfaces must not read green over a failing data plane
   # (the `/health` body's verdict and the 9090 listener's registration). Landed in
   # `main` UNREGISTERED — so `main` was red on `integrity()` and every PR's merge
@@ -14120,7 +14105,12 @@ durations_floors:
 # "A default is not a reading" is still true — it is why the refresher exists —
 # but it is no longer a reason to refuse a PR for a fast-pool file.
 # Pinned by tests/test_ci_manifest.py::test_a_fast_file_with_no_row_is_a_default_not_a_defect.
+  # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`: the four `durations` rows that keyed the
+  # suites driving it left with the files. ⚠️ The map is keyed by FILE and refuses nothing
+  # for an absent one, so a stale row would be a weight for a file no run can collect — and
+  # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_11609_p12_query_destination.py: 0.2  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority.
   test_5058_provider_silent_cost.py: 2.0  # new in #5058 (this PR) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
   test_14721_superseded_never_outranks.py: 0.1  # new in #14721 (PR #14737); The row must EXIST, not merely default ("a default is not a reading"): the `ep` registration above is what puts the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. Hermetic: it imports `tortoise.ranking` only — no DB, no graph, no docker, no network, no model call. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_relation_orientation_14304.py: 2.3  # new in #14304 (PR #14790); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way (the coverage check is a 0.90 RATIO with headroom), so only this row records the weight; it is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because that ENTRY-RULE pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no network, no model call — every case is a pure function of `(relations, entity_index, declared)` plus a recording fake writer): the ORIENTATION leg's verdict (BOTH premises: the exact declared pair asked in REVERSE — `reversed_orientation` with `evidence="declared-pair"`, pinned by `test_a_KIND_only_declared_pair_reversed_carries_the_DECLARED_PAIR_evidence`, and the THREE landing arms each declare it — including the hierarchy arm, pinned by `test_the_HIERARCHY_arm_declares_the_correction_it_applied` (whose absence let `orientation=orientation` be deleted from that arm with the suite still green, found by this PR's mutation-attribution pass) — and `reversed_orientation` when the label-spelled end — `Subject`, the label-spelled end and NOT "the owner": it is a PLACEMENT, not an ownership claim, and on `packs/venture`'s `holds` (`venture:investment -> Subject`, `<-`) the `:Subject` is the OWNED end — is on the SOURCE side, `as_asked` when it is already where the declaration spells it, and ABSTENTION only where NEITHER premise answers: a declared pair asked for different kinds with no label end, an undeclared predicate, an unresolved endpoint (`None` kind), both ends the labelled class, and an unreadable declaration set), the plan and write path (the declared orientation is what `link_entities` is handed, a correct statement is planned unchanged, the correction is DECLARED on the receipt row and on `warnings` and counted in `reoriented`, two statements of one fact become ONE edge, and no record PROSE can reach the payload), and the pin that `managedBy`/`authoredBy` abstain until a pack declares them rather than being hard-coded. ⛔ The CASE COUNT is deliberately not quoted: it moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
@@ -16641,11 +16631,7 @@ durations:
   test_12296_entity_verdict.py: 1.8  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 6.0
   test_12362_capture_outcome_unknown.py: 0.1
   test_12364_mcp_list_return_annotations.py: 0.1
-  test_12372_entity_type_dropped.py: 0.2  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.8
   test_12379_unrecorded_trace.py: 0.1  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.2
-  test_12455_text_filters_dropped.py: 0.1
-  test_12500_query_args_dropped.py: 0.2  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.3
-  test_12582_kind_typeerror.py: 0.1
   test_candidate_recall_11901.py: 1.0  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.9
   test_paired_expansion_ab_2518.py: 4.9  # new in #13267; The row must EXIST, not merely default ("a default is not a reading"): the `core` row above is what puts the file in `fast_pool()`. It covers one live arm behind a skip plus hermetic pins; the one cost this file could carry for every PR — `EmbeddingModel.get()` loading a model at ~2 min — is bounded by stubbing that probe in EVERY `_build_artifact` pin (⛔ no count: it went two → nine as callers were found, `#13267` review 12 F2, and a count here re-stales silently). On a box WITHOUT `TORTOISE_DB_URI` the local wall clock was ~5 s (measured), which is the shape this weight assumes — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 6.2
   test_capstone_12186_recall.py: 0.2  # new in #12186 (PR #13680); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because that ENTRY-RULE pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local timing and no case count are quoted beside this weight on purpose — a seconds figure copied next to a shard-layout input re-stales against the run it came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is the authority). What the weight covers, hermetically (JSON reads, sha256 recomputation, the instrument's pure functions — the ~21-minute measurement is NOT run): the near-duplicate rule's key and its refusals, the window arithmetic, the pinned query-set digest, and every figure in the README's plain-language summary plus its §1 / §2 / §3a / §3b / §4 tables re-derived from the committed artifact — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0

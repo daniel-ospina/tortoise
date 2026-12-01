@@ -913,7 +913,7 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     # `REMOVED` with no destination, so their reasons live HERE — the map that
     # survives the registry key — exactly as batch 1's do. Pinned by NAME, not by
     # count: a door silently restored to a destination must red here.
-    assert set(REMOVED_IN_LAST_THREE) == {"tortoise_org_create"}, (
+    assert set(REMOVED_IN_LAST_THREE) == {"tortoise_org_create", "tortoise_query"}, (
         "the P12 archive history must account for exactly the doors #11609 lane P12 "
         f"removed; got {sorted(REMOVED_IN_LAST_THREE)}"
     )
