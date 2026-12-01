@@ -158,7 +158,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 59 tests (40 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 60 tests (41 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -167,9 +167,9 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `59 passed`.
+At the fix's head: `60 passed`.
 
-⛔ THE 40 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
+⛔ THE 41 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
 `_entry_validation_error`), so the base run would red on an `AttributeError` rather than on an
 assertion. The honest statement is that they pin the CURRENT behaviour and discriminate against the
@@ -240,7 +240,10 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   naming a path must resolve to something pi can LOAD — a missing path is skipped, and an existing
   directory with no loader entry in it is skipped too — and an auto-discovered child of an extensions
   root is NOT descended, while a directory the settings NAMES is (pi resolves the former once and
-  accepts only `pi.extensions`/`index.ts`/`index.js`). Crediting either alone
+  accepts only `pi.extensions`/`index.ts`/`index.js`) — and NO descent at all: a directory is
+  creditable only when the entry sits at its own level, because every child-membership rule pi applies
+  (ignore files, dot-named children, `node_modules`, deeper levels) is one this module does not
+  reproduce, and getting one wrong credits a loader pi skips. Crediting either alone
   credited a loader with nothing to load, which wrote `.mcp.json` and greened it.
 * a PATH-FORM extension (`mcp-client`) is credited only when there is **no override token at all** in
   the settings. One `!`/`+`/`-` token anywhere and `tortoise onboard` targets the BUILT-IN loader

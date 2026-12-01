@@ -635,8 +635,7 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
             if _pi_root_has_ignore_rules(root):
                 break
             # ⛔ NO DESCENT IN THE ROOTS SCAN: these are pi's AUTO-DISCOVERED children.
-            if _pi_extension_path_is_loadable(candidate, descend=False,
-                                              module_file_only=True):
+            if _pi_extension_path_is_loadable(candidate, module_file_only=True):
                 return True
 
     # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
@@ -712,40 +711,29 @@ def _pi_root_has_ignore_rules(root: Path) -> bool:
     return False
 
 
-def _pi_extension_path_is_loadable(path: Path, *, descend: bool = True,
-                                   module_file_only: bool = False) -> bool:
-    """Would pi resolve at least one LOADER ENTRY from this settings entry?
+def _pi_extension_path_is_loadable(path: Path, *, module_file_only: bool = False) -> bool:
+    """Would pi resolve a LOADER ENTRY from this path?
 
-    ⛔ EXISTS IS NOT LOADABLE. pi's collector needs an entry it can run: `index.ts` /
-    `index.js`, a `package.json` whose `pi.extensions` resolves, OR — for a NAMED
-    directory — an entry ONE LEVEL DOWN (`<dir>/src/index.ts`). ⛔ `descend` is False for
-    an AUTO-DISCOVERED child of an extensions root: pi calls `resolveExtensionEntries`
-    ONCE on that directory and accepts only `pi.extensions` / `index.ts` / `index.js`,
-    while a directory NAMED by the settings may be descended. Passing one rule to both
-    arms credited a `mcp-client` whose entry sat at `src/index.ts` in the auto-scanned
-    root — pi loaded nothing and the installer greened `.mcp.json`. Crediting a named
-    directory on `Path(entry).exists()` alone resolved through a loader with nothing to
-    load: measured, `extensions: ["~/.pi/agent/vendor/mcp-client"]` over an EMPTY
-    directory wrote `<repo>/.mcp.json`, reported `OK … 1 tools registered`, and wrote the
-    MCP-first instructions, while pi's resolver enabled only `builtin:mcp` and read
-    `~/.pi/agent/mcp.json` — #14904 verbatim, one path over from the roots scan.
+    ⛔ NO DESCENT, ANYWHERE. pi's collector descends a NAMED directory one level — and
+    every child it may skip (an ignored child, a dot-named child, `node_modules`, more
+    than one level) is a membership rule this module does not reproduce. Each round that
+    modelled one of those found the next: round 16 (ignore semantics), round 20 (a child
+    excluded by the directory's own `.gitignore`). A descent that gets ONE of those wrong
+    credits a loader pi skips, i.e. writes and greens a file nothing reads (#14904).
+
+    So the rule is subtractive and final: a path is creditable only when it carries the
+    entry ITSELF — a file (a `.ts`/`.js` module in an auto-scanned root), or a directory
+    with `index.ts` / `index.js` / a `package.json` whose `pi.extensions` resolves. A
+    directory whose entry sits one level down is NOT credited here: that is a fail-closed
+    false DOWN (the installer targets the built-in, whose file pi reads), never a green.
     """
     if path.is_file():
         # ⛔ AN AUTO-SCANNED FILE MUST BE A MODULE. pi auto-loads only `.ts`/`.js`; a
-        # suffix-less file with the extension's name credited a loader pi skips
-        # (measured: file written, `OK … 26 tools registered`, pi loaded nothing).
+        # suffix-less file with the extension's name credited a loader pi skips.
         return not module_file_only or path.suffix in (".ts", ".js")
     if not path.is_dir():
         return False
-    if _pi_extension_dir_is_loadable(path):
-        return True
-    if not descend:
-        return False
-    try:
-        children = [child for child in path.iterdir() if child.is_dir()]
-    except OSError:
-        return False
-    return any(_pi_extension_dir_is_loadable(child) for child in children)
+    return _pi_extension_dir_is_loadable(path)
 
 
 def _pi_extension_dir_is_loadable(directory: Path) -> bool:

@@ -1090,12 +1090,18 @@ def test_a_NAMED_directory_with_no_loader_entry_is_not_credited(
     (named / "README.md").write_text("# docs only\n", encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is False
 
-    # pi descends ONE level for a NAMED directory: `<dir>/src/index.ts` loads.
+    # ⛔ AND AN ENTRY ONE LEVEL DOWN IS NOT CREDITED EITHER. pi descends a named
+    # directory, but every child it may skip (ignored, dot-named, `node_modules`, deeper
+    # than one level) is a membership rule this module does not reproduce — and a
+    # descent that gets one wrong credits a loader pi skips. Fail-closed false DOWN, by
+    # design (review round 20).
     (named / "src").mkdir()
     (named / "src" / "index.ts").write_text("// entry\n", encoding="utf-8")
-    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
 
-    # …and the write then targets the extension's layer, not the built-in's.
+    # The ENTRY ITSELF is what makes it creditable.
+    (named / "index.ts").write_text("// entry\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
     assert next(iter(mcp_selfcheck.active_loaders("pi", project))).name == "mcp-client"
 
 
@@ -1123,13 +1129,15 @@ def test_the_AUTO_SCANNED_extension_is_not_descended_but_a_NAMED_one_is(
     assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
         "pi-builtin"]
 
-    # The SAME tree, NAMED by the settings, IS descended — the fix must not be a delete.
+    # …and the SAME tree NAMED by the settings is not credited either: the descent is
+    # gone everywhere, because the child-membership rules it would need are exactly the
+    # ones that kept being wrong (rounds 14, 16, 20).
     settings = home / ".pi" / "agent" / "settings.json"
     moved = home / ".pi" / "agent" / "vendor" / "mcp-client"
     moved.parent.mkdir(parents=True)
     nested.rename(moved)
     settings.write_text(json.dumps({"extensions": [str(moved)]}), encoding="utf-8")
-    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
 
 
 def test_the_shapes_pi_RESOLVER_drops_are_not_credited(project, tmp_path, monkeypatch):
@@ -1325,4 +1333,34 @@ def test_a_NAMED_file_that_is_not_the_entry_module_is_not_credited(
 
     # …and so is the directory itself (its own entry file is loadable).
     settings.write_text(json.dumps({"extensions": [str(vendor)]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_a_named_directory_is_never_credited_through_its_CHILDREN(
+        project, tmp_path, monkeypatch):
+    """No descent: every child-membership rule pi applies is one we do not reproduce.
+
+    ⛔ THE FALSE GREEN THIS CLOSES (review round 20): a settings-named directory
+    `vendor/mcp-client` with no root entry but a loadable child `src/index.ts` whose own
+    `.gitignore` excludes `src/`. pi's collector applies the ignore rules and skips the
+    child; the descender enumerated every child and credited the loader — writing and
+    greening `<repo>/.mcp.json` while pi ran only the built-in.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    named = home / ".pi" / "agent" / "vendor" / "mcp-client"
+    (named / "src").mkdir(parents=True)
+    (named / "src" / "index.ts").write_text("// entry\n", encoding="utf-8")
+    (named / ".gitignore").write_text("src/\n", encoding="utf-8")
+    settings = home / ".pi" / "agent" / "settings.json"
+    settings.write_text(json.dumps({"extensions": [str(named)]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"]
+
+    # Remove the ignore rule: still not credited, because the descent itself is gone.
+    (named / ".gitignore").unlink()
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
+
+    # The entry at the DIRECTORY's own level is what makes it creditable.
+    (named / "index.ts").write_text("// entry\n", encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
