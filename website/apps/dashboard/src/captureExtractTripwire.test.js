@@ -309,9 +309,14 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // keep the region out of the a11y tree until a harness exists, so its exposure lands in the
   // same paint frame as its child (measured 12/0 before this assert).
   const regionTag = mainJsx.slice(statusAt, mainJsx.indexOf('>', statusAt) + 1)
-  assert.doesNotMatch(regionTag, /wizardHarness/,
-    'the live connection region TAG must not depend on the pick — an attribute gate keeps the '
-    + 'region out of the a11y tree until a harness exists, so the announcement never fires. '
+  // Both conjuncts, not just the pick: `hidden={!serverHarnessConnected}` / `aria-hidden=…` /
+  // a connection-dependent `style` is the SAME same-frame regression reached through the other
+  // operand — and unlike a pick-gated attribute it is NOT self-announcing, because the picker
+  // still works (measured 12/0 while this assert named only `wizardHarness`).
+  assert.doesNotMatch(regionTag, /wizardHarness|serverHarnessConnected/,
+    'the live connection region TAG must not depend on the pick OR the connection — an attribute '
+    + 'gate keeps the region out of the a11y tree until one of them holds, so its exposure lands in '
+    + 'the same paint frame as its child and the announcement never fires. '
     + 'observed tag: ' + JSON.stringify(regionTag))
   // ── nothing on the pick may open between the container and the picker gate ──────────
   // A gate enclosing BOTH the picker and the region leaves the window above pristine: it
