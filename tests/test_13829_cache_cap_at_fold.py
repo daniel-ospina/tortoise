@@ -1177,7 +1177,7 @@ def test_every_declaring_door_s_unit_spends_the_verdict():
     be protected; this test makes the omission LOUD instead of leaving the leak
     to be rediscovered by a review (`_assess_source` was, in #14891 F3).
     """
-    from tortoise.sdk import TortoiseSDK, _SPENDS_THE_VERDICT_UNITS_13829
+    from tortoise.sdk import _SPENDS_THE_VERDICT_UNITS_13829, TortoiseSDK
 
     for unit in _SPENDS_THE_VERDICT_UNITS_13829:
         assert getattr(getattr(TortoiseSDK, unit), "__wrapped__", None) is not None, (
