@@ -237,6 +237,13 @@ test('#14907: four actionable rows announce four DISTINCT controls', () => {
     assert.ok(name.includes(HARNESS_NAMES[h]), `${h}: the control names its OWN row`)
     names.push(name)
   }
+  // ⛔ COUNT THE POPULATION FIRST (review round 9, P2): without this, a
+  // regression that dropped the action from three of the four supported rows
+  // passed (`0 === 0`, `1 === 1`) — the uniqueness check alone is satisfiable by
+  // a collapsed or empty population.
+  assert.equal(names.length,
+    HARNESS_ORDER.filter((h) => HARNESS_CAPTURE_SUPPORT[h]).length,
+    'every supported row must offer its own control')
   assert.equal(new Set(names).size, names.length,
     'two rows must not announce the identical control')
 })
