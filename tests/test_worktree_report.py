@@ -448,3 +448,40 @@ def test_a_timed_out_suite_kills_its_descendants_so_the_log_stops_moving(
     assert verdict.returncode in (0, 3), (
         f"a timed-out suite is VALID EVIDENCE (red, never invalid), got "
         f"{verdict.returncode}: {verdict.stdout}")
+
+
+def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path) -> None:
+    """A lane must be able to REPAIR its own report by re-running the command.
+
+    ⛔ THE DEAD END THIS CLOSES. A timeout used to kill only the shell and leave the
+    suite's descendants writing to the log (`_kill_process_group` now kills the group),
+    so a row written BEFORE this fix has a `log_sha256` that does not match its file.
+    `suite-log-hash-mismatch` is an INVALID verdict — and the merge path refuses on it —
+    but the remedy an honest lane has (run the same command again) did not clear it:
+    the stale row was still graded, so the report stayed INVALID forever. That is
+    exactly the permanent refusal this file's own `_superseded_by_later_run` exists to
+    prevent for `suite-incomplete`; a hash mismatch is the same situation, so it uses
+    the same predicate.
+
+    The pair: the same report is INVALID while the bad row is UNSUPERSEDED, and valid
+    once a later run of the same command completes — the log corruption is unchanged
+    in both halves, so the only variable is the supersede.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+    log = wt / state_of(wt)["suites"][-1]["log"]
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write("bytes written after the hash was taken\n")
+
+    # (a) unsuperseded ⇒ the mismatch is a real INVALID (the arm is not inert).
+    alone = tool(wt, "check", "--json")
+    assert alone.returncode == 1, alone.stdout
+    assert "suite-log-hash-mismatch:suite-1" in alone.stdout, alone.stdout
+
+    # (b) the SAME report, with a later completed run of the same command ⇒ valid.
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+    repaired = tool(wt, "check", "--json")
+    assert repaired.returncode in (0, 3), (
+        "re-running the command did not supersede the stale row, so an honest lane "
+        f"can never clear its own INVALID: {repaired.stdout}")
+    assert "suite-log-hash-mismatch" not in repaired.stdout, repaired.stdout
