@@ -435,10 +435,10 @@ SCENARIOS: list[Scenario] = [
             "the same pair with the roles swapped — the low-probability side of the exact "
             "rational. ⛔ This value is ~1e-119, far below the estimator's resolution, so the "
             "module REFUSES it rather than reporting a sub-resolution number: `tol` is the "
-            "resolution of the instrument, and `0.0` here would be as unjustified as the "
-            "plateau figures the resolution rule exists to refuse. The row asserts that "
-            "the refusal happens — a gross inversion still reddens it, because a returned "
-            "value is compared against the exact rational at `tol=1e-15`."
+            "resolution of the instrument. This row PERMITS that refusal (`may_refuse`) and "
+            "is not by itself a guard on it — an absolute comparison at `1e-15` against an "
+            "expected `~1e-120` cannot separate a refusal from a returned `0.0`. The "
+            "refusal itself is asserted by `resolution-limit-refused-on-mixed-path` below."
         ),
         tol=1e-15,
         may_refuse=True,
@@ -847,6 +847,33 @@ SCENARIOS: list[Scenario] = [
         identity=_ident_rejects_non_beta,
         tol=0.0,
         label_check=False,
+    ),
+    Scenario(
+        name="resolution-limit-refused-on-mixed-path",
+        candidate=(1.0, 1e5),
+        baseline=(1.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE REGRESSION GUARD for the mixed path. When one orientation refuses and the "
+            "other converges, `_estimate` returns `1.0 - complement`; a complement that "
+            "plateaus at exactly `1.0` (zero movement satisfies the absolute test "
+            "trivially) makes that `0.0` — measured: `P((1,1e5) > (1,1))` returned `0.0` "
+            "against a truth of `1.0e-5`, a confident zero where the truth is decidedly not "
+            "zero. The resolution rule now applies to the value RETURNED, so this "
+            "documented refusal is asserted by an IDENTITY (1.0 when the call refuses, "
+            "0.0 when it returns anything) rather than by a value comparison, because an "
+            "absolute comparison at the truth's own scale cannot tell a refusal from a "
+            "returned zero. Reverting the fix reddens this row."
+        ),
+        identity=lambda: (
+            float(probability_of_superiority((1.0, 1e5), (1.0, 1.0)) is None),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
     ),
     # ── the refinement caps must refuse an impossible budget AND admit a real one ──
     Scenario(
