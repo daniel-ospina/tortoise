@@ -147,22 +147,28 @@ test('#14907: the recording switch reads BOTH halves, so it is OFF when either i
   }
 })
 
-// ⛔ #14918 review cycle 9 (P1): the harness page's success line must not credit a
-// leaf the user merely CLICKED — the connection flag is Organization-wide and the
-// server records no harness for it. The name is allowed only when THIS visit saw
-// the edge land, which requires the entry snapshot to be FROZEN at the first
-// projection: recomputing it every render makes an Organization that was already
-// connected look exactly like a flip (measured: that mutant ran the suite green).
-test('#14918: the connection claim is gated on an entry snapshot, not a live flag', () => {
-  assert.match(mainJsx,
-    /if \(connectEntryDisconnectedRef\.current === null && onboarding\) \{/,
-    'the entry snapshot must be taken ONCE, and only from a real projection')
-  assert.match(mainJsx,
-    /const connectionObtainedThisVisit = serverHarnessConnected\s*\n\s*&& connectEntryDisconnectedRef\.current === true/,
-    'the claim needs BOTH the flag AND that the visit started disconnected')
-  assert.match(mainJsx,
-    /Success\. \{connectionObtainedThisVisit \? doneHarnessSentenceName : 'Your agent'\}/,
-    'without a flip the line states the org-scope truth, never a per-harness credit')
+// ⛔ #14918 review cycles 9-10: the harness page's success line must NOT name a
+// harness. Its predicate is Organization-wide, so a name there credits a harness
+// that never ran — measured twice: (a) the name was re-derived from the live pick,
+// so clicking another surface after the edge landed rewrote the sentence;
+// (b) the "observed this visit" snapshot froze at app boot, so an edge that
+// landed between boot and this page read as a flip. Both were the same mistake,
+// so the fix removes the CLAIM rather than guarding it: the page states what the
+// Organization observed. The harness name stays on the done step's heading, where
+// a pick is actually established.
+test('#14918: the connect page states the ORG-scope observation, never a harness name', () => {
+  const caption = mainJsx.slice(
+    mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1),
+    mainJsx.indexOf('</div>', mainJsx.indexOf('<div role="status">', mainJsx.indexOf('wizardStep === 2') - 1)),
+  )
+  assert.match(caption, /Success\. Your agent just called Tortoise\./,
+    'the success line is the org-scope sentence')
+  assert.doesNotMatch(caption, /doneHarnessSentenceName|doneHarnessName/,
+    'no per-harness subject may appear on a page whose fact is Organization-wide')
+  // the guards that "rescued" the name are gone with it — a reinstated ref would
+  // be a reinstated falsehood
+  assert.doesNotMatch(mainJsx, /connectionObtainedThisVisit/,
+    'the visit-flip gate existed only to license the name; with the name gone it must not return')
 })
 
 test('#14907: block 4 renders ONE switch wired to the combined handler', () => {

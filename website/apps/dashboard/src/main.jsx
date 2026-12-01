@@ -2154,30 +2154,23 @@ function claimIntentInFlight() {
   // with no observed edge. The guard that a graph-down `'unavailable'` string
   // never reads as connected lives in the helper.
   const serverHarnessConnected = harnessConnectionObserved(onboarding)
-  // ⛔ #14918 review cycle 9 (P1): the harness page's success line NAMED the leaf
-  // the user had just clicked while its PREDICATE is Organization-wide — the
+  // ⛔ #14918 review cycles 9-10: the harness page's success line used to NAME the
+  // leaf the user had just clicked. Its PREDICATE is Organization-wide — the
   // shared connection helper reads `completed_steps.includes('harness-connected')`,
-  // which the server files off ANY agent-credentialed write and records no
-  // harness for (`hosted_api.py`: "An AGENT-credentialed graph write IS the
-  // observation"). So an Organization whose edge already existed — a teammate's
-  // harness, or the build fork's `POST /v1/points` — could open step 2, pick
-  // Cursor, and read "Success. Cursor just called Tortoise." for a harness that
-  // had never run. The poll cannot tell "arrived while you were here" (the intent)
-  // from "was already true when you walked in", because it returns early once the
-  // flag is set.
+  // a step the server files off ANY agent-credentialed write and records no
+  // harness for ("An AGENT-credentialed graph write IS the observation") — so the
+  // name was never supported by the fact. Cycle 9 tried to rescue it by requiring
+  // a flip observed during the visit, and cycle 10 falsified that twice: the name
+  // was re-derived from the LIVE pick, so clicking another surface after the edge
+  // landed rewrote the sentence to credit a harness that never ran; and the entry
+  // snapshot froze at app boot rather than at connect-step entry, so an edge that
+  // landed between the boot read and this page was presented as a flip.
   //
-  // `connectEntryDisconnected` is frozen at the FIRST render that sees a
-  // projection: if the flag was already true when we walked in (or was still
-  // unknown), the page states the truth at ORGANIZATION scope instead of
-  // upgrading it to a per-harness claim. A flip observed during the visit keeps
-  // the name — the user is looking at the harness they just set up, and that is
-  // the announcement this caption exists for.
-  const connectEntryDisconnectedRef = React.useRef(null)
-  if (connectEntryDisconnectedRef.current === null && onboarding) {
-    connectEntryDisconnectedRef.current = !serverHarnessConnected
-  }
-  const connectionObtainedThisVisit = serverHarnessConnected
-    && connectEntryDisconnectedRef.current === true
+  // Both defects are the same mistake: upgrading an Organization-scope observation
+  // into a per-harness claim. A sentence about what the ORGANIZATION observed must
+  // not carry a per-harness subject, so this page states it plainly and the name
+  // stays where a pick is actually established (the done step's heading, gated on
+  // `harnessPickEstablished`).
   // `wizardPaused` is set ONLY by a live Skip escape — the connect step's two
   // remaining "Skip for now" navs (the build-fork nav and the cap-remedy nav;
   // the picker's own nav was DELETED by #14907) PLUS the Data-sources step's own
@@ -10596,10 +10589,11 @@ function claimIntentInFlight() {
                           <div role="status">
                             {serverHarnessConnected && (
                               <p className="wizard-caption">
-                                {/* cycle 9: the name only when THIS visit saw the
-                                    edge land; otherwise the org-scope truth, which
-                                    is the pinned neutral arm. */}
-                                Success. {connectionObtainedThisVisit ? doneHarnessSentenceName : 'Your agent'} just called Tortoise.
+                                {/* cycles 9-10: the subject is the ORGANIZATION's
+                                    observation, so it is the neutral one — see the
+                                    derivation above. Naming a harness here is the
+                                    per-harness upgrade the server cannot support. */}
+                                Success. Your agent just called Tortoise.
                               </p>
                             )}
                           </div>
