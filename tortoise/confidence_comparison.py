@@ -66,7 +66,7 @@ That is deliberate: the failure this lane was opened for was a number that looke
 like a probability and was not. A refusal is visible; a deflation is not. Measured
 reachable pairs this refuses (all of them have ``a < 0.3`` on one side):
 ``candidate=Beta(0.2,0.3)`` against ``baseline=Beta(0.1003,30.116)`` — the true
-value is ``0.8969`` and neither orientation converges, so the module reports
+value is ``0.896765`` and neither orientation converges, so the module reports
 nothing rather than the ``0.9007`` a cap-exit used to return.
 
 The coupled (NAND) form

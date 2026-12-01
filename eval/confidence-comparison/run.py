@@ -293,12 +293,27 @@ def _ident_complement(candidate, baseline, tol=1e-9):
 
 
 def _ident_rejects_non_beta() -> tuple[float, float, float]:
-    """1.0 when a non-Beta pair raises ValueError, 0.0 when it is silently scored."""
-    try:
-        probability_of_superiority((0.0, 3.0), (2.0, 3.0))
-    except ValueError:
-        return 1.0, 1.0, 0.0
-    return 0.0, 1.0, 0.0
+    """``_validate`` must reject a non-Beta pair on EITHER side, on either parameter.
+
+    ⛔ Six shapes, not one: a guard that checks only ``alpha``, or only the candidate,
+    passes a single-shape row while leaving the other half of the contract unasserted —
+    the same "a guard no row can redden" class this file keeps having to close.
+    """
+    shapes = [
+        ((0.0, 3.0), (2.0, 3.0)),  # candidate alpha
+        ((2.0, 0.0), (2.0, 3.0)),  # candidate beta
+        ((2.0, -1.0), (2.0, 3.0)),  # candidate beta, negative
+        ((2.0, 3.0), (0.0, 3.0)),  # baseline alpha
+        ((2.0, 3.0), (2.0, 0.0)),  # baseline beta
+        ((2.0, 3.0), (2.0, -1.0)),  # baseline beta, negative
+    ]
+    rejected = 0
+    for candidate, baseline in shapes:
+        try:
+            probability_of_superiority(candidate, baseline)
+        except ValueError:
+            rejected += 1
+    return float(rejected), float(len(shapes)), 0.0
 
 
 def _ident_bar_policy(candidate, baseline) -> tuple[float, float, float]:

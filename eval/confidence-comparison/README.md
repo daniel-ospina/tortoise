@@ -73,5 +73,6 @@ is `0.954439`.
 ## Reading the output
 
 It reports counts, not a vibe: scenarios declared, counted, passing, and the pass count per
-derivation class, plus which scenarios are bug-class catchers. Exit code `0` = green, `1` =
-red, `2` = a scenario with no derivation (which is a red too).
+derivation class, plus which scenarios are bug-class catchers. Exit code `0` = green, `1` = red —
+including a scenario with no derivation, which is counted as a failure rather than as a separate
+code (**`2` is argparse's usage error**, not a verdict of this harness).
