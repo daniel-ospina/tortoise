@@ -277,5 +277,16 @@ NLI-triage denominator moves n=7 → n=8. Every one of those is a measurement ch
 a matcher, and each is disclosed in `REPORT.md` §9. The new row reads **0.609 FAIL** on this bundle.
 
 **8.4 It is a bar, and it can fail.** Re-scored on the `#14922` after runs the same metric reads
-**0.295** and **0.235**, against **0.565–0.609** on the head before them. That is the number row 13
+**0.295** and **0.235**, against **0.609** on the head before them. That is the number row 13
 was never able to produce.
+
+⛔ **The `before/` sample was reported as 0.565 in an earlier revision of this bundle and that is
+WITHDRAWN.** Re-scored with this scorer it returns **UNMEASURED** (`population_ok: false`,
+`fully_unscored: ["T-cross-document/product-strategy"]`): that `(tier, profile)` row wrote one
+operator whose role pair `NIGHTLY_REWRITE|BELIEVED_ROUTINE` the declared matrix for that tier has no
+cell for. The absolute per-row rule of §8.2 then applies, exactly as it would to any other sample, and
+the raw 13/23 is reported as an ungraded figure rather than a precision. Adding the missing cell now
+— after seeing that it is what stands between the sample and a number — is the post-hoc ground-truth
+edit §9 forbids; a later change may adjudicate that pair on its own evidence. **The pre-regression
+claim survives on the `#14913` leg (0.609, `population_ok: true`)**, so no conclusion moves: what
+moves is that the comparison rests on one graded sample instead of two.

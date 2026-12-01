@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1355,3 +1356,179 @@ def test_a_drifted_check_never_prints_the_ok_token(tmp_path):
     assert "DRIFT" in done.stderr
     assert "OK" not in done.stdout.split(), (
         f"a drifted --check still printed the OK token:\n{done.stdout}")
+
+
+def _run_bundle_script(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    import sys
+    return subprocess.run([sys.executable, str(script), *args],
+                          capture_output=True, text=True)
+
+
+def test_the_rescored_artifacts_are_what_the_committed_scorer_emits(tmp_path):
+    """⛔ NOTHING TESTED THESE FILES, AND THEY ROTTED (review of 552f4e6, P1).
+
+    `rescored-{before,after-run1,after-run2}.json` are quoted by `REPORT.md` §3.1/§5, `README.md`,
+    `PREREGISTRATION.md` §8.4 and `docs/00_index.md`, and by 552f4e6 they predated the row-24
+    population guard (`63d956f`): none carried `population_ok` / `value_unscored_share` /
+    `fully_unscored`, and re-scoring `before/` with the shipped scorer returned
+    `value: null, verdict: UNMEASURED, population_ok: false` — not the committed `0.5652 FAIL`.
+    The report's headline "precision drops by roughly half" was resting on a verdict its own
+    instrument refuses to produce, because the tier-profile `T-cross-document/product-strategy`
+    wrote one operator whose role pair (`NIGHTLY_REWRITE|BELIEVED_ROUTINE`) the declared matrix
+    has no cell for, which the absolute per-row rule makes UNMEASURED.
+
+    This test is the drift pin the bundle was missing: it re-derives each file and demands exact
+    equality, so re-scoring without regenerating — or regenerating without moving the prose — reds.
+    Mutation that reds it: revert `_nand_population_guard`'s `and not invisible` (row 24 returns
+    0.5652 FAIL again), or edit any rescored file without re-running the scorer.
+    """
+    audit = REPO / "docs" / "evidence" / "14911-nand-audit"
+    runs = REPO / "docs" / "evidence" / "14911-rerun-stages14"
+    for run in ("before", "after-run1", "after-run2"):
+        out = tmp_path / f"{run}.json"
+        done = _run_bundle_script(BUNDLE / "score_tiers.py",
+                                  "--artifacts", str(runs / run), "--out", str(out))
+        assert done.returncode == 0, done.stderr
+        fresh = json.loads(out.read_text())
+        committed = json.loads((audit / f"rescored-{run}.json").read_text())
+        assert fresh == committed, (
+            f"rescored-{run}.json is STALE — the committed scorer no longer emits it. "
+            "Regenerate with `score_tiers.py --artifacts ../14911-rerun-stages14/"
+            f"{run} --out ../14911-nand-audit/rescored-{run}.json` and move the prose with it.")
+
+    # The specific verdict this PR had to stop quoting: `before/` cannot be graded.
+    row = next(r for r in committed["thresholds"] if r["ref"] == "24")
+    before_row = next(r for r in json.loads(
+        (audit / "rescored-before.json").read_text())["thresholds"] if r["ref"] == "24")
+    assert before_row["value"] is None and before_row["verdict"] == "UNMEASURED", before_row
+    assert before_row["population_ok"] is False
+    assert before_row["fully_unscored"] == ["T-cross-document/product-strategy"], before_row
+    # …and the leg that DOES grade the pre-regression sample is the one the report rests on.
+    assert row["ref"] == "24"
+    r13 = next(r for r in _score()["thresholds"] if r["ref"] == "24")
+    assert r13["value"] == 0.6087 and r13["population_ok"] is True, r13
+
+
+def test_row_24_reports_the_read_back_shortfall_its_denominator_cannot_see():
+    """⛔ EVERY ROW-24 RULE IS DEFINED OVER THE READ-BACK, so the ABSENT-IS-NOT-ZERO failure it
+    polices could happen in the one direction it cannot look (review of 552f4e6, P2).
+
+    `nand_operators` is the `expanded` read-back, which `REPORT.md` §6 declares a LOWER BOUND (80
+    ids per artifact). A `(tier, profile)` row whose `stats.nand_contradictions` attests operators
+    the read-back does not list therefore counts as "wrote nothing" and passes. Measured in the
+    committed re-scores: 7 such rows in after-run 1 and 5 in after-run 2, one operator each — so
+    the second witness is already in the dict and was simply not read.
+
+    The shortfall is REPORTED and named, never graded: the audit enumerates
+    `connection_dispatch.nand[]` itself, so its 94 is the counter's population, while row 24's
+    denominator is the read-back. Mutation that reds it: drop the `read_back_shortfall`
+    accumulation from `_aggregate_nand`, or key the row name by tier alone.
+    """
+    module = _module()
+    big = artifact(points=[{"id": "red", "text": "The dashboard palette is red."},
+                           {"id": "blue", "text": "The dashboard palette is blue."}],
+                   expanded={"red": [{"mechanism": "NAND", "related_id": "blue"}]})
+    big["tier"], big["profile"] = "T-big", "core"
+    # the counter `score_tier` reads lives on the receipts, not on the artifact top level
+    big["receipts"] = [{"ok": True, "result": {"stats": {"nand_contradictions": 3}}}]
+    small = artifact(points=[{"id": "x", "text": "Nothing contradicts anything here."}])
+    small["tier"], small["profile"] = "T-small", "core"
+    small["receipts"] = [{"ok": True, "result": {"stats": {"nand_contradictions": 2}}}]
+    core = {**PROFILE, "id": "core"}
+    scores = [module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-big"), big, core),
+              module.score_tier(tier({"nand_ground_truth": _NAND_GT}, "T-small"), small, core)]
+    agg = module._aggregate_nand(scores)
+    assert agg["written"] == 1, agg                      # the read-back population is unchanged
+    assert agg["read_back_shortfall"] == 4, agg          # (3-1) + (2-0)
+    assert agg["read_back_shortfall_rows"] == ["T-big/core", "T-small/core"], agg
+    row = next(r for r in module.global_thresholds({}, {}, agg) if r["ref"] == "24")
+    assert row["read_back_shortfall"] == 4, row
+    assert row["read_back_shortfall_rows"] == ["T-big/core", "T-small/core"], row
+    assert "read_back_shortfall" in row["note"]
+
+
+def test_the_ground_truth_check_names_a_block_nothing_authors_any_more(tmp_path):
+    """⛔ `block_for()` RETURNS `None` PRE-FIX, AND THE LOOP `continue`d (review of 552f4e6, P2).
+
+    So a corpus tier that still CARRIES `expect.nand_ground_truth` while the authored adjudication
+    no longer declares it was skipped instead of compared: `--check` printed "corpus ground truth
+    matches the authored adjudication", exited 0, and the stale block stayed in the corpus, while
+    row 24 kept grading that tier against an adjudication whose source is gone. Verified on a
+    sandbox copy by deleting a tier's ROLES+MATRIX: rc 0 pre-fix.
+
+    Mutation that reds it: restore the bare `continue` (the check goes green over the orphan), or
+    let write mode publish instead of refusing.
+    """
+    import shutil
+    bundle = REPO / "docs" / "evidence"
+    copy = tmp_path / "14911-nand-audit"
+    shutil.copytree(bundle / "14911-nand-audit", copy,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for sibling in ("14911-rerun-stages14", "14911-layered-eval"):
+        (tmp_path / sibling).symlink_to(bundle / sibling)
+    # de-register the tier BY APPENDING, not by surgery on the source: the copy keeps its corpus
+    # block while the authored adjudication loses its ROLES and MATRIX entries. (A source-slice
+    # edit here is fragile — the MATRIX entries span several lines with nested literals.)
+    classifier = copy / "classify_nand.py"
+    classifier.write_text(classifier.read_text() +
+                          '\n\n# test fixture: de-register one tier\n'
+                          'ROLES.pop("T-alias", None)\n'
+                          'MATRIX.pop("T-alias", None)\n')
+    assert "T-alias" in classifier.read_text()
+
+    corpus = tmp_path / "14911-layered-eval" / "corpus" / "corpus.json"
+    before = corpus.read_bytes()
+    done = _run_bundle_script(copy / "sync_corpus_ground_truth.py", "--check")
+    assert done.returncode == 1, (
+        f"--check accepted a corpus block nothing authors:\n{done.stdout}\n{done.stderr}")
+    assert "T-alias" in done.stderr and "DRIFT" in done.stderr, done.stderr
+    write = _run_bundle_script(copy / "sync_corpus_ground_truth.py")
+    assert write.returncode == 1, (
+        f"write mode published an adjudication with an orphaned block:\n{write.stdout}")
+    assert corpus.read_bytes() == before, "write mode rewrote the corpus despite the orphan"
+
+
+def test_classify_refuses_to_publish_an_unclassified_row_in_WRITE_mode(tmp_path):
+    """⛔ THE DOCSTRING'S PROMISE HELD ONLY UNDER `--check` (review of 552f4e6, P3).
+
+    "A row whose two roles are not both recognised FAILS the run (`unclassified`), so no row is
+    silently bucketed into 'spurious'" — but the `return 1` sat inside `if "--check" in argv:`, so
+    the documented regeneration (`python3 classify_nand.py`) printed the warning to stderr, WROTE
+    `nand-classification.json` and `TABLE.md`, and returned 0. `sync_corpus_ground_truth.py` then
+    wrote that incomplete adjudication into the corpus. The exit status is the only thing a lane or
+    CI reads.
+
+    Mutation that reds it: put the `return 1` back behind `if "--check" in argv:`.
+    """
+    import shutil
+    bundle = REPO / "docs" / "evidence"
+    copy = tmp_path / "14911-nand-audit"
+    shutil.copytree(bundle / "14911-nand-audit", copy,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for sibling in ("14911-rerun-stages14", "14911-layered-eval"):
+        (tmp_path / sibling).symlink_to(bundle / sibling)
+    # drop one MATRIX cell the committed rows USE (6 rows in T-alias), so re-classifying them
+    # can only come out `unclassified` — the labels are genuinely incomplete. The fixture line
+    # goes BEFORE the `__main__` guard: appended after it, it would run once `main()` had already
+    # returned, and the run would exit 0 over a module it never touched.
+    classifier = copy / "classify_nand.py"
+    text = classifier.read_text()
+    guard = 'if __name__ == "__main__":'
+    assert guard in text
+    classifier.write_text(text.replace(
+        guard,
+        'MATRIX["T-alias"].pop(("REGISTERED_ENTITY", "RENEWAL_SIGNED"), None)  '
+        '# test fixture: an incomplete adjudication\n\n' + guard, 1))
+
+    classification = copy / "nand-classification.json"
+    table = copy / "TABLE.md"
+    keep = (classification.read_bytes(), table.read_bytes())
+    for mode in ([], ["--check"]):
+        done = _run_bundle_script(copy / "classify_nand.py", *mode)
+        assert done.returncode == 1, (
+            f"classify_nand.py {' '.join(mode) or '(write mode)'} exited "
+            f"{done.returncode} over an incomplete adjudication:\n{done.stdout}\n{done.stderr}")
+        assert "UNCLASSIFIED" in done.stderr, done.stderr
+        assert (classification.read_bytes(), table.read_bytes()) == keep, (
+            f"classify_nand.py {' '.join(mode) or '(write mode)'} WROTE an incomplete "
+            "adjudication — a run that fails must publish nothing")

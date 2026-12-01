@@ -144,15 +144,31 @@ Two numbers, deliberately kept apart:
 
 | sample | operators written | scored | correct | **precision** | `stats.nand_contradictions` |
 |---|---|---|---|---|---|
-| `origin/main` before the regression (`before/`) | 24 | 23 | 13 | **0.565** | **UNMEASURED** (key absent at that head) |
+| `origin/main` before the regression (`before/`) | 24 | 23 | 13 | **UNMEASURED** (raw 13/23 = 0.565, *not graded* — see below) | **UNMEASURED** (key absent at that head) |
 | `#14922` after-run 1 | 61 | 61 | 18 | **0.295** | 50 |
 | `#14922` after-run 2 | 51 | 51 | 12 | **0.235** | 44 |
 | `#14913`'s recorded run | 23 | 23 | 14 | **0.609** | **UNMEASURED** (key absent at that head) |
 
-**Precision drops by roughly half — 0.57 / 0.61 → 0.24 / 0.30 — and the counted arm is 4 %.** That is
-the measured rate the report could only infer, and it fails the new bar in every sample, including the
-two that predate the regression. The over-firing is **not** introduced by `#14912`; what `#14912` adds
-is **volume** (24 → 61 operators) and a counter that makes the volume visible.
+⛔ **THE `before/` LEG IS UNMEASURED, and this row says so instead of quoting 0.565.** Re-scored with
+the committed scorer it returns `value: null`, `verdict: UNMEASURED`, `population_ok: false`,
+`fully_unscored: ["T-cross-document/product-strategy"]` — the row-24 population guard (§3.1, the
+absolute rule landed in `63d956f`) firing on this report's own headline sample. That `(tier, profile)`
+row wrote exactly one operator, whose role pair `NIGHTLY_REWRITE|BELIEVED_ROUTINE` the declared
+tier matrix has no cell for, so its class is `null` and the tier lost its whole population. The
+raw 13/23 is therefore **reported and not graded**: a denominator the declaration cannot resolve is
+not a population row 24 can grade, which is the rule this same row enforces on every other sample.
+⚠️ The missing cell is **not** added here — adding a ground-truth cell after seeing that it restores a
+PASS-adjacent grade is the post-hoc edit `PREREGISTRATION.md` §9 exists to forbid, and the sibling
+cell (`LATENCY_MS|BELIEVED_ROUTINE`, the same belief-revision shape) is already declared `a`. A
+future PR may adjudicate the pair on its own evidence; this one reports the gap.
+
+**Precision drops by roughly half — 0.61 → 0.24 / 0.30 — and the counted arm is 4 %.** The
+comparison now rests on the **one pre-regression sample that the instrument can grade**, `#14913`'s
+recorded run at **0.609** (`population_ok: true`), against the two after runs at **0.295** and
+**0.235**. All three fail the new bar, so the claim is unchanged: the over-firing is **not**
+introduced by `#14912`; what `#14912` adds is **volume** (23 → 51–61 operators) and a counter that
+makes the volume visible. The `before/` leg is dropped from the comparison rather than moved to
+support it.
 
 **3.2 Per tier and profile, over the audited population** (dispatch + uncounted, 131 rows):
 
@@ -301,9 +317,13 @@ next scoring run) — no pre-registered bar was moved and no ground truth was ed
 adjudication into the corpus and its `--check` mode fails if the corpus and the adjudication drift.
 
 **Re-scored existing artifacts** (`score_tiers.py --artifacts DIR --out FILE`, artifacts untouched):
-`before/` **0.565**, after-run1 **0.295**, after-run2 **0.235**; the recorded `#14913` bundle **0.609**.
-All four fail the 0.90 bar. The bundles are committed beside this report as
-`rescored-{before,after-run1,after-run2}.json`.
+`before/` **UNMEASURED** (raw 13/23, ungraded — §3.1 states why), after-run1 **0.295**, after-run2
+**0.235**; the recorded `#14913` bundle **0.609**. All three graded samples fail the 0.90 bar. The
+bundles are committed beside this report as `rescored-{before,after-run1,after-run2}.json`, and
+`tests/test_14911_layered_eval.py` re-derives row 24 from the committed artifacts and pins it to these
+files, so a stale re-score cannot survive a green suite again (the guard landed in `63d956f` and the
+artifacts were not regenerated with it — that is what made the `0.565` the `before/` leg no longer
+grades).
 
 ## 6. What this lane could not do
 
@@ -311,7 +331,13 @@ All four fail the 0.90 bar. The bundles are committed beside this report as
 - **The graph population is a lower bound.** `expanded` is capped at 80 ids per artifact
   (`run_tiers.py`), so a NAND operator whose endpoints were never expanded is not in the read-back.
   Every count here is "operators the read-back holds", compared against the artifact's own
-  `structure.operators` total, and never presented as the graph's absolute total.
+  `structure.operators` total, and never presented as the graph's absolute total. **Row 24 now names
+  where that bound bites**: `read_back_shortfall` is the operators a `(tier, profile)`'s
+  `stats.nand_contradictions` attests that the read-back does not list — **7 in after-run 1, 5 in
+  after-run 2**, one per affected row, while the audit's own census reads `dispatch=50 (in graph 40)`
+  and `44 (37)`. It is reported and never graded, because the two populations are different objects:
+  the audit enumerates `connection_dispatch.nand[]` (so its 94 is the counter's population), while
+  row 24's denominator is the read-back (61 / 51). The two must not be read as interchangeable.
 - **Direction was not audited.** A NAND records `->` (refutes) or `<->` (mutually exclusive); the
   read-back carries `direction` on the relationship rows but the dispatch decisions do not, so whether
   each operator was written in the intended direction is a separate question this lane did not measure.

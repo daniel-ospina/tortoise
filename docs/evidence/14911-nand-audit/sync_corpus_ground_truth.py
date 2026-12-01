@@ -76,19 +76,41 @@ def block_for(tier: str) -> dict | None:
 def build() -> dict:
     corpus = json.loads(CORPUS.read_text())
     changed = 0
+    # ⛔ A corpus tier that still CARRIES `nand_ground_truth` while the authored adjudication no
+    # longer declares it is DRIFT, not a tier to skip (review of 552f4e6, P2). `block_for()`
+    # returns `None` when a tier has no ROLES/MATRIX entry, and skipping it there meant the
+    # de-registered tier's block was never compared, never reported, and never removed — so
+    # `--check` printed "corpus ground truth matches the authored adjudication" and exited 0 over
+    # a block nothing authors any more, while row 24 kept grading that tier against an
+    # adjudication whose source is gone. Verified by deleting a tier's ROLES+MATRIX: this file's
+    # `--check` stayed at rc 0 with the stale block still in the corpus. The README's claim that
+    # "the audit and the instrument cannot disagree" is only true once the orphan is named.
+    orphaned = []
     for tier in corpus["tiers"]:
         block = block_for(tier["tier"])
         if block is None:
+            if (tier.get("expect") or {}).get("nand_ground_truth") is not None:
+                orphaned.append(tier["tier"])
             continue
         expect = tier.setdefault("expect", {})
         if expect.get("nand_ground_truth") != block:
             expect["nand_ground_truth"] = block
             changed += 1
-    return {"corpus": corpus, "changed": changed}
+    return {"corpus": corpus, "changed": changed, "orphaned": orphaned}
 
 
 def main(argv: list[str]) -> int:
     built = build()
+    # An orphan is refused in BOTH modes: in `--check` it is drift, and in write mode the only
+    # coherent repair is a human decision (re-declare the tier, or drop the block), never a
+    # silent deletion of an adjudication. Exiting 0 on either would publish the disagreement.
+    if built["orphaned"]:
+        print(f"DRIFT — {len(built['orphaned'])} corpus tier(s) carry `expect.nand_ground_truth` "
+              f"but have no authored ROLES/MATRIX entry in classify_nand.py: "
+              f"{', '.join(built['orphaned'])}", file=sys.stderr)
+        print("NOT WRITTEN — re-declare the tier in classify_nand.py, or drop its block by hand",
+              file=sys.stderr)
+        return 1
     if "--check" in argv:
         if built["changed"]:
             print(f"DRIFT — {built['changed']} tier(s) in {CORPUS} do not match the "

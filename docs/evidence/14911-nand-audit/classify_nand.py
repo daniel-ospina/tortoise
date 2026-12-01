@@ -543,8 +543,18 @@ def main(argv: list[str]) -> int:
         for row in unclassified[:12]:
             print(f"  [{row['run']} {row['tier']}/{row['profile']}] roles={row['roles']}\n"
                   f"    A: {row['a']!r}\n    B: {row['b']!r}", file=sys.stderr)
-        if "--check" in argv:
-            return 1
+        # ⛔ BOTH MODES FAIL, before anything is written (review of 552f4e6, P3). The docstring
+        # promises "no row is silently bucketed into 'spurious'", and `--check` kept that promise
+        # while the documented regeneration (`python3 classify_nand.py`, §7) printed the same
+        # warning to stderr, WROTE both artifacts and returned 0 — so `TABLE.md` and
+        # `nand-classification.json` could carry an unclassified row, produced by a run that
+        # exited green, and `sync_corpus_ground_truth.py` then wrote that incomplete adjudication
+        # into the corpus. The exit status is the only thing a lane or CI reads, so it is the exit
+        # status that must move. Nothing is published from a run whose labels are incomplete: a
+        # missing cell is a GAP to report, never a row to bucket and ship.
+        print("NOT WRITTEN — an incomplete adjudication is never published; add the missing "
+              "MATRIX cell(s) and re-run", file=sys.stderr)
+        return 1
 
     def tally(pred) -> dict:
         counts = Counter()

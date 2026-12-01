@@ -1530,6 +1530,13 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
          "unscored_by_tier": (nand or {}).get("unscored_by_tier"),
          "fully_unscored": guard["fully_unscored"],
          "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
+         # ⛔ REPORTED, never graded: the counter is a second witness over a population the
+         # read-back can lose, so a (tier, profile) row whose counter exceeds its read-back is
+         # named here. It does not move the verdict — the audit adjudicates those rows as
+         # no-writes — but a denominator that shrank by a read-back loss is visible instead of
+         # silent (review of 552f4e6, P2).
+         "read_back_shortfall": (nand or {}).get("read_back_shortfall"),
+         "read_back_shortfall_rows": (nand or {}).get("read_back_shortfall_rows"),
          "by_class": (nand or {}).get("by_class"),
          "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
          "note": ("correct NAND operators / every scored NAND operator the run wrote, "
@@ -1546,7 +1553,19 @@ def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) ->
                   "when ANY tier-profile row wrote operators and resolved NONE of them "
                   "(`fully_unscored` names them) — absolutely, not proportionally, because "
                   "a tier holding under the share of the corpus would otherwise vanish "
-                  "unnoticed. `unscored_by_tier` sums the unscored rows per tier")},
+                  "unnoticed. `unscored_by_tier` sums the unscored rows per tier. "
+                  "`read_back_shortfall` is the OTHER direction and is reported, never "
+                  "graded: `nand_operators` is the `expanded` read-back, declared a lower "
+                  "bound (REPORT §6), so a (tier, profile) row whose "
+                  "`stats.nand_contradictions` attests more operators than the read-back "
+                  "lists is named in `read_back_shortfall_rows` — the guard can tell a "
+                  "shrink from a no-write only if the shortfall is visible. The cause is the "
+                  "one REPORT §6 already declares: `expanded` is capped at 80 ids per "
+                  "artifact, so an operator whose endpoints were never expanded is counted "
+                  "by the artifact and absent from this denominator (the audit's own census "
+                  "reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected — "
+                  "it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are "
+                  "the counter's population and not this one")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
@@ -1605,6 +1624,8 @@ def _aggregate_nand(scores: list[dict]) -> dict:
     by_subtype: dict = {}
     unscored_by_tier: dict = {}
     fully_unscored: list = []
+    read_back_shortfall = 0
+    read_back_shortfall_rows: list = []
     for score in scores:
         measured = score.get("measured") or {}
         counted = measured.get("nand_dispatch_contradictions")
@@ -1636,6 +1657,22 @@ def _aggregate_nand(scores: list[dict]) -> dict:
             unscored_by_tier[tier_key] = unscored_by_tier.get(tier_key, 0) + measured_unscored
         if measured_written and not (measured_written - measured_unscored):
             fully_unscored.append(f"{score.get('tier')}/{score.get('profile')}")
+        # ⛔ THE COUNTER IS A SECOND WITNESS, and it is the only one that can see a READ-BACK
+        # LOSS (review of 552f4e6, P2). Every rule above is defined over `nand_operators`, i.e.
+        # over the `expanded` read-back, which `REPORT.md` §6 declares a LOWER BOUND (capped at 80
+        # ids per artifact). So a (tier, profile) row whose artifact counter attests operators the
+        # read-back does not list counts as "wrote nothing" and passes — the ABSENT IS NOT ZERO
+        # failure this same function polices, pointing the other way. Measured in the committed
+        # re-scores: run1 `T-cross-sentence/product-strategy` and run2 `T-cross-sentence/core` each
+        # carry `nand_dispatch_contradictions == 1` with `nand_operators == []`. Nothing here
+        # decides those rows are false — the audit attributes them to no-writes — but the shortfall
+        # is REPORTED and named, so a denominator that shrank by a read-back loss is visible
+        # instead of silent, and a reader can tell the two apart.
+        if counted is not None:
+            shortfall = max(0, int(counted) - measured_written)
+            if shortfall:
+                read_back_shortfall += shortfall
+                read_back_shortfall_rows.append(f"{score.get('tier')}/{score.get('profile')}")
     # `None` means the counter does not exist at that head for at least one tier —
     # UNMEASURED, never a measured zero.
     dispatch = None if dispatch_absent else dispatch_total
@@ -1646,6 +1683,8 @@ def _aggregate_nand(scores: list[dict]) -> dict:
             "unscored": unscored,
             "unscored_by_tier": unscored_by_tier,
             "fully_unscored": sorted(fully_unscored),
+            "read_back_shortfall": read_back_shortfall,
+            "read_back_shortfall_rows": sorted(read_back_shortfall_rows),
             "dispatch_contradictions": dispatch,
             "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
             "by_class": by_class, "spurious_by_subtype": by_subtype,

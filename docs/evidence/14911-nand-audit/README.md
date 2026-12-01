@@ -38,5 +38,9 @@ the layered eval's own run scores one class-(b) operator (`out/scores.json` row 
 so the class is real and the row's falsifier has an instance. The conclusion is unchanged — **exactly
 one question in the corpus poses competing answers** (the palette, *k* = 2), so the option reading
 supplies at most one correct operator per run — two across both runs — against 90 spurious ones in the
-counted population. NAND precision over every operator written drops **0.565 / 0.609 → 0.295 / 0.235** across the
-regression, and fails the new pre-registered bar (≥ 0.90) in every sample.
+counted population. NAND precision over every operator written drops **0.609 → 0.295 / 0.235** across the
+regression, and fails the new pre-registered bar (≥ 0.90) in every sample. ⚠️ The `before/` re-score is
+**UNMEASURED**, not 0.565: the row-24 population guard refuses a sample in which one `(tier, profile)`
+row wrote an operator whose role pair the declared matrix has no cell for
+(`NIGHTLY_REWRITE|BELIEVED_ROUTINE`), so the pre-regression comparison rests on `#14913`'s graded
+0.609 — see `REPORT.md` §3.1, which also states why the missing cell is not added here.
