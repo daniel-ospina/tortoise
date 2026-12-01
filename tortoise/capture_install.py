@@ -3745,9 +3745,10 @@ def _removal_refusal(dst: Path, shipped: bytes) -> str:
       openclaw are HOME-scoped and ``record`` refuses ``--dir`` for them in as
       many words — and "it also adds the read half" is false for claude and
       codex, the two seams that HAVE one: ``record on`` writes the recorder
-      only, and ``install claude`` is what merges ``volunteer-turn.sh``. The
-      message therefore says "the same way you first installed it", which is
-      true for every seam, instead of naming a directory or a half.
+      only, and ``install claude`` is what merges ``volunteer-turn.sh``. So the
+      message names no directory and no half — and then the next bullet removes
+      the re-install sentence altogether, because for a foreign file it could
+      never have worked.
 
     * AND THE RE-INSTALL IS NOT AN ESCAPE EITHER (#14935 review). For a
       genuinely FOREIGN file — another product's hook at our path, or one that

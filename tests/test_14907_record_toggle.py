@@ -1244,7 +1244,10 @@ def test_the_refusal_prescribes_no_command_at_all(cli, root):
     description of the re-install is wrong for some seam (only claude is
     cwd-scoped, and only `install`, not `record on`, merges claude's read half).
 
-    Mutation: restore ANY printed command as the remedy — the banned loop REDs;
+    Mutation: restore ANY printed command as the remedy — the banned loop REDs,
+    and the list names every verb, not just the three first catalogued
+    (`install` included: it is the wording `hook_install` already uses for the
+    neighbouring population, and for Cursor/Pi it also writes the read half);
     promise a re-install (the installer REFUSES to replace a foreign file, so
     the promise is impossible on every seam — measured `off` refuse, `install`
     refuse, `off` refuse again) — the banned loop REDs; drop the
@@ -1264,7 +1267,7 @@ def test_the_refusal_prescribes_no_command_at_all(cli, root):
     assert "move it aside yourself and re-run" in result.stderr, (
         "the refusal carries the escape that is true for every seam; got:\n"
         f"{result.stderr}")
-    for banned in ("re-install", "reinstall", "current directory",
+    for banned in ("re-install", "reinstall", "install", "current directory",
                    "read half"):
         assert banned not in result.stderr, (
             f"the message may not promise a RE-INSTALL (`{banned}`): for a "
@@ -1272,7 +1275,7 @@ def test_the_refusal_prescribes_no_command_at_all(cli, root):
             "promise is impossible on every seam — and describing its shape is "
             "wrong somewhere too (only claude is cwd-scoped, and `record on` "
             f"does not add claude's read half); got:\n{result.stderr}")
-    for banned in ("record on", "hooks status", "hooks upgrade"):
+    for banned in ("record on", "hooks status", "hooks upgrade", "install"):
         assert banned not in result.stderr, (
             f"the refusal may not prescribe `{banned}`: every candidate is "
             "scope-blind (it defaults to the caller's cwd) and `record on` "
@@ -1307,7 +1310,7 @@ def test_openclaw_off_refuses_a_locally_edited_data_file(home):
 
     assert not result.ok, "an edited data file is not provably ours"
     assert "Refusing" in result.error and str(data_file) in result.error
-    for banned in ("record on", "hooks status", "hooks upgrade"):
+    for banned in ("record on", "hooks status", "hooks upgrade", "install"):
         assert banned not in result.error, (
             f"the message may not prescribe `{banned}` — `hooks status` grades "
             "only the seam's INSTALL NAME, so it reports this file's directory "
