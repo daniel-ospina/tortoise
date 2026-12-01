@@ -1,0 +1,371 @@
+// captureRowsDom.test.jsx — the DOM-level half of #14907 stage 4 (and the
+// surviving half of #4915's lane).
+//
+// WHY THIS FILE EXISTS. The Settings → Memory sources rows are the ONE place a
+// user can stop recording later, and the whole stage is a RENDER claim: a plain
+// state word, one real action, and a Copy control that hands the agent a
+// command the CLI actually has. `main.jsx` is the whole application (browser
+// globals, live session, CSS) and no unit test can import it, so a static
+// source pin cannot tell whether the row RENDERS — #4915's review history is
+// the record of a source pin being walked round six times (a literal in the
+// fragment's place, a prefix-matching binding, a shadowing declaration, a
+// comment holding the text, a mid-file swallow, CSS hiding the node).
+//
+// WHAT THIS FILE PINS, by RENDERING the shipped component into a real document
+// (`HarnessStatusCard`):
+//   1. the three state words the owner asked for — `Recording`, `No sessions
+//      yet`, `Off` — and that the two REMOVED strings ("not yet observed",
+//      "installed — waiting for first capture") cannot come back;
+//   2. the ONE action per row, as a sentence, and that the `off` row and every
+//      can't-record row render NO control;
+//   3. the COPY CONTROL: what it actually puts on the clipboard (the sentence
+//      WITH the command), that a refused clipboard write says so instead of
+//      reading as a success, and that its accessible name identifies its own
+//      row (four identical "Copy" controls would be the ambiguity #3700
+//      exists to remove);
+//   4. the deleted attribution fragment is gone from the rendered row, and the
+//      per-harness FAILURE alert still renders and is still described by its
+//      row's name group;
+//   5. the surface split (epic #1714 decision #2) — the manual-install recipe
+//      is a COLLAPSED `<details>` on Settings and never on an undeclared
+//      surface; each summary names its own harness;
+//   6. the legend under the list names the FUNCTION (`tortoise record …`), and
+//      no internal diagnostic (`hooks status` / `hooks upgrade`) reaches the
+//      interface.
+//
+// WHAT IT IS NOT. It renders the COMPONENT with fabricated props — it cannot
+// see that `main.jsx` still mounts it, nor CSS that only applies under a parent
+// the card does not render itself. The mount is pinned separately
+// (`wizardArchived.test.js`'s call-site census).
+//
+// Runner: vitest + jsdom. The lane reaches CI THROUGH the package's primary
+// command — `src/domSuite.test.js` (a `node:test` file, inside
+// `node --test src/*.test.js`) runs this suite and reds if any file here is not
+// collected or does not pass. `npm run test:dom` runs it directly.
+import { test, afterEach } from 'vitest'
+import assert from 'node:assert/strict'
+import React from 'react'
+import { render, cleanup } from '@testing-library/react'
+
+import { HarnessStatusCard } from './harnessStatusCard.jsx'
+import {
+  HARNESS_CAPTURE_INSTALL,
+  HARNESS_CAPTURE_REASON,
+  HARNESS_CAPTURE_STATUS_LABEL,
+  HARNESS_CAPTURE_SUPPORT,
+  HARNESS_NAMES,
+  HARNESS_ORDER,
+} from './harnesses.js'
+import {
+  CAPTURE_ACTION_START,
+  CAPTURE_ACTION_STOP,
+  CAPTURE_COPY_FAILED_LABEL,
+  CAPTURE_COPY_LABEL,
+  CAPTURE_COPY_OK_LABEL,
+  CAPTURE_MANUAL_INSTALL_LABEL,
+  CAPTURE_RECORD_LEGEND,
+  captureCopySentence,
+  captureRecordCommand,
+  captureStatusForHarness,
+} from './captureStatus.js'
+
+// The shipped stylesheet, loaded into the jsdom document (vite.config.js sets
+// `test.css: true`). Without it the visibility assertion below would read the
+// default computed style and could not observe a hiding rule.
+import './index.css'
+
+// A supported harness with a live capture seam, and an unsupported one (no
+// install path — the row renders its reason). Both are read from the tables
+// with the precondition asserted, so a table change fails loudly here instead
+// of silently re-pointing the test at the wrong row class.
+const SUPPORTED = 'claude'
+const UNSUPPORTED = HARNESS_ORDER.find((h) => !HARNESS_CAPTURE_SUPPORT[h])
+
+const norm = (s) => s.replace(/\s+/g, ' ').trim()
+const rowOf = (container, h) => container.querySelector(`#harness-note-${h}`).closest('.harness-status')
+const accessibleName = (el, container) => {
+  // HTML-AAM: `aria-labelledby` targets when present, else the text content.
+  const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+  if (!ids.length) return norm(el.textContent)
+  return norm(ids.map((id) => {
+    const target = container.querySelector(`#${id}`)
+    assert.ok(target, `aria-labelledby="${id}" must resolve inside THIS render`)
+    return target.textContent
+  }).join(' '))
+}
+
+// A clipboard stub we control. jsdom has no `navigator.clipboard`, and the
+// point of the Copy assertions is WHAT the user's agent receives — so the stub
+// records the payload rather than mocking `writeText` to a no-op.
+let lastCopied = null
+let clipboardFails = false
+Object.defineProperty(globalThis.navigator, 'clipboard', {
+  configurable: true,
+  value: {
+    writeText: async (text) => {
+      if (clipboardFails) throw new Error('clipboard refused')
+      lastCopied = text
+    },
+  },
+})
+afterEach(() => {
+  cleanup()
+  lastCopied = null
+  clipboardFails = false
+})
+
+test('#14907 precondition: the loop is exercised on a supported and an unsupported row', () => {
+  assert.equal(HARNESS_CAPTURE_SUPPORT[SUPPORTED], true,
+    `${SUPPORTED} must be a supported harness — this file renders its row as the "can act" case`)
+  assert.ok(UNSUPPORTED, 'HARNESS_ORDER must contain an unsupported harness — the "no control" case')
+  assert.equal(HARNESS_CAPTURE_SUPPORT[UNSUPPORTED], false)
+})
+
+test('#14907: the three state words are the owner\'s plain words, and the banned two cannot come back', () => {
+  const recording = render(<HarnessStatusCard
+    state={{ session_recording: true, [`session_capture_receipt_${SUPPORTED}`]: true }} />)
+  assert.equal(norm(rowOf(recording.container, SUPPORTED).querySelector('.capture-state').textContent),
+    'Recording')
+
+  const idle = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  assert.equal(norm(rowOf(idle.container, SUPPORTED).querySelector('.capture-state').textContent),
+    'No sessions yet')
+
+  // `waiting` (an install probe was seen) reads the SAME plain words: to a user
+  // it is the same fact — nothing has been filed from this harness yet.
+  const waiting = render(<HarnessStatusCard
+    state={{ session_recording: true, [`install_probe_${SUPPORTED}`]: true }} />)
+  assert.equal(norm(rowOf(waiting.container, SUPPORTED).querySelector('.capture-state').textContent),
+    'No sessions yet')
+
+  const off = render(<HarnessStatusCard state={{ session_recording: false }} />)
+  assert.equal(norm(rowOf(off.container, SUPPORTED).querySelector('.capture-state').textContent),
+    'Off')
+
+  // The two strings the owner filed the issue over (#14907: "the harness
+  // shouldn't have random text like 'not observed' (no idea wtf that means)")
+  // are gone from the LABEL TABLE, not merely unused at this call site.
+  const labels = Object.values(HARNESS_CAPTURE_STATUS_LABEL).join(' | ')
+  assert.ok(!/not yet observed/i.test(labels), 'banned: "not yet observed"')
+  assert.ok(!/waiting for first capture/i.test(labels), 'banned: "waiting for first capture"')
+  for (const node of [recording, idle, waiting, off]) {
+    assert.ok(!/not yet observed|waiting for first capture|not observed/i.test(node.container.textContent))
+  }
+})
+
+test('#14907: each actionable row offers the ONE action, as a sentence', () => {
+  const idle = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const idleRow = rowOf(idle.container, SUPPORTED)
+  assert.ok(norm(idleRow.textContent).includes(norm(CAPTURE_ACTION_START)),
+    'a not-yet-recording row offers START')
+  assert.ok(!norm(idleRow.textContent).includes(norm(CAPTURE_ACTION_STOP)))
+
+  const recording = render(<HarnessStatusCard
+    state={{ session_recording: true, [`session_capture_receipt_${SUPPORTED}`]: true }} />)
+  const recordingRow = rowOf(recording.container, SUPPORTED)
+  assert.ok(norm(recordingRow.textContent).includes(norm(CAPTURE_ACTION_STOP)),
+    'a recording row offers STOP')
+})
+
+test('#14907: the Copy control carries the COMMAND — the same sentence the spec quotes', async () => {
+  const state = { session_recording: true, [`session_capture_receipt_${SUPPORTED}`]: true }
+  const { container } = render(<HarnessStatusCard state={state} />)
+  const row = rowOf(container, SUPPORTED)
+  const button = row.querySelector('button')
+  assert.ok(button, 'the recording row renders a control')
+  assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL,
+    'its resting label is the copy module\'s value, never a literal re-typed here')
+
+  button.click()
+  // The click's handler is async (it awaits the clipboard); let it settle.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(lastCopied, captureCopySentence(SUPPORTED, 'off'),
+    'the clipboard receives the sentence, not the bare verb')
+  // The spec's own sentence for the stop direction, verbatim — including the
+  // clause that is the promise `tortoise record off` keeps.
+  assert.equal(lastCopied,
+    'Stop recording Tortoise sessions on this machine: run '
+    + `\`tortoise record off --harness ${SUPPORTED}\`. Leave the MCP connection in place.`)
+  assert.ok(norm(button.textContent).includes(CAPTURE_COPY_OK_LABEL),
+    'the control reports the copy happened')
+})
+
+test('#14907: the start direction copies the START sentence with the on-command', async () => {
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const button = rowOf(container, SUPPORTED).querySelector('button')
+  button.click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(lastCopied,
+    'Start recording Tortoise sessions on this machine: run '
+    + `\`tortoise record on --harness ${SUPPORTED}\`.`)
+})
+
+test('#14907: a refused clipboard write says so — a failure never reads as a success', async () => {
+  clipboardFails = true
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const button = rowOf(container, SUPPORTED).querySelector('button')
+  button.click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(lastCopied, null)
+  assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL)
+})
+
+test('#14907: four actionable rows announce four DISTINCT controls', () => {
+  const state = { session_recording: true }
+  const { container } = render(<HarnessStatusCard state={state} />)
+  const names = []
+  for (const h of HARNESS_ORDER) {
+    const button = rowOf(container, h).querySelector('button')
+    if (!button) continue
+    const name = norm(button.getAttribute('aria-label') || button.textContent)
+    assert.ok(name.includes(CAPTURE_COPY_LABEL), `${h}: the control says what it does`)
+    assert.ok(name.includes(HARNESS_NAMES[h]), `${h}: the control names its OWN row`)
+    names.push(name)
+  }
+  assert.equal(new Set(names).size, names.length,
+    'two rows must not announce the identical control')
+})
+
+test('#14907: an `off` row (the Organization switch) offers NO local action', () => {
+  const { container } = render(<HarnessStatusCard state={{ session_recording: false }} />)
+  // A local recorder verb cannot turn the ORGANIZATION switch back on, so the
+  // row states the state and stops — a control here would be an instruction
+  // that cannot achieve what it says.
+  for (const h of HARNESS_ORDER) {
+    assert.equal(rowOf(container, h).querySelector('button'), null, `${h}: no control while off`)
+  }
+  // …and the LEGEND goes with the controls: it promises "Copy hands your agent
+  // the command", and with every row Off there is nothing to copy. Mutation:
+  // render the legend unconditionally (measured: the first cut did, over a list
+  // with zero controls).
+  assert.equal(norm(container.textContent).includes(norm(CAPTURE_RECORD_LEGEND)), false,
+    'no action rendered → no legend promising a Copy control')
+})
+
+test('#14907: a can\'t-record harness renders ONE plain line and no control', () => {
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const row = rowOf(container, UNSUPPORTED)
+  assert.equal(row.querySelector('button'), null, 'no recorder → no action')
+  assert.equal(row.querySelector('.capture-state'), null,
+    'an unsupported row makes no per-harness state claim')
+  assert.ok(norm(row.textContent).includes(norm(HARNESS_CAPTURE_REASON[UNSUPPORTED])),
+    'the row says WHY it cannot record')
+})
+
+test('#14907: the deleted attribution fragment is GONE from the rendered row', () => {
+  // Every state that used to earn the fragment: a receipt, a probe, a failure.
+  for (const state of [
+    { session_recording: true, [`session_capture_receipt_${SUPPORTED}`]: true },
+    { session_recording: true, [`install_probe_${SUPPORTED}`]: true },
+    { session_recording: true, [`session_capture_last_error_${SUPPORTED}`]: 'boom' },
+  ]) {
+    const { container } = render(<HarnessStatusCard state={state} />)
+    const row = rowOf(container, SUPPORTED)
+    assert.ok(!/harness reported by your agent/i.test(row.textContent),
+      'the attribution fragment is deleted, not hidden')
+    // the name group is the harness name ALONE — a fragment would sit inside it
+    assert.equal(norm(container.querySelector(`#harness-note-${SUPPORTED}`).textContent),
+      HARNESS_NAMES[SUPPORTED])
+  }
+})
+
+test('#14907: the failure alert still renders, described by its row\'s name group', () => {
+  const state = { session_recording: true, [`session_capture_last_error_${SUPPORTED}`]: 'boom' }
+  const { container } = render(<HarnessStatusCard state={state} />)
+  const alert = rowOf(container, SUPPORTED).querySelector('[role="alert"]')
+  assert.ok(alert, 'a recorded failure must reach the user')
+  const described = container.querySelector(`#${alert.getAttribute('aria-describedby')}`)
+  assert.equal(norm(described.textContent), HARNESS_NAMES[SUPPORTED])
+})
+
+test('#14907: the rendered rows are VISIBLE — no stylesheet rule hides them', () => {
+  const { container } = render(
+    <HarnessStatusCard state={{ session_recording: true }} surface="settings" />)
+  for (const el of [
+    rowOf(container, SUPPORTED).querySelector('.capture-state'),
+    rowOf(container, SUPPORTED).querySelector('button'),
+  ]) {
+    assert.ok(el, 'the node must exist before its visibility means anything')
+    assert.notEqual(getComputedStyle(el).display, 'none', 'a CSS rule must not hide the row')
+    assert.notEqual(getComputedStyle(el).visibility, 'hidden')
+  }
+})
+
+test('#3513 §2: an undeclared surface never publishes the manual recipe', () => {
+  // Epic #1714's settled decision #2: the WIZARD mount never carries the recipe;
+  // only Settings may, collapsed. The default is the fail-closed arm.
+  for (const surface of [undefined, 'wizard']) {
+    const { container } = render(<HarnessStatusCard
+      state={{ session_recording: true }} {...(surface ? { surface } : {})} />)
+    assert.equal(container.querySelector('pre.snippet'), null,
+      `${surface || '(default)'}: no install command`)
+    assert.equal(container.querySelector('details.manual-install'), null,
+      `${surface || '(default)'}: no manual-install disclosure`)
+  }
+})
+
+test('#3513 §2: the SETTINGS recipe is COLLAPSED, per-row, and unconditionally present', () => {
+  const other = HARNESS_ORDER.find((h) => h !== SUPPORTED && HARNESS_CAPTURE_SUPPORT[h]
+    && HARNESS_CAPTURE_INSTALL[h] !== HARNESS_CAPTURE_INSTALL[SUPPORTED])
+  assert.ok(other, 'precondition: a second supported harness with its own command')
+
+  const { container } = render(<HarnessStatusCard
+    state={{ session_recording: false }} surface="settings" />)
+  const details = rowOf(container, SUPPORTED).querySelector('details.manual-install')
+  assert.ok(details, 'renders regardless of the recording switch and of install state')
+  assert.equal(details.hasAttribute('open'), false, 'COLLAPSED at first paint')
+  assert.equal(norm(details.querySelector('summary').textContent), CAPTURE_MANUAL_INSTALL_LABEL)
+  assert.equal(details.querySelector('pre.snippet').textContent,
+    HARNESS_CAPTURE_INSTALL[SUPPORTED], 'the row renders its OWN harness\'s command')
+  assert.equal(rowOf(container, other).querySelector('details.manual-install pre.snippet').textContent,
+    HARNESS_CAPTURE_INSTALL[other], 'the neighbour renders ITS command')
+  assert.equal(rowOf(container, UNSUPPORTED).querySelector('details.manual-install'), null,
+    'no install path → no command')
+})
+
+test('#3513 §2: each Settings summary NAMES its harness (Label in Name AND identity)', () => {
+  const { container } = render(<HarnessStatusCard
+    state={{ session_recording: true }} surface="settings" />)
+  const seen = new Set()
+  for (const h of HARNESS_ORDER) {
+    const summary = rowOf(container, h).querySelector('details.manual-install > summary')
+    if (!summary) continue
+    const name = accessibleName(summary, container)
+    assert.ok(name.includes(CAPTURE_MANUAL_INSTALL_LABEL),
+      `${h}: the visible label must stay in the accessible name (WCAG 2.5.3)`)
+    assert.ok(name.includes(HARNESS_NAMES[h]),
+      `${h}: the control must name the row it installs`)
+    seen.add(name)
+  }
+  assert.ok(seen.size > 1, 'four identical control names would be the ambiguity #3700 removes')
+})
+
+test('#14907: the legend under the list names the FUNCTION and no internal diagnostic', () => {
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const text = norm(container.textContent)
+  assert.ok(text.includes(norm(CAPTURE_RECORD_LEGEND)),
+    'the legend is rendered under the rows')
+  // The function, not the plumbing: `hooks status` / `hooks upgrade` are
+  // internal diagnostics and must never appear in the interface (#14907).
+  assert.ok(!/hooks (status|upgrade)/.test(text))
+  assert.ok(text.includes(captureRecordCommand('<harness>', 'on')),
+    'the legend shows the on-command shape')
+  assert.ok(text.includes(captureRecordCommand('<harness>', 'off')),
+    'the legend shows the off-command shape')
+  // …and the MCP surface is never offered as the way to stop recording.
+  assert.ok(!/tortoise_manage_sources/.test(text))
+})
+
+test('#14907: the state the row claims is the derivation\'s, never a literal', () => {
+  // The four canonical states map onto exactly three words + one null action
+  // class; a row cannot invent a fifth.
+  const cases = [
+    [{ session_recording: false }, 'off'],
+    [{ session_recording: true }, 'install-pending'],
+    [{ session_recording: true, 'install_probe_claude': true }, 'waiting'],
+    [{ session_recording: true, 'session_capture_receipt_claude': true }, 'active'],
+  ]
+  for (const [state, expected] of cases) {
+    assert.equal(captureStatusForHarness(state, SUPPORTED), expected)
+  }
+})

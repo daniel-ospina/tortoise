@@ -532,9 +532,10 @@ test('#3575: capture support is derived from the seam, and every supported harne
     // `HARNESS_CAPTURE_INSTALL[h]` is the recipe the SETTINGS mount renders,
     // collapsed, inside its `details.manual-install` disclosure
     // (`harnessStatusCard.jsx`) — a Settings-first user's only path to it. It is
-    // NOT a row in `main.jsx`: since #3513 §2 the shared capture row renders
-    // `CAPTURE_INSTALL_POINTER` on every surface and `main.jsx` has zero reads of
-    // this constant, so the recipe is not "the copy a user actually pastes" —
+    // NOT a row in `main.jsx`: `main.jsx` has zero reads of this constant (the
+    // row itself lives in `harnessStatusCard.jsx`), so the recipe is not "the
+    // copy a user actually pastes" — and since #14907 the row hands the user the
+    // local verb instead, so the recipe is the Settings-first fallback only —
     // the agent prompt installs the recorder (`tortoise install <h>`, served
     // onboarding §5). All four live copies name their seam on their own.
     // `HARNESS_INSTALL[h]` is deliberately NOT OR'd in: it renders only inside
