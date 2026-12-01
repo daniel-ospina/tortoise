@@ -380,30 +380,62 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // Deciding those needs a cascade-aware matcher (jsdom `matches()`), which cannot be run in a
   // checkout with no `node_modules` — so it is #14941's structural work, not something this text
   // pin should pretend to do.
-  const emptyRegionRule = (indexCss.match(/\.harness-connect > div\[role="status"\]:empty \{[^}]*\}/)
-    || [''])[0]
   const indexCssNoComments = indexCss.replace(/\/\*[\s\S]*?\*\//g, '')
-  assert.ok(emptyRegionRule,
+  // EVERY `:empty` rule for the region, and the EFFECTIVE margin, not the first match: CSS
+  // applies the LAST matching declaration, so a later identical rule — or a second `margin:` in
+  // the same block — overrides the cancellation while a `match(...)[0]` read the earlier,
+  // harmless one. All three shapes measured 12/0 against the first-match body assert:
+  //   `:empty { margin: 0 }` appended, `:empty { margin: -1.6rem 0 }` appended, and an in-rule
+  //   `margin: -0.8rem 0; margin: 0`.
+  // The fold is over the shorthand and the two longhands, in file order, so an EQUIVALENT
+  // spelling (`margin-top`/`margin-bottom`, `margin: -0.8rem`) stays green and only the
+  // effective value has to be right.
+  const emptyRegionRules = [...indexCssNoComments.matchAll(
+    /\.harness-connect > div\[role="status"\]:empty\s*\{([^}]*)\}/g)].map((m) => m[1])
+  const emptyRegionMargin = { top: null, bottom: null }
+  for (const body of emptyRegionRules) {
+    for (const decl of body.split(';')) {
+      const [prop, ...rest] = decl.split(':')
+      if (!rest.length) continue
+      const name = prop.trim().toLowerCase()
+      const value = rest.join(':').trim()
+      if (name === 'margin') {
+        const parts = value.split(/\s+/)
+        emptyRegionMargin.top = parts[0]
+        emptyRegionMargin.bottom = parts.length >= 3 ? parts[2] : parts[0]
+      } else if (name === 'margin-top') {
+        emptyRegionMargin.top = value
+      } else if (name === 'margin-bottom') {
+        emptyRegionMargin.bottom = value
+      }
+    }
+  }
+  assert.ok(emptyRegionRules.length,
     'the `.harness-connect > div[role="status"]:empty` gap rule is gone — re-derive this pin: '
     + 'it is the only CSS that touches the empty live region, and the region must stay mounted '
     + 'and EMPTY (a region mounted with its child is announced by nothing)')
-  // The rule's BODY is pinned too: asserting only that the rule EXISTS let `margin: 0` through at
-  // 12/0, which silently restores the 25.6px of dead space above the nav on the state every user
-  // sees first — the exact regression the rule was written for — and `margin: -1.6rem 0`
-  // (over-cancel, nav pulled up) equally.
-  assert.match(emptyRegionRule, /margin:\s*-0\.8rem 0/,
-    'the `:empty` gap rule must cancel exactly one 1.6rem rhythm with `-0.8rem` on each side — '
-    + 'the selector was pinned but its body was not, so `margin: 0` (dead space back above the nav) '
-    + 'and an over-cancel both measured 12/0. observed rule: ' + JSON.stringify(emptyRegionRule))
+  assert.deepEqual(emptyRegionMargin, { top: '-0.8rem', bottom: '-0.8rem' },
+    'the `:empty` gap rule must cancel exactly one 1.6rem rhythm with `-0.8rem` on top AND '
+    + 'bottom — the selector was pinned but its body was not, so `margin: 0` (25.6px of dead '
+    + 'space back above the nav on the state every user sees first) and an over-cancel both '
+    + 'measured 12/0, and so did a later override of the same rule. observed effective margin: '
+    + JSON.stringify(emptyRegionMargin) + ' from ' + JSON.stringify(emptyRegionRules))
+  // ⛔ SELECTOR SPELLINGS AND CASE (review P2 at f25ef6a): CSS property names, keywords and
+  // attribute values are case-INSENSITIVE, and `[role = "status"]` is a legal stylelint spelling,
+  // so `display: NONE`, `visibility: HIDDEN`, `DISPLAY: none`, `[role = "status"]` and
+  // `[role="status" i]` all hid the region at 12/0 against a case-sensitive scan. Hence the `i`
+  // flag, `\s*=\s*` around the operator, and the optional ` i` attribute flag.
   assert.doesNotMatch(
     indexCssNoComments,
-    /(?:div)?\[role=["']?status["']?\][^{]*\{[^}]*(display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)/,
+    /(?:div)?\[role\s*=\s*["']?status["']?(?:\s+i)?\][^{]*\{[^}]*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)/i,
     'the live region must stay in the accessibility tree in EVERY rule that NAMES `[role=status]` '
     + '— hiding it with display:none / visibility:hidden|collapse / content-visibility:hidden (the '
     + 'LAST matching rule wins, so a later override is the dangerous one) makes the region and its '
     + 'child enter the a11y tree in the same frame, so the connection is never announced (#14932). '
     + 'Cancel the gap with margin instead. RESIDUAL (declared above, #14941): a rule that hides the '
-    + 'region without naming `role` is not caught by this text scan.')
+    + 'region without naming `role` is not caught by this text scan, and a hiding declaration on a '
+    + 'COMPOUND selector (`.harness-connect > div.x[role="status"]` is caught; a class-only '
+    + 'selector that never names the role is not) is the same residual.')
   // ── nothing on the pick may open between the container and the picker gate ──────────
   // A gate enclosing BOTH the picker and the region leaves the window above pristine: it
   // closes on `)}`, not `</>)}`, so `gateClose` still names the picker's own close while the
@@ -411,13 +443,15 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // whose condition continues into `&&` or `?` directly, so `{wizardHarness &&`,
   // `{(wizardHarness) &&`, `{!!wizardHarness &&`, `{Boolean(wizardHarness) &&` and
   // `{wizardHarness ? … : null}` are all caught (each measured red).
-  // ⛔ NOT caught, and the reason is measured rather than lazy: an IDENTIFIER-FIRST COMPARISON
-  // (`{wizardHarness !== null && (`, `{wizardHarness != null && (`). Allowing a comparison tail
-  // in this detector makes it match the file's own legitimate
-  // `{'…' + (wizardHarness === s.id ? …)}` INSIDE this very window (verified: the widened
-  // pattern matches at that site), so the pin would red CORRECT code — the exact trade that
-  // this pin's history is made of. Those shapes are also self-announcing: they hide the picker
-  // along with the region, so the step is visibly dead rather than silently unannounced.
+  // ⛔ NOT read by THIS detector: an IDENTIFIER-FIRST COMPARISON (`{wizardHarness !== null && (`,
+  // `{wizardHarness != null && (`). This detector is not the thing that catches it — the
+  // trivia-window assert above does (measured 11/1, and its own message already says "a gate
+  // opened between the close and the region"), so the coverage is real and comes from a different
+  // assert. Allowing a comparison tail HERE would make this detector match the file's own
+  // legitimate `{'…' + (wizardHarness === s.id ? …)}` INSIDE this very window (verified: the
+  // widened pattern matches at that site), so the pin would red CORRECT code — the exact trade
+  // that this pin's history is made of. Those shapes are also self-announcing: they hide the
+  // picker along with the region, so the step is visibly dead rather than silently unannounced.
   // A gate on the `.harness-connect` CONTAINER itself is likewise not caught (before the
   // window, self-announcing).
   const connectAt = mainJsx.lastIndexOf('<div className="harness-connect">', gateOpen)
