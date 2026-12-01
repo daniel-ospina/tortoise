@@ -4045,7 +4045,7 @@ def remove_capture(
     stop recording and silently lost their memory injection would have lost
     more than they asked for.
 
-    ⚠️ TWO EXCEPTIONS, and they are deliberate: where the read half is one of
+    ⚠️ THREE EXCEPTIONS, and they are deliberate: where the read half is one of
     THIS seam's own artifacts, ``off`` takes it back rather than leaving a
     Tortoise read path loaded after the user asked recording to stop.
 
@@ -4054,8 +4054,12 @@ def remove_capture(
       list and goes with the recorder (``_remove_pi``).
     * **Cursor** — ``tortoise-session-start.sh`` IS one of the layout's own
       scripts (``_cursor_layout``), so the layout-driven removal takes it.
+    * **OpenClaw** — the seam IS a plugin DIRECTORY, and its per-turn injection
+      (``before_prompt_build`` -> ``prependContext``) is a hook inside the same
+      ``index.mjs`` entry the removal unlinks, so it goes with the recorder
+      (``_remove_openclaw``).
 
-    ``record off`` states which of the two happened per harness instead of
+    ``record off`` states which of the three happened per harness instead of
     printing one blanket sentence, because a user told only what was LEFT would
     not learn that their memory injection went too — and a user told it went
     when it was never installed has been misled in the other direction.

@@ -67,7 +67,7 @@ def test_full_self_journey_one_sitting(api, leased_org):
     # same-value replay is a 200, and a DIFFERENT answer on an org whose setup
     # is still open is ALSO a 200 that replaces the value. The 409 arm exists
     # only once `status` is `complete` (see the completed-org leg below, and
-    # `tests/test_onboarding_state.py::
+    # `tests/test_onboarding_state_split_checkpoint.py::
     # test_fork_reanswerable_until_complete_then_frozen`).
     r = _checkpoint(api, headers, {"fork": "self"})
     assert r.status == 200, r.text()
