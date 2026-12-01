@@ -340,6 +340,19 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // rewrite — reds, and the message says RE-DERIVE. Cost: friction when someone
   // intentionally rewrites it. Benefit: this pin cannot certify a regression, which is the
   // property that matters. A quieter pin was not.
+  // ⛔ ONE EXCEPTION, MEASURED RATHER THAN PREFERRED: the COMMUTATIVE OPERAND SWAP.
+  // `{serverHarnessConnected && wizardHarness && (` renders the same DOM as the shipped
+  // order and gates the caption on exactly the same two conjuncts, so red-ing it was a
+  // FALSE RED that contradicted this pin's own history (`61368d27` deliberately tolerated
+  // "either operand order"). The literal therefore admits BOTH orders and no other
+  // spelling: both alternatives below are enumerated, conjunctive, and place the caption as
+  // the FIRST thing inside the condition, so the tolerance cannot certify a regression.
+  // ⛔ NOT A PROPERTY CHECK — and the difference is measured, not asserted. `||`
+  // (`{(serverHarnessConnected || wizardHarness) && (`), a negated pick, a connection-only
+  // gate, and a gate kept verbatim around a sibling with the caption printed beside it all
+  // still RED: each renders the sentence with one conjunct absent, and no enumerated literal
+  // matches it. An inferred `lastIndexOf('{')`-window check was measured at 12/0 on the `||`
+  // twin, which is the exact regression this pin exists for — so the window form stays out.
   // ⛔ AND THE ANCHOR COVERS THE CAPTION, NOT JUST THE CONDITION. The literal used to stop at
   // the gate's `(` — so a gate kept VERBATIM around a different element, with the caption
   // printed ungated beside it, matched the prefix and stayed 12 pass / 0 fail while printing
@@ -348,12 +361,18 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // the FIRST thing inside that condition, which is what "the caption IS the gated thing"
   // means in source text.
   const regionBody = mainJsx.slice(mainJsx.indexOf('>', statusAt) + 1, navAt)
-  assert.match(regionBody, /^\s*\{wizardHarness && serverHarnessConnected && \(\s*<p className="wizard-caption">/,
+  const CAPTION_GATE = /^\s*\{(?:wizardHarness && serverHarnessConnected|serverHarnessConnected && wizardHarness) && \(\s*<p className="wizard-caption">/
+  assert.match(regionBody, CAPTION_GATE,
     'the live region\'s child condition or the element it gates changed — RE-DERIVE THIS PIN, '
     + 'do not just make it pass. The requirement: the caption element is the FIRST thing '
-    + 'inside `{wizardHarness && serverHarnessConnected && (` — the caption renders only when '
-    + 'a harness is picked AND the server has observed the connection, and printing it on the '
-    + 'connection alone (or ungated beside a gated sibling) is #14907 P1. '
+    + 'inside a condition that requires BOTH `wizardHarness` and `serverHarnessConnected` with '
+    + '`&&` — the caption renders only when a harness is picked AND the server has observed '
+    + 'the connection, and printing it on the connection alone (or ungated beside a gated '
+    + 'sibling) is #14907 P1. Exactly two spellings are accepted and they differ ONLY in '
+    + 'operand order: `{wizardHarness && serverHarnessConnected && (` and '
+    + '`{serverHarnessConnected && wizardHarness && (`. Anything else — `||`, a negated '
+    + 'pick, a connection-only gate, a different wrapper element — is a regression, not a '
+    + 'rewrite: do NOT widen this literal, RE-DERIVE it against main.jsx. '
     + 'observed region body: ' + JSON.stringify(regionBody.slice(0, 160)))
   // ⛔ AND THE SENTENCE ITSELF, COUNTED OVER THE WHOLE FILE. The condition above binds ONE
   // site; a SECOND copy of the sentence — inside this region, right after `.harness-connect`
