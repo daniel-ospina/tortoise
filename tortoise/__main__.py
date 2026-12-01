@@ -8678,6 +8678,119 @@ def _artifact_detail_would_refuse(finding, harness: str, *,
                     for clause in ARTIFACT_INSTALLER_CLAUSES))
 
 
+def _cmd_record(args) -> int:
+    """``tortoise record on|off --harness <h>`` — start/stop RECORDING (#14907).
+
+    Named for the FUNCTION ("recording"), never the mechanism ("capture hook",
+    "extension", "hook seam"): that is the word the UI uses and the word the
+    agent is handed in the Settings row's sentence, so the command a user's
+    agent runs is the command the product talks about.
+
+    ``on`` installs/repairs through :func:`install_capture` — the ordinary
+    install path, so ``on`` after ``off`` lands the same artifact a first
+    install would, and ``tortoise hooks status`` reads it as current.
+    ``off`` removes through :func:`remove_capture`, which takes back ONLY
+    registrations and artifacts this installer wrote.
+
+    NOT AN MCP TOOL, deliberately (owner, #14907): removing a recorder is a
+    local act on this machine, so it needs the shell — a tool on the agent's
+    own MCP surface would be the agent turning off the thing that feeds it.
+
+    Exit codes: 0 for changed AND for the declarative no-op (recording is
+    already in the requested state — a verb named for the function is
+    idempotent); 1 for a refusal or a failure, with the reason on stderr and
+    nothing half-done.  The no-op never prints a success sentence over itself.
+    """
+    import sys as _sys
+    from pathlib import Path as _P
+
+    from tortoise.capture_install import install_capture, remove_capture
+
+    harness = args.harness
+    verb = args.record_cmd
+    explicit_dir = getattr(args, "dir", None)
+    if explicit_dir is not None and harness != "claude":
+        # ``--dir`` names a PROJECT directory, which only Claude Code's seam
+        # has.  Every other recording seam is HOME-scoped (or artifact-rooted),
+        # so accepting the flag and ignoring it would report work in a
+        # directory the installer never addresses — the silent-no-op class this
+        # module refuses everywhere else.
+        print(f"--dir names a project directory, and {harness}'s recorder is "
+              "installed outside the project (in its own HOME-scoped config "
+              "directory). Omit --dir to use that location.",
+              file=_sys.stderr)
+        return 1
+    # `--dir` for Claude is the project the capture seam belongs to; the
+    # default is the cwd, EXACTLY as for `tortoise install claude` — named as an
+    # absolute path so the report ("checked …") can be acted on from anywhere.
+    project = _P(explicit_dir) if explicit_dir is not None else _P.cwd()
+    kwargs = {"root": project}
+    if verb == "on":
+        result = install_capture(harness, dry_run=args.dry_run, **kwargs)
+    else:
+        result = remove_capture(harness, dry_run=args.dry_run, **kwargs)
+
+    # Actions print BEFORE any failure line (the #10241 rule): a run that
+    # refused can still have landed a write, and a user told only FAILED could
+    # not find it.
+    for action in result.actions:
+        print(action)
+    if not result.ok:
+        print(f"{"record on" if verb == "on" else "record off"} FAILED for "
+              f"{harness}: {result.error}", file=_sys.stderr)
+        return 1
+
+    if verb == "on":
+        if not result.changed:
+            print(f"{harness} recording was already on — nothing to do.")
+            return 0
+        if args.dry_run:
+            # Under --dry-run `changed` keeps its would-change meaning, so the
+            # sentence below would claim an install that did not happen; the
+            # action lines already said what WOULD happen.
+            print(f"[dry-run] {harness} recording would be on; nothing was "
+                  "written.")
+            return 0
+        restart = (_PI_RESTART_GUIDANCE if harness == "pi"
+                   else "Restart the harness so it loads the hook.")
+        print(f"{harness} recording is on — the recorder is installed. "
+              + restart)
+        return 0
+
+    if not result.changed:
+        # ⛔ A DECLARATIVE NO-OP, NOT A SUCCESS: nothing was removed, and the
+        # paths below are what this run actually looked at, so a user can tell
+        # "already off" from "looked in the wrong place".
+        print(f"{harness} recording is already off on this machine — nothing "
+              "was removed.")
+        for path in result.checked:
+            # The state per path is derived, not asserted: a path that did not
+            # exist is absent, and one that DID exist here can only be the
+            # registration document (every present artifact is removed in the
+            # pass that runs before this one), so the honest word is "present,
+            # no Tortoise recorder entry" rather than "not installed".
+            exists = _P(path).exists()
+            print(f"  checked {path} — "
+                  + ("present, no Tortoise recorder entry" if exists
+                     else "not installed"))
+        return 0
+    if args.dry_run:
+        print(f"[dry-run] {harness} recording would be off; nothing was "
+              "removed.")
+        return 0
+    print(f"{harness} recording is off — the recorder was removed.")
+    print("Left in place: the MCP configuration and your TORTOISE_API_KEY "
+          "export.")
+    if harness == "claude":
+        # The read half is a SEPARATE registration on the same document, and a
+        # user who reads "recording is off" must not conclude the whole seam
+        # went with it (#3808 R14's accounting rule, in the other direction).
+        print("Also left in place: the per-turn memory READ hook "
+              "(volunteer-turn.sh). It injects memory into a prompt and files "
+              "nothing, so stopping recording does not remove it.")
+    return 0
+
+
 def _cmd_hooks(args) -> int:
     """Detect and repair drift in an already-installed capture-hook seam.
 
@@ -19193,6 +19306,40 @@ def main(argv: list[str] | None = None) -> int:
              "for the harness — only registrations this installer wrote are "
              "removed (a user wrapper or a foreign hook is refused, not "
              "deleted); the capture seam is left in place")
+    # tortoise record — start/stop RECORDING on this machine (#14907).
+    # ONE verb per intent, named for the function: `on` installs the recorder
+    # through the ordinary installer, `off` removes it through
+    # `capture_install.remove_capture`, which takes back only what this
+    # installer wrote. Deliberately NOT an MCP tool (owner, #14907): removing a
+    # recorder is a local act on this machine and needs the shell, and a tool on
+    # the agent's own MCP surface would let the agent switch off the thing that
+    # feeds it. `hooks status|upgrade` stay internal diagnostics and never carry
+    # this verb's meaning.
+    rec = sp.add_parser(
+        "record",
+        help="Start or stop recording Tortoise sessions on this machine "
+             "(writes/removes the harness's local recorder)")
+    rec_sp = rec.add_subparsers(dest="record_cmd", required=True)
+    rec_on = rec_sp.add_parser(
+        "on", help="Install (or repair) the recorder for a harness")
+    rec_off = rec_sp.add_parser(
+        "off", help="Remove the recorder for a harness — only artifacts this "
+                    "installer wrote, never your own hooks")
+    for _rp in (rec_on, rec_off):
+        _rp.add_argument(
+            "--harness", default="claude",
+            choices=["claude", "codex", "cursor", "pi", "openclaw"],
+            help="Harness whose recorder to change (default: claude). Only "
+                 "these can record; Claude Desktop/Web and ChatGPT cannot "
+                 "record from this machine at all")
+        _rp.add_argument(
+            "--dir", default=None,
+            help="Claude Code only: the project directory the seam belongs to "
+                 "(default: cwd). Refused for a HOME-scoped harness, whose "
+                 "recorder is not installed in a project")
+        _rp.add_argument(
+            "--dry-run", action="store_true",
+            help="Report what would be written or removed, and change nothing")
     # tortoise hooks — capture-hook install drift + in-place upgrade (#3795,
     # #3801). `status` reports a stale/un-timed install; `upgrade` repairs it
     # (re-copies the scripts AND merges the settings.json timeout). Also
@@ -19527,6 +19674,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_install_hooks(args)
     elif args.cmd == "hooks":
         return _cmd_hooks(args)
+    elif args.cmd == "record":
+        return _cmd_record(args)
     elif args.cmd == "volunteer":
         return _cmd_volunteer(args)
     elif args.cmd == "list-sources":
