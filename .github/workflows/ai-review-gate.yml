@@ -1439,17 +1439,29 @@ jobs:
                   fi
                 fi
               fi
-              # ⛔ NO `patch_ancestry_unreadable` TERM ON THIS ONE, DELIBERATELY — and it is not an
-              # oversight. `patch_newcommit` is set only inside the `for p_tok` loop, which runs
-              # AFTER every branch-side guard, and each of those guards `return 1`s on a read
-              # failure (:1208, :1218, :1219, :1225, :1234). So `patch_newcommit=1` together with
-              # `patch_ancestry_unreadable=1` is UNREACHABLE — measured: adding the term here and
-              # then deleting it again reddens 0 rows either way, because no fixture can
-              # construct the pair. An unreachable condition is a guard that cannot fire, which is
-              # worse than no guard: it reads as protection of a case that does not exist. The
-              # REWRITTEN note above DOES need its term — `patch_rewritten` is set at :1170,
-              # before those guards — and `(t32c2)` pins that one.
-              if [ "$patch_newcommit" -eq 1 ]; then
+              # ⛔ THE `patch_ancestry_unreadable` TERM IS REQUIRED HERE, AND AN EARLIER VERSION OF
+              # THIS COMMENT ARGUED THE OPPOSITE — WRONGLY (review of #14930 reproduced it). That
+              # version reasoned WITHIN ONE PROBE: `patch_newcommit` is set only inside the
+              # `for p_tok` loop, which runs after the branch-side guards (:1208, :1219-:1220,
+              # :1225, :1234), each of which `return 1`s on a read failure — so in a SINGLE probe
+              # the pair cannot occur. But the flags are INITIALISED ONCE, OUTSIDE the probe loop
+              # (:1314-:1321), and `patch_arm_ok "$line"` is called in the SAME SHELL
+              # (:1381 — no subshell, no command substitution), so a guard's `return 1` ends a
+              # PROBE, not a RUN, and never clears what an earlier probe set. With two distinct
+              # signed stale records — the population `PATCH_PROBE_CAP` exists for — probe 1 can
+              # set `patch_newcommit=1` and then fail SILENTLY on the ANCHOR (leaving
+              # `patch_diff_rejected` 0), while probe 2 hits a truncated page and sets
+              # `patch_ancestry_unreadable=1`. Both are then 1 here, and without this term the
+              # note below prints "No diff/anchor warning was printed above … SILENT fail-closed
+              # arms" directly above the loud "could not READ" warning — the double-message
+              # defect this PR fixed for the REWRITTEN note above, which is gated the same way.
+              # ⛔ DISCLOSED RESIDUAL: NO HARNESS ROW PINS THIS TERM, and that is stated rather than
+              # papered over. The stock stub serves the reviewed→head row GLOBALLY, so the
+              # cross-probe pair is not constructible with it; measured — removing this term
+              # leaves `PASS=308 FAIL=0`. A row that could not redden would be a vacuous pin (the
+              # defect this file's own notes warn about), so none is added. The term stays: it is
+              # cheap, it is correct, and the alternative is a known false message.
+              if [ "$patch_newcommit" -eq 1 ] && [ "$patch_ancestry_unreadable" -eq 0 ]; then
                 # ⛔ WHICH SHAPES CARRY, stated correctly (review of #14930, P1). Only a
                 # ZERO-NET-DIFF change carries: a rebase, a force-push, a merge-forward,
                 # an empty commit, a commit-message edit. The text here used to name "a
