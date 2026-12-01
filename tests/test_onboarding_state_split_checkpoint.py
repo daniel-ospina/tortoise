@@ -1,14 +1,16 @@
 """#2001 (W5) graph-held OnboardingState — docker-lane integration tests.
 
 TestCheckpoint: the checkpoint endpoint contract — created/no-op signals,
-unknown-step 422, team-named rejection, set-once fork/compact, server-owned
+unknown-step 422, team-named rejection, set-once `compact` with a `fork` that is
+changeable while setup is open (#14907 stage 6), server-owned
 status 403, last-decide-attempt LWW, member-progress auth/shape/merge,
 two-ops and extra-forbid 400s, self/build journey completion, restart-pending
 both directions, cross-org isolation.
 
 TestForkUnsureAt (#2407): the "not sure yet — decide later" contract — the
-unsure record persists a server-stamped fork_unsure_at WITHOUT consuming the
-set-once fork; a later explicit pick is a fresh fork write (never a 409);
+unsure record persists a server-stamped fork_unsure_at and, while setup is
+open, SUPERSEDES an existing answer (fork is cleared; #14907 stage 6); a later
+explicit pick is a fresh fork write (never a 409);
 completion NEVER auto-closes an unsure org as 'self'.
 
 Runs in the docker lane (TORTOISE_DB_URI) — the graph writes land on the
@@ -490,13 +492,15 @@ class TestCheckpoint:
 class TestForkUnsureAt:
     """#2407 "not sure yet — decide later" (Data Model 1) endpoint contract.
 
-    Pins: the unsure record persists a server-stamped fork_unsure_at WITHOUT
-    consuming the set-once fork (fork stays None → the fork card keeps asking);
+    Pins: the unsure record persists a server-stamped fork_unsure_at and, while
+    the Organization's setup is OPEN, SUPERSEDES an existing answer (the fork is
+    cleared in the same write — #14907 stage 6 makes the answer
+    `CHANGEABLE_WHILE_OPEN`, so "not sure after all" is a legitimate change);
     a later explicit self/build pick is a fresh fork write (200, never a 409);
     completion NEVER auto-closes an unsure org as 'self' (the full self
     checklist leaves it active until the fork is answered); repeat unsure
-    picks re-stamp (200); an unsure record after a fork is a 409 (never
-    asked / already answered).
+    picks re-stamp (200); a COMPLETE or COMPACT org cannot defer at all (409 —
+    its answer is final / it was never asked).
     """
 
     def test_unsure_records_signal_fork_stays_unset(self):

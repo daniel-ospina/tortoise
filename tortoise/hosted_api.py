@@ -34346,10 +34346,16 @@ def _pick_onboarding_source(candidates: list[str], org_id: str) -> str | None:
     `_historical_onboarding_sources` already established (a per-graph namespace
     before the bare historical ones) — but only after the FLOW half of the
     comparison, because "equal progress" does NOT mean "the same state":
-    `_onboarding_progress` ranks the flow keys too, so the tie that reaches this
-    fallback is one where the two snapshots carry the same choice AND the same
-    progress. (Before that, a tie was decided by candidate order alone and a
-    stale ``fork = None`` beat the owner's answered fork — #10452 review P2.)
+    `_onboarding_progress` ranks the flow half too, so the tie that reaches this
+    fallback is one where the two snapshots agree on progress AND on
+    ENGAGEMENT — not on the answer. ⛔ That last point is the residual
+    `_onboarding_progress` names: since #14907 stage 6 the fork answer and the
+    deferral clear each other and the answer is changeable while setup is open,
+    so two engaged snapshots differing in which key is set, or in the answer
+    itself (`self` vs `build`), rank EQUAL here and fall to candidate order.
+    Ranking them would need a per-write counter the node does not carry.
+    (Before that, a tie was decided by candidate order alone and a stale
+    ``fork = None`` beat the owner's answered fork — #10452 review P2.)
 
     A read FAILURE propagates, deliberately. This is the repair arm for a record
     a failed carry stranded, so "I could not read this candidate" must never be
