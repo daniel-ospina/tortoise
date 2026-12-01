@@ -104,11 +104,13 @@ version: 1
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`) and its `tests/test_key_revocation_cascade_8694.py`, beside this PR's
-# `tests/test_14911_layered_eval.py` (`core`) — the verb packs ten shards at 790.1 s
-# (a, d, e, f, g, h, i, j, k, l) and two at 790.2 s (b, c), so `ceil(790.2/60 x 2)` = 27 m
+# `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
+# `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
+# `_pipeline_stages34.py` — the verb packs two shards at 790.7 s
+# (a, i) and ten at 790.8 s (b, c, d, e, f, g, h, j, k, l), so `ceil(790.8/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 790.2 = 2.05011) on every one of the twelve shards, so the two agree by construction
+# (1620 / 790.8 = 2.0486) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
 # `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins; the previous spellings of this sentence
 # were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this

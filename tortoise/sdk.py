@@ -21972,8 +21972,16 @@ class TortoiseSDK:
                     # READ, and `query` is GRAPH.QUERY — which CREATES the graph
                     # when the key is absent (the rule `entity_reads.py` states
                     # for every read).
+                    # ⛔ `WITH n` between the predicate and the NEXT `MATCH`
+                    # is load-bearing (#6976): on the canonical 6.0.1 instance
+                    # a filter followed by a re-binding clause DROPS the
+                    # predicate, so without the barrier this read returns
+                    # every point's sources, not this fold population's — and
+                    # a wrong answer here licenses an attach_source against a
+                    # claim the capture never touched.
                     srows = proj.g.ro_query(
                         "MATCH (n:Point) WHERE n.id IN $ids "
+                        "WITH n "
                         "MATCH (n)-[:extractedFrom]->(s:Source) "
                         "RETURN n.id, s.url",
                         params={"ids": nop_ids},

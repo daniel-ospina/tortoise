@@ -15981,6 +15981,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # ⛔ And the test ABSTAINS rather than deleting: an unreadable vocabulary or
     # a wholly untyped batch keeps every entity and says so (see
     # `tortoise/admission.py`'s "abstain, never destroy").
+    # ⛔ COPY-ON-WRITE, before either stage below mutates the list. `complete_list`
+    # may still BE `embed_list` (its assignment above) when nothing between S4 and
+    # here rebound it, and `result["s2_embed"]` is that same dict — so a key write
+    # on it would report stage-4 demotions and stage-3 dispatch rows as S2's OWN
+    # output, which is what `_capture_step_witness` reads. A CALL that reads the
+    # merged list is the shape the E4 union guard accepts (a `{**complete_list,
+    # ...}` rebind is the shape it reds, by design).
+    complete_list = dict(complete_list)
     admission: dict = {"stats": {}, "evidence": [], "warnings": [],
                       "applied": False}
     if complete_list and (complete_list.get("entities") or []):
@@ -16001,8 +16009,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             if _adm.get("applied"):
                 # ONE list, so the demoted mentions cannot leak back in through
                 # a later stage that reads `complete_list["entities"]`.
-                complete_list = {**complete_list,
-                                 "entities": list(_adm["entities"])}
+                # ⛔ ITEM assignment, never a `{**complete_list, ...}` REBIND: the
+                # E4 union's own guard (`test_extractor_v4_s4_stage_claims`) reds
+                # ANY rebinding of the merge target between the merge and the
+                # output, because a rebinding is the shape that has silently
+                # dropped the union before (`complete_list = s4`). Mutating the
+                # key keeps the merged list ITSELF the value that reaches
+                # `result["embed_list"]`.
+                complete_list["entities"] = list(_adm["entities"])
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             errors.append(
                 f"admission test failed: {type(e).__name__}: {e} — every "
@@ -16054,16 +16068,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:
-                complete_list = {**complete_list,
-                                 "relations": list(
-                                     complete_list.get("relations") or ())
-                                 + _new_rel}
+                # ⛔ APPEND onto the merged list, never a `{**complete_list, ...}`
+                # rebind (same E4 reason as the admission write above): the
+                # merged list must BE the object the output reads.
+                complete_list["relations"] = list(
+                    complete_list.get("relations") or ()) + _new_rel
             _new_ops = list(_cd.get("operators") or [])
             if _new_ops:
-                complete_list = {**complete_list,
-                                 "operators": list(
-                                     complete_list.get("operators") or ())
-                                 + _new_ops}
+                complete_list["operators"] = list(
+                    complete_list.get("operators") or ()) + _new_ops
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             errors.append(
                 f"connection dispatch failed: {type(e).__name__}: {e} — no "
