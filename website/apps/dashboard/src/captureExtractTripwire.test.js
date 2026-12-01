@@ -15,6 +15,18 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+// ⛔ THE SHARED, QUOTE-AWARE STRIPPER — never a local regex copy. A `//` inside a
+// template/string literal (`https://…`) is NOT a comment, and a local 4-replace version
+// decided what was code by punctuation instead of lexical position: measured on this
+// file's own `main.jsx`, it deleted 641 936 bytes / 9 831 lines (14 508 -> 4 677), its
+// largest match opening INSIDE a template literal at line 1291. That is wrong in BOTH
+// directions — it red-ed correct code carrying a benign `https://` on the region's line
+// (the tag lost its `>`, so `indexOf('>')` slid into the gate), and it satisfied the
+// negative assert by DELETION when an ungated duplicate of the sentence sat after a
+// `https://` on one line. `testSupport.js` ships the quote-aware version for exactly this
+// class; `wizardConnectTripwire.test.js` and `harnessDisclosureTripwire.test.js` already
+// import it.
+import { stripComments } from './testSupport.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -34,13 +46,12 @@ function statusRegionAt(from = 0) {
 // comment quoting it satisfied the positive assert, and the negative one required `{`
 // adjacent to the identifier so `{ serverHarnessConnected && (` walked through — measured
 // 12 pass / 0 fail with #14907 P1 back. A pin that a comment can satisfy is not a pin.
-function stripComments(src) {
-  return src
-    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '')  // JSX comment { /* … */ } — braces included
-    .replace(/\{\s*\/\/[^\n]*\n?\s*\}/g, '')        // the line-comment container { // … }
-    .replace(/\/\*[\s\S]*?\*\//g, '')                // bare block comment
-    .replace(/\/\/[^\n]*/g, '')                      // line comment
-}
+//
+// The stripper is the SHARED one (imported above). It emits JSX-comment RESIDUE rather than
+// removing the braces — `{/* … */}` becomes `{ }` and `{ // … }` becomes `{ \n }` — so the
+// structural reads below normalise `{\s*}` to a space before they count or slice. That
+// normalisation is the price of not hand-rolling a lexer: punctuation stays a helper, never
+// the thing that decides what is code.
 
 function slice(startMarker, endMarker, label) {
   const start = mainJsx.indexOf(startMarker)
@@ -343,7 +354,7 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // A FRAGMENT wrapper (`<>…</>`) contributes no DOM node, so it leaves the region a direct
   // child and the `:empty` rule intact — it must not read as "an element in the window"
   // (measured 11/1 before this). Only real elements are element-shaped here.
-  const betweenBare = stripComments(between).replace(/<\/?>/g, '')
+  const betweenBare = stripComments(between).replace(/\{\s*\}/g, ' ').replace(/<\/?>/g, '')
   assert.match(betweenBare, /^\s*$/,
     'only whitespace or comments may sit between the picker gate and the live connection '
     + 'region. An element there means the region is no longer a direct child of '
@@ -368,24 +379,44 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //   assert); `{wizardHarness &&` dropped from the child; a bare `{\s*serverHarnessConnected`
   //   gate; an ungated element wrapper in the window; and a pick-dependent ATTRIBUTE on the
   //   region tag (`hidden={!wizardHarness}` etc. — asserted just below).
+  //   ⛔ AND THE CAPTION'S OWN FRAME, which the position and window asserts above cannot see:
+  //   `{wizardHarness && serverHarnessConnected && (<p className="sr-only">connected</p>)}`
+  //   with the caption printed UNGATED beside it (and its paren-free twin, closing on `}`
+  //   instead of `)}`), a disjunction that names both operands and requires neither
+  //   (`{wizardHarness || serverHarnessConnected ? …}`), a second ungated copy of the sentence
+  //   inside the region, and one placed outside it (after `.harness-connect` opens, or inside
+  //   `.wizard-nav`). Each measured 12 pass / 0 fail before the caption block below and
+  //   11 pass / 1 fail after, and each puts the #14907 P1 sentence on a page with no harness
+  //   picked.
   // ⛔ NOT CAUGHT, and this is the measured reason rather than a shrug: a gate whose
   // condition steps through a COMPARISON before its `&&` — `wizardHarness !== null &&`,
   // `typeof wizardHarness !== 'undefined' &&`, `wizardHarness === null ? null : ( … )`. A
   // text pin cannot tell that comparison from the file's own legitimate ones: add `===`/
   // `!==` to the detector and its first match inside `.harness-connect` moves onto the
-  // file's own legitimate `wizardHarness === s.id` idiom, 752 chars BEFORE the picker gate
-  // (verified on the stripped text: augmented first match 46166, container 44183, picker gate
-  // 46918) — so `firstGate === gateOpen` fails and the pin reds CORRECT code. Nor is a gate
+  // file's own legitimate `className={'harness-surface' + (wizardHarness === s.id …}` idiom,
+  // 754 chars BEFORE the picker gate (re-derived on the SHARED stripper's output after the
+  // local copy was removed — container 259 453, augmented first match 261 436, picker gate
+  // 262 190; the numbers this comment carried before were measured on the local copy, whose
+  // output was 4 677 bytes long, and were stale the moment the stripper changed) — so
+  // `firstGate === gateOpen` fails and the pin reds CORRECT code. Nor is a gate
   // on a DIFFERENT EXPRESSION caught (`{harnessPickEstablished && (`, the codebase's own
   // derived flag, 12/0 measured), nor a compound condition longer than the 64-char span the
   // detector allows.
   // ⛔ AND IT MUST NOT RED CORRECT CODE EITHER — a false failure here asserts a regression
   // that did not happen, which costs the next author a cycle disproving it. MEASURED GREEN
   // (12 pass / 0 fail): a fragment wrapper around the region (`<>…</>` adds no DOM node, so
-  // the region is still a direct child), ANY spelling of the child condition that names the
-  // pick before the connection — parenthesised, `Boolean(…)`, `!!(…)`, `!== null`, ternary,
-  // reordered operands (the child assert reads the ORDER, not a spelling), `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and `{ // }` —
-  // anywhere in the window or the region.
+  // the region is still a direct child), ANY spelling of the child condition that requires
+  // both operands in ANY ORDER — parenthesised, `Boolean(…)`, `!!(…)`, `!== null`, ternary,
+  // reordered operands, `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and
+  // `{ // }` — anywhere in the window or the region. (The reordered-operand case is green
+  // because the child assert reads the caption's OWN enclosing expression, never the order
+  // the operands happen to be written in: `{serverHarnessConnected && wizardHarness && (`
+  // renders the same DOM and closes on nothing, so it is the requirement, not a regression.)
+  // The caption is matched by CLASS TOKEN, because a literal `className="wizard-caption"`
+  // red-ed `className="wizard-caption dim"`, `"dim wizard-caption"`, `{'wizard-caption'}`
+  // and a template literal at 11/1 each; and a SECOND, differently worded caption that is
+  // itself correctly gated is not a violation at all — the count that red-ed it has been
+  // replaced by the counted SENTENCE, which is the property the P1 names.
   // → What still needs a JSX AST, not a better regex, is filed as #14941 rather than papered
   // over here. This pin stays a tripwire over measured shapes, in both directions, and it
   // says so instead of implying a proof.
@@ -422,22 +453,78 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'in the same paint frame as its child and the announcement never fires. observed tag: '
     + JSON.stringify(regionTag))
   const region = code.slice(statusAt, navAt)
-  // ⛔ REQUIRE BOTH OPERANDS, IN ANY ORDER — spelling- and order-independent, because both a
-  // spelling regex and an order check red-ed correct code. Measured as 11/1 at some point in
-  // this pin's history: `{(wizardHarness && serverHarnessConnected) && (`, `{Boolean(…) && (`,
-  // `{!!(…) && (`, `{wizardHarness !== null && …`, a ternary, and the commutative swap
-  // `{serverHarnessConnected && wizardHarness && (`. All render the same DOM and keep the
-  // `:empty` rule intact, so red-ing them asserts a regression that did not happen.
+  // ⛔ THE CAPTION IS THE THING THAT IS GATED — anchor on the SENTENCE, then read the frame
+  // it renders in. Not a spelling, not an ORDER, and not a class literal. Three earlier
+  // versions failed here, all measured:
+  //   - a spelling regex red-ed four semantically identical rewrites (11/1 each);
+  //   - an order check (`pickAt < connAt`) proved only that *some* gated form exists
+  //     somewhere in the region, so a gate kept verbatim around a sibling element while the
+  //     caption printed UNGATED stayed 12/0 — a false PASS on the exact #14907 P1 sentence;
+  //   - a region-scoped identifier check plus a region-scoped count left the same class of
+  //     holes: a paren-free sibling gate (`… && <p className="sr-only">…</p>}`) keeps
+  //     `wizardHarness`/`serverHarnessConnected` in the window and closes with `}` rather
+  //     than `)}` (12/0), a disjunction that requires NEITHER operand
+  //     (`{wizardHarness || serverHarnessConnected ? …}`) names both and closes on nothing
+  //     (12/0), and a second ungated copy of the sentence placed OUTSIDE this region slice
+  //     (right after `.harness-connect` opens, or inside `.wizard-nav`) is a copy all the
+  //     same (12/0).
+  // So: the sentence is counted over the WHOLE comment-stripped file, it must sit inside the
+  // always-mounted region, and the `{` that encloses its caption must name BOTH operands
+  // with no `}` (a gate that already closed) and no `||` (a gate that requires neither).
+  // That is order-free and conjunction-explicit, so parenthesised, `Boolean(…)`, `!!(…)`,
+  // `!== null`, ternary, reordered operands and a JSX/line comment all stay green.
+  const structural = region.replace(/\{\s*\}/g, ' ')   // JSX comment residue, after stripping
+  const SENTENCE = /Success\. Your agent called Tortoise\./g
+  // ⛔ FILE-WIDE, not region-scoped: the pinned property is "that sentence never renders
+  // without a harness picked", and a copy placed elsewhere in the file renders it just the
+  // same. Measured 12/0 both ways when this count ran over `region` alone.
+  assert.equal((code.match(SENTENCE) || []).length, 1,
+    'the connected sentence must appear EXACTLY ONCE in main.jsx (comments stripped) — a '
+    + 'second occurrence renders with no harness picked wherever it is placed (#14907 P1)')
+  const sentenceAt = structural.search(SENTENCE)
+  assert.notEqual(sentenceAt, -1,
+    'the connected sentence must render from INSIDE the always-mounted region — outside it, '
+    + 'the region mounts in the same paint frame as its child and the announcement never fires')
+  // Nearest `<p` before the sentence, matched by CLASS TOKEN. An exact
+  // `className="wizard-caption"` literal red-ed four ordinary correct-code edits at 11/1
+  // (`className="wizard-caption dim"`, `"dim wizard-caption"`, `{'wizard-caption'}`, a
+  // template literal) in a file that uses the braced className idiom 40 lines away.
+  const CAPTION_TAG = /<p\b(?=[^>]*\bwizard-caption\b)[^>]*>/
+  const capAt = structural.lastIndexOf('<p', sentenceAt)
+  assert.notEqual(capAt, -1,
+    'the caption element carrying the sentence vanished — re-derive this pin')
+  const captionTag = structural.slice(capAt, structural.indexOf('>', capAt) + 1)
+  assert.match(captionTag, CAPTION_TAG,
+    'the sentence must render inside the `wizard-caption` element (index.css:743 pins its '
+    + 'margin:0, which is what keeps the `:empty` gap cancellation at one gap). observed tag: '
+    + JSON.stringify(captionTag))
+  const openAt = structural.lastIndexOf('{', capAt)
+  assert.notEqual(openAt, -1,
+    'the expression containing the caption vanished — re-derive this pin')
+  const cond = structural.slice(openAt, capAt)
+  assert.match(cond, /wizardHarness/,
+    'the caption inside the always-mounted region must itself require a picked harness — '
+    + 'otherwise #14907 P1 returns and the sentence prints on a page where no harness has '
+    + 'been picked. observed condition: ' + JSON.stringify(cond.slice(0, 160)))
+  assert.match(cond, /serverHarnessConnected/,
+    'the caption inside the always-mounted region must itself require the connection — '
+    + 'otherwise the line never appears. observed condition: ' + JSON.stringify(cond.slice(0, 160)))
+  assert.doesNotMatch(cond, /\}/,
+    'the gate closed BEFORE the caption, so the caption renders ungated: the expression above '
+    + 'it gates some other element, and the sentence prints with no harness picked '
+    + '(#14907 P1). A `)}`-only negative missed the paren-free form `… && <p className="sr-only">'
+    + '…</p>}` at 12/0, which is why this rejects any `}`. observed condition: '
+    + JSON.stringify(cond.slice(0, 160)))
+  assert.doesNotMatch(cond, /\|\|/,
+    'the caption must be gated by a CONJUNCTION of the pick and the connection — a '
+    + 'disjunction (`{wizardHarness || serverHarnessConnected ? …}`) names both operands and '
+    + 'requires neither, so the sentence prints whenever the server edge exists with no '
+    + 'harness picked (#14907 P1). observed condition: ' + JSON.stringify(cond.slice(0, 160)))
   // What must NOT appear is the pick NEGATED (which is how a connection-only gate can look
   // pick-dependent): `wizardHarness === null`, `!wizardHarness`, `Boolean(!wizardHarness)`.
+  // This is the one shape the frame check above cannot separate from the requirement — it
+  // names both operands and closes on nothing — so it stays an explicit negative.
   const regionBody = region.slice(region.indexOf('>') + 1)
-  assert.match(regionBody, /wizardHarness/,
-    'the caption inside the always-mounted region must require a picked harness at all — '
-    + 'otherwise #14907 P1 returns and the sentence prints on a page where no harness has been '
-    + 'picked. observed: ' + JSON.stringify(regionBody.slice(0, 120)))
-  assert.match(regionBody, /serverHarnessConnected/,
-    'the caption inside the always-mounted region must be gated on the connection at all — '
-    + 'otherwise the line never appears')
   assert.doesNotMatch(regionBody, /wizardHarness\s*(?:===|==)\s*null|!\s*wizardHarness|Boolean\s*\(\s*!\s*wizardHarness/,
     'the pick must be REQUIRED, not negated — `wizardHarness === null`, `!wizardHarness` and '
     + '`Boolean(!wizardHarness)` make the caption depend on NOT having a pick, which is how a '
