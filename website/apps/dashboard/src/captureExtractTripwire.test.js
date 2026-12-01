@@ -98,15 +98,27 @@ test('#14907: the harness step writes session_recording AND capture_extract in O
     'exactly one body, carrying BOTH keys — a body with one key is the mutant')
   assert.equal((body.match(/method: 'PATCH'/g) || []).length, 1,
     'exactly one PATCH in the handler')
+  // Review cycle 2, mutant M5: the PATCH lands but the switch never re-reads
+  // `onboarding`, so the control is stuck on its old value and nothing reddened.
+  assert.equal((body.match(/await refreshOnboarding\(\)/g) || []).length, 1,
+    'the handler must re-read the projection, or the switch is stuck on a stale value')
 })
 
 test('#14907: the recording switch reads BOTH halves, so it is OFF when either is off', () => {
   const read = slice('const wizardRecordingOn =', 'const promptKeyMode =', 'wizardRecordingOn')
-  assert.match(read, /!!\(onboarding && onboarding\.session_recording\)/,
-    'the Organization recording flag is one half')
-  assert.match(read, /onboarding\.capture_extract !== false/,
-    'extraction is the other half, with ABSENCE = ON (the #4258 rule) — dropping ' +
-    'this conjunct makes a store-only Organization read as fully ON')
+  // ⛔ The COMBINATOR is the whole assertion. Matching the two operands as
+  // substrings let `&&` -> `||` survive (review cycle 2, mutant M4): `||` makes
+  // the right operand's "absence = ON" (`!== false`) TRUE for every
+  // Organization, so a recording-OFF org renders an ON switch whose off click
+  // writes `session_recording:false, capture_extract:false` — silently turning
+  // extraction off. Pin the literal expression, not its pieces.
+  assert.match(read,
+    /const wizardRecordingOn = !!\(onboarding && onboarding\.session_recording\)\s*\n\s*&& \(onboarding\.capture_extract !== false\)/,
+    'the two halves are ANDed: OFF when either half is off (a `||` reads ON for every org)')
+  const absent = read.replace('onboarding.capture_extract !== false', '')
+  assert.notEqual(absent, read, 'extraction must be one of the two halves')
+  assert.match(absent, /session_recording\),?\s*\n?\s*&& ?\(?\)?/,
+    'dropping the extraction half must leave a dangling conjunction, never a complete expression')
 })
 
 test('#14907: block 4 renders ONE switch wired to the combined handler', () => {

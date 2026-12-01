@@ -102,9 +102,13 @@ test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no
   const connect = connectStep()
   assert.match(
     connect,
-    /<p className="dim small">\{isBuildFork\n\s*\? 'Create an API key to call the SDK from your application\.'\n\s*: 'Create an API key to see the setup prompt\.'\}<\/p>/,
-    'the self-arm sentence is kept verbatim (copy is human-owned — never reworded) while the ' +
-    'build fork keeps its own SDK sentence — the shared affordance now serves both',
+    /<p className="dim small">\{isBuildFork\n\s*\? 'Create an API key to call the SDK from your application\.'\n\s*: 'Create an API key to include it in the setup prompt\.'\}<\/p>/,
+    // #14907: the wording moved WITH the behaviour, not against it. The spec's §Copy
+    // says the rest of these tests "freeze copy" and that this file SHOULD go red
+    // for the key-gating it deletes; the old sentence told the user to mint a key
+    // "to see the setup prompt" on a screen that now renders the prompt without one.
+    'the self-arm sentence states what a key actually adds (inclusion in the prompt) ' +
+    'while the build fork keeps its own SDK sentence — the shared affordance serves both',
   )
   // The AFFORDANCE slice: the whole connect step also holds the build-fork CTA
   // (same handler + label), so asserting over `connect` would not pin THIS
@@ -579,6 +583,19 @@ test('#14907: nothing is picked on load, and nothing renders below the picker un
   // The advance gate: picking is what enables Continue.
   assert.match(owner, /disabled=\{wizardConnectBusy \|\| !wizardHarness\}/,
     'the advance button is disabled until a harness is picked (the picker is not decoration)')
+  // ⛔ #14907 review cycle 2 (P1): the spec's page-3 bullet is "No 'Skip for now'"
+  // and the PR body claims it removed, but NOTHING asserted the absence — mutant
+  // M6 re-inserted exactly the deleted control after the advance button and every
+  // suite stayed green (including e2e: the shared walk takes the advance when it
+  // exists and never looks for a skip). Scoped to THIS nav row on purpose: the
+  // build-fork and mint-cap arms keep a skip (they have no advance button), and
+  // the archived rollback render below carries its own.
+  const pickerNav = owner.slice(owner.indexOf('disabled={wizardConnectBusy || !wizardHarness}'))
+  const navEnd = pickerNav.indexOf('</div>', pickerNav.indexOf('wizard-nav-actions'))
+  assert.ok(navEnd > 0, 'the picker arm keeps its wizard-nav-actions row')
+  assert.doesNotMatch(pickerNav.slice(0, navEnd), /Skip for now/,
+    "the picker arm's nav row must offer NO skip — the advance is its only forward " +
+    'control (the build-fork and mint-cap arms are the recorded exception)')
 })
 
 // #14907 review finding 3 (HIGH): the wizard-only exclusions were pinned at the

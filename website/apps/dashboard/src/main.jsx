@@ -9468,7 +9468,7 @@ function claimIntentInFlight() {
     <>
       <p className="dim small">{isBuildFork
         ? 'Create an API key to call the SDK from your application.'
-        : 'Create an API key to see the setup prompt.'}</p>
+        : 'Create an API key to include it in the setup prompt.'}</p>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
         <button type="button" className="btn-primary small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
           {wizardDurableBusy ? 'Creating…' : 'Create an API key'}
@@ -10489,7 +10489,14 @@ function claimIntentInFlight() {
                                   <p>
                                     Tortoise files the sessions {displayName} records on this machine into
                                     your Organization's memory, and extracts the decisions and findings
-                                    from them. Off means nothing is recorded from {displayName} here.
+                                    from them.
+                                  </p>
+                                  <p>
+                                    This is the Organization-wide setting, not a per-machine one: off
+                                    stops session recording for every machine and member — not only this
+                                    one — and turns extraction off with it. It reads off whenever either
+                                    half is off, so an Organization that stores sessions without
+                                    extracting them shows off here too.
                                   </p>
                                   {/* GAP-7 (moved here by #14907): the
                                       disclosure is product transparency, not

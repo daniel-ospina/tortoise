@@ -426,6 +426,12 @@ def _walk_to_connect(page: Page) -> None:
     # does not select one.
     page.get_by_role("button", name="Claude", exact=True).click()
     page.get_by_role("button", name="Claude Code").click()
+    # ⛔ #14907: the picker arm offers NO "Skip for now" — the advance is its only
+    # forward control. Asserted from the BROWSER because the helpers themselves
+    # take the advance when it exists, so a resurrected skip would be silently
+    # ignored by every journey rather than caught.
+    assert page.get_by_role("button", name="Skip for now").count() == 0, \
+        "the connect step's picker arm must offer no 'Skip for now' (#14907)"
 
 
 def _advance_connect_to_data_sources(page: Page) -> None:
@@ -1227,7 +1233,9 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
         f"a key-less prompt must not embed a key: {cards_text!r}"
 
     # The promised path exists: the sentence AND its affordance.
-    expect(page.locator("body")).to_contain_text("Create an API key to see the setup prompt.")
+    # #14907: the prompt renders WITHOUT a key now, so the sentence states what a
+    # key actually adds (inclusion) instead of promising to reveal what is on screen.
+    expect(page.locator("body")).to_contain_text("Create an API key to include it in the setup prompt.")
     expect(page.get_by_role("button", name="Create an API key")).to_be_visible()
 
     _mint_from_connect(page)
