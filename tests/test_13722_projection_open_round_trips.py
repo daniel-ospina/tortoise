@@ -36,12 +36,20 @@ HOW DISCRIMINATING A REVERT IS (measured, so a later reader inherits the real
 number): reverting the probe to `count(n)` reddens **3 of these 8 arms** on a
 lane with a store — "one query, no aggregate", the open's wire-count filter,
 and the scaling/control arm — and **1 of 6** where those two live arms skip
-(the cite pin is not one of them).
-(Measured at this head. STORE lane — all eight arms run: `3 failed, 5 passed`
-with the probe reverted, `1 failed, 7 passed` with the aggregate filter
-narrowed back to `GRAPH.QUERY`, and `8 passed` as it stands. NO-STORE lane —
-six arms run, the two live ones skip: `1 failed, 5 passed, 2 skipped` with the
-probe reverted and `6 passed, 2 skipped` as it stands. Each figure names the
+(the cite pin is not one of them). ⛔ THOSE FIGURES ARE THE EIGHT-ARM HEAD's,
+and they are labelled so because the attribution arm below did not exist when
+they were taken. That arm is PURE (it drives a synthetic send list, opens no
+store) and a probe revert cannot redden it, so the eight-arm figures remain the
+revert measurement for the arms they name; they are not a claim about the file's
+arm COUNT, which is now nine.
+(Measured at the eight-arm head. STORE lane — all eight arms run: `3 failed,
+5 passed` with the probe reverted, `1 failed, 7 passed` with the aggregate
+filter narrowed back to `GRAPH.QUERY`, and `8 passed` as it stood. NO-STORE
+lane — six arms run, the two live ones skip: `1 failed, 5 passed, 2 skipped`
+with the probe reverted and `6 passed, 2 skipped` as it stood. ⛔ THE LIVE
+COUNTS AT THIS HEAD ARE ONE HIGHER ON EACH LANE — `9 passed` and `7 passed, 2
+skipped`, re-run here — and both revert deltas are unchanged by that, because
+the attribution arm added below opens no store. Each figure names the
 lane it was taken on: a reader who re-runs the documented command without a
 store must get the SECOND pair, and treating the store lane's `8 passed` as
 this file's no-store result is how "1 of 7" outlived the arm it counted.)
@@ -54,7 +62,7 @@ to its CONTENT, never to a delta someone re-added (#12184's false-correction les
 row below re-derives the line from the fragment it quotes and reds if the evidence points
 somewhere else.
 
-Run (the first five and the cite pin need no database; the two live arms need the docker lane)::
+Run (the first six and the cite pin need no database; the two live arms need the docker lane)::
 
     TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \\
         tests/test_13722_projection_open_round_trips.py -q
@@ -101,6 +109,64 @@ def _aggregating_graph_sends(sends) -> list[str]:
     """
     return [c for (name, c) in sends
             if name.upper().startswith("GRAPH.") and c and _aggregates(c)]
+
+
+#: Where a recorded send carries the connection POOL it went through. Set on the
+#: Connection object when the pool creates it (see the live arm), read back inside
+#: the `send_command` wrapper. The POOL OBJECT is stamped, never `id(pool)`: the
+#: window is sliced before the projection's own pool is known, so a foreign pool
+#: freed inside it could have its address reused by the measured pool and its
+#: commands re-attributed to the open — the false red this change removes.
+_POOL_ATTR = "_t13722_pool_id"
+
+
+def _sends_on_pool(sends, pool_id):
+    """The recorded sends that went through ONE connection pool.
+
+    ⛔ WHY THE OPEN'S COUNT IS ATTRIBUTED AND NOT MERELY TIMED. The recorder
+    patches `redis.connection.Connection.send_command`, which is PROCESS-GLOBAL:
+    it sees every client in the process, so a send issued by anything else while
+    the measured open is in flight lands inside the window and is charged to the
+    open. That is not hypothetical — it reddened `main` at 5aa5ea49506e
+    (2026-12-01, `test (f)`, 23 wire commands against this file's bound of 12):
+    the recorded list holds a SECOND connection's own `AUTH` + handshake + five
+    `GRAPH.QUERY`, plus one `GRAPH.LIST`. `FalkorProjection.__init__` never issues
+    `GRAPH.LIST` (locally, on the same pinned tree and the same FalkorDB 4.20.6
+    image, the open is 11 commands), so that block belongs to another actor. Its
+    SHAPE is the SDK registry probe — `TortoiseSDK._get_registry(create=False)`
+    (`tortoise/sdk.py:15721`) tests `graph_delete_guard.graph_exists(proj.db, …)`
+    (`:15792`), which is a `GRAPH.LIST` (``graph_delete_guard.py:199``) — and the
+    datum proves the shape, not the caller: any client in the process that opened
+    a projection and listed graphs inside the window produces it. What the datum
+    DOES prove is that those commands were not this open's cost.
+
+    The bound (§`_OPEN_ROUND_TRIPS_MAX`) is NOT widened by this and no assertion
+    is relaxed: the measured open is still required to fit in 12 commands. Only
+    whose commands they are is decided, and it is decided by POOL rather than by
+    time, so a genuine doubling on the projection's OWN pool still reds exactly
+    as it did before.
+
+    A send whose pool could not be stamped is DROPPED, and that is the safe
+    direction here: an unstamped connection is also what a client that existed
+    before the patch looks like, so keeping it would re-import exactly the
+    foreign traffic this function exists to exclude. What guards the drop is the
+    caller's `assert open_sends` — a TOTAL stamping failure reads as an empty
+    open and reds loudly; a PARTIAL one can only undercount (fail open by one
+    command's worth), which is stated rather than papered over.
+
+    ⛔ RESIDUAL, STATED SO A LATER READER CAN PRICE IT: attribution is per POOL,
+    so a construction that built a SECOND client of its own would have that
+    client's traffic read as foreign and its cost would escape the bound. The
+    measured shapes do not contain one, and the CODE says why: the client is
+    built once and assigned to `self.db` in `FalkorProjection.__init__`
+    (`tortoise/projection/__init__.py`), nothing reassigns it afterwards, and the
+    recovery and registry paths take that existing `proj.db` rather than building
+    a second client — so a retry inside the open re-uses ONE pool. (The
+    43-`GRAPH.QUERY` datum in #14779 is a FOREIGN actor, not a retry; its single
+    `AUTH` describes that actor.) A caller that genuinely observes two pools
+    inside one open should widen this helper, not the bound.
+    """
+    return [s for s in sends if s[2] is pool_id]
 
 
 class _SpyGraph:
@@ -190,6 +256,54 @@ def test_the_open_filter_watches_every_graph_verb_not_just_graph_query():
     # And it is scoped to the graph namespace: a non-graph command whose
     # argument happens to carry that text is not this pin's business.
     assert _aggregating_graph_sends([("CLIENT", pre_fix)]) == []
+
+
+def test_the_open_count_is_attributed_to_its_own_pool():
+    """MUTANT: the wire-count arm must measure ONE pool's traffic.
+
+    Two ways this pin could be satisfied while measuring the wrong thing, both
+    refused below:
+
+    1. A filter that keeps NOTHING passes `len(sends) <= 12` trivially, so the
+       arm must return the own-pool rows and red on a genuine overrun of them.
+    2. A filter that keeps EVERYTHING is exactly the process-global reading that
+       reddened `main`: another actor's construction (AUTH + handshake +
+       `GRAPH.QUERY`s + `GRAPH.LIST`) is not this open's cost.
+    """
+    own, foreign = object(), object()
+    foreign_block = [("AUTH", "")] + [("CLIENT", "")] * 2 + [("INFO", "")] * 2 \
+        + [("MODULE", "")] + [("GRAPH.QUERY", "CALL db.indexes()")] * 5 \
+        + [("GRAPH.LIST", "")]
+    own_block = [("CLIENT", "")] * 2 + [("INFO", "")] * 2 + [("MODULE", "")] \
+        + [("GRAPH.QUERY", "MATCH (n) RETURN 1 LIMIT 1")] * 5
+    sends = ([(n, c, foreign) for (n, c) in foreign_block]
+             + [(n, c, own) for (n, c) in own_block])
+
+    # (1) It keeps this pool's own rows — and does not collapse to zero.
+    measured = _sends_on_pool(sends, own)
+    assert len(measured) == len(own_block), (
+        "the attribution dropped the measured open's own commands: "
+        f"{[s[0] for s in measured]!r}")
+
+    # (2) It excludes the other actor's full construction, which is what made
+    #     the process-global count 23 on `main`.
+    assert len(_sends_on_pool(sends, foreign)) == len(foreign_block)
+    assert len(measured) + len(_sends_on_pool(sends, foreign)) == len(sends), (
+        "a recorded send was neither attributed nor excluded — the filter is "
+        "not a partition, so some traffic could escape the bound")
+
+    # (3) It still reds on a genuine overrun of the OWN pool: the bound is not
+    #     widened by attributing, and a doubling here is invisible to nobody.
+    doubled = own_block + own_block[3:]
+    grown = [(n, c, own) for (n, c) in doubled]
+    assert len(_sends_on_pool(grown, own)) > _OPEN_ROUND_TRIPS_MAX, (
+        "the attribution arm no longer reds on growth of the measured pool — "
+        "the bound has been widened instead of the measurement isolated")
+
+    # (4) A pool-stamping failure is kept as unattributable, never dropped.
+    unstamped = [("GRAPH.QUERY", "MATCH (n) RETURN 1 LIMIT 1", None)]
+    assert _sends_on_pool(unstamped, own) == []
+    assert unstamped and _sends_on_pool(sends + unstamped, own) == measured
 
 
 def test_a_failing_probe_still_keeps_the_reason():
@@ -291,19 +405,23 @@ def _live_uri():
 #: A steady-state (schema already current) projection open, MEASURED on docker
 #: FalkorDB 4.20.6 at #13722 by enumerating every `Connection.send_command`:
 #:
-#:     1 CLIENT LIB-NAME     2 CLIENT LIB-VER   3 INFO
-#:     4 INFO               5 MODULE
-#:     6 GRAPH.QUERY  MATCH (n) RETURN 1 LIMIT 1                    (_probe_ok)
-#:     7 GRAPH.QUERY  CALL db.indexes()
-#:     8 GRAPH.QUERY  MATCH (n:Point) WHERE … search_keys …        (:Point FTS flatten)
-#:     9 GRAPH.QUERY  CALL db.idx.vector.createNodeIndex(…)
-#:    10 GRAPH.QUERY  CREATE VECTOR INDEX FOR (p:Point) …
+#:     1 AUTH                                          (fresh client per open)
+#:     2 CLIENT LIB-NAME     3 CLIENT LIB-VER   4 INFO
+#:     5 INFO               6 MODULE
+#:     7 GRAPH.QUERY  MATCH (n) RETURN 1 LIMIT 1                    (_probe_ok)
+#:     8 GRAPH.QUERY  CALL db.indexes()
+#:     9 GRAPH.QUERY  MATCH (n:Point) WHERE … search_keys …        (:Point FTS flatten)
+#:    10 GRAPH.QUERY  CALL db.idx.vector.createNodeIndex(…)
+#:    11 GRAPH.QUERY  CREATE VECTOR INDEX FOR (p:Point) …
 #:
-#: i.e. 5 protocol commands + 5 `GRAPH.QUERY` = 10, and a second open of the
-#: same graph costs the same 10 (measured, same enumeration). The bound is 12 so
-#: an engine that answers the vector procedure differently is not a red — that is
-#: TWO commands of slack; a THIRD net-new graph-wide statement per open (10 → 13)
-#: still is.
+#: i.e. 6 protocol commands + 5 `GRAPH.QUERY` = 11 on the docker lane, where the
+#: URI carries a password and every `from_uri` builds a fresh client — so `AUTH`
+#: is on the wire, and the recorder counts it (the #13722 enumeration was taken
+#: on a lane whose connection was already authenticated, which is the other 10).
+#: A second open of the same graph costs the same 11 (measured, same enumeration).
+#: The bound is 12 so an engine that answers the vector procedure differently is
+#: not a red — that is ONE command of slack; a SECOND net-new graph-wide statement
+#: per open (11 → 13) still reds.
 #:
 #: ⛔ WHAT THIS ENUMERATION DOES NOT MEAN — THE OPEN IS NOT O(1). Command 8 is
 #: still GRAPH-PROPORTIONAL: `_ARRAY_FTS_PROP_PROBE` (`projection/__init__.py`) is
@@ -329,7 +447,11 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
     "Round trips" is counted at the wire — one ``Connection.send_command`` per
     command, which this client issues one at a time (measured: sends ==
     responses for every open below), so the number is network traffic rather
-    than a call-site count dressed up as it.
+    than a call-site count dressed up as it. Both counts are ATTRIBUTED to this
+    projection's own connection pool (`_sends_on_pool`): the recorder is a
+    process-global hook, so an unattributed count charges any other client's
+    concurrent construction to the open — which is exactly what reddened `main`
+    at 5aa5ea49506e.
     """
     from tortoise.projection import FalkorProjection
 
@@ -340,25 +462,52 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
 
     import redis.connection as rc
 
-    sent: list[tuple[str, str]] = []
+    #: (command, argument, POOL id) — three elements because the open is
+    #: attributed to its own pool; see `_sends_on_pool`.
+    sent: list[tuple[str, str, int | None]] = []
     real = rc.Connection.send_command
+    real_make = rc.ConnectionPool.make_connection
+
+    def make_connection(self):
+        """Stamp each new connection with the pool that created it.
+
+        ``Connection`` carries no back-reference to its pool in this redis-py,
+        so the wrapper below could not otherwise tell this projection's traffic
+        from any other client's in the process.
+        """
+        conn = real_make(self)
+        conn.__dict__[_POOL_ATTR] = self
+        return conn
 
     def counting(self, *args, **kwargs):
         name = args[0] if args else ""
         if isinstance(name, bytes):
             name = name.decode("utf-8", "replace")
-        sent.append((str(name), str(args[2]) if len(args) > 2 else ""))
+        sent.append((str(name), str(args[2]) if len(args) > 2 else "",
+                     self.__dict__.get(_POOL_ATTR)))
         return real(self, *args, **kwargs)
 
+    monkeypatch.setattr(rc.ConnectionPool, "make_connection", make_connection)
     monkeypatch.setattr(rc.Connection, "send_command", counting)
 
     before_open = len(sent)
     proj = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
-    open_sends = sent[before_open:]
+    # The pool the open itself issued through. Read off the projection's OWN
+    # client (`FalkorProjection.db.connection` is the `redis.client.Redis` the
+    # open and every later read use), never inferred from timing.
+    own_pool = proj.db.connection.connection_pool
+    window = sent[before_open:]
+    open_sends = _sends_on_pool(window, own_pool)
+    assert open_sends, (
+        "the attribution found NO command on the projection's own pool, so "
+        "this arm cannot measure the open it names: pools recorded in the "
+        f"window were {sorted({id(s[2]) for s in window})!r} and the projection's "
+        f"is {id(own_pool)}. A sender that stopped stamping pools reads as an "
+        "empty open, which would pass the bound below in silence.")
 
     before_read = len(sent)
     proj.g.query("MATCH (n:Point) RETURN n.id LIMIT 5")
-    read_sends = sent[before_read:]
+    read_sends = _sends_on_pool(sent[before_read:], own_pool)
 
     assert len(read_sends) == 1, (
         "a trivial read must be ONE round trip; it issued "
@@ -369,7 +518,7 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
         "hosted request pays this — URI mode builds a fresh SDK per request — "
         "so growth here is a per-request latency multiplier (#13722).")
 
-    offending = _aggregating_graph_sends(open_sends)
+    offending = _aggregating_graph_sends([(n, c) for (n, c, _p) in open_sends])
     assert offending == [], (
         "a projection open issued an aggregating graph query, which scans the "
         f"tenant's whole graph on every request: {offending!r}")
