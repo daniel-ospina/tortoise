@@ -35,7 +35,7 @@ over-merge guard holds, but by *naming* each feature after its parent rather tha
 shared noun — which is the same behaviour that makes a genuine portfolio reuse impossible, and it
 appears in this run as `T-portfolio-reuse` scoring **0/1 on both profiles**.
 
-## 2. The pre-registered verdicts — 44 rows over 13 tiers × 2 pack profiles
+## 2. The pre-registered verdicts — 43 rows over 13 tiers × 2 pack profiles
 
 `PASS` = the metric cleared the bar fixed in `PREREGISTRATION.md` §3. `UNMEASURED` = the metric
 could not be computed; it is never counted as a pass.

@@ -238,11 +238,13 @@ set, never a similarity threshold*). Three measurements of the rule failing:
 - **Cosine median 0.207, minimum 0.0, and 10 of 94 ≥ 0.50.** The rule is not measuring similarity and
   is not measuring entailment; it is comparing token sets of two unrelated statements and calling the
   difference a contradiction.
-- **The NLI rung is never reached.** Across the 64 after-run receipts that carry
-  `connection_dispatch.stats.bands.nand`, `choice: 0` and `escalated: 0` in every one, and `held`
-  ranges **0–10 — 0 in 21 of the 64**, so a third of the receipts produced no candidate at all; the
-  JEV rung is armed only by an env flag and the `escalate` rung has no caller. So the mechanism the
-  design specifies is not merely inaccurate here — it did not run.
+- **The NLI rung never decides.** `stats.nand.jev` and `stats.nand.escalated` read `0` in all 64
+  after-run receipts that carry the NAND stats, and every operator is decided in the `scope` band —
+  `bands.nand.escalated` cannot report otherwise, since that key is initialised and never written.
+  This is not for want of candidates: `stats.nand.pairs` is non-zero in **57 of the 64**, so the rung
+  is not bypassed for lack of anything to decide. `bands.nand.held` — the pairs the scope test left
+  **unresolved** — ranges 0–10 and is 0 in 21 of the 64. So the mechanism the design specifies is not
+  merely inaccurate here — it did not run.
 
 **4.2 The scope.** The same rule is applied to **every pair of statements sharing a subject**, not to
 option sets or to question-scoped candidate answers. That is why the damage is spread across 20
