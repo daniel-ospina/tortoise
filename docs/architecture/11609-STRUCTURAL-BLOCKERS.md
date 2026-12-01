@@ -221,7 +221,7 @@ warning shim with `None` schemas and are excluded because they are not advertise
 One annotation cannot honestly describe that. That heterogeneity is the real reason the
 annotation is `Any`, and it is what makes the re-wrap cost asymmetric.
 
-### 1.4 `NO_CONTAINER_YET` — the two doors, verified live-or-not
+### 1.4 `NO_CONTAINER_YET` — the one door, verified live-or-not
 
 Checked against `TOOL_REGISTRY` **and** `TortoiseSDK` (the pointer must resolve to a live MCP
 door, per `TestEveryPointerResolvesInOneHop`):
@@ -229,7 +229,12 @@ door, per `TestEveryPointerResolvesInOneHop`):
 | door | destination | MCP door live? | SDK method exists? |
 |---|---|---|---|
 | `tortoise_ingest` | `sdk:write_knowledge_batch` | **no** (`sdk:` is a method, not a door) | yes — `TortoiseSDK.write_knowledge_batch` |
-| `tortoise_org_create` | `tenancy:create_memory_graph` | **no** (hosted API router) | yes — `TortoiseSDK.create_memory_graph` |
+
+⛔ **`tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12** and the door is now
+**archived**, not forwarded: tenancy is not on the MCP (settled 2026-09-22), the door was
+already excluded from tenant HTTP, and the operation is served by the console path
+(`POST /internal/provision`) and the approved SDK tenancy block (`create_memory_graph`,
+row 29). The archive is `archive/mcp-tools/b12-last-three/tortoise_org_create.py`.
 
 ⛔ **THIS TABLE HELD NINE DOORS WHEN IT WAS WRITTEN; TWO LEFT IN #11609 LANE P6 AND FIVE MORE IN
 LANE P7.** `tortoise_delete_point` / `tortoise_delete_entity` shared the `delete_knowledge` row;
@@ -248,26 +253,28 @@ MCP doors** and retired each door in the same change:
   `graphs` section has dispatched to that very body since #4282, including the #9340 HTTP
   tenant filter, so "no container row yet" was already false.
 
-The population is now **2**, pinned by `NO_CONTAINER_YET` in
-`tests/test_11609_door_retirement.py` (10 `PROTECTED` + 2 = the 12 live names off the 27-target)
+The population is now **1**, pinned by `NO_CONTAINER_YET` in
+`tests/test_11609_door_retirement.py` (0 `PROTECTED` + 1 = the one live name off the 27-target)
 and by `NO_CONTAINER_DESTINATIONS` in `tests/test_11609_structural_blockers.py`.
 
-**Verdict: both remaining reasons hold — and neither is a forwarding problem.** Neither door has
-an MCP destination of any kind (`sdk:` is a method, `tenancy:` is the hosted router), so no
-pointer inside `TOOL_REGISTRY` can name them. Removing them is the **archive** mechanism (owner
-ruling 2026-11-12: everything outside the target is removed, not forwarded), and each needs a
-precondition outside this lane:
+**Verdict: the one remaining reason holds — and it is not a forwarding problem.** The door has
+no MCP destination of any kind (`sdk:` is a method, never a tool), so no pointer inside
+`TOOL_REGISTRY` can name it. Removing it is the **archive** mechanism (owner ruling
+2026-11-12: everything outside the target is removed, not forwarded), and it needs its
+precondition cleared first:
 
 - **`tortoise_ingest`** — the MCP door has a LIVE product caller: `tortoise/curation.py`'s
   `IngestWriter` (`TOOL = "tortoise_ingest"`) writes through it against a hosted deployment.
   Archiving the door breaks that writer, so the batch must move the caller first.
-- **`tortoise_org_create`** — tenancy is SDK/REST-only (settled 2026-09-22) and the capstone
-  suite (`tests/test_13036_capstone_v2.py`) still drives this door as part of the live surface.
+- **`tortoise_org_create`** — **CLEARED IN #11609 LANE P12.** Tenancy is SDK/REST-only
+  (settled 2026-09-22), the door was already excluded from tenant HTTP, and the capstone
+  (`tests/test_13036_capstone_v2.py`) drove it only as an `UNDRIVEN` probe of that exclusion.
+  P12 removed the probe and pins the SDK tenancy equivalent instead, then archived the door.
 
 ⛔ A retirement pointer inside `TOOL_REGISTRY` must name a live **tool**
 (`tools/bridge_table.py`'s `DESTINATION` map is what `_destination()` asserts against), so
-"the SDK method exists" never makes a door retirable on its own — which is exactly why these
-two are archive candidates rather than forward ones.
+"the SDK method exists" never makes a door retirable on its own — which is exactly why this
+door is an archive candidate rather than a forward one.
 
 ### 1.5 The REST route — question (b)
 

@@ -4087,10 +4087,12 @@ def owned_org_replay(cp, org_id: str, user_id: str) -> dict | None:
     retryable 429 and reaches the replay once the window passes — pinned by
     ``test_rate_limited_retry_still_429_before_the_replay``.)
 
-    The MCP surface (``mcp_server.tortoise_org_create``) has the same
-    bounded-abandon vs non-idempotent-create shape; it is stdio-only, declares
+    The MCP surface (``mcp_server.tortoise_org_create``) had the same
+    bounded-abandon vs non-idempotent-create shape; it was stdio-only, declared
     ``idempotentHint=false`` and is out of this change's scope — recorded on
-    #7677 as a bounded sibling.
+    #7677 as a bounded sibling. ⛔ That door is now GONE: #11609 lane P12 archived
+    it (account tenancy is not on the MCP, settled 2026-09-22), so this path is
+    the only remaining creator and the sibling note is history, not a roadmap.
     """
     row = org_by_id(cp, org_id)
     if row is None:
