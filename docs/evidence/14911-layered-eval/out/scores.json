@@ -2983,7 +2983,8 @@
  "deterministic_decisions": {
   "entity_match": {
    "n": 4,
-   "agreement": 0.5,
+   "n_exercised": 3,
+   "agreement": 0.3333,
    "rows": [
     {
      "expected": "merge",
@@ -2993,7 +2994,8 @@
      "subject": [
       "Acme",
       "Acme Corp"
-     ]
+     ],
+     "exercised": true
     },
     {
      "expected": "keep-apart",
@@ -3004,7 +3006,8 @@
       "login",
       "Alpha",
       "Beta"
-     ]
+     ],
+     "exercised": false
     },
     {
      "expected": "merge",
@@ -3014,7 +3017,8 @@
      "subject": [
       "Acme",
       "Acme Corp"
-     ]
+     ],
+     "exercised": true
     },
     {
      "expected": "keep-apart",
@@ -3025,201 +3029,230 @@
       "login",
       "Alpha",
       "Beta"
-     ]
+     ],
+     "exercised": true
     }
    ]
   },
   "predicate_selection": {
    "n": 16,
-   "agreement": 0.1875,
+   "n_exercised": 6,
+   "agreement": 0.5,
    "rows": [
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-cross-document",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-cross-paragraph",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-cross-sentence",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-easy",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-portfolio-reuse",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-portfolio-reuse",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-same-name-different-parent",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-same-name-different-parent",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-cross-document",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-cross-paragraph",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-cross-sentence",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "hasPart",
      "observed": "hasPart",
      "correct": true,
      "tier": "T-easy",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-portfolio-reuse",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "",
      "correct": false,
      "tier": "T-portfolio-reuse",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": false
     },
     {
      "expected": "hasPart",
      "observed": "hasPart",
      "correct": true,
      "tier": "T-same-name-different-parent",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "hasPart",
      "observed": "hasPart",
      "correct": true,
      "tier": "T-same-name-different-parent",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     }
    ]
   },
   "nli_triage": {
    "n": 10,
-   "agreement": 0.7,
+   "n_exercised": 7,
+   "agreement": 0.5714,
    "rows": [
     {
      "expected": "contradiction",
      "observed": "no-call",
      "correct": false,
      "tier": "T-evidence-ordering",
-     "profile": "core"
+     "profile": "core",
+     "exercised": true
     },
     {
      "expected": "contradiction",
      "observed": "contradiction",
      "correct": true,
      "tier": "T-nand",
-     "profile": "core"
+     "profile": "core",
+     "exercised": true
     },
     {
      "expected": "not-contradiction",
      "observed": "contradiction",
      "correct": false,
      "tier": "T-nand",
-     "profile": "core"
+     "profile": "core",
+     "exercised": true
     },
     {
      "expected": "not-contradiction",
      "observed": "no-call",
      "correct": true,
      "tier": "T-nand",
-     "profile": "core"
+     "profile": "core",
+     "exercised": false
     },
     {
      "expected": "not-contradiction",
      "observed": "no-call",
      "correct": true,
      "tier": "T-noop",
-     "profile": "core"
+     "profile": "core",
+     "exercised": true
     },
     {
      "expected": "contradiction",
      "observed": "contradiction",
      "correct": true,
      "tier": "T-evidence-ordering",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "contradiction",
      "observed": "contradiction",
      "correct": true,
      "tier": "T-nand",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "not-contradiction",
      "observed": "contradiction",
      "correct": false,
      "tier": "T-nand",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": true
     },
     {
      "expected": "not-contradiction",
      "observed": "no-call",
      "correct": true,
      "tier": "T-nand",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": false
     },
     {
      "expected": "not-contradiction",
      "observed": "no-call",
      "correct": true,
      "tier": "T-noop",
-     "profile": "product-strategy"
+     "profile": "product-strategy",
+     "exercised": false
     }
    ]
   }

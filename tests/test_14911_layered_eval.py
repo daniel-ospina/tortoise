@@ -857,3 +857,65 @@ def test_provenance_edges_are_not_counted_as_relations():
     assert [e["predicate"] for e in mixed] == ["hasPart"], (
         f"the real relation beside a provenance edge was lost or the provenance edge survived: "
         f"{mixed!r}")
+
+
+def _section(heading: str) -> str:
+    """The report's text from `heading` to the next `## ` — a bounded subject for a table arm."""
+    report = _report()
+    start = report.index(heading)
+    nxt = report.find("\n## ", start + len(heading))
+    return report[start:] if nxt == -1 else report[start:nxt]
+
+
+def test_the_prose_tables_that_carry_figures_are_derived_from_the_artifacts():
+    """§3.5's Δ table, §4's per-family table and §5's agreement table are GRADED.
+
+    ⛔ WHY: the drift guard graded only §2's verdict table and the tally, so falsifying
+    any of these three left the suite green (#14913 round 4, P2). They are the tables the
+    findings are argued FROM, so a stale figure there is an argument made on a number the
+    artifacts no longer hold.
+    """
+    score = _score()
+
+    # §5 — the agreement table, including the EXERCISED denominators.
+    decisions = score["deterministic_decisions"]
+    section5 = _section("## 5.")
+    for label, key in (("entity match", "entity_match"),
+                       ("predicate selection", "predicate_selection"),
+                       ("NLI triage", "nli_triage")):
+        block = decisions[key]
+        row = next((ln for ln in section5.splitlines() if ln.startswith(f"| {label}")), None)
+        assert row is not None, f"§5 has no `{label}` row — re-point this arm"
+        for figure in (str(block["n"]), str(block["n_exercised"]),
+                       f"{block['agreement']:.3f}"):
+            assert figure in row, (
+                f"§5's `{label}` row does not state {figure} — the artifacts carry "
+                f"n={block['n']}, exercised={block['n_exercised']}, "
+                f"agreement={block['agreement']}; the row states a number the scorer did not "
+                "produce, and the `exercised` column is what keeps an untested pair from "
+                "reading as a correct decision")
+
+    # §4 — the per-family precision table.
+    prf = score["relation_prf"]["hasPart"]
+    section4 = _section("## 4.")
+    row = next((ln for ln in section4.splitlines() if ln.startswith("| `hasPart`")), None)
+    assert row is not None, "§4 has no `hasPart` row — re-point this arm"
+    for figure in (str(prf["declared"]), str(prf["found"]),
+                   f"{prf['precision']:.3f}", f"{prf['recall']:.3f}", f"{prf['f1']:.3f}"):
+        assert figure in row, (
+            f"§4's `hasPart` row does not state {figure} — `relation_prf.hasPart` is {prf}")
+
+    # §3.5 — the T-noop Δ table, per profile.
+    section3 = _section("### 3.5")
+    for sc in score["scores"]:
+        if sc["tier"] != "T-noop":
+            continue
+        delta = (sc.get("noop") or {}).get("delta") or {}
+        row = next((ln for ln in section3.splitlines()
+                    if ln.startswith(f"| {sc['profile']} ")), None)
+        assert row is not None, f"§3.5 has no `{sc['profile']}` row — re-point this arm"
+        for axis, sign in (("Point", "+"), ("Object", "+"), ("Event", "+"), ("Source", "+")):
+            figure = f"{sign}{delta.get(axis)}"
+            assert figure in row, (
+                f"§3.5's `{sc['profile']}` row does not state `{figure}` for Δ{axis} — the "
+                f"artifact's `noop.delta` is {delta}")

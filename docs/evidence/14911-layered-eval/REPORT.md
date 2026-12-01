@@ -330,11 +330,17 @@ NLI claim rests on a single pair until the corpus grows more of them.
 What *is* measured, on the same denominators, is the **deterministic decision agreement** — the
 product's own decisions against the adjudicated answer:
 
-| decision type | n | agreement | what it means |
-|---|---|---|---|
-| entity match (merge vs keep-apart) | 4 | **0.500** | the two over-merge cases are correctly kept apart; both alias cases are losses (§3.3) |
-| predicate selection (family correct) | 16 | **0.188** | 3 of 16 — the orientation and missing-edge findings above |
-| NLI triage (contradiction vs not) | 10 | **0.700** | 7 of 10; the 3 misses are the `T-evidence-ordering` direct red↔blue pair on **core only** (`no-call`) and the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction) |
+| decision type | n | exercised | agreement | what it means |
+|---|---|---|---|---|
+| entity match (merge vs keep-apart) | 4 | 3 | **0.333** | 1 of the 3 EXERCISED rows; the core `must_stay_distinct` pair never resolved both sides, so "keep-apart" there is the absence of a test — the earlier `0.500` counted it as a correct decision (#14913 round 5, P2) |
+| predicate selection (family correct) | 16 | 6 | **0.500** | 3 of the 6 rows whose endpoints BOTH resolved; the other 10 never resolved, so their silence is not a wrong family and not a right one |
+| NLI triage (contradiction vs not) | 10 | 7 | **0.571** | 4 of 7 exercised; the misses include the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction), and the 3 unexercised rows are pairs whose sides never resolved |
+
+⛔ **`exercised` is a separate column because it changes what every figure means.** An
+unresolved pair reports `no-call` / `keep-apart`, which is what CORRECTNESS looks like too, so
+dividing by the row count reported an unexercised population as agreement. The denominators are
+shown rather than silently swapped. The per-row `exercised` flags are in `out/scores.json`
+(`deterministic_decisions.<type>.rows`), so a reader can re-derive all three.
 
 ⛔ None of those three numbers is a JEV reliability figure and none is reported as one.
 

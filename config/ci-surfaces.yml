@@ -91,17 +91,6 @@ version: 1
 # the row is present in `origin/main`'s
 # manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
-# `tests/test_relation_orientation_14304.py` (`core`, #14790) — so this tree holds `main`'s rows,
-# and this PR adds only its OWN ONE registration on
-# top of them: `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the
-# header default applies). ⛔ `main`'s rows include
-# `tests/test_14721_superseded_never_outranks.py` (`ep`, arrived with `f8c750259cf24`) and the
-# three #14858 pins (`tests/test_14858_hosted_teardown.py`,
-# `tests/test_14858_org_teardown.py`, `tests/test_14858_register_owner_delete.py`, brought in by
-# the #14858 fold) — none of those is this lane's, and reading any of them as this PR's delta
-# would credit this PR's pool move to a row it did not add.
-# With `main`'s rows AND this PR's registration on the tree, the verb packs six shards at
-# 790.0 s (b, c, e, f, j, l) and six at 789.9 s (a, d, g, h, i, k), so `ceil(790.0/60 x 2)` = 27 m
 # `tests/test_relation_orientation_14304.py` (`core`, #14790 — no weight is quoted here: it
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
@@ -110,23 +99,20 @@ version: 1
 # registrations, ONE pool member — the pool is a SET).
 # With `main`'s rows AND this PR's registration on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
-# `tests/test_14858_register_owner_delete.py`) and its `tests/test_relation_orientation_14304.py`
-# (`core`, `#14790`), beside this PR's `tests/test_key_revocation_cascade_8694.py` on
-# `api`/`core`/`sdk` — the verb packs six shards at 789.9 s (a, g, i, d, k, h) and six at
-# 790.0 s (j, e, l, f, c, b), so `ceil(790.0/60 x 2)` = 27 m
+# `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
+# (`core`, `#14790`) and its `tests/test_key_revocation_cascade_8694.py` (`api`/`core`/`sdk`, which
+# arrived with the `origin/main` fold and is NOT this lane's), beside this lane's ONE registration
+# `tests/test_14911_layered_eval.py` (`core`) — the verb packs ten shards at
+# 790.1 s (a, d, e, f, g, h, i, j, k, l) and two at 790.2 s (b, c), so `ceil(790.2/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 790.0 = 2.0506) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# #14860's two `durations` rows (flat 2.0 s each) moved the bins. The spellings it replaces each
-# described a DIFFERENT tree, which is why none is carried: `origin/main`'s own `ten at
-# 789.8 / two at 789.7`, this branch's pre-`origin/main`-fold `six at 789.4 / six at 789.5`, and
-# the pre-registration `ten at 789.3 / two at 789.2` recorded on `06d81c90f7`. None describes the
-# merged tree, and a carried figure is the class
-# `#14858`'s and `#14860`'s rows moved the bins; the previous spellings of this sentence were this
-# branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's
-# pre-fold `six at 789.5 / six at 789.4` and the pre-`#14858` fold's `six at 789.8 / two at 789.7`,
-# NONE of which describes the merged tree — a carried figure is the class
+# (1620 / 790.2 = 2.0501) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS FOLDED tree after
+# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins; the previous spellings of this sentence
+# were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at
+# 789.7`, `main`'s `six at 789.9 / six at 790.0`, and this head's pre-`#8694`-fold
+# `six at 790.0 / six at 789.9` — NONE of which describes the folded tree, and a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
@@ -155,21 +141,6 @@ version: 1
 # `30674016dfb7` rebase did to this block: it left `main`'s clause, this branch's, and two older
 # ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
 # splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
-# ⛔ THE POOL DELTA IS RE-COUNTED ON THIS TREE AND STATED AS THE OPERATION — `set(fast_pool(head)) -
-# set(fast_pool(origin/main))` is exactly this PR's ONE registration named above
-# (`tests/test_14911_layered_eval.py`), and the reverse
-# difference is EMPTY. Measured by loading each tree's OWN manifest through `fast_pool()` (`git show
-# origin/main:config/ci-surfaces.yml` for the other side), never remembered: an earlier cut of this
-# paragraph said this lane "adds no test file" and that the delta was ZERO registrations in BOTH
-# directions, and both were true of the folds that measured them and are FALSE here.
-# ⛔ THE ATTRIBUTION CORRECTIONS THAT FOLD CARRIED ARE KEPT, because a corrected attribution is why
-# one is recorded at all: `tests/test_14691_structure_evidence.py` is `main`'s row (already in
-# `git show 344a1c086e06:config/ci-surfaces.yml`), so the `nine-and-two -> seven-and-four` move
-# belongs to `main`'s own commit and not to this lane (#14587 review cycle 10, P2, MEASURED); the
-# sentence that called `tests/test_5058_provider_silent_cost.py` "the registration THIS PR adds" was
-# TRUE on #14855's own branch and is FALSE on this tree, because #14855 landed and the row is on both
-# sides; and `tests/test_14721_superseded_never_outranks.py` is `main`'s row too (it arrived with
-# `f8c750259cf24`).
 # `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
 # name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
 # `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
@@ -216,10 +187,6 @@ version: 1
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
-# `main`'s at this head, and the only entry this PR adds is the ONE registration named above —
-# and that is a surface REGISTRATION carrying NO `durations` row, which is why the pool
-# move is its and why reading any of `main`'s rows as this lane's delta would credit that move
-# to a row that did not cause it.
 # `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
 # therefore in BOTH pools, so no set difference can name them — and the only entry this PR adds is
 # `tests/test_key_revocation_cascade_8694.py`: three surface registrations, ONE pool member, and the
@@ -386,16 +353,6 @@ version: 1
 # `main` lacked (`tests/test_5058_provider_silent_cost.py`, at the flat `DEFAULT_FAST_WEIGHT`) and
 # `surfaces` differed by that same file's three registrations (`core` / `api` / `eval`), while its
 # `ep` key alone was identical — the row there is `main`'s
-# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. #14855 has since LANDED, so on this
-# tree the per-key answer is this lane's OWN ONE registration and nothing else: `set(fast_pool(head)) -
-# set(fast_pool(main))` is exactly this PR's ONE registration (`tests/test_14911_layered_eval.py`)
-# with the reverse difference EMPTY, the
-# `durations` row SETS are identical in both directions, and the only `surfaces` delta is that same
-# file under `core`. So the blanket word is the defect, and the per-key reading
-# is the durable form, because it is what settles which of the two a given head is — re-done per
-# head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2: that
-# cycle found the blanket word TRUE because the row registering it had landed; #14855's branch found
-# it false again, and this head finds it true for a THIRD reason, the pool). ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. On THIS tree the forward difference
 # is that one file (`set(fast_pool(head)) - set(fast_pool(main))`, measured above) and the reverse is
 # empty — ⛔ not "BOTH differences are empty", which is what this sentence carried from `main`.

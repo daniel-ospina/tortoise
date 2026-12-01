@@ -948,49 +948,85 @@ def deterministic_decisions(scores: list[dict]) -> dict:
     entity_rows = []
     for score in scores:
         for row in score.get("alias_groups") or []:
+            # ⛔ EXERCISED = every surface form actually resolved to an id. An alias group
+            # whose second form never resolved was never tested for merging, so "not merged"
+            # there is the ABSENCE of a test, not a correct decision (#14913 round 5, P2 —
+            # measured: this arm reported entity_match 0.500 where only one third of the
+            # rows had both sides exercised).
+            forms = row.get("surface_forms_resolved")
             entity_rows.append({"expected": "merge", "observed": "merge" if row["merged"] else "keep-apart",
                                 "tier": score["tier"], "profile": score["profile"],
-                                "subject": row["names"]})
+                                "subject": row["names"],
+                                "exercised": (bool(forms) if isinstance(forms, bool)
+                                              else bool(row["merged"] or row.get("distinct_entities")))})
         for row in score.get("must_stay_distinct") or []:
             entity_rows.append({"expected": "keep-apart",
                                 "observed": "merge" if row["same_id"] else "keep-apart",
                                 "tier": score["tier"], "profile": score["profile"],
-                                "subject": [row["name"], row["parent_a"], row["parent_b"]]})
+                                "subject": [row["name"], row["parent_a"], row["parent_b"]],
+                                "exercised": bool(row.get("both_resolved"))})
     predicate_rows = []
     for score in scores:
         for row in score.get("relations") or []:
+            # ⛔ EXERCISED = both endpoints resolved to an entity, NOT "found". Keying this on
+            # `found` (the first cut) excluded exactly the FAILURES from the denominator and
+            # reported predicate agreement 1.0 — a worse version of the defect being fixed.
             predicate_rows.append({
                 "expected": row["family"], "observed": row.get("predicate") or "",
                 "correct": bool(row["found"]), "tier": score["tier"],
-                "profile": score["profile"]})
+                "profile": score["profile"],
+                "exercised": bool(row.get("subject_ids")) and bool(row.get("object_ids"))})
     nli_rows = []
     for score in scores:
         for row in score.get("nand_pairs") or []:
             nli_rows.append({"expected": "contradiction",
                              "observed": "contradiction" if row["found"] else "no-call",
                              "correct": bool(row["found"]), "tier": score["tier"],
-                             "profile": score["profile"]})
+                             "profile": score["profile"],
+                             "exercised": bool(row.get("resolved"))})
         for row in score.get("paraphrase_pairs") or []:
             nli_rows.append({"expected": "not-contradiction",
                              "observed": "contradiction" if row["flagged"] else "no-call",
                              "correct": not row["flagged"], "tier": score["tier"],
-                             "profile": score["profile"]})
+                             "profile": score["profile"],
+                             "exercised": bool(row.get("resolved"))})
 
     def agreement(rows, key="correct"):
+        """Agreement over the rows that were EXERCISED, never over all rows.
+
+        ⛔ An unresolved row scores `correct` by default — `not row["flagged"]` and
+        `keep-apart` are both what silence looks like — so dividing by the row count
+        reports an unexercised population as agreement. `n` is still reported beside
+        `n_exercised` so the drop is visible rather than hidden.
+        """
         if not rows:
             return None
-        return round(sum(1 for r in rows if r[key]) / len(rows), 4)
+        exercised = [r for r in rows if r.get("exercised", True)]
+        if not exercised:
+            return None
+        return round(sum(1 for r in exercised if r[key]) / len(exercised), 4)
+
+    # ⛔ `exercised` has to SURVIVE the `correct` projection, or the denominator silently goes
+    # back to the row count — the projection is where the first fix would have been undone.
+    def graded(rows):
+        return [{"correct": r["expected"] == r["observed"],
+                 "exercised": r.get("exercised", True)} for r in rows]
 
     return {
         "entity_match": {"n": len(entity_rows),
-                        "agreement": agreement([{"correct": r["expected"] == r["observed"]}
-                                                for r in entity_rows]),
+                        "n_exercised": sum(1 for r in entity_rows if r.get("exercised", True)),
+                        "agreement": agreement(graded(entity_rows)),
                         "rows": entity_rows},
-        "predicate_selection": {"n": len(predicate_rows),
-                                "agreement": agreement(predicate_rows),
-                                "rows": predicate_rows},
-        "nli_triage": {"n": len(nli_rows), "agreement": agreement(nli_rows),
-                       "rows": nli_rows},
+        "predicate_selection": {
+            "n": len(predicate_rows),
+            "n_exercised": sum(1 for r in predicate_rows if r.get("exercised", True)),
+            "agreement": agreement(predicate_rows),
+            "rows": predicate_rows},
+        "nli_triage": {
+            "n": len(nli_rows),
+            "n_exercised": sum(1 for r in nli_rows if r.get("exercised", True)),
+            "agreement": agreement(nli_rows),
+            "rows": nli_rows},
     }
 
 
