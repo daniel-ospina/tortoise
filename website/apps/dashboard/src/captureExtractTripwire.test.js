@@ -425,11 +425,22 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
     const parts = selectors.split(',').map((one) => one.trim())
     if (!parts.some((one) => REGION_NAMING_SELECTOR.test(one))) continue
-    // `:not(...)` in the tail means this is NOT the plain empty state (`:empty:not(:empty)` matches
-    // the fragment), so the spacing arm skips it — reding it was a false RED, measured 11/1.
+    // Two flags, deliberately different:
+    //   `empty`        — the STRICT literal shape, used by the "cancels the gap" summary assert;
+    //   `reachesEmpty` — "this selector can apply while the region is empty", used by every value
+    //                    check. A rule that just omits `:empty` (`.harness-connect >
+    //                    div[role=status] { min-height: 1.6rem }`) still applies to the empty region
+    //                    and measured 12/0 when the value arms required the literal `:empty` — the
+    //                    same mistake the margin arm already closed for `margin: 0 !important`.
+    // The ONE exception is a tail that negates the empty state (`:empty:not(:empty)`), which cannot
+    // reach it; an earlier `:not(` blanket guard over-corrected, exempting `:empty:not(.x)` (a real
+    // hole, 12/0) and calling a correct `:empty:not(.x) { margin: -0.8rem 0 }` "no rule cancels the
+    // gap" (a false RED with a false message).
+    const reachesEmpty = (one) => !/:not\(\s*[^)]*:empty/i.test(one)
     regionRules.push({
       body,
-      empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(unwrapShape(one)) && !/:not\(/i.test(one)),
+      empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(unwrapShape(one)) && reachesEmpty(one)),
+      reachesEmpty: parts.some((one) => REGION_NAMING_SELECTOR.test(one) && reachesEmpty(one)),
     })
   }
   const emptyRegionMargins = [] // { prop, value, top, bottom } — one per declaration, all rules
@@ -472,13 +483,12 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // A NON-MARGIN block-axis declaration on the region restores the same dead space, so it is held to
   // ZERO the same way: `padding-block: 0.8rem` and `min-height: 1.6rem` on the empty region both
   // measured 12/0 against an arm that only read margins.
-  const SPACING_PROPS = /^(?:padding|padding-block|padding-block-start|padding-block-end|padding-top|padding-bottom|min-height|min-block-size|height|block-size|border-top|border-block-start|border-top-width|border-block-start-width)$/
-  const SIZE_PROPS = /^(?:min-height|min-block-size|height|block-size)$/
+  const SPACING_PROPS = /^(?:padding|padding-block|padding-block-start|padding-block-end|padding-top|padding-bottom|height|min-height|max-height|block-size|min-block-size|max-block-size|border-top|border-bottom|border-block|border-block-start|border-block-end|border-top-width|border-bottom-width|border-block-start-width|border-block-end-width)$/
+  const SIZE_PROPS = /^(?:height|min-height|max-height|block-size|min-block-size|max-block-size)$/
   const spacingOffenders = []
-  for (const { body, empty } of regionRules) {
-    // only the EMPTY state matters: a `:not(:empty)` padding cannot reach the gap this arm protects,
-    // and reding it was a false RED (measured 11/1) rather than coverage.
-    if (!empty) continue
+  for (const { body, reachesEmpty } of regionRules) {
+    // Every rule that can apply while the region is EMPTY — not only the ones that spell `:empty`.
+    if (!reachesEmpty) continue
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
       if (colon === -1) continue
@@ -534,7 +544,9 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
     const parts = selectors.split(',').map((one) => unwrapShape(one.trim()))
     const namesContainer = parts.some((one) => /\.harness-connect\b/.test(one))
-    const namesNav = parts.some((one) => /\.harness-connect\s*>\s*\.wizard-nav\b/.test(one))
+    // A type- or class-qualified spelling (`.harness-connect > div.wizard-nav`) is a REAL
+    // higher-specificity override and measured 12/0 against the plain fragment.
+    const namesNav = parts.some((one) => /\.harness-connect\s*>\s*(?:[\w-]+\s*)?\.wizard-nav\b/.test(one))
     if (!namesContainer && !namesNav) continue
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
@@ -564,8 +576,8 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'rule adds a second rhythm to the same step (the arithmetic `1.6 − 0.8 + 0 − 0.8 + 1.6 = 1.6rem` '
     + 'stops holding while the margin still reads `-0.8rem`)')
   assert.deepEqual(premiseOffenders, [],
-    'the `.harness-connect` gap must be 1.6rem everywhere it is declared and the nav\'s '
-    + '`margin-top` must be 0 — these are the premises the `-0.8rem` cancellation is arithmetic on, '
+    'the `.harness-connect` gap must be 1.6rem everywhere it is declared and the nav\'s block-start '
+    + 'margin (via `margin`, `margin-block`, `margin-top` or `margin-block-start`) must be 0 — these are the premises the `-0.8rem` cancellation is arithmetic on, '
     + 'so a different value makes the fix WRONG while the margin still reads `-0.8rem`. A LATER '
     + '`.harness-connect { gap: 0 }`, `row-gap: 0`, an in-rule `gap: 1.6rem; gap: 0`, a `!important` '
     + 'override, and changing/deleting the nav rule all measured 12/0 against first-match and absent '
@@ -589,8 +601,16 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   //     visibly collapse the step's layout, i.e. self-announcing rather than silent;
   //   · a selector that reaches the container without the class name (an attribute match such as
   //     `[class~="harness-connect"]`) is not read — the same class as the region's naming fragment;
-  //   · absolute offsets (`position` + `top`/`inset-block-start`) and `transform` can move the region
-  //     without adding block-axis space, so they are out of scope for this arm entirely.
+  //   · absolute offsets (`position` + `inset-*`), `transform`/`translate` and `order` can move the
+  //     region without adding block-axis space, so they are out of scope for this arm entirely
+  //     (`order` is self-announcing — the caption renders past the nav);
+  //   · the `flex`/`flex-basis` shorthands can add block space and are not parsed
+  //     (`flex: 0 0 1.6rem` measured 12/0). A `::before`/`::after` on the region IS read — the naming
+  //     fragment matches the tag and the value arms gate on "can apply while empty", so a sized
+  //     pseudo-element spacer reds (measured 11/1);
+  //   · an `!important` on a rule that does NOT name the region (`.wizard-nav { margin-top: 1.6rem
+  //     !important }`) beats the nav premise outside every selector this arm reads — a text pin
+  //     cannot model importance from a selector it never sees.
   // ⛔ NOT residuals, because they ARE read: an ancestor or descendant anchor
   // (`.wrap .harness-connect > div[role=status]:empty`), `:is(...)`/`:where(...)` (unwrapped for the
   // shape test too), `:not(...)`, a trailing pseudo-class, and a selector list — all of those match
