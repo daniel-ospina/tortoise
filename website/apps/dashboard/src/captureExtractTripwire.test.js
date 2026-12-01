@@ -399,42 +399,48 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // (`margin: -0.8rem 0 !important` computes to the same margin and must not red, while
   // `margin: 0 !important` still does). So only the EFFECTIVE value has to be right and an
   // equivalent spelling (`margin-top`/`margin-bottom`, `margin: -0.8rem`, 3-value) stays green.
-  // ⛔ DECLARED RESIDUAL, deliberately not chased: selectors that reach this element without the
-  // plain `.harness-connect > div[role=status]:empty` shape — `:is()`/`:where()`, a sibling or
-  // descendant combinator from another anchor, or a class hook that never names the role — are
-  // out of scope for a text pin. Reading them needs a cascade-aware matcher (jsdom `matches()`),
-  // which is not available in a checkout with no `node_modules`; that is #14941's structural work.
   // Trailing pseudo-classes are READ (`:empty:hover { margin: 0 }` is a hover-only regression and
   // measured 12/0 when the fragment stopped at `:empty`).
-  const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]\s*:\s*empty(?:\s*:\s*[\w-]+(?:\([^)]*\))?)*$/i
-  const emptyRegionRules = [...indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)]
-    .filter(([, selectors]) => selectors.split(',')
-      .some((one) => EMPTY_REGION_SELECTOR.test(one.trim())))
-    .map(([, , body]) => body)
-  // ⛔ NO CASCADE ARITHMETIC. An earlier revision of this assert computed the "effective" margin by
-  // folding declarations in file order, and that claim was measurably wrong twice: `!important` beats
-  // a LATER normal declaration, so `margin: 0 !important` placed ABOVE the shipped rule computed a
-  // margin of 0 while the fold reported -0.8rem and stayed GREEN (the dead-space regression, live).
-  // The rule is simpler and strictly stronger: on the empty region, EVERY margin declaration that
-  // touches the block axis must put BOTH sides at -0.8rem, wherever it sits, in whatever order, with
-  // or without `!important`. Order and importance then need no semantics at all, because no
-  // declaration is allowed to disagree in the first place.
+  // ⛔ NO CASCADE ARITHMETIC, AND THE SCAN COVERS EVERY STATE. Two revisions of this assert tried to
+  // COMPUTE the effective margin, and both were measurably wrong. A file-order fold reported -0.8rem
+  // while an `!important` declaration ABOVE the rule made the real margin 0 (12/0, the dead-space
+  // regression live). A literal `:empty`-only selector then missed the SAME element one state later:
+  // `.harness-connect > div[role="status"] { margin: 0 !important }` — importance beats specificity,
+  // so it wins from outside the `:empty` rule — also 12/0.
+  // So this arm does not model the cascade at all. It states an invariant the cascade cannot launder:
+  // in EVERY rule whose selector NAMES this element (any state, any pseudo-class), every block-axis
+  // margin declaration must be `-0.8rem` on both sides, and a reset (`all:`) is a disagreement by
+  // definition. Position, order and `!important` then need no semantics, because no declaration is
+  // allowed to disagree in the first place. That is the same trade the JSX arm below makes: pin the
+  // text, declare the surface — not "compute the winner".
   const remValue = (token) => {
-    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))re?m?$/.exec(token)
+    if (/^[+-]?0+(?:\.0*)?$/.test(token)) return 0 // unitless zero is the only non-rem form read
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))rem$/i.exec(token) // `rem` REQUIRED — `-0.8re` DROPS in a browser
     return m ? Number(m[1]) : null
   }
-  const emptyRegionMargins = [] // { prop, value, top, bottom }, one per declaration
-  const emptyRegionFinal = [] // { top, bottom } per rule, last declaration in the block wins
-  for (const body of emptyRegionRules) {
+  const REGION_NAMING_SELECTOR = /(?:div)?\[\s*role\s*=\s*["']?status["']?/i
+  const EMPTY_REGION_SELECTOR = /^\.harness-connect\s*>\s*div\[\s*role\s*=\s*["']?status["']?(?:\s+i)?\s*\]\s*:\s*empty(?:\s*:\s*[\w-]+(?:\([^)]*\))?)*$/i
+  const regionRules = [] // { body, empty } — every rule that NAMES the element, any state
+  for (const [, selectors, body] of indexCssNoComments.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
+    const parts = selectors.split(',').map((one) => one.trim())
+    if (!parts.some((one) => REGION_NAMING_SELECTOR.test(one))) continue
+    regionRules.push({ body, empty: parts.some((one) => EMPTY_REGION_SELECTOR.test(one)) })
+  }
+  const emptyRegionMargins = [] // { prop, value, top, bottom } — one per declaration, all rules
+  const resettingRegionDecls = [] // `all:` — resets the block axis without naming it
+  const emptyRegionFinal = [] // { top, bottom } per `:empty` rule, last declaration in the block wins
+  for (const { body, empty } of regionRules) {
     const rule = { top: undefined, bottom: undefined }
     for (const decl of body.split(';')) {
       const colon = decl.indexOf(':')
       if (colon === -1) continue
       const prop = decl.slice(0, colon).trim().toLowerCase()
       const value = decl.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
-      if (!/^margin(-block|-inline|-top|-bottom|-block-start|-block-end)$/.test(prop)
-        && prop !== 'margin') continue
-      if (prop === 'margin-inline') continue // never the block axis
+      if (prop === 'all') {
+        resettingRegionDecls.push({ prop, value })
+        continue
+      }
+      if (!/^margin(-block|-top|-bottom|-block-start|-block-end)?$/.test(prop)) continue
       const parts = value.split(/\s+/).map(remValue)
       const one = { prop, value, top: undefined, bottom: undefined }
       if (prop === 'margin' || prop === 'margin-block') {
@@ -448,40 +454,61 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
         one.bottom = parts[0]
       }
       emptyRegionMargins.push(one)
-      if (one.top !== undefined) rule.top = one.top
-      if (one.bottom !== undefined) rule.bottom = one.bottom
+      if (empty) {
+        if (one.top !== undefined) rule.top = one.top
+        if (one.bottom !== undefined) rule.bottom = one.bottom
+      }
     }
-    emptyRegionFinal.push(rule)
+    if (empty) emptyRegionFinal.push(rule)
   }
+  const disagreeing = emptyRegionMargins.filter((d) => (d.top !== undefined && d.top !== -0.8)
+    || (d.bottom !== undefined && d.bottom !== -0.8)).concat(resettingRegionDecls)
   assert.ok(emptyRegionFinal.some((r) => r.top === -0.8 && r.bottom === -0.8),
     'no `.harness-connect > div[role="status"]:empty` rule cancels the gap any more — re-derive '
     + 'this pin: the rule must stay mounted and EMPTY (a region mounted with its child is announced '
     + 'by nothing) and its one 1.6rem gap must be cancelled with `-0.8rem` on BOTH sides. rules '
     + 'matched: ' + JSON.stringify(emptyRegionFinal))
-  assert.deepEqual(emptyRegionMargins.filter((d) => (d.top !== undefined && d.top !== -0.8)
-    || (d.bottom !== undefined && d.bottom !== -0.8)), [],
-    'every margin declaration on the empty live region must cancel the same single 1.6rem rhythm '
-    + '(-0.8rem on top AND bottom) — a different value ANYWHERE is the regression: `margin: 0` '
-    + 'restores 25.6px of dead space above the nav on the state every user sees first, an over-cancel '
-    + 'pulls the nav up, and both measured 12/0 under a first-match read. Because NO declaration may '
-    + 'disagree, position and `!important` are covered without modelling the cascade (`margin: 0 '
-    + '!important` ABOVE the rule also measured 12/0 against a file-order fold). Deprecated for this '
-    + 'reason: any other value, in any rule, in either physical or logical spelling — the block-axis '
-    + 'shorthand and longhands are all read, and `-.8rem` normalises to `-0.8rem`. observed: '
-    + JSON.stringify(emptyRegionMargins.filter((d) => (d.top !== undefined && d.top !== -0.8)
-      || (d.bottom !== undefined && d.bottom !== -0.8))))
-  // ⛔ DECLARED RESIDUALS for this arm (measured, not chased):
-  //   · a selector that reaches the element WITHOUT the plain `.harness-connect > div[role=status]:empty`
-  //     shape — `:is()`/`:where()`, a class hook, or an ancestor/descendant anchor
-  //     (`.wrap .harness-connect > div[role=status]:empty`) — is not read. The previous revision's
-  //     literal match DID catch the last one, so this arm trades that shape away deliberately: reading
-  //     it needs a cascade-aware matcher (jsdom `matches()`), which is #14941's work;
-  //   · a `@media`/`@supports`-scoped rule that overrides the margin REDS whether or not its query
-  //     applies (there is no query context in a text pin) — over-blocking, so a genuine breakpoint
-  //     tuning of this one gap must be re-derived;
-  //   · a state pseudo that changes the SHAPE further (`:empty:not(.x)`, `:empty:is(.y)`) is read only
-  //     as far as the fragment's `:pseudo`/`:pseudo(...)` tail goes; an override inside one of those
-  //     may be missed.
+  // ⛔ The premise is pinned too: `-0.8rem` on each side cancels exactly ONE 1.6rem gap, so a
+  // changed gap makes the cancellation wrong while the margin is still `-0.8rem` (measured: `gap: 0`
+  // kept this arm GREEN before this assert existed).
+  assert.match(indexCssNoComments, /\.harness-connect\s*\{[^}]*\bgap\s*:\s*1\.6rem/,
+    'the `.harness-connect` flex gap must stay 1.6rem — the empty region\'s `-0.8rem` top and bottom '
+    + 'cancel exactly ONE such gap (1.6 − 0.8 + 0 − 0.8 + 1.6 = 1.6rem, the same rhythm the gated '
+    + 'layout had), so a different gap makes the cancellation arithmetically wrong even though it '
+    + 'still reads `-0.8rem`. observed rule: '
+    + JSON.stringify((indexCssNoComments.match(/\.harness-connect\s*\{[^}]*\}/) || [''])[0]))
+  assert.deepEqual(disagreeing, [],
+    'every block-axis margin declaration in a rule that NAMES the live region (any state) must '
+    + 'cancel the same single 1.6rem rhythm — `-0.8rem` on top AND bottom — and nothing may reset '
+    + 'it. A different value IS the regression: `margin: 0` restores 25.6px of dead space above the '
+    + 'nav on the state every user sees first, an over-cancel pulls the nav up, and `margin: 0 '
+    + '!important` on the SAME element without `:empty` beat the shipped declaration by importance '
+    + 'while a `:empty`-only scan stayed green (12/0). Because NO declaration may disagree, '
+    + 'position, order and `!important` need no cascade model. ⛔ KNOWN OVER-BLOCK: a tangled but '
+    + 'CORRECT spelling such as `margin: 0; margin-top: -0.8rem; margin-bottom: -0.8rem` reds — '
+    + 'spell the value once. Only `rem` literals and unitless zero are read: `calc()`, `%`, `em`, '
+    + 'and a misspelled unit (`-0.8re`) count as a disagreement, which is the safe direction because '
+    + 'a bad unit DROPS the declaration in a browser. observed disagreements: '
+    + JSON.stringify(disagreeing))
+  // ⛔ DECLARED RESIDUALS for this arm (each MEASURED, not chased):
+  //   · AT-RULE SCOPING, in both directions. The parse reads `@media`/`@supports`/`@layer` wrappers as
+  //     one block, so an override written inside one can be MISSED (`@layer o { <the rule> { margin:
+  //     0 !important } }` measured 12/0, because the inner selector never reaches a rule of its own),
+  //     while one that does get read REDS whether or not its query applies (no query context in a
+  //     text pin: a print-only or breakpoint-tuning override is an over-block the author must
+  //     re-derive). This is the single residual that a jsdom `matches()` read would settle (#14941);
+  //   · CSS NESTING inside a matched rule (`& { margin: 0 }`): the inner property arrives prefixed,
+  //     measured 12/0. `index.css` uses no nesting today;
+  //   · only `index.css` is read — the dashboard has one stylesheet today, and this scans that one
+  //     WHOLE; a second file imported after it would be invisible;
+  //   · a `calc()` / `%` / `em` value, and a bare `margin: auto`, RED (only `rem` literals and
+  //     unitless zero are read) — over-blocking on an exotic-but-correct spelling.
+  // ⛔ NOT residuals, because they ARE read: an ancestor or descendant anchor
+  // (`.wrap .harness-connect > div[role=status]:empty`), `:is(...)`/`:where(...)`, `:not(...)`, a
+  // trailing pseudo-class, a selector list, and a `@media` rule whose OWN body is the region rule —
+  // all of those match the naming fragment and are measured RED. The previous revision's literal
+  // selector missed most of them (022f720 caught the ancestor anchor, 68c4dca lost it again); this
+  // arm reads the NAMING fragment instead, which is why they are now covered.
   // ⛔ SELECTOR SPELLINGS AND CASE (review P2 at f25ef6a): CSS property names, keywords and
   // attribute values are case-INSENSITIVE, and `[role = "status"]` is a legal stylelint spelling,
   // so `display: NONE`, `visibility: HIDDEN`, `DISPLAY: none`, `[role = "status"]` and
