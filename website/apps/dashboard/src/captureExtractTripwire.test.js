@@ -382,9 +382,9 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // ⛔ AND IT MUST NOT RED CORRECT CODE EITHER — a false failure here asserts a regression
   // that did not happen, which costs the next author a cycle disproving it. MEASURED GREEN
   // (12 pass / 0 fail): a fragment wrapper around the region (`<>…</>` adds no DOM node, so
-  // the region is still a direct child), an equivalent child spelling
-  // (`{(wizardHarness && serverHarnessConnected) && (`, `{Boolean(…) && (`), reordered
-  // operands, `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and `{ // }` —
+  // the region is still a direct child), ANY spelling of the child condition that names the
+  // pick before the connection — parenthesised, `Boolean(…)`, `!!(…)`, `!== null`, ternary,
+  // reordered operands (the child assert reads the ORDER, not a spelling), `aria-live="polite"`, and comments — line, block, JSX `{/* */}` and `{ // }` —
   // anywhere in the window or the region.
   // → What still needs a JSX AST, not a better regex, is filed as #14941 rather than papered
   // over here. This pin stays a tripwire over measured shapes, in both directions, and it
@@ -422,14 +422,22 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
     + 'in the same paint frame as its child and the announcement never fires. observed tag: '
     + JSON.stringify(regionTag))
   const region = code.slice(statusAt, navAt)
-  // Tolerant of the equivalent spellings, because a pin that reds a correct rewrite is as
-  // costly as one that misses a regression: `{(wizardHarness && serverHarnessConnected) && (`
-  // and `{Boolean(wizardHarness && serverHarnessConnected) && (` are the same requirement
-  // (both measured 11/1 before this tolerance was added).
-  assert.match(region, /\{\s*(?:Boolean\s*\(\s*)?\(?\s*(?:wizardHarness\s*&&\s*serverHarnessConnected|serverHarnessConnected\s*&&\s*wizardHarness)\s*\)?\s*&&\s*\(/,
-    'the caption inside the always-mounted region must itself require a picked harness AND '
-    + 'the connection (either operand order) — otherwise #14907 P1 returns and the sentence '
-    + 'prints on a page where no harness has been picked')
+  // ⛔ READ THE ORDER, NOT THE SPELLING. A regex over one spelling of this condition
+  // red-ed four semantically identical rewrites (measured 11/1 each): parenthesised,
+  // `Boolean(…)`, `{!!(…) && (`, `{wizardHarness !== null && …`, and a ternary. All of them
+  // name the pick BEFORE the connection gate, which is the property — so assert that, and
+  // leave the bare-gate negative below to catch `{serverHarnessConnected && (` itself.
+  const regionBody = region.slice(region.indexOf('>') + 1)
+  const pickAt = regionBody.indexOf('wizardHarness')
+  const connAt = regionBody.indexOf('serverHarnessConnected')
+  assert.notEqual(connAt, -1,
+    'the caption inside the always-mounted region must be gated on the connection at all — '
+    + 'otherwise the line never appears')
+  assert.ok(pickAt !== -1 && pickAt < connAt,
+    'the caption inside the always-mounted region must require a picked harness BEFORE it '
+    + 'requires the connection — otherwise #14907 P1 returns and the sentence prints on a page '
+    + 'where no harness has been picked. Any spelling is accepted as long as the pick comes '
+    + 'first; observed: ' + JSON.stringify(regionBody.slice(0, 120)))
   assert.doesNotMatch(region, /\{\s*serverHarnessConnected\s*&&\s*\(/,
     'a bare connection gate must not return — it prints the sentence with no harness picked, '
     + 'which is the #14907 P1 bug rather than its fix')
