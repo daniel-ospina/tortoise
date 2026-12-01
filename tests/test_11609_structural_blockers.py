@@ -1002,12 +1002,14 @@ NO_CONTAINER_DESTINATIONS = {
     # `tortoise_graph_overview(section="graphs")`). Their `NO_CONTAINER_YET` reason was
     # "the destination is not a live MCP door", and it stopped being true in that batch.
     #
-    # The two that remain have NO MCP destination at all — `tenancy:` and `sdk:` are a
-    # router and an SDK method, never a tool — so they cannot be FORWARDED; removing them is
-    # an ARCHIVE batch (owner ruling 2026-11-12), which is a different mechanism and a
-    # different change.
+    # The one left has NO MCP destination at all — `sdk:` is a method, never a tool —
+    # so it cannot be FORWARDED; removing it is an ARCHIVE batch (owner ruling
+    # 2026-11-12), which is a different mechanism and a different change.
+    #
+    # ⛔ `tortoise_org_create` (`tenancy:create_memory_graph`) LEFT this map in #11609
+    # lane P12: its archive is the change that made the entry false, so the destination
+    # row went with it.
     "tortoise_ingest": "sdk:write_knowledge_batch",
-    "tortoise_org_create": "tenancy:create_memory_graph",
 }
 
 

@@ -154,9 +154,17 @@ class TestContextVarsAndSdk:
 
     def test_http_allowed_populated_default_deny(self):
         from tortoise.mcp_auth import HTTP_ALLOWED
-        assert "tortoise_org_create" not in HTTP_ALLOWED
-        assert "tortoise_backfill_v25" not in HTTP_ALLOWED
+        from tortoise.tool_registry import TOOL_REGISTRY
         assert "tortoise_ingest_corpus" not in HTTP_ALLOWED
+        # ⛔ A LIVE, NON-SERVABLE TOOL, not a remembered one (#11609 lane P12). This
+        # spot-check used to name `tortoise_org_create`, which the registry no longer
+        # carries — a "not in the allow-list" assertion over a nonexistent name is
+        # vacuously true and proves nothing. Read the excluded set off the declaration
+        # instead, so the claim is that the allow-list excludes what the registry
+        # declares unservable.
+        excluded = {e.name for e in TOOL_REGISTRY if not e.http_policy}
+        assert "tortoise_index_sources_from_directory" in excluded
+        assert not (excluded & HTTP_ALLOWED), sorted(excluded & HTTP_ALLOWED)
         # ⛔ A LIVE WRITE DOOR, not a remembered one: this spot-check is here to prove
         # the allow-list is POPULATED with writes, so it must name a door the registry
         # still advertises. It named `tortoise_create_point` until #11609 lane P1

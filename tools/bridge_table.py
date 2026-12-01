@@ -272,7 +272,12 @@ DESTINATION = {
     # `REMOVED_IN_BATCH_1` — the record of WHY a name left, which no validator can read
     # once the registry no longer carries it.
     # ── Tenancy / admin ─────────────────────────────────────────────
-    "tortoise_org_create": "tenancy:create_memory_graph",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_org_create` (batch `b12-last-three`):
+    # account provisioning is not on the MCP (settled 2026-09-22) and the door was
+    # excluded from tenant HTTP, so it had no tenant caller to preserve. Its
+    # destination rows and its reason left together — the reason is
+    # `REMOVED_IN_LAST_THREE` below, which a reader searching "why can't I call X?"
+    # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
 }
@@ -372,6 +377,24 @@ REMOVED_IN_BATCH_1: dict[str, str] = {
         "settled 2026-09-22 — SDK/REST only and POST-BETA (#4663); the "
         "tenant-visible WRITE is preserved there (`POST /v1/packs/manifests`) rather "
         "than folded into an operator-only tool. ARCHIVED in #11609 batch 1"
+    ),
+}
+
+#: The three doors #11609 lane P12 REMOVED with no destination at all — the
+#: residue where the approved destination is not an MCP door, so no pointer inside
+#: `TOOL_REGISTRY` could name it. Same contract as `REMOVED_IN_BATCH_1`: NOT read by
+#: the validator (the names are gone from the registry, so there is nothing left to
+#: validate) and kept because the reason a name left is what "why can't I call X?"
+#: has to find. Each is ARCHIVED under `archive/mcp-tools/b12-last-three/<tool>.py`
+#: (owner ruling 2026-11-12: everything outside the approved 27 is removed, not
+#: forwarded).
+REMOVED_IN_LAST_THREE: dict[str, str] = {
+    "tortoise_org_create": (
+        "account tenancy is not on the MCP (settled 2026-09-22) and this door was "
+        "already excluded from tenant HTTP — it answered only a stdio caller. "
+        "Provisioning is the console path (`POST /internal/provision`) and the "
+        "approved SDK tenancy block (`create_memory_graph`, row 29). ARCHIVED in "
+        "#11609 lane P12"
     ),
 }
 
