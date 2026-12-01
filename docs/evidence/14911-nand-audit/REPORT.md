@@ -12,9 +12,9 @@ ownedBy: epistemic-team
 
 # NAND operator audit — what the 44 / 50 actually are
 
-**The question.** `#14922`'s report (§5.1, §6, §7) reports NAND contradiction operators reaching
-*"44–50 across the two after runs, in 10 of 13 tiers (15–18 of the 26 tier-profile runs), on a corpus
-that declares two NAND pairs"*. That claim rested on **two representative
+**The question.** `#14922`'s report (§1, "The answer in one paragraph") reports NAND contradiction
+operators reaching *"44–50 across the two after runs, in 10 of 13 tiers (15–18 of the 26 tier-profile
+runs), on a corpus that declares two NAND pairs"*. That claim rested on **two representative
 examples and a counter**. This bundle settles it: every operator is enumerated, every one is
 classified, and the instrument is fixed so the number can be *scored* rather than told.
 
@@ -260,7 +260,7 @@ only that path**, which made the population look like 44–50 rather than 63 / 5
 
 ## 5. The instrument hole, and the fix
 
-**The hole.** Ref 13 (`nand_false_positives ≤ 1`) is a false-positive bar over the corpus's **two**
+**The hole.** Ref 13 (`nand_false_positives ≤ 1`) is a false-positive bar over `T-nand`'s **two**
 declared `paraphrase_pairs`, and it had **never fired**: no negative survived "resolved AND
 undisputed". A run that minted fifty contradicting operators across eleven other tiers still reported
 *NAND holds*. The re-run's §6 named this blind spot; this lane closed it.

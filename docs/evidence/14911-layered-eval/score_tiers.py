@@ -780,7 +780,7 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
     # 6b. NAND PRECISION over the tier's DECLARED adjudication (row 24)
     #
     # ⛔ WHY THIS EXISTS (#14911, measured 2026-12-01). Row 13 is a false-positive bar over
-    # the tier's declared `paraphrase_pairs` — TWO pairs in the whole corpus — and it had
+    # the tier's declared `paraphrase_pairs` — TWO, in `T-nand`, the tier it is scoped to — and it had
     # never fired, because no negative survived "resolved AND undisputed". So a run could
     # mint fifty contradicting operators on text that declares two contradictions and the
     # instrument still reported "NAND holds": one tier's tallies are PASS while the write

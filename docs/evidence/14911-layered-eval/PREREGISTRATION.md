@@ -217,7 +217,7 @@ results, and adding a bar is exactly that kind of act — so it is recorded here
 reason, and every number the earlier run produced stays visible above. A reader who disagrees can
 see which rows were added and re-score with or without them.
 
-**8.1 Why a bar was needed at all.** Row 13 is a false-positive bar over the corpus's TWO declared
+**8.1 Why a bar was needed at all.** Row 13 is a false-positive bar over `T-nand`'s TWO declared
 `paraphrase_pairs`, and it had never fired: no negative survived "resolved AND undisputed". An
 independent audit of the `#14922` after runs (`docs/evidence/14911-nand-audit/`) found two defects in
 that arm and one hole:

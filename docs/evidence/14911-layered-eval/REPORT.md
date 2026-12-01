@@ -10,8 +10,8 @@ instance** · **Model:** `deepseek-v4-flash` (the extraction default; the provid
 clock.
 
 **Thresholds:** `PREREGISTRATION.md` at `8cded3eb160b`, committed and posted on the issue
-(comment 7291642095) **before the first execution**. Nothing in it was edited after the run; two
-disclosures that a reader must see are in §7.
+(comment 7291642095) **before the first execution**. Nothing in its **§1–§6** was edited after the
+run; the disclosures a reader must see are §7 and the dated §8 addendum.
 
 Every write went through `mine_knowledge_from_session`; every read through `graph_overview`,
 `search_knowledge`, `get_entity`, `explore_connections` or `list_knowledge` — the SDK doors the MCP
@@ -406,10 +406,11 @@ manufactured failure or a manufactured pass** — and each is pinned by a test i
 - provenance edges (`aboutObject`/`aboutSubject`) were excluded from the written-edge population.
 
 **No threshold was changed. No ground-truth expectation was changed except the disclosed label
-defect. `PREREGISTRATION.md` was reformatted for the repo's markdown lint and nothing else** — the
-CI `docs` gate reddens on MD022/MD032, so blank lines were added around headings and lists, and
-`git diff --ignore-blank-lines -w` on that file is **empty**: no threshold, rule or definition moved.
-A one-line check a reviewer can run:
+defect. `PREREGISTRATION.md`'s §1–§6 were reformatted for the repo's markdown lint and nothing else**
+— the CI `docs` gate reddens on MD022/MD032, so blank lines were added around headings and lists. The
+one substantive addition is the **dated §8 addendum** (row 24 and the role-pair scoring definition),
+disclosed in §9 below. A one-line check a reviewer can run, which with whitespace ignored shows that
+addendum and nothing else:
 
 ```text
 git diff --ignore-blank-lines -w 8cded3eb160b -- docs/evidence/14911-layered-eval/PREREGISTRATION.md
@@ -446,7 +447,7 @@ loose to say anything. That looseness is exactly why the row below was added rat
 (tightening a bar after seeing results is what a pre-registration forbids).
 
 **9.3 Row 24 — NAND precision, over every operator every tier wrote (bar ≥ 0.90).** Ref 13 is a
-false-positive bar over the corpus's **two** declared `paraphrase_pairs`; a run that minted fifty
+false-positive bar over `T-nand`'s **two** declared `paraphrase_pairs`; a run that minted fifty
 contradicting operators in the other eleven tiers still reported "NAND holds". Row 24 measures the
 quantity that bar was about, over the population that matters: **every NAND operator the run wrote,
 in every tier**, scored against a per-tier `expect.nand_ground_truth` declaration that says, for each
