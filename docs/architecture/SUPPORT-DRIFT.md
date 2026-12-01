@@ -632,7 +632,10 @@ Every read of a commitment — a feature, a plan, a goal, a vendor, a decision �
 
 ```jsonc
 "support": {
-  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED, see below
+  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the derivation rule is NOT yet
+                                                                        //   specified; recorded as an open finding on `#14404`
+                                                                        //   (a band or a branch chosen here would be a design
+                                                                        //   decision, not a wording fix).
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
   "moved":  -0.42,                             // the change in this node's confidence since "since"
   "chain": [                                    // the link that moved, and what it moved through
