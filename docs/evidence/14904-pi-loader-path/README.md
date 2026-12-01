@@ -1,3 +1,14 @@
+---
+title: "Evidence — #14904, which file each pi MCP loader reads (and what the installer wrote)"
+type: evidence
+domain: platform
+doc_status: final
+created: 2026-12-01
+subjects.team: epistemic-team
+aboutSubjects: Tortoise MCP onboarding, pi coding agent loader paths
+aboutObjects: "#14904, #14933, mcp_selfcheck.py, harness_onboard.py, HARDCASE: loader-path defect class"
+---
+
 # #14904 — which file each pi loader reads, and what the installer wrote
 
 **Status:** evidence record for the fix in this PR. Every path and line number below was read at the
