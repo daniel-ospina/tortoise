@@ -1,0 +1,23 @@
+# #14911 — NAND operator audit (evidence bundle)
+
+Settles `#14922`'s claim that *"NAND goes over-firing: 0 → 44–50"* with a measured rate instead of
+two examples, and closes the instrument hole that made the claim unfalsifiable.
+
+**Read [`REPORT.md`](REPORT.md) first.** [`TABLE.md`](TABLE.md) is the deliverable: every NAND operator
+the two after runs wrote — 131 rows, nothing sampled — with both statements verbatim, the class it
+carries and the sentence that justifies it.
+
+| piece | what it does |
+|---|---|
+| `enumerate_nand.py` | builds the population from the committed artifacts of `../14911-rerun-stages14/` — **no graph, no socket, no model call**. Two populations, because they differ: `dispatch` (the rows `stats.nand_contradictions` counts — the report's 44 / 50) and `graph_only` (NAND operator points the read-back holds that no dispatch decision accounts for) |
+| `classify_nand.py` | the three-way classification — (a) stated alternative / (b) options of one decision / (c) spurious with a named subtype — from a **declared per-tier role matrix**, so the adjudication is auditable cell by cell. An unresolved role fails the run rather than being bucketed |
+| `sync_corpus_ground_truth.py` | writes that adjudication into `../14911-layered-eval/corpus/corpus.json` as each tier's `expect.nand_ground_truth`; `--check` fails if the corpus and the adjudication drift, so the audit and the instrument cannot disagree |
+| `nand-operators.json`, `nand-classification.json` | the machine-readable population and labels |
+| `rescored-{before,after-run1,after-run2}.json` | the **existing** run artifacts re-scored under the amended scorer (`score_tiers.py --artifacts … --out …`), so the instrument added after the runs produces a number for the runs already in hand |
+
+**The headline numbers.** The counted population is **4.3 %** correct (4 of 94); the population the
+counter cannot see is **70.3 %** correct (26 of 37). Class (b) — "the count is right and the
+denominator was wrong because NAND also means mutually exclusive options" — is **zero**: the largest
+option set in this corpus is *k* = 2, so the option reading can supply at most one correct operator per
+decision. NAND precision over every operator written drops **0.565 / 0.609 → 0.295 / 0.235** across the
+regression, and fails the new pre-registered bar (≥ 0.90) in every sample.

@@ -462,7 +462,6 @@ profile; row 24 added FAIL), and the deterministic NLI-triage denominator moved 
 declared-token fix resolves one more pair — both are measurement changes, recorded here rather than
 diffed away.
 
-
 ## 8. What would falsify this report
 
 - Re-running at a later head and finding `T-same-name` over-merges → the guard's mechanism changed.

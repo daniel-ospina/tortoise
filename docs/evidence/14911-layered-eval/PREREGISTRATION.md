@@ -261,4 +261,3 @@ a matcher, and each is disclosed in `REPORT.md` §9. The new row reads **0.609 F
 **8.4 It is a bar, and it can fail.** Re-scored on the `#14922` after runs the same metric reads
 **0.295** and **0.235**, against **0.565–0.609** on the head before them. That is the number row 13
 was never able to produce.
-

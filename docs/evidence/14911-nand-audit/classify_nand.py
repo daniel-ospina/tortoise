@@ -641,7 +641,9 @@ def main(argv: list[str]) -> int:
         key = (row["run"], row["tier"], row["profile"], row["source"])
         if key != current:
             current = key
-            lines += ["", f"### {key[0]} · {key[1]} · {key[2]} · {key[3]}", ""]
+            if lines and lines[-1] != "":
+                lines.append("")
+            lines += [f"### {key[0]} · {key[1]} · {key[2]} · {key[3]}", ""]
         klass = CLASS_NAMES.get(row["class"], row["class"])
         subtype = f" ({row['subtype']})" if row["subtype"] else ""
         lines.append(f"- **{klass}{subtype}** — {row['why']}")
