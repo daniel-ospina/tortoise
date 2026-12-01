@@ -200,7 +200,7 @@ def tier_table(before_names: list, after_names: list, bundles: dict) -> list[str
                                    ("PASS", "FAIL", "UNMEASURED")) or "—")
         lines.append(f"| **{tier}** | " + " | ".join(cells) + " |")
     lines.append("\n`P` PASS · `F` FAIL · `U` UNMEASURED, over that tier's pre-registered rows "
-                 "(18 rows over 13 tiers × 2 profiles; see the table above for the rows).")
+                 "(36 rows over 13 tiers × 2 profiles; see the table above for the rows).")
     return lines
 
 

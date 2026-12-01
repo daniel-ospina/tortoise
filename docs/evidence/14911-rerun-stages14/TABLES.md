@@ -102,7 +102,7 @@
 | **T-minutiae** | 0P, 0F, 2U | 0P, 0F, 2U | 0P, 0F, 2U | 0P, 0F, 2U |
 | **(all tiers)** | 2P, 1F, 3U | 2P, 1F, 3U | 2P, 1F, 3U | 2P, 1F, 3U |
 
-`P` PASS · `F` FAIL · `U` UNMEASURED, over that tier's pre-registered rows (18 rows over 13 tiers × 2 profiles; see the table above for the rows).
+`P` PASS · `F` FAIL · `U` UNMEASURED, over that tier's pre-registered rows (36 rows over 13 tiers × 2 profiles; see the table above for the rows).
 
 ## Every measured metric
 

@@ -96,14 +96,15 @@ the flips inside one arm are the yardstick:
 So **±3 rows of tally movement is inside the instrument's own variance**, and only rows whose AFTER
 samples are disjoint from the BEFORE samples are treated as moved. Two rows pass that test:
 **ref 3** and **ref 4** (`relation_recall` on `T-cross-sentence` / `T-cross-paragraph`,
-product-strategy) — and **ref 19** moves in value (precision 0.136 → 0.269/0.273) while its verdict
+product-strategy) — and **ref 19** moves in value (precision 0.200 / 0.136 → 0.269 / 0.273,
+recorded / fresh BEFORE) while its verdict
 stays FAIL. Everything else that looks like movement (refs 8, 14, 17) flips in the *other* arm too,
 in the opposite direction, or both; none of them is evidence about stages 1–4.
 
 **The AFTER arm is also much more reproducible than the BEFORE arm on the metrics that matter**:
 `hasPart` found = 5 in both after runs (aggregate precision 1.000, recall 0.3125 in both);
-deterministic predicate-selection agreement 0.3125 in both; the BEFORE arm gave 1 and 3 found,
-0.0625 agreement. That is a property worth naming: the deterministic band replaced a
+deterministic predicate-selection agreement 0.3125 in both; the BEFORE arm gave 3 and 1 found,
+**0.1875 / 0.0625** agreement (recorded / fresh). That is a property worth naming: the deterministic band replaced a
 model-dependent choice with a declared one, so the *same text* now yields the *same edge*.
 
 ---
@@ -157,7 +158,7 @@ fixed *the same* defect (orientation), and both now beat their bars (0.6 and 0.4
 |---|---|---|---|---|
 | BEFORE (recorded) | 1.000 | 0.3953 | misses | +1.000 **PASS** |
 | BEFORE (fresh) | 1.000 | 0.4518 | misses | +1.000 **PASS** |
-| AFTER run 1 | 1.000 | 0.4677 | misses | +1.000 **PASS** |
+| AFTER run 1 | 1.000 | 0.4518 / 0.4677 *(core / product-strategy)* | misses | +1.000 **PASS** |
 | AFTER run 2 | 1.000 | 0.4518 | misses | +1.000 **PASS** |
 
 The design's claim — an NLI path beats similarity on contradiction — **holds on this tier and did
@@ -244,9 +245,11 @@ rendered as a measured `0` is exactly the class this report polices elsewhere, s
 
 **The symmetric evidence that IS present in both arms says the same thing without the missing-key
 hazard.** `stats.operators`, summed over every tier, is a key both heads emit: **68 (BEFORE fresh) →
-142 (run 1) / 143 (run 2)** — and `T-nand` alone **1 → 13 / 11**. Whatever the contradiction counter
-counts, the write path mints roughly **twice** the operators after stages 1–4, and the after arm's
-contradictions are the majority of that growth on the tiers that declare none.
+142 (run 1) / 143 (run 2)** — and `T-nand` alone **1 → 13 / 11** on core (**5 → 17 / 16** across both
+profiles). The write path thus mints roughly **twice** the operators after stages 1–4, and the
+contradictions are the largest single component of that growth: **39 of the 50** (run 1) and **34 of
+the 44** (run 2) sit on tiers that declare **no** NAND pair at all — 11 and 10 respectively land on
+the two tiers that do.
 
 The corpus declares **two** NAND pairs (`T-nand`, one; `T-evidence-ordering`, one), each exercised on
 both profiles — **four per run**. Examples from the artifacts:
@@ -307,7 +310,7 @@ caller; the source axis reads UNKNOWN).
 
 **And the one regression is where the design is most confident.** The contradiction path — the thing
 `#14913` called the mechanism's strongest result — now writes 44–50 NAND operators across a corpus
-that declares four NAND pairs per run, using a token-overlap rule at cosine 0.09–0.19, while minting
+that declares two NAND pairs (four pair-exercises per run), using a token-overlap rule at cosine 0.09–0.19, while minting
 twice the operators overall (68 → 142/143). That is worse than not measuring it: the pre-registered
 false-positive row is UNMEASURED, so the tally moved up while the write path got less trustworthy in
 the dimension the product sells. ⚠️ The attribution is **one-sided**: the BEFORE arm never carried a
