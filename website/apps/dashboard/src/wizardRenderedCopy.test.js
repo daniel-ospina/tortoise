@@ -151,6 +151,26 @@ test('#4885: the wizard prose population is exactly the pinned census', () => {
     'the OAuth connector note must be enumerated and rendered')
 })
 
+test('#14918: the UNPICKED harness renders exactly as the claude leaf does', () => {
+  // ⛔ review cycle 6: `null` is what the wizard starts with (#14907), and the
+  // rendered world only enumerated real leaves — so the archived block could
+  // emit `--harness null` with a green rendered pin. The invariant that makes
+  // the leaf fallback safe is that "nothing picked" is INDISTINGUISHABLE from
+  // `claude` in the payload: byte-identical, not merely non-throwing.
+  const node = observed.find((r) => r.family === 'snippet' && r.children.includes('HARNESS_INSTALL'))
+  assert.ok(node, 'the archived snippet must be enumerated')
+  const textFor = (arm) => {
+    const hit = node.renders.find((c) => c.label.startsWith(`wizardHarness=${arm},`))
+    assert.ok(hit, `the world must render the snippet for wizardHarness=${arm}`)
+    return hit.text
+  }
+  const unpicked = textFor('null')
+  assert.equal(unpicked, textFor('"claude"'),
+    'the unpicked arm must render exactly the claude payload (the archived leaf fallback)')
+  assert.ok(!/--harness null|harness null/.test(unpicked),
+    'the unpicked payload must never name a null harness')
+})
+
 test('#4885: the pin records the same world it was rendered in', () => {
   // The snapshot's `world` is the documentation a reviewer reads to know which
   // arms the pin covers; if it is not compared it can drift from the code silently.

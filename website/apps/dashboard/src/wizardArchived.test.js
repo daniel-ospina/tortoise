@@ -18,6 +18,19 @@ import { dirname, join } from 'node:path'
 // here would drift from the probe's `plugins`.
 import { parseModule } from './wizardRenderedCopy.js'
 
+// Mirrors `stripBlockAndWholeLineComments` in wizardConnectTripwire.test.js
+// (that one is module-local there; #3102 tracks unifying both onto
+// ./testSupport.js). Block comments MUST go: a `/* … */` inside the JSX can
+// otherwise satisfy a source pin while the code beside it does something else —
+// measured at review cycle 6.
+function stripBlockAndWholeLineComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n')
+}
+
 // ⛔ #14918 review cycle 4. `wizardHarness` starts NULL now (nothing is
 // pre-selected) and #14907 deleted the mount effect that used to re-seat it.
 // The archived rollback block is the ONE place that dereferences it as a KEY —
@@ -27,10 +40,13 @@ import { parseModule } from './wizardRenderedCopy.js'
 // path this whole file exists to protect. Measured at `48b16901b1`:
 // `HARNESS_INSTALL[null] === undefined` and calling it throws TypeError.
 test('#14918: the archived block never dereferences the potentially-null wizard harness', () => {
-  // strip line comments: this pin NAMES the crash in prose, and a comment
-  // must never satisfy (or fail) a source pin about code.
+  // ⛔ review cycle 6: a LINE-comment strip was not enough — a BLOCK comment
+  // inside the JSX still counted toward the occurrence assertions below, so a
+  // mutant could hardcode one half of the copied payload behind a `/* … */` that
+  // satisfied the count while the code disagreed with itself. Strip both, with
+  // the same helper the sibling pin uses.
   const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
-  const src = raw.replace(/^\s*\/\/.*$/gm, '')
+  const src = stripBlockAndWholeLineComments(raw)
   // The two sites that THROW: `HARNESS_INSTALL[null]` is undefined, so calling
   // it is a TypeError. (Measured for the neighbours: `HARNESS_SKILLS(null)`
   // returns its normal string, every other table read is undefined behind a
@@ -38,6 +54,13 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
   // safe and must NOT be "fixed" into noise.)
   assert.equal((src.match(/HARNESS_INSTALL\[wizardHarness \|\| 'claude'\]\(harnessKey\)/g) || []).length, 2,
     'both HARNESS_INSTALL call sites must fall back to a real leaf on a null pick')
+  // …and the COPY site specifically: a count anywhere in 14k lines cannot see
+  // that the two halves of the payload a user copies disagree. review cycle 6
+  // measured exactly that mutant surviving (display half on the shared leaf, the
+  // `wizardCopy(...)` half hardcoded).
+  assert.match(src,
+    /wizardCopy\(HARNESS_INSTALL\[wizardHarness \|\| 'claude'\]\(harnessKey\) \+ HARNESS_SKILLS\(wizardHarness \|\| 'claude'\)/,
+    'the payload a user COPIES must be built from one leaf, like the one displayed')
   assert.doesNotMatch(src, /HARNESS_INSTALL\[wizardHarness\]\(/,
     'a bare table lookup on the raw state throws (a white screen on rollback)')
 
@@ -54,6 +77,18 @@ test('#14918: the archived block never dereferences the potentially-null wizard 
     assert.doesNotMatch(src, new RegExp(tbl + '\\.includes\\(wizardHarness\\)'),
       `${tbl} must read the same leaf (a null membership test silently drops the skills note)`)
   }
+
+  // ⛔ review cycle 6: the CONTENT reads all shared the leaf while the AFFORDANCE
+  // still read the raw state — so on rollback the block rendered the 'claude'
+  // payload under a tab row with NOTHING selected, reviving the silent default
+  // #14907 removed ("the whole connect page rendered at once — instructions for a
+  // harness the user had not chosen"). Measured: a mutant making every legacy tab
+  // render ' active' left the whole suite green before this pin.
+  assert.match(src,
+    /className=\{'harness-tab' \+ \(\(wizardHarness \|\| 'claude'\) === h \? ' active' : ''\)\}/,
+    'the legacy tab row must mark the SAME leaf the payload is built from')
+  assert.doesNotMatch(src, /\('harness-tab' \+ \(wizardHarness === h \? ' active' : ''\)\)/,
+    'a tab row reading the raw state shows no selection while showing claude copy')
 })
 
 const __dirname = dirname(fileURLToPath(import.meta.url))

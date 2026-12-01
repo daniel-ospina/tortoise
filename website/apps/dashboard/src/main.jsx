@@ -2404,14 +2404,17 @@ function claimIntentInFlight() {
   // white-screen). `capNotice` and `wizardHarness` are both declared above.
   // ⛔ #14918 review cycle 5: this proxied "the connect step offered a picker"
   // with `wizardFork === 'self'`, but the picker's own gate is `!isBuildFork &&
-  // !capNotice` — and `handleWizardFork('unsure')` jumps to the connect step
-  // WITHOUT setting `wizardFork`, so a user who took that fork, went back, and
-  // picked a harness reached the done page with the pick denied: the heading
-  // degraded to "Finish connecting" and the body read "We haven't seen your
-  // agent call Tortoise yet" after they had named it. Gate on the fact being
-  // claimed — a harness was ACTUALLY picked, and the arm that offers the picker
-  // is the one rendering — so the "never name a harness the branch did not
-  // offer" guarantee still holds: no picker, no `wizardHarness`, no name.
+  // !capNotice` — and `handleWizardFork('unsure')` LANDS ON THE DONE STEP
+  // (index 4, `setWizardStep(4)`) and never sets `wizardFork`. That page's own
+  // "← Go back to the setup steps" control calls `setWizardStep(2)`, which
+  // reaches the PICKER with `wizardFork` still `''` — so a user who took the
+  // unsure fork, went back and picked a harness arrived at the done page with
+  // the pick DENIED: the heading degraded to "Finish connecting" and the body
+  // read "We haven't seen your agent call Tortoise yet" after they had named it.
+  // Gate on the fact being claimed — a harness was ACTUALLY picked, and the arm
+  // that offers the picker is the one rendering — so the "never name a harness
+  // the branch did not offer" guarantee still holds: no picker, no
+  // `wizardHarness`, no name.
   const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness
   const doneHarnessName = harnessPickEstablished
     ? (knownHarnessName(wizardHarness) || 'your agent')
@@ -10914,7 +10917,7 @@ function claimIntentInFlight() {
                       <div className="harness-tabs">
                         {HARNESS_ORDER.map((h) => (
                           <button key={h} type="button"
-                            className={'harness-tab' + (wizardHarness === h ? ' active' : '')}
+                            className={'harness-tab' + ((wizardHarness || 'claude') === h ? ' active' : '')}
                             onClick={() => { setWizardHarness(h); setWizardCopied(''); setCopiedStep('') }}>
                             {HARNESS_NAMES[h]}
                           </button>
