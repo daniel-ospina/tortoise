@@ -661,7 +661,7 @@ def test_a_project_override_of_enabled_false_names_the_PROJECT_layer(
     verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
     assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
     assert ".pi/mcp.json" in verdict.detail, verdict.detail
-    assert str((project / ".pi" / "mcp.json")) in verdict.fix, (
+    assert str(project / ".pi" / "mcp.json") in verdict.fix, (
         f"the remedy must name the file that carries the override: {verdict.fix}")
 
 
