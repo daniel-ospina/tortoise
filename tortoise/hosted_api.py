@@ -45291,10 +45291,20 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
       ``_DASHBOARD_WRITABLE_STEPS``); the non-step FLOW ops below keep the
       dual-auth lane.
     - fork → SET-UNTIL-COMPLETE (#14907): first write wins, same-value replay
-      200, a DIFFERENT answer replaces the value with 200 while the node's
-      `status` is not `complete` — and is 409 once it is (the answer stays
-      frozen from then on; a node with no `status` reads as ACTIVE, because
-      the absence of the server-owned status is not evidence of completion).
+      200, a DIFFERENT answer replaces the value with 200 while setup is NOT
+      finished — and is 409 once it is (the answer stays frozen from then on).
+      ⛔ "Finished" here is the WIRE's answer (`resolve_wire_completion`: the
+      server-owned node `status` is `complete`, OR the grandfathered window —
+      node not complete, ZERO agent step edges, jsonb `onboarding_complete`
+      true), NOT the node column alone. A node with no `status` reads as ACTIVE
+      for the created node, because the absence of the server-owned status is
+      not evidence of completion; but an org the endpoint already reports as
+      `onboarding_complete: true` through the grandfathered window is FROZEN,
+      and a change there is 409 — see
+      `tests/test_onboarding_state_split_checkpoint.py::
+      test_endpoint_fork_write_refuses_when_the_MIRROR_says_complete` and the
+      state-layer note ("WHAT \"COMPLETE\" MEANS HERE IS THE WIRE'S ANSWER,
+      NOT THE NODE COLUMN").
     - compact → set-once (first write wins; same-value replay 200; changed →
       409): it is computed from real memberships, not asked, so there is no
       condition under which a different value would be a correction.
