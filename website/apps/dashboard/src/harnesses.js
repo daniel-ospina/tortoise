@@ -542,8 +542,10 @@ tortoise install cursor
 //     only render site is the Settings mount's collapsed `details.manual-install`
 //     disclosure in `harnessStatusCard.jsx` (the row itself lives there, not in
 //     `main.jsx`) — NOT the copy a user pastes for capture any more (#3513 §2).
-//     The wizard mount renders `CAPTURE_INSTALL_POINTER` instead, and the
-//     install itself runs in the agent prompt (`wizardPromptText` →
+//     #14907 replaced the row's install pointer with the ACTION SENTENCE
+//     (`captureStatus.js` `captureRecordSentenceForHarness`: "Start recording …
+//     run `tortoise record on --harness <h>`"), and the install itself runs in
+//     the agent prompt (`wizardPromptText` →
 //     `ONBOARDING_INSTRUCTIONS` → the served `tortoise-onboarding/SKILL.md` §5,
 //     `tortoise install <harness>`; #1728 / #3754 / #3517);
 //   * `website/docs.html` — the public install commands for a manual setup.
@@ -726,13 +728,14 @@ export const HARNESS_CONTINUE_LABEL = {
 // (extracted from HARNESS_INSTALL so a reader sees only the capture step, not
 // the full MCP setup). claude = in-repo hooks install; pi = extension
 // copy-install.
-// #3513 §2: these are NO LONGER rendered INLINE in the Memory-sources row. The
-// shared row renders the POINTER on every surface, and only the SETTINGS mount
+// #3513 §2 / #14907: these are NO LONGER rendered INLINE in the Memory-sources
+// row. The row renders the ACTION SENTENCE (a sentence to hand the agent, the
+// shape every other step in this product uses), and only the SETTINGS mount
 // renders these steps, collapsed, inside its `details.manual-install`
 // disclosure (a Settings-first user has no other path to them). A reader who
-// never opens it is not pointed at the recipe at all — the agent prompt
-// installs the recorder (epic #1714 decision #2; see captureStatus.js
-// CAPTURE_INSTALL_POINTER for the live carrier).
+// never opens it is not pointed at the recipe at all — the agent installs the
+// recorder (epic #1714 decision #2; see captureStatus.js
+// `captureRecordSentenceForHarness` for the live carrier).
 export const HARNESS_CAPTURE_INSTALL = {
   claude: `${CLAUDE_CAPTURE_NOTE}
 # Install from your Tortoise checkout:
@@ -776,38 +779,31 @@ export const HARNESS_CAPTURE_REASON = {
   chatgpt: "ChatGPT connects from its own cloud — session capture isn't available for it",
 }
 
-// #1728 (Task 17): receipt/probe labels for the 4-state capture status
-// (shared by the wizard step-1 and the dashboard panel).
+// #1728 (Task 17): receipt/probe labels for the 4-state capture status.
 //
-// #3700: two states in this table are derived from a per-harness onboarding
-// key whose harness is the CALLER's DECLARATION, not a server observation:
-//   * `active` reads `session_capture_receipt_<harness>` — `body.harness` on a
-//     fresh session (an authenticated agent self-report), or the Session's
-//     STORED harness on a re-capture when it has one (itself recorded from the
-//     declaration that first stamped it); a Session with no stored harness
-//     falls back to the current caller's declaration (`stored or claimed`);
-//   * `waiting` reads `install_probe_<harness>` — `body.harness` on the
-//     install-probe POST the installed artifact fires.
-// Either way the harness is a caller declaration. No credential→harness binding
-// exists (a `tt_`/`tk_` key carries no harness), so the server never OBSERVES
-// which harness captured or installed; it observes that a credential reached
-// it. So the attribution is NOT baked into these state words — it is rendered
-// by `harnessAttributionForHarness` (captureStatus.js) next to the harness name,
-// which is where a self-reported harness belongs. The state VOCABULARY, the key
-// spellings and these state words are unchanged.
+// ⛔ #14907 NARROWED THIS TABLE'S JOB. It used to be "the rendered state word",
+// read by Settings → Memory sources AND by the done screen. The ROW now renders
+// its own vocabulary (`CAPTURE_ROW_STATE_WORD` in captureStatus.js: `Recording` /
+// `No sessions yet` / `Off`) because the words here were diagnostics a user
+// could not read — the owner's words: "not observed (no idea wtf that means)".
+// What survives here is the sentence the DONE screen prints ("Session capture is
+// <label>."), which needs a different grammatical shape from a row's pill and is
+// pinned by `tests/e2e/test_dashboard_onboarding.py`; the STATE VOCABULARY, the
+// key spellings and that sentence are unchanged.
 //
-// `install-pending` is not in this group: it is the fall-through when NEITHER
-// per-harness STATE key (`session_capture_receipt_<h>` / `install_probe_<h>`) is
-// present, so its LABEL carries no attribution — and, #5450, it must not assert
-// NON-installation either. "not installed yet" claimed a fact the server never
-// observed and cannot observe: the browser cannot stat the user's filesystem,
-// so the ONLY install signals are the credential-bearing beacon and the capture
-// receipt, and this state means neither arrived. The label states what was
-// observed (nothing), not a conclusion drawn from its absence. A row in this
-// state can still disclose one: a recorded per-harness FAILURE
-// (`session_capture_last_error_<h>`) is itself a per-harness signal, and
-// `harnessAttributionForHarness` attributes the row for it.
-export const HARNESS_ATTRIBUTION = 'harness reported by your agent'
+// #3700 still holds for both: `active` reads `session_capture_receipt_<harness>`
+// and `waiting` reads `install_probe_<harness>` — each is `body.harness` on the
+// caller's own request, and no credential→harness binding exists (a `tt_`/`tk_`
+// key carries no harness), so the server never OBSERVES which harness captured
+// or installed. #14907 therefore deleted the row's attribution disclosure
+// ("harness reported by your agent") rather than keep a caveat nobody read: no
+// row claims a harness on the server's behalf, so there is nothing to caveat.
+//
+// `install-pending` must not assert NON-installation either (#5450): it is the
+// fall-through when NEITHER per-harness STATE key is present, which means the
+// server observed nothing — not that nothing is installed. The browser cannot
+// stat the user's filesystem, so the only install signals are the credential-
+// bearing beacon and the capture receipt.
 export const HARNESS_CAPTURE_STATUS_LABEL = {
   off: 'off',
   'install-pending': 'not yet observed',
