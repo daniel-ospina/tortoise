@@ -759,6 +759,75 @@ def _relays_to_the_chokepoint(callee: str | None) -> bool:
     return False
 
 
+def _calls_by_reference(source: str, name: str) -> list[int]:
+    """Line numbers of every `Call` in `source` whose func RESOLVES to `name`.
+
+    ⛔ A SUBSTRING COUNT IS NOT EVIDENCE (#14891 review F1). The one-write pin
+    graded `source.count("self._create_point(")`, which grades ONE SPELLING: a
+    second write bound a single hop away (`writer = self._create_point` +
+    `writer(…)`) carries no paren after the name and is invisible to it. Measured
+    on a two-write `_assess_source`, that pin stayed GREEN — a false PASS on the
+    exact shape it exists to refuse, which is the batch shape `_DECLARED_EXCLUDED`
+    names (`_ingest`, `_checkpoint`: one verdict cannot cover N writes).
+
+    So the count is DERIVED ON THE REFERENCE, the rule this file already states
+    for relays (`_relays_to_the_chokepoint` above): a `Call` counts when its func
+    is an `Attribute` naming it, a bare `Name`, a `Name` bound to it by assignment
+    (resolved to a FIXED POINT, so `w = chokepoint; w2 = w; w2(…)` counts), or the
+    string spelling `getattr(x, "<name>")(…)` — the idiom this repo actually uses.
+
+    ⛔ STATED LIMIT, so this does not read as completeness: a reference that
+    reaches the chokepoint through a `functools.partial`, a module-level re-export
+    (`from … import _create_point`) into another file, or a closure built in
+    another function is NOT derived here — this grades ONE method body, which is
+    the unit the pin is about. Over-inclusion is the deliberate failure
+    direction: a bound alias that is never called still counts, because a loud
+    RED is recoverable and a silent skip is not.
+    """
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(source))
+    aliases: set[str] = set()
+
+    def _is_getattr_string(expr) -> bool:
+        """`getattr(x, "<name>")` — the string spelling of the reference."""
+        if not isinstance(expr, ast.Call):
+            return False
+        if not (isinstance(expr.func, ast.Name) and expr.func.id == "getattr"):
+            return False
+        return any(isinstance(arg, ast.Constant) and arg.value == name
+                   for arg in expr.args[1:2])
+
+    def _resolves(expr) -> bool:
+        if isinstance(expr, ast.Attribute):
+            return expr.attr == name
+        if isinstance(expr, ast.Name):
+            return expr.id == name or expr.id in aliases
+        # `getattr(x, "<name>")(…)`: the func is itself a Call.
+        return _is_getattr_string(expr)
+
+    # Fixed point over assignments, so a chain of bindings is resolved however
+    # late each hop is defined.
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            if not _resolves(getattr(node, "value", None)):
+                continue
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in aliases:
+                    aliases.add(target.id)
+                    changed = True
+
+    return [node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _resolves(node.func)]
+
+
 def _quota_gated_call_sites(source: str | None = None):
     """Every `_quota_gated(...)` call, as (owner, callee, truth).
 
@@ -1333,21 +1402,30 @@ def test_assess_source_has_one_write_one_consumer_and_the_sweep_is_not_a_consume
     consumer), the sweep never reaching `_update_point`, and `_update_point` still
     consuming (which is why the sweep cannot be routed through it).
 
-    Reddens on: a SECOND `self._create_point(` call in `_assess_source` (the
-    `_checkpoint`/`_ingest` batch shape — one verdict cannot cover N writes),
-    routing the sweep through `self._update_point(`, or a `_update_point` that
+    Reddens on: a SECOND reference-derived `_create_point` call in `_assess_source`
+    — including one bound an alias hop away (`writer = self._create_point` +
+    `writer(…)`), which the old substring count was blind to (the
+    `_checkpoint`/`_ingest` batch shape — one verdict cannot cover N writes) —
+    routing the sweep through a `_update_point` call, or a `_update_point` that
     stops taking the published verdict.
     """
     from tortoise.sdk import TortoiseSDK
 
     source = inspect.getsource(TortoiseSDK._assess_source)
-    writes = source.count("self._create_point(")
-    assert writes == 1, (
-        f"`_assess_source` writes a Point {writes} times, and the declaration "
-        "above it is ONE published verdict for ONE consumer — N writes behind one "
-        "verdict is the batch shape `_DECLARED_EXCLUDED` refuses (#14891 review "
-        "F2)")
-    assert "self._update_point(" not in source, (
+    # ⛔ DERIVED ON THE REFERENCE, NOT ON ONE SPELLING (#14891 review F1). The
+    #    previous pin was `source.count("self._create_point(")`, which grades the
+    #    paren-after-the-name spelling only: a second write bound one hop away
+    #    (`writer = self._create_point` + `writer(…)`) was invisible to it, so the
+    #    pin went GREEN on a two-write door — the batch shape `_DECLARED_EXCLUDED`
+    #    exists to refuse. `_calls_by_reference` resolves the reference (and alias
+    #    chains) instead, so the count it grades is the number of WRITES.
+    writes = _calls_by_reference(source, "_create_point")
+    assert len(writes) == 1, (
+        f"`_assess_source` writes a Point {len(writes)} times (resolved calls at "
+        f"line(s) {writes}), and the declaration above it is ONE published "
+        "verdict for ONE consumer — N writes behind one verdict is the batch "
+        "shape `_DECLARED_EXCLUDED` refuses (#14891 review F2)")
+    assert not _calls_by_reference(source, "_update_point"), (
         "`_assess_source` reaches `_update_point`, which TAKES the published "
         "verdict at its top (`sdk.py:23495`) — so the `outdated` sweep would be a "
         "second consumer of a verdict its Point write already spent (#14891 "
