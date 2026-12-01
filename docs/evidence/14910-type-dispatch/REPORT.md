@@ -185,8 +185,20 @@ the measured path. The only model rung is `jev`, which is unarmed on this box (s
 
 ## 7. What this does NOT do (named, not hidden)
 
+0. **⛔ The CAPTURE path is BAND-ONLY by default.** `extract_session_v2` passes
+   neither `decider` nor `escalate`, so on a live capture the `jev` and
+   `escalated` rungs do not run and every ambiguous decision is `held` (reported,
+   never guessed). The rung is wired — `TORTOISE_S3_DISPATCH_JEV=1` constructs the
+   seam's decider and passes it — but it is OFF by default because it is a network
+   call per ambiguous decision and no JEV credential resolves on this box. The
+   records still name the rung that answered, so "band-only" is readable from the
+   capture rather than inferred from this paragraph.
 1. **The `jev` rung is unmeasured** (no credential) — the stub proves wiring, not
    accuracy. `#14911`'s reliability row stays open.
+1a. **Demoted mentions are not journalled.** The evidence record (quote, source,
+   what it supports) rides the capture receipt; nothing writes it to the graph, so
+   a caller that drops the response drops the mention. Journalling demotions as
+   Events is a write-path addition, not a change to the rule.
 2. **Store operators are not yet mitigation candidates** — the dispatch's
    mitigation search reads the CAPTURE's own operators, not the graph's, so a
    mitigation of an inference captured in an EARLIER session is out of scope
@@ -199,3 +211,31 @@ the measured path. The only model rung is `jev`, which is unarmed on this box (s
 4. **The dense cosine baseline** is UNMEASURED (`torch` /
    `sentence-transformers` absent) — the reported baseline is token cosine, the
    harder one to beat, and it is named as such in the record.
+
+## 8. The review round, and what it changed
+
+A fresh-context reviewer was dispatched against this diff (per the repo's review
+protocol). Twelve findings came back; each was **verified against the primary
+source before being applied**, and all twelve were real. They are recorded here
+because six of them changed behaviour rather than wording:
+
+| # | what was wrong | what changed |
+|---|---|---|
+| P1 | the reuse arm fired on a single cue word, so *"Alpha rotated the audit-log key once in March"* wrote **`Beta ⊃ audit-log`** — a composition the document never states | the arm now requires the reuse statement to NAME a second candidate container (measured: `once` alone is no longer enough) |
+| P1 | an unreadable PACK catalog silently narrowed the universe to core-only, so `applied: True` and every pack-typed mention was demoted `not_declared` — the receipt blamed the extractor for a read that failed | `declared_kind_universe` returns a `KindUniverse` carrying `packs_read`; the test abstains on `False` and says why |
+| P1 | the closed-choice item id did not identify the question: `impl:{i}->{i+1}` named (0,1) for both (0,1) and (0,2), and `nli:{i}-{j}` restarted per section, so ONE answer was applied to a question never asked | ids are the real indices and section-qualified (`impl:0->2`, `nli:events:0-points:1`), with a test that counts six distinct ids where the colliding form produced fewer |
+| P2 | `both` and `same` — two of the ten reuse cues — are stopwords, so the cue match could never see them | the cue match runs on a raw-token view (`_raw_tokens`) |
+| P2 | the NAND stage ran outside the per-family guards, so a mistyped `about_entities` discarded the four families' already-computed connections | guarded like every family; `batch_entities` also tolerates the `#11333` scalar mistype |
+| P2 | `already` was a declared refutation cue, and with "the answers differ" as the only other condition it wrote a NAND between two consistent statements | removed from the set, with the reason recorded beside it |
+| P2 | the mitigation exclusion compared an operator endpoint to an ENTITY NAME — disjoint ref spaces, so the arm was dead | compares against the item's own content, the space the operator's endpoints live in |
+| P2 | `admissible_predicates`' docstring named a `semantics` field it never emits; `question_scope`'s docstring described an intersection rule the code does not implement | both corrected, and `question_scope` now states the exact-set rule AND the recall cost of it |
+| P2 | "Never raises" was false for the NAND stage; "nothing is discarded" was wider than the measurement (the evidence record is not journalled) | fixed / narrowed to what is true, with the journal gap named as residual 1a |
+| P2 | `test_the_batch_is_never_lost_to_a_dispatch_failure` passed a non-list `entities`, which returns BEFORE any family runs — it could not fail for the behaviour it named | it now monkeypatches a family to raise and asserts the warning names it |
+| P2 | the capture armed neither `decider` nor `escalate`, so two of the four rungs were unreachable and the docstring said otherwise | `TORTOISE_S3_DISPATCH_JEV=1` arms the seam's decider; the default (band-only) is disclosed in §7.0 |
+
+Verified-and-cleared (not re-litigated): the MITIGATES `target_edge` shape is what
+`extractor_v2` accepts and re-emits as `target`; a MITIGATES whose target is a
+NAND cannot mint an IMPL twin; D3 rewrites the dispatch's relation names before
+`plan_relation_edges` resolves them; every containment row plans to a writable
+edge; and the wiring order (normalise → admit → dispatch → D3 → S5) matches the
+code.

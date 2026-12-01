@@ -436,6 +436,67 @@ class TestNand:
         assert [v["verdict"] for v in verdicts] == ["held"]
         assert stats["held"] == 1
 
+    def test_each_pair_is_asked_under_an_id_that_identifies_IT(self) -> None:
+        """⛔ A closed choice is id-keyed, so a colliding id applies ONE answer to a
+        question never asked. Both ids did: `impl:{i}->{i+1}` named (0,1) for
+        every pair out of point 0, and `nli:{i}-{j}` restarted per section so a
+        points pair and an events pair both read `nli:0-1`."""
+        answers: list[str] = []
+
+        def decider(items: list[tuple[str, str, Any]]
+                    ) -> tuple[dict[str, str], dict]:
+            answers.extend(i for i, _t, _o in items)
+            return {items[0][0]: NONE}, {}
+
+        # IMPL: three same-subject points, so pairs (0,1) and (0,2) both arise.
+        impl_batch = {
+            "entities": [{"name": "pricing", "kind": "core:decision"}],
+            "points": [
+                {"content": "Enterprise pricing rises because support costs "
+                            "doubled.", "about_entities": ["pricing"]},
+                {"content": "Support costs doubled, so enterprise pricing must "
+                            "rise.", "about_entities": ["pricing"]},
+                {"content": "A second support team was hired, which is why "
+                            "enterprise pricing can rise.",
+                 "about_entities": ["pricing"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        dispatch_connections(impl_batch, decider=decider)
+        # Each question is asked CHOICE_ROUNDS times, so the assertion is over
+        # the DISTINCT ids: three pairs, three ids.
+        impl_ids = sorted({a for a in answers if a.startswith("impl:")})
+        assert impl_ids == ["impl:0->1", "impl:0->2", "impl:1->2"], impl_ids
+
+        # NLI: a points scope AND an events scope, both with index 0/1.
+        # (`answers` is cleared: the IMPL batch's own scope also asked NLI
+        # questions, and this arm is about the NLI ids of THIS batch.)
+        answers.clear()
+        nli_batch = {
+            "entities": [{"name": "launch date", "kind": "core:decision"}],
+            "points": [
+                {"content": "The launch date is March.",
+                 "about_entities": ["launch date"]},
+                {"content": "The launch date is April.",
+                 "about_entities": ["launch date"]},
+            ],
+            "events": [
+                {"content": "The launch slipped from March.",
+                 "about_entities": ["launch date"]},
+                {"content": "The launch landed in April.",
+                 "about_entities": ["launch date"]},
+            ],
+            "operators": [], "relations": [],
+        }
+        dispatch_connections(nli_batch, decider=decider)
+        nli_ids = sorted({a for a in answers if a.startswith("nli:")})
+        # FOUR assertions share the subject, so one scope holds SIX unordered
+        # pairs and each must be its own question. Under the colliding id the
+        # points pair and the events pair shared `nli:0-1`, so the count fell
+        # below six — which is what makes this assertion discriminating.
+        assert len(nli_ids) == 6, nli_ids
+        assert all(i.count(":") >= 3 for i in nli_ids), nli_ids
+
     def test_the_nli_rung_is_a_three_way_closed_choice(self) -> None:
         """When the scope test cannot decide, the seam is offered EXACTLY
         (entailment, contradiction, neutral) — a closed set, so no model can
@@ -450,13 +511,93 @@ class TestNand:
             ],
             "events": [], "operators": [], "relations": [],
         }
-        decider = StubDecider({("nli:0-1", "any"): ["contradiction"]})
+        decider = StubDecider({("nli:points:0-points:1", "any"):
+                               ["contradiction"]})
         scopes = question_scope(batch, [])
         verdicts, _stats = triage_pairs(scopes, decider=decider)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert verdicts[0]["rung"] == "jev"
         offered = decider.calls[0][0][2]
         assert offered == ["entailment", "contradiction", "neutral"]
+
+
+class TestTheReuseArmIsNotASingleCue:
+    def test_a_cue_word_alone_does_not_bind_a_second_container(self) -> None:
+        """⛔ `once` is in the reuse cue set, and a document that says *"Alpha
+        rotated the audit-log key once"* is not stating that Beta shares anything.
+        The arm requires the statement to NAME a second candidate container."""
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "audit-log", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Alpha rotated the audit-log key once in "
+                                   "March.",
+                        "about_entities": ["Alpha", "audit-log"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == {("Alpha", "audit-log")}, out["relations"]
+
+    def test_the_cue_words_that_name_sharing_are_not_stopword_dead(self) -> None:
+        """`both` / `same` are stopwords AND declared reuse cues, so the cue match
+        runs on the raw token view. A filtered view made both of them dead."""
+        from tortoise.connection_dispatch import _STOPWORDS, REUSE_CUES, _raw_tokens
+
+        assert REUSE_CUES & _STOPWORDS, "the fixture no longer exercises the trap"
+        assert _raw_tokens("both products use the same module") & REUSE_CUES
+
+
+class TestTheRefutationCues:
+    def test_a_temporal_adverb_is_not_a_refutation(self) -> None:
+        """⛔ `already` was a declared refutation cue, and the deterministic arm's
+        only other condition is "the answers differ" — so two mutually consistent
+        statements produced a NAND, and a NAND moves EP."""
+        batch = {
+            "entities": [{"name": "retry policy", "kind": "core:standard"}],
+            "points": [
+                {"content": "The retry policy already excludes 4xx responses.",
+                 "about_entities": ["retry policy"]},
+                {"content": "The retry policy retries 5xx responses up to three "
+                            "times.", "about_entities": ["retry policy"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert [o for o in out["operators"] if o["op_type"] == "NAND"] == []
+        assert out["nand"][0]["verdict"] == "held"
+
+
+class TestTheFamilyGuards:
+    def test_a_failing_family_loses_only_that_family(self, monkeypatch) -> None:
+        """⛔ A family that raises contributes NOTHING and says so — it must not
+        discard the connections the other families already found. The old test
+        passed a non-list `entities`, which returns before any family runs, so it
+        could not see the guard at all."""
+        import tortoise.connection_dispatch as cd
+
+        def boom(*_a: Any, **_k: Any) -> list:
+            raise RuntimeError("family exploded")
+
+        monkeypatch.setattr(cd, "part_of_candidates", boom)
+        out = dispatch_connections(_tier("T-easy"))
+        assert any("part_of search failed" in w for w in out["warnings"]), (
+            out["warnings"])
+        # The dispatch still returned a well-formed plan (no raise).
+        assert isinstance(out["relations"], list)
+
+    def test_a_mistyped_about_entities_does_not_take_the_whole_plan(
+            self) -> None:
+        """The NAND stage runs on the same rows: a scalar `about_entities` (the
+        `#11333` mistype class) must cost the NAND family, not everything."""
+        batch = _tier("T-easy")
+        batch["points"] = [dict(batch["points"][0], about_entities=5)]
+        out = dispatch_connections(batch)
+        # The scalar becomes ONE name (never an invented list), so the batch is
+        # still planned and only the NAND family is affected.
+        assert out["stats"]["entities"] == 2, out["stats"]
+        assert isinstance(out["relations"], list)
 
 
 # ── mitigation: edge-level, on the operator, with a declared strength ─────
@@ -537,6 +678,23 @@ class TestMitigation:
         assert set(nand) == {"src", "dst", "op_type"}, nand
         # …and the triage evidence is on the `nand` record, where it is read.
         assert out["nand"][0]["verdict"] == NLI_CONTRADICTION
+
+    def test_an_attack_that_IS_the_bridges_own_end_is_not_a_mitigation(self) -> None:
+        """The exclusion must compare in the OPERATOR'S ref space (point content).
+        An earlier version compared the endpoint to an ENTITY NAME — two disjoint
+        spaces — so it could only fire on an illegal capture, and a point that
+        literally IS the bridge's premise was accepted as its mitigation."""
+        premise = "slow onboarding no longer causes churn"
+        batch = {
+            "entities": [{"name": "onboarding", "kind": "core:workflow"}],
+            "points": [{"content": premise, "about_entities": ["onboarding"]}],
+            "events": [],
+            "operators": [{"src": premise, "dst": "churn is the top risk",
+                           "op_type": "IMPL"}],
+            "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert [o for o in out["operators"] if o["op_type"] == "MITIGATES"] == []
 
     def test_no_operator_means_no_mitigation(self) -> None:
         """A mitigation is a relation TO an edge. With no edge there is nothing

@@ -218,8 +218,15 @@ REFUTATION_CUES: frozenset[str] = frozenset({
     "not", "no", "never", "cannot", "cant", "instead", "rather", "wrong",
     "incorrect", "rejected", "reject", "abandoned", "abandon", "refute",
     "refutes", "refuted", "conflict", "conflicts", "contradicts", "supersede",
-    "superseded", "supersedes", "already", "nor", "fail", "fails", "failed",
+    "superseded", "supersedes", "nor", "fail", "fails", "failed",
 })
+
+#: ⛔ `already` was in the set above and was REMOVED (review finding, verified): it
+#: is a TEMPORAL adverb, not a refutation, and the deterministic NAND arm's only
+#: other condition is "the two answers differ" — which is true of almost any two
+#: differently-worded sentences. Measured: *"The retry policy already excludes
+#: 4xx responses"* vs *"…retries 5xx up to three times"* produced a NAND, and a
+#: NAND moves EP. A pair the cues cannot decide is the model rung's, by design.
 
 #: The declared WEAKENING BAND — a mitigation's ``strength``. ``#14910``'s
 #: contract spells the legal values (``0.1|0.3|0.5``) and this module chooses
@@ -404,7 +411,7 @@ def admissible_predicates(
     choice set for a pair of endpoints, so a predicate the packs do not declare
     for this ``(from, to)`` cannot be emitted no matter what a model says.
 
-    Each row is ``{predicate, orientation, semantics}`` where ``orientation`` is
+    Each row is ``{predicate, orientation}`` where ``orientation`` is
     ``"forward"`` (written as asked) or ``"reversed"`` (the declaration states the
     pair for the opposite orientation, so the edge must be written ``to →
     from`` — the caller swaps the endpoints rather than writing a correct
@@ -438,6 +445,24 @@ def _fold(name: object) -> str:
     return " ".join(str(name or "").strip().casefold().split())
 
 
+def _iter_names(value: object) -> tuple:
+    """The name list in a row's ``about_entities``, tolerating the SCALAR mistype.
+
+    ``#11333``'s class: a model emitting ``"about_entities": 5`` (or a bare string
+    where a list was asked for) is a shape error the capture CENSUSES rather than
+    dies on. Iterating the value directly raised ``TypeError: 'int' object is not
+    iterable`` out of this module — measured — which took the whole dispatch. A
+    scalar is read as a one-element list; a string is ONE name (splitting it would
+    invent names); anything else yields nothing, because a mapping is not a list
+    of names and guessing would invent an endpoint.
+    """
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return tuple(value)
+    return ()
+
+
 def _content_tokens(text: object) -> list[str]:
     return [t for t in _TOKEN_RE.findall(str(text or "").casefold())
             if t not in _STOPWORDS]
@@ -445,6 +470,31 @@ def _content_tokens(text: object) -> list[str]:
 
 def _content_set(text: object) -> frozenset[str]:
     return frozenset(_content_tokens(text))
+
+
+def _raw_tokens(text: object) -> frozenset[str]:
+    """Every token, stopwords INCLUDED — the view a declared cue set is matched on.
+
+    ``_content_set`` strips function words, which is right for an answer/overlap
+    comparison and wrong for a cue list that deliberately contains two of them
+    (``both``, ``same``). Keeping both views explicit is what stops a cue from
+    being declared and dead at the same time.
+    """
+    return frozenset(_TOKEN_RE.findall(str(text or "").casefold()))
+
+
+def _reuse_item_text(embed_list: Mapping, reuse_items: set[int]) -> str:
+    """The batch's reuse-stating text, points first then events — the same order
+    :func:`batch_entities` numbers its items in, so an index means one thing."""
+    parts: list[str] = []
+    for section in ("points", "events"):
+        for i, item in enumerate(embed_list.get(section) or ()):
+            base = 0 if section == "points" else len(
+                [p for p in (embed_list.get("points") or ())
+                 if isinstance(p, Mapping)])
+            if i + base in reuse_items and isinstance(item, Mapping):
+                parts.append(str(item.get("content") or ""))
+    return " ".join(parts)
 
 
 def cosine(a: frozenset[str], b: frozenset[str]) -> float:
@@ -492,7 +542,7 @@ def batch_entities(embed_list: Mapping) -> list[dict]:
         for i, item in enumerate(embed_list.get(section) or ()):
             if not isinstance(item, Mapping):
                 continue
-            for raw in item.get("about_entities") or ():
+            for raw in _iter_names(item.get("about_entities")):
                 fold = _fold(raw)
                 if fold in index:
                     mentioning.setdefault(fold, set()).add(i)
@@ -692,11 +742,17 @@ def _dispatch_part_of(
     # Reuse evidence: a document that says "both X and Y use the same Z" declares
     # Z as shared, so it belongs to BOTH — the ``T-portfolio-reuse`` case, whose
     # inverse is the over-merge guard. Declared cue set, closed.
+    #
+    # ⛔ The cue match runs on the RAW token set, not ``_content_set``: two of the
+    # declared cues (``both``, ``same``) are stopwords, so the filtered set can
+    # never contain them — and they are exactly the two that name this shape
+    # ("both X and Y", "the same Z"). Measured before the fix:
+    # ``sorted(REUSE_CUES & _STOPWORDS) == ['both', 'same']``.
     reuse_items = {
         i for section in ("points", "events")
         for i, item in enumerate(embed_list.get(section) or ())
         if isinstance(item, Mapping)
-        and _content_set(item.get("content")) & REUSE_CUES
+        and set(_raw_tokens(item.get("content"))) & REUSE_CUES
     }
     out: list[Connection] = []
     emitted = _existing_edges(embed_list)
@@ -717,9 +773,21 @@ def _dispatch_part_of(
         # one parent there would be the over-merge guard's inverse failure — one
         # module split into two fictions (``#14911``'s ``T-portfolio-reuse``,
         # measured 0/1 before this arm existed).
-        if reuse and len(candidates) > 1:
+        # ⛔ The reuse arm requires the reuse statement to NAME a second
+        # candidate container. A cue word alone is not a statement of sharing —
+        # measured: *"Alpha rotated the audit-log key once in March"* carries the
+        # cue `once`, and binding every declared container there wrote a
+        # composition (`Beta ⊃ audit-log`) the document never states.
+        reused_names = {
+            _fold(c["name"]) for c in candidates
+            if _fold(c["name"]) in _raw_tokens(_reuse_item_text(
+                embed_list, reuse_items))
+        }
+        if reuse and len(reused_names) > 1:
             chosen, band, rung = (
-                candidates[:MAX_CHOICE_CANDIDATES], "band_reuse", "band")
+                [c for c in candidates
+                 if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
+                "band_reuse", "band")
         # ONE candidate, or one that STRICTLY leads on document context: the
         # band binds it. "Strictly" is required — a tie means the document does
         # not distinguish them, which is the closed choice's question.
@@ -977,9 +1045,13 @@ def _dispatch_mitigation(
         for item_index, content, tokens in attacks:
             if not (tokens & topic):
                 continue
-            if _fold(src) == _fold(_item_entity_name(embed_list, item_index)):
-                # The attack IS one of the operator's ends: it is the operator's
-                # own premise, not a mitigation of it.
+            # ⛔ Compare in the OPERATOR'S ref space (point CONTENT), not to an
+            # entity NAME: an operator endpoint is a point content/id and the
+            # extractor forbids an entity name there, so the old comparison was
+            # between two disjoint spaces and could only fire on an illegal
+            # capture. An attack that IS one of the bridge's ends is the bridge's
+            # own premise, not a mitigation of it.
+            if _fold(content) in {_fold(src), _fold(dst)}:
                 continue
             strength_band = _strength_band(tokens, content)
             out.append(Connection(
@@ -1017,12 +1089,6 @@ def _item_subject(embed_list: Mapping, item_index: int) -> str:
     """
     item = _item_at(embed_list, item_index)
     return str(item.get("content") or "")
-
-
-def _item_entity_name(embed_list: Mapping, item_index: int) -> str:
-    item = _item_at(embed_list, item_index)
-    names = [str(n) for n in (item.get("about_entities") or ())]
-    return names[0] if names else ""
 
 
 def _item_at(embed_list: Mapping, item_index: int) -> Mapping:
@@ -1093,7 +1159,9 @@ def _dispatch_impl(
     out: list[Connection] = []
     pairs = 0
     for i, a in enumerate(points):
-        for b in points[i + 1:]:
+        for j, b in enumerate(points):
+            if j <= i:
+                continue
             if pairs >= MAX_PAIRS_PER_FAMILY:
                 break
             ta, tb = _content_set(a.get("content")), _content_set(b.get("content"))
@@ -1110,7 +1178,11 @@ def _dispatch_impl(
             pairs += 1
             offered = ["supports", NONE]
             answer, rung, choice = _ask(
-                f"impl:{i}->{i + 1}",
+                # ⛔ The id must identify the QUESTION: `b` is `points[j]`, not
+                # `points[i+1]` (the inner loop skips), so the old
+                # `f"impl:{i}->{i+1}"` named (0,1) for both (0,1) and (0,2) and a
+                # decider answering by id answered both.
+                f"impl:{i}->{j}",
                 f"A: {a.get('content')}\nB: {b.get('content')}",
                 offered, decider=decider, escalate=escalate)
             if answer != "supports":
@@ -1155,10 +1227,22 @@ def question_scope(embed_list: Mapping,
     question, while *"the battery is replaceable"* and *"blue is the palette"*
     answer different ones and their dissimilarity means nothing.
 
-    ``subject`` is the shared ``about_entities`` intersection; ``answer`` is each
-    assertion's content tokens MINUS the scope's own vocabulary (the subject
-    names and the tokens every assertion in the scope shares) — i.e. what each
-    side says ABOUT the subject, which is what two sides can disagree about.
+    ``subject`` is the assertion's ``about_entities`` SET — the scope key is EXACT
+    SET EQUALITY, deliberately: two assertions must be about the same stated
+    entities before their answers are comparable, and a shared-subset rule would
+    put *"X has feature F"* and *"X has feature G"* in one scope and let a
+    difference in F/G read as disagreement.
+
+    ⛔ **The cost of that rule, named rather than discovered:** a document that
+    mentions the subject with EXTRA entities on one side (`{palette}` vs
+    `{palette, dashboard}`) puts the two assertions in different scopes, so a
+    contradiction between them is not found here. Widening the key is the eval's
+    to price (``#14911``'s ``T-nand`` tier is the instrument), and this sentence
+    is where the gap is recorded rather than left to a reader's inference.
+
+    ``answer`` is each assertion's content tokens MINUS the scope's vocabulary
+    (its subject tokens and the connectives in :data:`ANSWER_FILLER`) — i.e. what
+    each side says ABOUT the subject, which is what two sides can disagree about.
 
     Returns ``[{subject, assertions: [{index, content, answer, tokens}]}]`` with
     only scopes holding at least TWO assertions (a one-assertion scope cannot
@@ -1173,7 +1257,8 @@ def question_scope(embed_list: Mapping,
             if not content:
                 continue
             names = frozenset(
-                _fold(n) for n in (item.get("about_entities") or ()) if _fold(n))
+                _fold(n) for n in _iter_names(item.get("about_entities"))
+                if _fold(n))
             if not names:
                 continue
             tokens = _content_set(content)
@@ -1299,7 +1384,11 @@ def _triage_one(
     else:
         offered = list(NLI_LABELS)
         answer, rung, choice = _ask(
-            f"nli:{a.get('index')}-{b.get('index')}",
+            # ⛔ Section-qualified: indices restart per section, so a points pair
+            # and an events pair both read `nli:0-1` and ONE answer was applied
+            # to both questions.
+            f"nli:{a.get('section')}:{a.get('index')}-"
+            f"{b.get('section')}:{b.get('index')}",
             f"A: {a.get('content')}\nB: {b.get('content')}",
             offered, decider=decider, escalate=escalate)
         record["choice"] = choice
@@ -1381,7 +1470,15 @@ def dispatch_connections(
             "the vocabulary it is constrained by")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
                 "stats": stats, "warnings": warnings}
-    entities = batch_entities(embed_list)
+    try:
+        entities = batch_entities(embed_list)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warnings.append(
+            f"connection dispatch: the batch's entity rows could not be read "
+            f"({type(exc).__name__}: {exc}) — no connection was proposed for "
+            "this capture")
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "stats": stats, "warnings": warnings}
     stats["entities"] = len(entities)
     if not entities:
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
@@ -1416,9 +1513,20 @@ def dispatch_connections(
         decisions.extend(found)
         stats["bands"][family]["held"] += stats["held"] - before_held
 
-    scopes = question_scope(embed_list, entities)
-    nand_verdicts, nand_stats = triage_pairs(
-        scopes, decider=decider, escalate=escalate)
+    # ⛔ The NAND stage is guarded like every family: it runs on the same batch
+    # rows a malformed capture can mistype (`about_entities` as a scalar), and an
+    # unguarded raise here discarded the four families' already-computed
+    # connections — the outer handler in `extract_session_v2` then reported "no
+    # type-dispatched connection was proposed" over work that had been done.
+    try:
+        scopes = question_scope(embed_list, entities)
+        nand_verdicts, nand_stats = triage_pairs(
+            scopes, decider=decider, escalate=escalate)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warnings.append(
+            f"connection dispatch: nand search failed ({type(exc).__name__}: "
+            f"{exc}) — that family contributed no connection to this capture")
+        nand_verdicts, nand_stats = [], {}
     stats["nand"] = nand_stats
     stats["cost_usd"] += float(nand_stats.get("cost_usd") or 0.0)
 

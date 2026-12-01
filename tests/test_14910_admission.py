@@ -179,6 +179,35 @@ class TestAbstention:
         assert result["stats"]["abstained"]
         assert any("abstained" in w for w in result["warnings"])
 
+    def test_an_unreadable_PACK_CATALOG_is_kept_not_deleted(self, monkeypatch,
+                                                           ) -> None:
+        """⛔ THE FAILURE THE EMPTY-SET ARM CANNOT SEE. Core's kinds are compiled
+        in, so a failed pack read still yields a non-empty universe — and grading
+        against it demoted every pack-typed mention as `not_declared`, i.e. blamed
+        the extractor's typing for a read that never happened."""
+        import tortoise.domain_loader as domain_loader
+
+        def boom(*_a, **_k):
+            raise RuntimeError("catalog unreadable")
+
+        monkeypatch.setattr(domain_loader, "_get_registry", boom)
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "core:Project"},
+                {"name": "a feature", "kind": "product-strategy:feature"},
+            ],
+            "points": [], "events": [], "operators": [], "relations": [],
+        }
+        result = admit_entities(batch)
+        assert result["applied"] is False
+        assert [e["name"] for e in result["entities"]] == ["Alpha",
+                                                          "a feature"]
+        assert "pack catalog" in str(result["stats"]["abstained"])
+        # …and the universe itself carries the read outcome, so a caller that
+        # builds it once and reuses it cannot lose the fact.
+        universe = declared_kind_universe()
+        assert getattr(universe, "packs_read", None) is False
+
     def test_an_unreadable_universe_is_kept_not_deleted(self) -> None:
         result = admit_entities(_build_log_batch(), universe=frozenset())
         assert result["applied"] is False

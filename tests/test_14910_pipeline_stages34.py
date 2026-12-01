@@ -165,3 +165,36 @@ def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
     # Every decision type is reported, even the ones that found nothing.
     assert set(res["connection_dispatch"]["stats"]["bands"]) == {
         "part_of", "declared", "mitigation", "impl", "nand"}
+
+
+def test_the_jev_rung_is_unarmed_by_default_and_armable(sdk, monkeypatch):
+    """⛔ The capture path passes NO decider unless `TORTOISE_S3_DISPATCH_JEV` is
+    set, so the dispatch is BAND-ONLY by default and an ambiguous decision is
+    `held`. That is disclosed rather than implied: the rung that answered is on
+    every decision record, and arming the flag constructs the seam's decider
+    without changing the capture's outcome when no credential resolves."""
+    import tortoise.extractor_v2 as ev2
+
+    assert ev2._s3_dispatch_jev_enabled() is False
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
+    assert ev2._s3_dispatch_jev_enabled() is True
+
+    embed = {
+        "entities": [{"name": "Tortoise", "kind": "product-strategy:product"},
+                     {"name": "memory re-injection",
+                      "kind": "product-strategy:feature"}],
+        "events": [],
+        "points": [{"content": "Tortoise ships memory re-injection.",
+                    "pointKind": "statement",
+                    "about_entities": ["Tortoise", "memory re-injection"],
+                    "quote": "Tortoise ships memory re-injection."}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    res = _capture_with(sdk, monkeypatch, embed)
+    assert res.get("errors") == [], res.get("errors")
+    # The unambiguous decision is still the BAND's (one admissible predicate), so
+    # arming the model rung costs nothing here — and the capture is unaffected.
+    part_of = [d for d in res["connection_dispatch"]["decisions"]
+               if d["family"] == "part_of"]
+    assert part_of and part_of[0]["rung"] == "band"

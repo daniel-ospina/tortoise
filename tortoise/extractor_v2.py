@@ -1163,6 +1163,27 @@ def _classify_later_enabled() -> bool:
     return is_truthy(os.environ.get("TORTOISE_CLASSIFY_LATER"))
 
 
+def _s3_dispatch_jev_enabled() -> bool:
+    """``#14910`` stage 3: arm the type-dispatched connection's MODEL rung.
+
+    OFF by default, and the default is the reason this is a flag rather than a
+    wire: the ambiguous band's rung is a JEV closed ``choice`` through
+    ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
+    2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
+    the capture path for every ambiguous parent/predicate decision. Unarmed, the
+    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
+    ambiguous decision is ``held`` (reported, never guessed) — which is the same
+    shape the eval measured, where no JEV credential resolved at all.
+
+    ⛔ Callers must be able to tell which shape ran, so the rung that answered is
+    on every decision record (``connection_dispatch.stats.bands``) rather than
+    implied by this flag. Arming it on a box without a credential fails CLOSED —
+    ``classify_tail`` counts ``unavailable`` and returns no assignment, so the
+    decision stays ``held``.
+    """
+    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+
+
 def _s4_delta_enabled() -> bool:
     """#1789: the call-time S4 delta-contract toggle — DEFAULT-ON.
 
@@ -16008,7 +16029,23 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
-            _cd = dispatch_connections(complete_list)
+            # The ladder's model rung is ARMED only when the flag is set (see
+            # `_s3_dispatch_jev_enabled`): unarmed, the dispatch is band-only and
+            # an ambiguous decision is `held`. The decider is constructed here and
+            # called inside the dispatch, so an absent credential fails closed
+            # (`classify_tail` counts `unavailable` and assigns nothing).
+            _s3_decider = None
+            if _s3_dispatch_jev_enabled():
+                try:
+                    from tortoise.s2_decision_seam import classify_decider
+
+                    _s3_decider = classify_decider()
+                except Exception as _dec_exc:
+                    connection_dispatch.setdefault("warnings", []).append(
+                        "connection dispatch: the jev rung could not be armed "
+                        f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
+                        "ambiguous decision stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider)
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],

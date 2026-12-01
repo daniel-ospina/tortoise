@@ -11,9 +11,14 @@ pack declares is a kind some question needs; a mention that types into none of
 them answers no question the graph is asked.
 
 So: **typed into a declared kind → node. Everything else → evidence** (the quote,
-its source, and what it supports), never a node. Nothing is discarded — a demoted
-mention is still readable as what it is, which is what keeps the admission test
-from being a deletion.
+its source, and what it supports), never a node.
+
+⚠️ **"Nothing is discarded" is true of what this module RETURNS, not of the
+graph.** The evidence record rides the capture receipt (``result["admission"]`` →
+``sdk._capture_session``'s ``meta``/``resp``); nothing journals it, so a caller
+that drops the response drops the mention with it. That is the honest boundary,
+named here rather than implied, and journalling demotions as Events is the
+follow-up (it is a write-path addition, not a change to this rule).
 
 **What "declared" means here, exactly** (the boundary is the whole gate, so it is
 spelled rather than implied):
@@ -100,6 +105,29 @@ NIL_KINDS: frozenset[str] = frozenset({
 })
 
 
+class KindUniverse(frozenset):
+    """The admission universe, carrying whether the PACK catalog was readable.
+
+    ⛔ The attribute is the whole reason this is a type rather than a bare
+    ``frozenset``. Core's concept kinds are compiled in, so the universe is never
+    EMPTY even when ``domain_loader._get_registry`` fails — which meant the
+    "unreadable vocabulary ⇒ abstain" arm could not fire for the one failure that
+    matters: a failed pack read silently narrowed the universe to core-only, every
+    pack-typed mention was demoted as ``not_declared``, and the receipt blamed the
+    extractor's typing for a vocabulary this module never saw. Measured with the
+    registry forced to raise: ``applied: True``, one core-typed entity kept, one
+    pack-typed entity demoted ``not_declared``.
+    """
+
+    packs_read: bool
+
+    def __new__(cls, items: object = (), *,
+                packs_read: bool = True) -> KindUniverse:
+        self = super().__new__(cls, items)  # type: ignore[arg-type]
+        self.packs_read = packs_read
+        return self
+
+
 def _local(kind: object) -> str:
     """The namespace-free, casefolded spelling — ``product-strategy:feature`` →
     ``feature``; ``core:organization`` → ``organization``."""
@@ -159,16 +187,27 @@ def declared_kind_universe(
     mention — a false block on the exact path this test protects.
     """
     universe: set[str] = set(_core_concept_kinds())
+    #: ⛔ The read outcome is part of the ANSWER, not a log line: a caller that
+    #: only sees a non-empty set cannot tell "no pack declares this kind" from
+    #: "the declarations did not load", and demoting on the second is the
+    #: destructive direction this gate must never take.
+    packs_read = True
     try:
         if registry is None:
             from .domain_loader import _get_registry
 
             registry = _get_registry()
-        packs = getattr(registry, "packs", None) or {}
-        rows = registry.list_all_kinds() if registry is not None else {}
+        if registry is None:
+            # No catalog at all: the core half is real, the pack half is absent.
+            packs_read = False
+            packs, rows = {}, {}
+        else:
+            packs = getattr(registry, "packs", None) or {}
+            rows = registry.list_all_kinds() or {}
     except Exception:  # noqa: BLE001, RUF100 — a gate must not raise
         logger.debug("admission: pack kind vocabulary unreadable", exc_info=True)
         packs, rows = {}, {}
+        packs_read = False
     if active is not None:
         wanted = {str(a).strip() for a in active if str(a or "").strip()}
         packs = {ns: p for ns, p in packs.items() if ns in wanted}
@@ -206,7 +245,7 @@ def declared_kind_universe(
                 continue
             universe.add(local)
             universe.add(f"{namespace}:{local}".casefold())
-    return frozenset(universe)
+    return KindUniverse(universe, packs_read=packs_read)
 
 
 def classify_kind(kind: object, universe: frozenset[str]) -> str:
@@ -282,6 +321,20 @@ def admission_test(
             "admission test abstained: no declared kind universe could be read, "
             "so every entity was kept — a gate that cannot see the declarations "
             "must not delete the graph")
+        return {"admitted": list(rows), "evidence": [], "stats": stats,
+                "applied": False, "warnings": warnings}
+    if getattr(universe, "packs_read", True) is False:
+        # ⛔ THE ONE FAILURE THE EMPTY-SET ARM CANNOT SEE. Core's kinds are
+        # compiled in, so an unreadable PACK catalog still yields a non-empty
+        # universe — and grading against it would demote every pack-typed mention
+        # as `not_declared`, i.e. blame the extractor for a read that failed.
+        stats["abstained"] = ("the pack catalog could not be read — only core "
+                              "kinds were visible")
+        warnings.append(
+            "admission test abstained: the PACK catalog could not be read, so "
+            "only core kinds were visible — every entity was kept, because "
+            "'no installed pack declares this kind' is not a claim this run can "
+            "make")
         return {"admitted": list(rows), "evidence": [], "stats": stats,
                 "applied": False, "warnings": warnings}
     admitted: list[Mapping] = []
