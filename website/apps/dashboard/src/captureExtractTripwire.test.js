@@ -307,10 +307,19 @@ test('#14907 open P1 (applied at #14918 c16, placement reversed at c22): the suc
   // ── nothing on the pick may open between the container and the picker gate ──────────
   // A gate enclosing BOTH the picker and the region leaves the window above pristine: it
   // closes on `)}`, not `</>)}`, so `gateClose` still names the picker's own close while the
-  // region is pick-gated again (measured 12/0 before this assert). Read the CONDITION, so
-  // paren/negation/`Boolean(…)`/ternary spellings are read as gates too.
-  // Scope: a gate on the `.harness-connect` container ITSELF is before this window and is NOT
-  // caught — it also hides the picker, so it announces itself rather than passing silently.
+  // region is pick-gated again (measured 12/0 before this assert). The detector reads a gate
+  // whose condition continues into `&&` or `?` directly, so `{wizardHarness &&`,
+  // `{(wizardHarness) &&`, `{!!wizardHarness &&`, `{Boolean(wizardHarness) &&` and
+  // `{wizardHarness ? … : null}` are all caught (each measured red).
+  // ⛔ NOT caught, and the reason is measured rather than lazy: an IDENTIFIER-FIRST COMPARISON
+  // (`{wizardHarness !== null && (`, `{wizardHarness != null && (`). Allowing a comparison tail
+  // in this detector makes it match the file's own legitimate
+  // `{'…' + (wizardHarness === s.id ? …)}` INSIDE this very window (verified: the widened
+  // pattern matches at that site), so the pin would red CORRECT code — the exact trade that
+  // this pin's history is made of. Those shapes are also self-announcing: they hide the picker
+  // along with the region, so the step is visibly dead rather than silently unannounced.
+  // A gate on the `.harness-connect` CONTAINER itself is likewise not caught (before the
+  // window, self-announcing).
   const connectAt = mainJsx.lastIndexOf('<div className="harness-connect">', gateOpen)
   assert.ok(connectAt !== -1 && connectAt < gateOpen,
     'the connect container must open before the picker gate — re-derive this pin')
