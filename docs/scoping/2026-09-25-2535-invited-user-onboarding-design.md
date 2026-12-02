@@ -140,11 +140,12 @@ not an onboarding run.
    normally by the creator, who runs the wizard first. It is **not permanent** (#14907 stage 6: a
    different value is persisted while the org's setup is open and the org did not inherit its fork, and
    refused `409 fork_already_set` once the org is `complete` **or is a `compact` org**), and neither the
-   card nor the write is role-scoped, so a member *can* reach and change it while setup is open — the
-   checkpoint is dual-auth membership with no role gate (`hosted_api.py:45292-45340`: the route, its
-   dependency, and the only pre-write **org-membership/permission** check, `_reject_graph_bound_org_surface`;
-   the refusals on the route's OTHER arms are credential/ownership-class or validation — `server_owned_key`
-   for a `status` write, `agent_credential_required` for step writes, `member_progress_self_only` and
+   card nor the write is role-scoped, so a member *can* reach and change it while setup is open **and
+   the org is not a `compact` org** — the checkpoint is dual-auth membership with no role gate
+   (`hosted_api.py:45292-45340`: the route, its dependency, and the only pre-write
+   **org-membership/permission** check, `_reject_graph_bound_org_surface`; the refusals on the route's
+   OTHER arms are credential/ownership-class or validation — `server_owned_key` for a `status` write,
+   `agent_credential_required` for step writes, `member_progress_self_only` and
    `key_auth_session_required` for `member_progress`, plus 400 single-op, 422 value and 503 graph — and
    one operation per call keeps every one of them off the fork arm). What makes the invitee
    conclusion hold is therefore **org-level-ness, not permanence**: a *join* writes
