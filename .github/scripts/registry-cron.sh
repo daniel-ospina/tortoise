@@ -102,6 +102,20 @@ AWS_CLI_MISSING=0
 
 log() { echo "[backup-driver] $*"; }
 fail() { echo "[backup-driver] ERROR: $*" >&2; }
+# #14981 review P2: `WATCHER_STALE_MIN` is a numeric BOUND consumed by two very
+# different tests — a jq comparison in the scope gate (:1170) and a `[` test in
+# the §2 `WATCHER_DOWN` age arm (:1858). A non-numeric value is not symmetric:
+# jq exits 2 (⇒ scope gate UNKNOWN, over-alerting, harmless) while `[ -gt ]`
+# simply ERRORS behind `2>/dev/null` (⇒ the age arm NEVER FIRES, silently
+# disabling the supervision leg). Coerce once, here, so both readers get a
+# number; the coercion is toward the ALERTING side (30 is the tighter bound) and
+# it is logged rather than swallowed.
+case "$WATCHER_STALE_MIN" in
+  ''|*[!0-9]*)
+    log "WARNING: BACKUP_WATCHER_STALE_MIN='${WATCHER_STALE_MIN}' is not whole minutes — using the 30m default"
+    WATCHER_STALE_MIN=30
+    ;;
+esac
 # #2796 (review guidance P2-3): the job must be RED whenever the pipeline is
 # broken — i.e. whenever an incident was DETECTED this run, not only on the four
 # kill-switch/no-coverage states. `file_alert` sets LOUD and every terminal exit
@@ -1541,9 +1555,7 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
   # leg silently stopped measuring.
   if [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
     POOL_LIST_NOTE="
-ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL — it is measured and
-excluded either way, and neither its age nor its emptiness is a DR failure (#14981). Excluded
-prefixes are logged, not asserted."
+ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL: it is excluded whether or not its listing answered, and neither its age nor its emptiness is a DR failure (#14981). Excluded prefixes are logged when their listing answered"
   fi
   if [ "$R2_LIST_OK" != "1" ]; then
     # The tenants below WERE measured; the pool as a whole was not. Say so in

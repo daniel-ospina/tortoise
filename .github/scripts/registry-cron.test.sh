@@ -2345,6 +2345,12 @@ assert_not_match "$(cat "$DRIVER")" 'curl[^|]*-m 600' "78d. no literal 600s ceil
 # workflow edit could silently disconnect ops' documented variable.
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'SWEEP_TIMEOUT_S: \$\{\{ vars\.SWEEP_TIMEOUT_S \}\}' "78d. the workflow BINDS the knob (Actions passes only what env: enumerates)"
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'timeout-minutes: 45' "78d. the job ceiling is 45 min (the knob's 1800s upper bound fits inside it)"
+# #14981 review P2 (round 5): the watcher-staleness bound the runbook now documents
+# is reachable only because the WORKFLOW binds it — Actions passes only what `env:`
+# enumerates (#3146, #10234: the same lesson the two bindings above record). Without
+# that line an operator sets the documented knob during an incident and the driver
+# silently reads the default, which is the failure #3146 was filed about.
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'BACKUP_WATCHER_STALE_MIN: \$\{\{ vars\.BACKUP_WATCHER_STALE_MIN \}\}' "78d. the workflow BINDS the watcher-staleness knob (#14981)"
 
 # ── 78d-ii. #10234 review P2: a non-numeric knob must not go green ─────────
 # A bad value reaches `curl -m` and curl rejects the option (rc=2) with NO
@@ -4478,6 +4484,27 @@ assert_contains "$OUT" "pool: NOT MEASURED (R2_OK=0) — freshness UNKNOWN, whic
   "131. an unprobed pool is named as UNKNOWN, never counted"
 assert_not_contains "$OUT" "pool: 0 prefix(es) measured" \
   "131. … and no zero-count summary is printed for it"
+
+# ── 132. #14981 review P2: a non-numeric watcher bound must not disarm §2 ───
+# `WATCHER_STALE_MIN` feeds two DIFFERENT tests: a jq comparison in the scope gate
+# (a bad value makes jq exit 2 ⇒ UNKNOWN ⇒ over-alert, harmless) and a `[ -gt ]` in
+# the §2 `WATCHER_DOWN` age arm, where a bad value simply ERRORS behind `2>/dev/null`
+# and the arm NEVER FIRES — silently disarming the supervision leg while the job
+# stays green. The asymmetry is the whole defect: the same bad input is safe on one
+# leg and mute on the other. The value is coerced ONCE (to the 30m default, the
+# tighter/alerting-side bound) and the coercion is logged rather than swallowed.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=abc
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 3000)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132. a non-numeric bound still lets the §2 age arm fire (it was silent before)"
+assert_contains "$OUT" "BACKUP_WATCHER_STALE_MIN='abc' is not whole minutes" \
+  "132. … and the coercion is SAID, not swallowed"
+unset BACKUP_WATCHER_STALE_MIN
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
