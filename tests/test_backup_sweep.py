@@ -1342,7 +1342,8 @@ def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields(
     # Recomputed independently from the PERSISTED fields — the property a
     # consumer relies on: same record ⇒ same digest.
     canonical = json.dumps(
-        {"predicate": " ".join(prov["predicate"].split()),
+        {"query": " ".join(prov["query"].split()),
+         "predicate": " ".join(prov["predicate"].split()),
          "skip_labels": prov["skip_labels"],
          "meta_keys": prov["meta_keys"]},
         sort_keys=True, separators=(",", ":"),
@@ -1352,6 +1353,30 @@ def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields(
     assert prov["skip_labels"] == sorted(_EXPORT_SKIP_LABELS)
     assert prov["meta_keys"] == sorted(_EXPORT_SKIP_META_KEYS)
     assert "$skip_labels" in prov["predicate"]
+    # The QUERY is a second, independent definition of "content" (its UNWIND /
+    # grouping semantics are not in the predicate text) — so it must move the
+    # digest, or a filter added there would read as a loss and re-open the
+    # forever-firing class (review P3).
+    original_query = backup_sweep._LABEL_COUNT_QUERY
+    # …and it is hashed WHITESPACE-NORMALISED, like the predicate: a reflow must
+    # not buy a definition-change sweep. Asserted on the implementation's OWN
+    # input (the module global), so a raw-hash regression on the query half is
+    # caught — the query currently normalises to itself, so a helper-based
+    # assertion would be identity.
+    monkeypatch.setattr(
+        backup_sweep, "_LABEL_COUNT_QUERY",
+        "\n    " + original_query.replace(" ", "\n    ") + "\n")
+    assert backup_sweep._label_counts_provenance()["digest"] == prov["digest"], (
+        "a whitespace-only reflow of the census QUERY bought a "
+        "definition-change sweep — normalise before hashing")
+    monkeypatch.setattr(
+        backup_sweep, "_LABEL_COUNT_QUERY",
+        original_query.replace(
+            "UNWIND labels(n) AS lbl", "UNWIND labels(n) AS lbl WHERE lbl <> 'x'"))
+    assert backup_sweep._label_counts_provenance()["digest"] != prov["digest"], (
+        "a change to the census QUERY left the digest alone — that definition "
+        "change will read as data loss")
+    monkeypatch.setattr(backup_sweep, "_LABEL_COUNT_QUERY", original_query)
 
     # A whitespace-only REFLOW of the multi-line literal is not a definition
     # change, so it must NOT buy a definition-change sweep (which would skip the

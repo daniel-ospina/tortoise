@@ -40,10 +40,11 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   `n → 0` for it is an artefact of that baseline's definition — provable, no
   judgement call — and the archive is kept while the baseline advances. A MIXED
   label (`Meta`) is NOT migrated: it may have been real content. Every accepted
-  baseline also records `label_counts_provenance` (predicate + skip sets +
-  digest), so a FUTURE definition change reads as a definition change — the
-  sweep keeps the archive, reports `label_drift_provenance_changed`, and
-  re-establishes the baseline — instead of as an unprovable per-label loss.
+  baseline also records `label_counts_provenance` (census query + predicate +
+  skip sets + digest), so a FUTURE definition change reads as a definition
+  change — the sweep keeps the archive, reports
+  `label_drift_provenance_changed`, and re-establishes the baseline — instead of
+  as an unprovable per-label loss.
   Triage and disposition for the kind: the
   ``DATA_LOSS_CANDIDATE`` row of docs/ops/registry-backup-dr.md. Which field
   to read there follows the TRIGGER: this per-label path emits both
@@ -444,9 +445,9 @@ def query_label_counts(graph) -> dict[str, int]:
 
 
 #: The per-graph state field naming WHICH content definition produced
-#: ``label_counts`` (#12136). It carries the predicate text and the label/meta
-#: skip sets the census was evaluated over, plus a digest of all three — see
-#: :func:`_label_counts_provenance` for why a baseline MUST carry it.
+#: ``label_counts`` (#12136). It carries the census QUERY, its predicate and the
+#: label/meta skip sets the census was evaluated over, plus a digest of all four
+#: — see :func:`_label_counts_provenance` for why a baseline MUST carry it.
 _LABEL_COUNTS_PROVENANCE_KEY = "label_counts_provenance"
 
 
@@ -468,15 +469,27 @@ def _label_counts_provenance() -> dict[str, Any]:
 
     Shape (all JSON-native, so it round-trips through ``state.json``):
 
+    - ``query`` — ``_LABEL_COUNT_QUERY``, the read that actually produces the
+      census. It is stamped ALONGSIDE the predicate because it is a second,
+      independent definition of "content": the query adds the ``UNWIND
+      labels(n)``/grouping semantics, so a filter there (``WHERE lbl <> …``) or a
+      change from ``UNWIND labels(n)`` to ``head(labels(n))`` changes what is
+      counted while leaving the predicate text byte-identical. Stamping only the
+      predicate would let that change read as a loss — the exact forever-firing,
+      archive-deleting class this field exists to end (review P3);
     - ``predicate`` — ``hosted_backup._CONTENT_NODE_PREDICATE``, the same
       textual definition ``_COUNT_DATA_NODES_QUERY`` is built from;
     - ``skip_labels`` / ``meta_keys`` — the sorted skip sets the predicate is
       evaluated with, so a change to either is visible in the record itself and
       not only in its digest;
-    - ``digest`` — sha256 over the canonical JSON of the three, the one field a
+    - ``digest`` — sha256 over the canonical JSON of all four, the one field a
       consumer compares. ``hashlib`` and NOT ``hash()``: the builtin is SALTED
       per process, so it would differ between the sweep and a re-baseline in
       another worker for the SAME definition and read every one as a change.
+      The query and predicate are hashed in a WHITESPACE-NORMALISED form — both
+      are multi-line concatenated literals that invite reflow, and a reflow is
+      not a definition change; the unnormalised text is what the record keeps,
+      because that is the human-readable half.
 
     ⛔ THE STAMP IS NOT A MIGRATION RULE. It licenses no retroactive judgement:
     a baseline WITHOUT it was written by an unknown predicate, so the consumer
@@ -493,13 +506,14 @@ def _label_counts_provenance() -> dict[str, Any]:
     meta_keys = sorted(str(k) for k in _EXPORT_SKIP_META_KEYS)
     # ``sort_keys`` + explicit ``separators`` so the digest is a function of the
     # VALUES alone — not of dict insertion order or json's default whitespace.
-    # The predicate is hashed in a WHITESPACE-NORMALISED form (review P3): it is
-    # a concatenated multi-line literal that invites reflow, and a reflow is not
-    # a definition change — hashing it raw would buy a spurious one-sweep reprieve
-    # on a semantically null edit. The UNNORMALISED text stays in the record
-    # below, because it is the human-readable half.
+    # The predicate AND the query are hashed in a WHITESPACE-NORMALISED form
+    # (review P3): both are multi-line literals that invite reflow, and a reflow
+    # is not a definition change — hashing them raw would buy a spurious
+    # one-sweep reprieve on a semantically null edit. The UNNORMALISED text stays
+    # in the record below, because it is the human-readable half.
     canonical = json.dumps(
         {
+            "query": " ".join(_LABEL_COUNT_QUERY.split()),
             "predicate": " ".join(_CONTENT_NODE_PREDICATE.split()),
             "skip_labels": skip_labels,
             "meta_keys": meta_keys,
@@ -507,6 +521,7 @@ def _label_counts_provenance() -> dict[str, Any]:
         sort_keys=True, separators=(",", ":"),
     )
     return {
+        "query": _LABEL_COUNT_QUERY,
         "predicate": _CONTENT_NODE_PREDICATE,
         "skip_labels": skip_labels,
         "meta_keys": meta_keys,
