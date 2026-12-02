@@ -3428,6 +3428,33 @@ def _statements_of_a_line(ln: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def _strip_shell_comment(line: str) -> str:
+    """`line` with its TRAILING `# …` comment removed, respecting shell quoting.
+
+    ⛔ `re.sub(r"\\s+#.*$", …)` is wrong wherever a `#` sits INSIDE a quoted
+    string. `echo "hop 301 #fixture"; exit 0` is not a comment, and truncating
+    at that `#` hid the `exit 0`: measured, `301) echo "hop 301 #fixture"; exit 0
+    ;;` and `301) ;;  3?? ) echo "non-301 3xx #1"; exit 0 ;;` left **all ten**
+    pins in `TestProductRootMarkerContract` GREEN, with the driven step exiting 0
+    on a wrong-target 301 and writing no `TORTISE_HOST_CHECK` — the #8605 false
+    PASS, one quote wide. A `#` starts a comment only at the start of a word and
+    outside quotes.
+    """
+    out: list[str] = []
+    quote = ""
+    prev = " "
+    for ch in line:
+        if not quote and ch == "#" and prev in " \t":
+            break
+        if not quote and ch in ("'", '"'):
+            quote = ch
+        elif quote and ch == quote:
+            quote = ""
+        out.append(ch)
+        prev = ch
+    return "".join(out).rstrip()
+
+
 def _deploy_preflight_step() -> dict:
     """The `verify-legal` `Host preflight` step as a PARSED mapping."""
     return _deploy_step("Host preflight")
@@ -3449,9 +3476,13 @@ def _follows_redirects(tokens: list[str]) -> bool:
     and reports `200`, the `200|5??` warn arm fires, the step exits 0, and
     `TORTISE_HOST_CHECK=1` is never written — the tortoise half then skips green
     while the step claims the host was verified.
+    ⛔ AND THE ABBREVIATION: curl accepts any unambiguous PREFIX of a long
+    option, so `--loc` IS `--location` (measured against a live 301: `-s --loc`
+    → `200 `, exactly like `-s -L`). It left this pin GREEN when the check
+    spelled out `--location`/`--location-trusted` only.
     """
     return any(
-        tok.startswith("--location")
+        tok.split("=", 1)[0].startswith("--loc")
         or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
         for tok in tokens)
 
@@ -3911,8 +3942,7 @@ class TestProductRootMarkerContract:
             "config layer. (`continue-on-error: false` is inert and allowed.)")
         # A trailing `# …` is a comment, not part of the expression.
         raw_if = step.get("if")
-        step_if = None if raw_if is None else re.sub(
-            r"\s+#.*$", "", str(raw_if)).strip()
+        step_if = None if raw_if is None else _strip_shell_comment(str(raw_if)).strip()
         assert step_if in (None, "always()", "${{ always() }}"), (
             "the `Host preflight` step carries an `if:` narrower than "
             f"`always()` ({step_if!r}); a condition that can skip the step "
@@ -3923,7 +3953,7 @@ class TestProductRootMarkerContract:
         # out or redirected to /dev/null, and either leaves TORTISE_HOST_CHECK
         # unset while every assertion above stays perfect.
         write_line = 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"'
-        _live = [re.sub(r"\s+#.*$", "", ln).strip() for ln in code.splitlines()]
+        _live = [_strip_shell_comment(ln).strip() for ln in code.splitlines()]
         # INNER WHITESPACE IS NOT A SPELLING OF THE GATE. `>>"$GITHUB_ENV"` is
         # the same append to the shell, and grading the raw text REDDED it with a
         # message saying the export was "no longer run as a live (uncommented,
@@ -4181,7 +4211,7 @@ class TestProductRootMarkerContract:
             m.group(1)
             for ln in arm_lines[case_at + 1:esac_at]
             if (m := re.match(r"^([^\s)]*(?:\|[^\s)]*)*)\s*\)",
-                              re.sub(r"\s+#.*$", "", ln.strip())))
+                              _strip_shell_comment(ln.strip())))
         }
         assert labels == {"200|5??", "301", "*"}, (
             "the propagation `case` no longer selects exactly the three measured "
@@ -4192,7 +4222,7 @@ class TestProductRootMarkerContract:
             "the non-301 3xx class moved out of the fail-closed `*)` arm into "
             "warn+skip. Widen only with a run id, in the step's own comment.")
         case_body = " ".join(
-            re.sub(r"\s+#.*$", "", ln.strip())
+            _strip_shell_comment(ln.strip())
             for ln in arm_lines[case_at + 1:esac_at])
         case_exits0 = re.findall(r"(?<![\w$])exit\s+0(?![\w.\d])", case_body)
         assert len(case_exits0) == 1, (
@@ -4214,7 +4244,7 @@ class TestProductRootMarkerContract:
         export_at = next(
             (i for i, ln in enumerate(arm_lines)
              if _statements_of_a_line(
-                 re.sub(r"\s+#.*$", "", ln)) == write_line),
+                 _strip_shell_comment(ln)) == write_line),
             None)
         assert export_at is not None and export_at > loc_at, (
             "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
@@ -4259,8 +4289,7 @@ class TestProductRootMarkerContract:
         # **7 passed** while the step-level `if:` pins red correctly — the
         # asymmetry was at the job key.
         job_if = job.get("if")
-        job_if = None if job_if is None else re.sub(
-            r"\s+#.*$", "", str(job_if)).strip()
+        job_if = None if job_if is None else _strip_shell_comment(str(job_if)).strip()
         assert job_if in ("always()", "${{ always() }}"), (
             "the `verify-legal` JOB carries `if: {job_if!r}` (or none). Without "
             "`always()` the job SKIPS whenever the `deploy` step fails after its "
@@ -4283,8 +4312,7 @@ class TestProductRootMarkerContract:
             "would report green over a generation that never reached the host "
             "contract this poll exists to certify.")
         poll_if = poll.get("if")
-        poll_if = None if poll_if is None else re.sub(
-            r"\s+#.*$", "", str(poll_if)).strip()
+        poll_if = None if poll_if is None else _strip_shell_comment(str(poll_if)).strip()
         assert poll_if in (None, "always()", "${{ always() }}"), (
             "the `Poll deploy completion` step carries an `if:` narrower than "
             f"`always()` ({poll_if!r}); a condition that can skip the poll "
@@ -4381,7 +4409,7 @@ class TestProductRootMarkerContract:
         # whole pin suite green, and the loop then ENDS after 20 failed attempts
         # without ever reaching the `::error::`/`exit 1` (now unreachable), so the
         # step exits 0 having certified a deploy it never confirmed — a silent
-        # false PASS on a REQUIRED check, and the mirror of the `break` hole (8b)
+        # false PASS on a post-merge check, and the mirror of the `break` hole (8b)
         # closes. The asymmetry mattered: the preflight got its equivalent pin and
         # the poll — the step this change rewrote — did not.
         guard_at = next(
@@ -4500,8 +4528,13 @@ class TestProductRootMarkerContract:
         # A trailing `# …` is a COMMENT, not part of the pattern (same rule as the
         # warn-label pin below): grading the raw text redded a comment-only edit
         # as a widening (measured).
-        _pre_labels = [re.sub(r"\s+#.*$", "", ln).strip() for ln in _pre]
-        assert "200|5??)" in _pre_labels, (
+        _pre_labels = [_strip_shell_comment(ln).strip() for ln in _pre]
+        # ⛔ Tolerate SPACE before the `)`, the same rule the arm-set pin in
+        # `test_the_preflight_asserts_the_product_page_before_any_skip_arm`
+        # applies: `200|5?? )` is the same label to the shell, and grading the
+        # exact string redded it (measured) while that pin accepted it —
+        # contradictory verdicts inside one test for one cosmetic space.
+        assert any(re.fullmatch(r"200\|5\?\?\s*\)", ln) for ln in _pre_labels), (
             "the `Host preflight` step's warn arm no longer has the status set it "
             "was measured against — `200|5??` and nothing else. Widening it "
             "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
@@ -4541,7 +4574,7 @@ class TestProductRootMarkerContract:
         assert arm_at is not None, (
             "the `Host preflight` step's `case` has no `301` arm — the one status "
             "it certifies")
-        arm_body = re.sub(r"\s+#.*$", "", pre_lines[arm_at].strip())
+        arm_body = _strip_shell_comment(pre_lines[arm_at].strip())
         assert not re.search(r"\bexit\b", arm_body), (
             "the `case` `301` arm runs `" + arm_body + "`. A 301 is the fixture "
             "this step certifies, so that arm must FALL THROUGH to the Location "
@@ -4589,11 +4622,11 @@ class TestProductRootMarkerContract:
         initialiser), so the count is the pin.
         """
         code_lines = [
-            re.sub(r"\s+#.*$", "", ln).strip()
+            _strip_shell_comment(ln).strip()
             for ln in _deploy_preflight_body().splitlines()
             if not ln.lstrip().startswith("#")]
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
-        poll_lines = [re.sub(r"\s+#.*$", "", ln).strip()
+        poll_lines = [_strip_shell_comment(ln).strip()
                       for ln in poll_run.splitlines()
                       if not ln.lstrip().startswith("#")]
 
@@ -4609,29 +4642,35 @@ class TestProductRootMarkerContract:
         # patterns above cannot see it — refuse it against every guarded name.
         _guarded = ("TARGET_CODE", "HOP", "HOP_CODE", "HOP_LOC", "C", "P",
                     "T", "GITHUB_ENV", "TORTISE_HOST_CHECK")
-        # ⛔ THE WHOLE BUILTIN FAMILY, not the `read` spelling. `readarray` and
-        # `mapfile` are bash's own array-read builtins: they write their argument
-        # NAME with no `=` and no `read` token, so `readarray -t P <<< 200` and
-        # `mapfile -t P <<< 200` left all 10 pins GREEN (measured) while the
-        # `read -r P <<< 200` spelling this pin refuses was correctly RED — a
-        # one-token bypass of a pin whose whole message is "the assignment pins
-        # cannot see it".
-        read_write = re.compile(
-            r"(?<![\w$])(?:read|readarray|mapfile)\b[^\n]*\b(?:"
-            + "|".join(_guarded) + r")\b")
+        # ⛔ THE WHOLE BUILTIN FAMILY, AT COMMAND POSITION, NAME-FREE. `read`,
+        # `readarray` and `mapfile` write their argument NAMES with no `=` and no
+        # listed assignment builtin, so no name-bearing pattern here can see a
+        # write they make. Chasing the guarded NAMES was wrong in both
+        # directions, and a review measured both: `readarray -t P <<< 200` and
+        # `read -r "$X" <<< 200` (the name inside a variable — the same
+        # indirection the `declare ${X}=` pin refuses) wrote the operand with
+        # every pin GREEN, while a LOG LINE — `echo "preflight read HOP_CODE from
+        # the hop"` — matched the name list and was reported as an assignment
+        # that does not exist (a false RED whose cheapest fix is to weaken the
+        # pin). These two steps use NO read-builtin at all, so the honest pin is
+        # the invocation itself: adding one means the operand pins above cannot
+        # grade the write, and it must be re-measured then.
+        read_invocation = re.compile(
+            r"(?:^|[;&|(]\s*|\b(?:then|do|else)\s+)"
+            r"(?:read|readarray|mapfile)(?:\s|$)")
         for lines, where in ((code_lines, "Host preflight"),
                              (poll_lines, "Poll deploy completion")):
-            hits = [ln for ln in lines if read_write.search(ln)]
+            hits = [ln for ln in lines if read_invocation.search(ln)]
             assert hits == [], (
-                f"the `{where}` step ASSIGNS a guarded operand with a "
-                f"read-builtin (`read`/`readarray`/`mapfile`): {hits}. They "
-                "write their argument names with no `=` and no listed "
-                "assignment builtin, so the assignment pins above cannot see "
-                "them — measured: `read -r HOP_CODE HOP_LOC <<< …` forced the "
-                "hop target and `read -r GITHUB_ENV <<< /dev/null` emptied the "
-                "env file, both with every pin in this class green; and the "
-                "`readarray -t P <<< 200` / `mapfile -t P <<< 200` spellings "
-                "forced the operand with all 10 pins still green.")
+                f"the `{where}` step invokes a read-builtin "
+                f"(`read`/`readarray`/`mapfile`): {hits}. It writes its "
+                "argument names with no `=` and no listed assignment builtin, so "
+                "the assignment pins above cannot see the write — measured: "
+                "`read -r HOP_CODE HOP_LOC <<< …` forced the hop target, "
+                "`read -r GITHUB_ENV <<< /dev/null` emptied the env file, and "
+                "`readarray -t P <<< 200` / `read -r \"$X\" <<< 200` forced an "
+                "operand, each with every pin in this class green. Neither step "
+                "uses a read-builtin: write the value literally.")
 
         # ⛔ A `for` LOOP TARGET IS AN ASSIGNMENT TOO, and it is the one spelling
         # with no `=`, no builtin and no expansion for the patterns above to
@@ -4644,18 +4683,23 @@ class TestProductRootMarkerContract:
         # 200 (measured: the poll's success condition then passed while the real
         # probe answered 404). Both forms are refused, and the committed
         # `for attempt in 1 2 3` / `for i in $(seq …)` do not match it.
+        # Graded on the JOINED body too, because a `for` whose list starts on the
+        # NEXT line
+        # (`for P` ⏎ `in 200; do :; done`) is valid shell and forced the operand
+        # with every pin green as well (measured).
         for_write = re.compile(
             r"(?<![\w$])for\s+(?:" + "|".join(_guarded)
             + r")(?:\s+in\b|\s*;|\s+do\b)")
         for lines, where in ((code_lines, "Host preflight"),
                              (poll_lines, "Poll deploy completion")):
-            hits = [ln for ln in lines if for_write.search(ln)]
+            hits = [m.group(0) for m in for_write.finditer(" ".join(lines))]
             assert hits == [], (
                 f"the `{where}` step binds a guarded operand as a `for` loop "
                 f"target: {hits}. A loop target is written by the shell with no "
                 "`=`, no builtin and no expansion, so no pattern above can see "
                 "it (measured: `for P in 200; do :; done` left all 10 pins green "
-                "with the operand forced).")
+                "with the operand forced, and so did the same loop with `in 200` "
+                "on the next line).")
 
         # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
         # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
@@ -4705,7 +4749,11 @@ class TestProductRootMarkerContract:
             # ⛔ The `-v` TARGET may be QUOTED: `printf -v 'P' 200` writes `P`
             # exactly like the bare form, and the unquoted-only pattern left it
             # GREEN (measured, all 10 pins passed) while forcing the operand.
-            printf_v = re.compile(rf"printf\s+-v\s+[\"']?{name}[\"']?\b")
+            # ⛔ The `-v` TARGET may be QUOTED **or ATTACHED**: `printf -v 'P' 200`
+            # and `printf -vP 200` both write `P` (measured in bash), and the
+            # unquoted-space-only pattern left both GREEN while forcing the
+            # operand.
+            printf_v = re.compile(rf"printf\s+-v\s*[\"']?{name}[\"']?\b")
             return [ln for ln in lines
                     if write.search(ln) or printf_v.search(ln)]
 
@@ -4868,7 +4916,7 @@ class TestProductRootMarkerContract:
             """
             flat = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
             return [
-                re.sub(r"\s+#.*$", "", ln).strip()
+                _strip_shell_comment(ln).strip()
                 for ln in flat.splitlines()
                 if ln.strip() and not ln.lstrip().startswith("#")]
 
@@ -4921,6 +4969,16 @@ class TestProductRootMarkerContract:
                 "outlives the job (both measured GREEN on a `\"--max-time\" in "
                 "line` pin), and `-m` is the same flag in its short spelling.")
 
+        # ⛔ Quoting is cosmetic: `sleep "30"` and `for attempt in "1" "2" "3"`
+        # are the same words to the shell, so the token comparison below runs on
+        # the words the shell SEES — the same class as the quoted
+        # `--max-time "20"` that `_curl_time_bounds` already accepts (measured:
+        # both quoted forms were RED on the raw-text comparison).
+        def _spoken(line: str) -> str:
+            return re.sub(r"([\"'])(\d+(?:\.\d+)?)\1", r"\2", line)
+
+        said = [_spoken(ln) for ln in pre_lines + poll_lines]
+
         def _carries(literal: str, lines: list[str]) -> bool:
             """Does some line carry `literal` as WHOLE tokens?
 
@@ -4961,7 +5019,7 @@ class TestProductRootMarkerContract:
                 (("sleep 5",),
                  "the preflight's inter-attempt wait, whose comment promises "
                  "'3 attempts, 5s'")):
-            assert any(_carries(lit, pre_lines + poll_lines) for lit in literals), (
+            assert any(_carries(lit, said) for lit in literals), (
                 f"the retry loops no longer carry `{literals[0]}` — {why}. The "
                 "pins above grade reachability only, so the wait can be narrowed "
                 "to a single instant with every one of them green (measured: 8 "
