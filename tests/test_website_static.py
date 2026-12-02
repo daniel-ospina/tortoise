@@ -3186,7 +3186,8 @@ class TestMonospaceStackRendersAsAMonoFace:
 # #677 names no status for THIS host — its tortoise preflight is a `dig` CNAME
 # check plus a root-marker curl, and the one status that issue does name is the
 # `200` of the apex `/privacy` deploy-completion poll). The OTHER shapes — a 301
-# onto the wrong target, a non-301 3xx, a 4xx — are `::error::`. ⛔ That set is
+# onto the wrong target, a non-301 3xx, a 4xx, and any 1xx or any 2xx that is not
+# `200` (the `case`'s catch-all arm) — are `::error::`. ⛔ That set is
 # CLOSED: the three stale shapes above are themselves "other answers" and they
 # warn+skip, so a complement framing (this comment said "Any OTHER answer" until
 # a review cycle caught it) asserts the opposite of what the gate does. ⛔ The two
@@ -3804,28 +3805,36 @@ class TestProductRootMarkerContract:
                 "annotates and the step continues: `TORTISE_HOST_CHECK=1` is "
                 "never written, the tortoise-host half skips green and nothing "
                 "else fetches the product URL — the #8605 false PASS on that arm.")
-            # ⛔ THE VERDICT IS READ TO THE ARM'S OWN TERMINATOR, never a fixed
-            # window, and it is read INSIDE the loop so every arm is graded. A
-            # window of N lines is wrong in both directions: an `exit 1` legitimately
-            # sits a comment or two below its message (a correct edit then reds), and
-            # a REMOVED `exit 1` can have the NEXT arm's `exit 1` fall inside the
-            # window (a broken arm then greens). The arm ends at its enclosing
-            # `fi` / `;;` / `esac`.
-            window = arm_lines_code[at:
-                next((j for j in range(at, len(arm_lines_code))
-                      if re.fullmatch(
-                          r"\s*(fi|;;|esac)\s*(#.*)?", arm_lines_code[j])),
-                     len(arm_lines_code)) + 1]
-            assert any(
-                # `exit 1` alone, or a `case` arm's `exit 1 ;;`.
-                re.fullmatch(r"exit\s+1\s*(;;)?", ln.strip()) for ln in window), (
-                f"the {arm_name!r} arm emits `::error::` but never exits "
-                "non-zero before its terminator:\n"
-                + "\n".join(window) + "\n"
+            # ⛔ THE VERDICT MUST BE THE ARM'S OWN NEXT STATEMENT — not "some
+            # `exit 1` occurs nearby". Both looser forms measured GREEN over an
+            # arm that warn-and-continues:
+            #   - a fixed 3-line window reds a CORRECT arm once a comment is
+            #     inserted below its message, and can borrow the NEXT arm's exit;
+            #   - a window truncated at the arm's first `fi` is worse still: a
+            #     nested `if [ -n "$STRICT" ]; then exit 1; fi` inside the arm ends
+            #     the window, its stray `exit 1` satisfies the test, and the arm's
+            #     REAL `exit 0` — the one that decides the job — sits outside the
+            #     slice. Measured on the hop-location arm (the gate's ONLY
+            #     deduction): that edit left ALL SEVEN pins in this class green
+            #     while the step exported TORTISE_HOST_CHECK=1 with a wrong
+            #     redirect target.
+            # Requiring the statement IMMEDIATELY after the message to BE the
+            # verdict leaves no room for either. Blank lines are already gone
+            # (comment lines were dropped when `code` was built), so the next
+            # non-empty line is the next code statement.
+            nxt = next(
+                (ln.strip() for ln in arm_lines_code[at + 1:] if ln.strip()), None)
+            assert nxt is not None and re.fullmatch(r"exit\s+1\s*(;;)?", nxt), (
+                f"the {arm_name!r} arm does not exit non-zero as its NEXT "
+                f"statement after its `::error::` message (found {nxt!r}):\n"
+                + "\n".join(arm_lines_code[at:at + 6]) + "\n"
                 "GitHub annotates the error and the step continues, so "
                 "TORTISE_HOST_CHECK=1 is never written, the tortoise-host half "
                 "skips green and nothing else fetches the product URL — the "
-                "#8605 false PASS on that arm.")
+                "#8605 false PASS on that arm. An `exit 1` that merely sits "
+                "SOMEWHERE in the arm does not count either: a nested "
+                "`if … exit 1 … fi` ends the slice early while the arm's real "
+                "`exit 0` decides the job.")
 
         # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
         # no job-level `continue-on-error` today; a truthy one is a SIBLING of

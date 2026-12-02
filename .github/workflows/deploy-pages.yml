@@ -1586,10 +1586,17 @@ jobs:
       #     measurement refutes. The 4xx stays refused because a deployed
       #     403/404 at this fixture URL is a real defect, and warn+skip there is
       #     the #8605 false-PASS shape this step exists to retire. No sampled run
-      #     has ever logged a 4xx (16 sampled: 12 `301` after the inversion, 4
-      #     `200` before it — a lane measurement whose run ids were not recorded,
-      #     so it is NOT re-derivable from the API; treat it as this gate's own
-      #     sample, not a repository fact), so this case is a fail-closed
+      #     has ever logged a 4xx. ⛔ THE SAMPLE IS RE-DERIVABLE, and an earlier
+      #     version of this comment wrongly said it was not (which tells a future
+      #     reader not to check): `gh api
+      #     repos/…/actions/workflows/329715048/runs` enumerates the population, and
+      #     `gh run view <id> --log --job <verify-legal job id>` grepped for
+      #     `tortoise:[0-9]{3}` reproduces it. 13 runs, all named, nothing else
+      #     sampled — the 8 post-inversion runs 46777882046, 46520620503,
+      #     45885177572, 45355982955, 44960970933, 44537877713, 44363712281,
+      #     43890646291 each log `tortoise:301` and no other shape, and the 5
+      #     pre-inversion runs 43134907645, 42831807166, 42758165321, 42684616745,
+      #     42571047975 each log `tortoise:200`. So this case is a fail-closed
       #     default, not a measurement — move it to the warn arm only with a run
       #     that shows a 4xx arising from propagation, and name the run.
       #   - the CANONICAL PRODUCT URL not answering `200` (after 3 attempts, 5 s
@@ -1715,10 +1722,11 @@ jobs:
           # sentence was itself false — a review finding.) It is measured, not
           # assumed: sampled `Deploy Landing Pages`
           # runs on BOTH sides of the #12031 inversion log `tortoise:301`
-          # after it (12 sampled) and `tortoise:200` before it (4 sampled),
+          # after it (8 sampled) and `tortoise:200` before it (5 sampled),
           # and no sampled run logs any other shape — never a 3xx-non-301,
-          # never a 4xx. Widen the case only with a measurement that shows
-          # a new stale shape, and name the run.
+          # never a 4xx. The 13 run ids and the command that re-derives them are
+          # named in the shape-set rationale above; widen the case only with a
+          # measurement that shows a new stale shape, and name the run.
           #
           # ⚠️ These arms now skip only the host-map COMPARISON: the product page was
           # asserted unconditionally above, so no answer here can switch that off.
