@@ -1104,11 +1104,14 @@ so it reads as absent and stays silent, while `null` / `[]` / `0` / `""` /
 self-inconsistent (the count and the census are two independent round trips, so
 a re-baseline racing an import can write it), so its total is unknown too and a
 0-node sweep reports `previous_unreadable` — but a census holding **only**
-bookkeeping entries — `EpMeta` / `GraphEventMeta` / `TeamMeta`, and the keyed
-`Meta` marker (beside a zero count a `Meta` entry can only be the keyed marker:
-a KEYLESS `Meta` is content and would have raised the count) — is the
-chronic-empty legacy shape this PR rescues and stays silent; that exclusion is
-load-bearing. ⚠️ **Only the 0-node
+bookkeeping entries — `EpMeta` / `GraphEventMeta` / `TeamMeta`, and `Meta` —
+is the chronic-empty legacy shape this PR rescues and stays silent; that
+exclusion is load-bearing. ⚠️ **`Meta` is a TRADE, not a proof:** a keyed FTS
+marker and a CONTENT `Meta` wiped while the census was read are indistinguishable
+beside `node_count: 0` (the count and the census are two round trips, count
+first), so a content-`Meta` wipe in this shape is **masked by design**. The
+sweep therefore logs a WARNING naming the shape (`POSSIBLY MASKED`) — grep for
+it, and re-baseline if the graph ever held a keyless `Meta`. ⚠️ **Only the 0-node
 arm** leaves a corrupt `state.json` in place (a fire never writes state), so an
 incident it files repeats by design until an operator re-baselines; on a
 **non-empty** graph the accepted sweep **overwrites** the corrupt object with a

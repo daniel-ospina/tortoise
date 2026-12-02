@@ -1615,20 +1615,43 @@ def _backup_graph(
     # this PR rescues — would file a false `DATA_LOSS_CANDIDATE` hourly.
     from tortoise.hosted_api import _EXPORT_SKIP_LABELS as _structural_labels
 
-    # ⛔ `Meta` BELONGS HERE FOR THIS ARM, although it is a MIXED label
-    # (#12136 review round 11, P2). `_CONTENT_NODE_PREDICATE` excludes TWO
-    # classes: the label-wide skip set, and `Meta` nodes whose `key` is in
-    # `_EXPORT_SKIP_META_KEYS`. A KEYLESS `Meta` (or one with a content key) is
-    # counted by `count_data_nodes`, so a baseline carrying `node_count: 0`
-    # cannot contain a content `Meta` — any `Meta` entry beside a zero count is
-    # the keyed FTS marker the pre-#8595 bare `MATCH (n)` projection recorded,
-    # i.e. the same structural artefact as `EpMeta`. Treating it as content
-    # filed an hourly `DATA_LOSS_CANDIDATE` on exactly the chronic-empty legacy
-    # population this PR rescues (the runbook states that population exists).
+    # ⛔ THE `Meta` TRADE, STATED RATHER THAN PROVED AWAY (#12136 review rounds
+    # 11-12, P2). `_CONTENT_NODE_PREDICATE` has TWO exclusion classes: the
+    # label-wide skip set, and `Meta` nodes whose `key` is in
+    # `_EXPORT_SKIP_META_KEYS`. A legacy baseline from the pre-#8595 bare
+    # `MATCH (n)` census records the projection's `point_fts_v2` /
+    # `event_fts_v2` markers as `"Meta"`, and the chronic-empty graphs this PR
+    # rescues carry exactly such a baseline — counting a `Meta` entry beside a
+    # zero count as CONTENT filed a false `DATA_LOSS_CANDIDATE` on them every
+    # hour.
+    #
+    # ⛔ BUT THE OBVIOUS PROOF DOES NOT HOLD, and this comment is the record: it
+    # is tempting to say `count_data_nodes` counts a keyless `Meta`, so a
+    # `node_count: 0` baseline "cannot" contain a content `Meta`. It can — that
+    # is precisely the race this arm exists for (the count and the census are
+    # two independent round trips, count first, `hosted_api.backups_rebaseline`),
+    # so a content `Meta` written between them lands beside a zero count. Since
+    # at fire time the graph is empty, NOTHING on disk distinguishes the keyed
+    # FTS marker from a content `Meta` that was wiped — the same unprovability
+    # `_split_structural_label_breaches` cites when it REFUSES to migrate
+    # `Meta`. So this arm masks a content-`Meta` wipe by design, and the trade
+    # is only acceptable because the residual is made VISIBLE: the warning below
+    # names the shape, so a masked loss is greppable instead of silent (the
+    # doctrine every coercion arm in this function follows).
     content_labels = set(_structural_labels) | {"Meta"}
     content_census_without_a_total = (
         prev_node_count == 0
         and any(label not in content_labels for label in prev_label_counts))
+    meta_census_without_a_total = (
+        prev_node_count == 0 and "Meta" in prev_label_counts)
+    if meta_census_without_a_total and not content_census_without_a_total:
+        logger.warning(
+            "baseline state for %s/%s carries node_count=0 with a `Meta` entry "
+            "(%r): a keyed FTS marker and a CONTENT Meta wiped while the census "
+            "was read are indistinguishable here, so this sweep does NOT "
+            "accuse — treat a `Meta` drop as POSSIBLY MASKED and re-baseline if "
+            "the graph ever held a keyless `Meta`", org_id, graph_id,
+            prev_label_counts)
     # The prior TOTAL is unknown if any unreadable shape applies. Report it as
     # unknown (never a fabricated `0`) wherever the total is used.
     prior_total_unknown = (

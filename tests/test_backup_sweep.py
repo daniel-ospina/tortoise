@@ -2013,6 +2013,35 @@ def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj
         assert read_graph_state(store, "team_x", "default")["node_count"] == 0
 
 
+def test_sweep_meta_beside_a_zero_count_is_flagged_not_accused(shared_proj,
+                                                             caplog):
+    """#12136 (review round 12, P2): the `Meta` mask is traded for a signal.
+
+    A keyed FTS marker and a CONTENT `Meta` wiped while the census was read are
+    indistinguishable beside `node_count: 0` (the count and the census are two
+    round trips, count first), so the arm cannot accuse without re-minting an
+    hourly false incident on the chronic-empty legacy population. It therefore
+    stays silent AND warns, so a possibly-masked loss is greppable.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"node_count": 0, "label_counts": {"Meta": 1}}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped", (
+            res["results"]["team_x"])
+        assert [r for r in caplog.records
+                if "POSSIBLY MASKED" in r.getMessage()], (
+            [r.getMessage() for r in caplog.records])
+
+
 @pytest.mark.parametrize("census,expected", [
     ({"Point": 10}, "data_loss_candidate"),
     # ⛔ the exclusion is load-bearing: a chronic-empty legacy graph whose
@@ -2020,8 +2049,11 @@ def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj
     # re-mints the hourly false incident this PR exists to end.
     ({"EpMeta": 1}, "empty_skipped"),
     # `Meta` is the OTHER half of the same predicate (`_EXPORT_SKIP_META_KEYS`,
-    # keyed) — beside a zero count it can only be the keyed marker, since a
-    # KEYLESS `Meta` is content and would have raised the count.
+    # keyed). It is NOT a proof — a content `Meta` written between the count and
+    # the census lands in exactly this shape — so the arm stays silent (the
+    # chronic-empty legacy population must not fire hourly) and WARNS instead;
+    # the masked case is greppable, not silent. See
+    # `test_sweep_meta_beside_a_zero_count_is_flagged_not_accused`.
     ({"Meta": 1}, "empty_skipped"),
 ])
 def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census,
