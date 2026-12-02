@@ -3349,27 +3349,45 @@ def _deploy_workflow() -> dict:
 
 
 def _deploy_step(name_prefix: str) -> dict:
-    """The FIRST step whose `name` starts with `name_prefix`, as a mapping.
+    """The ONE step whose `name` starts with `name_prefix`, as a mapping.
 
     `_deploy_preflight_body` is a text slice, and a slice can only see what is
     written in one order: a `continue-on-error:` or `if:` written AFTER the
     `run:` block is a SIBLING KEY of the same step — valid YAML, honoured by
     Actions (this workflow already does it: the `served_skills_parity` step's
     `env:` key sits after its `run:`, and so does `Run legal pages E2E suite`'s)
-    — and a
-    `split("run:", 1)[0]` cannot see it. Parsing removes placement from the
-    question, so a defuser cannot be hidden by where it is typed.
+    — and a `split("run:", 1)[0]` cannot see it. Parsing removes placement from
+    the question, so a defuser cannot be hidden by where it is typed.
+
+    ⛔ EXACTLY ONE MATCH, not the first. Returning the first prefix match let a
+    MIRROR step defeat both pins: insert a step named `Poll deploy completion
+    (legacy)` (or `Host preflight (legacy)`) carrying a verbatim copy of the real
+    `run:` body with `continue-on-error: false`, placed BEFORE the real step, and
+    set the REAL step to `continue-on-error: true` — measured, `pytest -k
+    "ProductRootMarker or preflight"` was **7 passed** in both cases. The decoy
+    only works because it is a copy of the body (a body-less or different decoy
+    reds the body assertions), i.e. the bypass costs a duplicated step — but this
+    pin's whole job is that the gate cannot be disarmed by ADDING something.
     """
+    matches = []
     for job in (_deploy_workflow().get("jobs") or {}).values():
         for step in (job or {}).get("steps") or []:
             if str((step or {}).get("name", "")).startswith(name_prefix):
                 assert isinstance(step, dict), (
                     f"the `{name_prefix}` step does not parse as a YAML mapping")
-                return step
-    raise AssertionError(
+                matches.append(step)
+    assert matches, (
         f".github/workflows/deploy-pages.yml has no `- name: {name_prefix}` "
         "step — the post-deploy gate this contract pairs with moved or was "
         "removed")
+    assert len(matches) == 1, (
+        f"{len(matches)} steps start with `{name_prefix}` "
+        f"({[str((s or {}).get('name', '')) for s in matches]}). This pin reads "
+        "the ONE step the job runs; with a second match it grades the first and "
+        "the real step's `continue-on-error` / `if:` / arm verdicts go "
+        "unchecked — a mirror step is how a defuser gets added without touching "
+        "the pinned one. Name the steps apart.")
+    return matches[0]
 
 
 def _deploy_preflight_step() -> dict:
@@ -3854,6 +3872,24 @@ class TestProductRootMarkerContract:
             "half skips green and no other leg fetches the product URL: the "
             "#8605 false PASS at the outermost layer. (`continue-on-error: "
             "false` is inert and allowed.)")
+        # …and the job's OTHER outermost key. `if: always()` is not decoration
+        # (#4050): with `needs: deploy` alone the job SKIPS when the deploy step
+        # fails after the upload, so nothing verifies what actually shipped, and a
+        # credential gate (the fail-closed purge) masks the verification — that is
+        # exactly what #4050 fixed. Measured: deleting the key, or writing
+        # `if: false` / `if: github.event_name == 'schedule'`, left the whole pin
+        # **7 passed** while the step-level `if:` pins red correctly — the
+        # asymmetry was at the job key.
+        job_if = job.get("if")
+        job_if = None if job_if is None else re.sub(
+            r"\s+#.*$", "", str(job_if)).strip()
+        assert job_if in ("always()", "${{ always() }}"), (
+            "the `verify-legal` JOB carries `if: {job_if!r}` (or none). Without "
+            "`always()` the job SKIPS whenever the `deploy` step fails after its "
+            "upload — so a failed purge credential, or any deploy-step failure "
+            "after the site shipped, silently switches off the ONLY post-deploy "
+            "verification of what was published (#4050). That is a green skip, "
+            "not a verdict.")
 
         # (7) The POLL step this change rewrote is pinned by nothing else: a
         # grep for its name or for MAX_ATTEMPTS finds no test, so a
@@ -3908,6 +3944,80 @@ class TestProductRootMarkerContract:
             + "\n".join(poll_lines[at:at + 5]) + "\n"
             "GitHub annotates the error and the step continues, so this leg "
             "certifies a deploy it never confirmed.")
+
+        # (8) The poll's SUBSTANTIVE condition, not just its failure arm. Pinning
+        # the `::error::`/`exit 1` shape alone certifies that an exhausted poll
+        # reds; it says nothing about WHAT the poll accepts, and the acceptance is
+        # the whole change. Measured, with the arm pins untouched and all of them
+        # green:
+        #   - the RETIRED direction (`[ "$P" = "301" ]`) → 7 passed. That is the
+        #     false RED this PR exists to remove, silently restored.
+        #   - `[ "$P" = "200" ]` alone (drops the Function-produced hop) → 7 passed,
+        #     i.e. the poll certifies a deploy as complete on a static asset the
+        #     PREVIOUS generation also serves — it grades the generation before.
+        #   - `if true; then` → 7 passed: every deploy is certified on attempt 1.
+        #   - the tortoise half `[ "$T" != "301 …" ]` → `[ -z "$T" ]` → 7 passed,
+        #     silencing the stale-host warning.
+        # So the two exact comparisons ARE the contract; assert them literally, on
+        # the whitespace-normalized body so a reindent is free but a different
+        # status, host or path is not.
+        poll_flat = re.sub(r"[ \t]+", " ", poll_code)
+        for needle, why in (
+            ('if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && '
+             '[ "$P" = "200" ]; then',
+             "the Function-produced `/docs` hop (301 onto the product set) AND the "
+             "company-root `/privacy` 200, in ONE condition"),
+            ('if [ "$T" != "301 https://premiselabs.co/privacy" ]; then',
+             "the tortoise host's PERMANENT 301 onto the company root"),
+        ):
+            assert needle in poll_flat, (
+                "the `Poll deploy completion` step no longer asserts " + why +
+                ". The expected line is:\n  " + needle + "\n"
+                "Without it the poll certifies the wrong deploy: the retired "
+                "direction is the false RED this change removes, a bare `/privacy "
+                "200` (or a bare `/docs` status) grades the PREVIOUS generation "
+                "because it is a static answer, and `if true; then` certifies "
+                "every deploy on attempt 1.")
+
+        # (9) The PREFLIGHT's two substantive conditions as well — the arms above
+        # are pinned by their messages, which stay intact when the CONDITION dies
+        # or the certified arm stops certifying. Measured with every arm pin green:
+        #   - `if [ "$TARGET_CODE" != "200" ]; then` → `if false; then` was 7
+        #     passed: the deploy's own product page becomes unasserted while the
+        #     `::error::` / `exit 1` text sits there for the pin to read.
+        #   - `301) ;;` → `301) exit 0 ;;` was 7 passed: a healthy 301 now leaves
+        #     the step before the Location compare, so `TORTISE_HOST_CHECK=1` is
+        #     never written and the whole tortoise half skips green — #8605.
+        pre_lines = code.splitlines()
+        assert any(
+            ln.strip() == 'if [ "$TARGET_CODE" != "200" ]; then'
+            for ln in pre_lines), (
+            "the `Host preflight` step's product-URL guard is no longer "
+            '`if [ "$TARGET_CODE" != "200" ]; then`. Any other condition (a '
+            "`true`, a redeclared variable, a status set that includes 301) turns "
+            "the step's OWN-artifact assertion into dead code while its "
+            "`::error::`/`exit 1` arm stays intact for the arm pins to read — so "
+            "a deploy that shipped without its product page reds nothing.")
+        case_at = next(
+            (i for i, ln in enumerate(pre_lines)
+             if ln.strip() == 'case "$HOP_CODE" in'), None)
+        assert case_at is not None, (
+            'the `Host preflight` step no longer switches on `case "$HOP_CODE" '
+            'in` — the hop-status classification this pin pairs with is gone')
+        arm_at = next(
+            (i for i in range(case_at, len(pre_lines))
+             if re.fullmatch(r"\s*301\).*", pre_lines[i])), None)
+        assert arm_at is not None, (
+            "the `Host preflight` step's `case` has no `301` arm — the one status "
+            "it certifies")
+        arm_body = re.sub(r"\s+#.*$", "", pre_lines[arm_at].strip())
+        assert not re.search(r"\bexit\b", arm_body), (
+            "the `case` `301` arm runs `" + arm_body + "`. A 301 is the fixture "
+            "this step certifies, so that arm must FALL THROUGH to the Location "
+            "compare; an `exit 0` there approves ANY 301 (including a retired "
+            "target) and never writes `TORTISE_HOST_CHECK=1`, so the tortoise "
+            "half skips green — the #8605 false PASS, one word wide.")
+
 
         # The hop probe still exists and still names the tortoise host, and the
         # target it is compared against is the URL whose body was fetched.
