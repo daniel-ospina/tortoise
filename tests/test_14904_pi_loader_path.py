@@ -159,7 +159,12 @@ def test_a_fleet_BENIGN_ignore_rule_does_not_uncredit_the_extension(
 
 
 @pytest.mark.parametrize("rule", ["**/*client*", "**/mcp-client", "mcp-client",
-                                  "*", "mcp-client/**", "{mcp-client,other}"])
+                                  "*", "mcp-client/**", "{mcp-client,other}",
+                                  # ⛔ pi's matcher is CASE-INSENSITIVE (`ignore()` built
+                                  # bare, `ignorecase = true`), so a differently-cased
+                                  # rule hides the extension there. Case-sensitive
+                                  # `fnmatch` answered "cannot hide" and CREDITED it.
+                                  "*CLIENT*", "MCP-CLIENT", "*.JS"])
 def test_an_ignore_rule_that_CAN_hide_the_extension_still_abstains(
         rule, tmp_path, monkeypatch):
     """The fail-closed half, which round 16 added: a rule that could hide it wins."""
@@ -167,6 +172,26 @@ def test_an_ignore_rule_that_CAN_hide_the_extension_still_abstains(
     (home / ".pi" / "agent" / "extensions" / ".gitignore").write_text(
         f"{rule}\n", encoding="utf-8")
     assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == ["pi-builtin"]
+
+
+def test_the_extension_as_a_single_JS_file_is_credited(tmp_path, monkeypatch):
+    """pi's auto-scan takes `.ts` OR `.js` (`package-manager.js:443`); the scan took `.ts`.
+
+    MEASURED before this: a root holding `extensions/mcp-client.js` (a file pi enumerates)
+    answered `pi_mcp_client_installed() -> False`, so `onboard` wrote the BUILT-IN's layer
+    beside the extension's still-live one — two live declarations, the shape
+    `_other_active_declaration` exists to prevent and cannot warn about.
+    """
+    home = tmp_path / "home-js"
+    ext = home / ".pi" / "agent" / "extensions"
+    ext.mkdir(parents=True)
+    (ext / "mcp-client.js").write_text("// installed, JS form\n", encoding="utf-8")
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert mcp_selfcheck.pi_mcp_client_installed() is True
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == [
+        "mcp-client", "pi-builtin"]
 
 
 @pytest.mark.parametrize("token", ["!../**", "!../*", "!../builtin:mcp",

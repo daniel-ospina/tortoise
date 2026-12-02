@@ -1041,7 +1041,14 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     for root in roots:
         if _pi_extension_dir_is_loadable(root):
             continue
-        for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
+        # ⛔ BOTH SINGLE-FILE FORMS. pi's auto-scan takes `entry.name.endsWith('.ts') ||
+        # entry.name.endsWith('.js')` (`dist/core/package-manager.js:443`), so
+        # `extensions/mcp-client.js` IS the extension — scanning only the `.ts` spelling
+        # measured as `pi_mcp_client_installed() -> False` on a root pi enumerates, which
+        # is the two-live-declarations shape: the installer adds the built-in's layer
+        # beside the extension's live one, with no duplicate warning (round 16, P2).
+        for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts",
+                          root / f"{_PI_MCP_CLIENT}.js"):
             # ⛔ IGNORE RULES COME FIRST, AND AN UNEVALUABLE RULE MEANS "UNDECIDED" —
             # but only a rule that could actually HIDE THIS CANDIDATE (round 14, P1).
             # "any rule at all" read the fleet's own agent-infra#2841 mitigation
@@ -1109,7 +1116,7 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
 #: resolves through. An ignore rule in that root may only make membership UNDECIDABLE if
 #: it could hide one of THESE; a rule that cannot name them cannot change the answer.
 _PI_MCP_CLIENT_CANDIDATES: tuple[str, ...] = (
-    _PI_MCP_CLIENT, f"{_PI_MCP_CLIENT}.ts",
+    _PI_MCP_CLIENT, f"{_PI_MCP_CLIENT}.ts", f"{_PI_MCP_CLIENT}.js",
     f"{_PI_MCP_CLIENT}/index.ts", f"{_PI_MCP_CLIENT}/index.js",
 )
 
@@ -1168,7 +1175,15 @@ def _pi_ignore_rule_may_hide_client(rule: str) -> bool:
         # Anchored, cross-directory, brace-alternation or escape syntax: `ignore` and
         # `fnmatch` disagree on all of these, so a pattern carrying one is not graded here.
         return True
-    return any(fnmatch.fnmatchcase(candidate, text)
+    # ⛔ CASE-INSENSITIVE, BECAUSE pi's IS (round 16, P1). pi builds its matcher bare —
+    # `const ig = ignore();` (`dist/core/package-manager.js:418`) — and the bundled
+    # `ignore` package defaults `ignorecase = true` (`ignore@7.0.8/index.js:1284`).
+    # Measured: with `*CLIENT*` in the root's `.gitignore`, pi's own
+    # `ig.ignores('mcp-client/')` and `ig.ignores('mcp-client.ts')` are BOTH true, while
+    # case-sensitive `fnmatch` on this line answered "cannot hide" — so the extension was
+    # credited, `onboard` wrote `.mcp.json`, and the verdict greened it: #14904 verbatim,
+    # through the predicate added to close it.
+    return any(fnmatch.fnmatchcase(candidate.lower(), text.lower())
                for candidate in _PI_MCP_CLIENT_CANDIDATES)
 
 
