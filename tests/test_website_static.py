@@ -5184,24 +5184,37 @@ class TestProductRootMarkerContract:
             f"(found {pre_lines[_pre_loop_at]!r}; `{{1..3}}` is the same three "
             "and is accepted). One attempt reds a correct deploy on a single "
             "blip — the class this PR removes.")
+        _pre_spoken = [_spoken_line(ln) for ln in pre_lines]
         _only_index(
-            pre_lines, r"\bsleep\s+5\b", "preflight's inter-attempt wait")
+            _pre_spoken, r"\bsleep\s+5\b", "preflight's inter-attempt wait")
         # ⛔ ANCHORED TOO, and this one was not: `\bsleep\s+5\b` matches ANY
         # line carrying the tokens, so one decoy (`if false; then sleep 5; fi`)
         # became the graded line while the real wait was narrowed to `sleep 1` —
         # measured GREEN. The wait that matters is the loop body's LAST
-        # statement, exactly as the poll's is, so grade it by position. The
-        # `_only_index` above still enforces that the tokens appear on exactly
-        # ONE line, so a decoy plus the real wait is a red before position is
-        # even considered.
+        # STATEMENT, so grade that: the tail before `done` is JOINED (a
+        # `\`-rewrap or a three-line `if` is the same statement to bash —
+        # measured: grading the literal previous line redded a correct wait with
+        # "found 'fi'") and matched WHOLE, which is what refuses the spend-nothing
+        # spellings `sleep 5 &`, `timeout 1 sleep 5` and a `-lt 0` guard that is
+        # never true (all three measured GREEN under a token carry).
         _pre_done_at = _only_index(
-            pre_lines, r"^done$", "preflight's loop terminator")
-        assert _carries("sleep 5",
-                        [_spoken_line(pre_lines[_pre_done_at - 1])]), (
+            _pre_spoken, r"^done$", "preflight's loop terminator")
+        _pre_tail = " ".join(_pre_spoken[max(0, _pre_done_at - 3):_pre_done_at])
+        # ⛔ `_spoken_line` strips the `;` SEPARATORS (they are formatting to the
+        # shell), so the canonical body is `if [ "$attempt" -lt 3 ] then sleep 5
+        # fi` — one line or three, it normalises to the same statement.
+        _PRE_WAIT = r'(?:if \[ "\$attempt" -lt 3 \] then )?sleep 5(?: fi)?'
+        assert re.search(_PRE_WAIT + r"$", _pre_tail), (
             "the preflight's inter-attempt wait is not `sleep 5` as the loop "
-            f"body's last statement (found {pre_lines[_pre_done_at - 1]!r}), "
-            "which is what its comment promises ('3 attempts, 5s'). A decoy "
-            "`sleep 5` elsewhere in the step is not the wait.")
+            f"body's last statement (found {_pre_tail!r}), which is what its "
+            "comment promises ('3 attempts, 5s'). A decoy `sleep 5` elsewhere "
+            "in the step is not the wait, and `sleep 5 &` / `timeout 1 sleep 5` "
+            "/ a `-lt 0` guard spend nothing.")
+        assert [ln for ln in _pre_spoken
+                if re.search(r"\bsleep\b", ln)
+                and not re.fullmatch(_PRE_WAIT, ln)] == [], (
+            "the preflight step invokes `sleep` somewhere other than its "
+            "inter-attempt wait — a decoy the position pin would not reach.")
         # ⛔ A SHADOWING DEFINITION SPENDS NOTHING WHILE THE LINE STILL READS
         # RIGHT. `sleep() { :; }` inserted in either body leaves `sleep 30` / the
         # wait textually intact and the retries run back-to-back (measured:
