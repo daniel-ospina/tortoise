@@ -1257,7 +1257,7 @@ measured against (21 lines of start slack), not as that head's query window — 
 the same claim at two widths here.
 
 ⛔ **THE SITE MOVED A NINTH TIME, ON THE MERGE OF `origin/main` `9c18a0a475b7` INTO THIS BRANCH —
-`62906-63002` → `62997-63093`, and the SAME re-derivation was repeated, BY CONTENT.** Two deltas sit
+`62906-63002` → `62958-63054`, and the SAME re-derivation was repeated, BY CONTENT.** Two deltas sit
 above this method at that fold and they are NOT interchangeable: `main`'s `#14801` writes
 `60 8` into `tortoise/sdk.py` (`git diff --numstat 0f1f13a 9c18a0a475b7 -- tortoise/sdk.py`), every
 one of its hunks ABOVE this method, net **+52**; and this branch's own contribution is the remaining
@@ -1274,13 +1274,14 @@ always lived under §4, `## 4. Door findings` — the pointer was wrong in each,
 in each rather than only here) and `VERIFICATION-independent.md`. The eight earlier references above remain records
 of the site they were written at.
 
-⛔ **THE SITE MOVED A TENTH TIME, ON THE `origin/main` REBASE TO `41159f1c3f` — `63078-63173` (main's own
-head) → `63117-63213`, and for the first time the ENDS do NOT share the delta.** The start moves a
-further `+39`, and its cause is not in this file: archiving `tortoise_query` at #11609 lane P12 moved
-TWO of its predicates INTO `TortoiseSDK.search_knowledge`'s `tag=` arm — `#12500`'s
-confidence/order refusal (`+26` at `:31208`) and the `#13034` terminal-status predicate (`+14/-1`
-at `:31271`), `+40/-1` together (round 2 of this batch's review caught the earlier text
-single-sourcing all 40 lines to `#13034`) — so every `sdk.py` address ABOVE `:31288` rotated together — `63078` → `63117`.
+⛔ **THE SITE MOVED A TENTH TIME, ON THE `origin/main` REBASE TO `41159f1c3f` — `63078-63174` (main's own
+head, where `63174` is `for row in r.result_set]`: 97 lines, NOT `63078-63173`) → `63117-63213`, a
+uniform `+39` at BOTH ends.** Its cause is not in this file: archiving `tortoise_query` at #11609 lane P12
+moved TWO of its predicates INTO `TortoiseSDK.search_knowledge`'s `tag=` arm — `#12500`'s confidence/order
+refusal (`+26` at `:31211`) and the `#13034` terminal-status predicate (`+14/-1` at `:31274`), `+40/-1`
+together (rounds 2/3 of this batch's review caught the text single-sourcing all 40 lines to `#13034`,
+then citing the hunk's context lines as block starts) — so every `sdk.py` address ABOVE `:31288` rotated
+together — `63078` → `63117`.
 ⚠️ `main`'s own `63173` is the `return [{**dict(row[0]), "direction": row[1]}` line and the
 continuation `for row in r.result_set]` is `63174` there, so a `+39` applied to its `63173` would land
 one line ABOVE this tree's end. Re-derived at THIS tree, by content, never by offset:
