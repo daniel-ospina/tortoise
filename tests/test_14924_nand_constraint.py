@@ -133,7 +133,7 @@ class TestTheNumbersDecide:
         """Round 16, finding 6 — two of the three branches were unpinned.
 
         Reverting branch 1's demand side to `dem_b[0]`, or branch 3's to `max(...)`,
-        left every arm green at that head (145 then; the suite has grown since). Each pair below fails on the
+        left every arm green at that head. Each pair below fails on the
         wrong cut, which is what makes them pins.
         """
         # branch 1: capacity on A, demand on B, TWO demand quantities.
@@ -2808,3 +2808,100 @@ class TestTheRowGranularityLimitIsPinnedNotClaimed:
         assert written == [], (
             "the 200-seat ceiling is stated about a VENUE, so the licence rule does "
             f"not govern this pair; got {[v.get('constraint') for v in written]}")
+
+
+class TestANegatedShareIsNotADraw:
+    """Cycle-5 P0/P1: the negation guard, and the spellings it must read.
+
+    ⛔ The first cut spelled the contraction alternative `\\bn't`, which CANNOT match —
+    every contraction has a letter before the apostrophe, so `\\b` has no boundary
+    there. The guard was DEAD CODE for `isn't` / `won't` / `can't` / `doesn't` and
+    missed `cannot` (`\\bnot\\b` does not match inside it), so four common spellings of
+    "this share is absent" were summed with a 70 % share into 130 %.
+    """
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_contraction_negations_are_not_draws(self) -> None:
+        for text in ("Marketing isn't allocated 60% of the budget.",
+                     "Marketing won't spend 60% of the budget.",
+                     "Marketing can't take 60% of the budget.",
+                     "Marketing doesn't take 60% of the budget.",
+                     "Marketing cannot take 60% of the budget.",
+                     "Marketing is not allocated 60% of the budget."):
+            assert check_pair(text, self.OTHER) is None, text
+
+    def test_punctuation_between_not_and_its_verb_keeps_the_negation(self) -> None:
+        assert check_pair(
+            "Marketing is not, under the current plan, allocated 60% of the budget.",
+            self.OTHER) is None
+        assert check_pair(
+            "Marketing is not (as previously agreed) allocated 60% of the budget.",
+            self.OTHER) is None
+
+    def test_the_control_still_conflicts_and_not_only_is_not_a_negation(self) -> None:
+        assert check_pair("Marketing takes 60% of the budget.", self.OTHER) is not None
+        assert check_pair("Marketing not only takes 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_a_floor_spelled_with_not_is_a_floor_not_a_negation(self) -> None:
+        """`_LOWER_BOUND` names `not fewer/less than` on purpose; the filter must not eat it."""
+        assert check_pair("Marketing takes not fewer than 60% of the budget.",
+                          self.OTHER) is not None
+        assert check_pair("Marketing takes not less than 60% of the budget.",
+                          self.OTHER) is not None
+        licence = ConstraintSpec(id="licence-seats", kind="capacity",
+                                 on="dev:licence", bound=20, unit="seat",
+                                 capacity_by_unit={"seat": "person"})
+        assert check_pair("The licence permits 20 seats.",
+                          "Not fewer than 25 people need access.",
+                          constraints=[licence]) is not None
+
+    def test_the_filter_is_per_occurrence_not_first_match(self) -> None:
+        """A negated occurrence must not silence a DIFFERENT, asserted one."""
+        verdict = check_pair(
+            "Marketing is not allocated 60% of the budget. "
+            "Sales is allocated 60% of the budget.",
+            "Ops takes 50% of the budget.")
+        assert verdict is not None, (
+            "the second sentence ASSERTS 60 %, so 60 + 50 = 110 % of one pool is a real "
+            "conflict; dropping both because they share a spelling is a recall loss")
+
+
+class TestALeadingEitherIsConnectiveOnlyWithAnOr:
+    """Cycle-5 P1: a leading `either` was read as a disjunction unconditionally."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_the_determiner_either_does_not_veto(self) -> None:
+        assert check_pair("Either figure is provisional; marketing takes 60% of the "
+                          "budget.", self.OTHER) is not None
+        assert check_pair("Either way, marketing takes 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_the_connective_spelling_still_vetoes(self) -> None:
+        assert check_pair("Either marketing takes 60% of the budget",
+                          "or sales takes 70% of the budget.") is None
+        assert check_pair("Marketing takes 60% of the budget, or",
+                          "sales takes 70% of the budget.") is None
+
+
+class TestADisjunctionWithANonShareBranchIsAStatedLimit:
+    """The trade `_alternatives_joined` documents, pinned so it cannot be lost.
+
+    *"Marketing takes 60 % of the budget, or we hire an agency instead."* is satisfiable
+    (take the second branch), so the 60 % is not asserted — but the test asks only
+    whether a SHARE sits on each side of the connective, and no verb-object model of
+    the alternative exists to tell this from *"for tools or training"*. The docstring
+    states the fabrication rather than claiming it away; this arm keeps the measurement
+    next to it. `xfail(strict=True)`: when the distinction lands, the XPASS reds and the
+    marker must go with the limitation.
+    """
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "a share that is one branch of a disjunction whose other branch states no "
+        "number is still treated as asserted; distinguishing it needs an alternative "
+        "model, recorded as remaining work on #14924"))
+    def test_a_share_in_a_non_share_disjunction_is_not_asserted(self) -> None:
+        assert check_pair("Marketing takes 60% of the budget, or we hire an agency "
+                          "instead.", "Sales takes 70% of the budget.") is None

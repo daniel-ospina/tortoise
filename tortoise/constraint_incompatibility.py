@@ -199,7 +199,31 @@ _BOUND_BEFORE_SHARE = re.compile(
 _COPULAS = frozenset({"is", "are", "was", "were", "be", "been", "being", "gets", "get"})
 
 
-def _quantity_is_asserted(text: str, quantity: Quantity) -> bool:
+def _asserted_quantities(text: str) -> list[Quantity]:
+    """The text's quantities that are ASSERTED, resolved OCCURRENCE BY OCCURRENCE.
+
+    ⛔ `_quantity_is_asserted` alone resolves by `find(...)` — the FIRST occurrence — so
+    one negated occurrence governed every identically spelled quantity on that side
+    (#14978 review cycle 5, P2): *"Marketing is not allocated 60 % of the budget. Sales
+    is allocated 60 % of the budget."* dropped BOTH 60s, and the certain 110 % against a
+    50 % share was recorded nowhere. The cursor below walks the matches in reading order.
+    """
+    haystack = _digitise(text or "")
+    out: list[Quantity] = []
+    cursor = 0
+    for quantity in extract_quantities(text):
+        needle = (quantity.verbatim or "").strip()
+        index = haystack.find(needle, cursor) if needle else -1
+        if index < 0:
+            index = haystack.find(needle) if needle else -1
+        if index >= 0:
+            cursor = index + len(needle)
+        if index < 0 or _quantity_is_asserted(text, quantity, index=index):
+            out.append(quantity)
+    return out
+
+
+def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = None) -> bool:
     """Whether this quantity is ASSERTED, rather than negated by the words before it.
 
     *"Marketing is not allocated 60 % of the budget."* beside *"Sales takes 70 %"* was
@@ -210,10 +234,19 @@ def _quantity_is_asserted(text: str, quantity: Quantity) -> bool:
     """
     needle = (quantity.verbatim or "").strip()
     haystack = _digitise(text or "")
-    index = haystack.find(needle) if needle else -1
+    if index is None:
+        index = haystack.find(needle) if needle else -1
     if index < 0:
         return True
-    return not _NEGATION_BEFORE_SHARE.search(haystack[:index].lower())
+    pre = haystack[:index].lower()
+    # ⛔ `not fewer/less than` IS A FLOOR, NOT A NEGATION (#14978 review cycle 5, P1).
+    # `_LOWER_BOUND` deliberately KEEPS that spelling ("for a lower bound the total is at
+    # least the sum … the answer must FIRE"), and this filter then discarded it, so
+    # `no fewer than 60 %` fired while `not fewer than 60 %` went silent. The bound is
+    # read before the negation, exactly as `_imprecise` reads it.
+    if re.search(r"\b(?:no|not)\s+(?:less|fewer)\s+than\s*$", pre):
+        return True
+    return not _NEGATION_BEFORE_SHARE.search(pre)
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
@@ -266,7 +299,17 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
 #: (#14978 review cycle 4, P1). `not only` is the idiom that negates nothing and is
 #: excluded; a bound phrase (`not more than 60 %`) is a CAP and already refused by
 #: `_imprecise`, which is why this test runs after it.
-_NEGATION_BEFORE_SHARE = re.compile(r"\b(?:not|n't)\s+(?!only\b)(?:\w+\s+){0,3}$")
+#: ⛔ `\b` CANNOT HOLD BEFORE `n't` (#14978 review cycle 5, P0). A contraction always
+#: has a LETTER before the apostrophe, and `\b` requires a word boundary there, so the
+#: `n't` alternative was DEAD CODE: `"Marketing isn't allocated 60 %"`, `"won't"`,
+#: `"can't"`, `"doesn't"` and `"cannot"` all fell through the guard and were summed with
+#: a 70 % share into `130 % of one budget`. The alternative is spelled without a boundary
+#: now, `cannot` is named because `\bnot\b` cannot match inside it, and the window
+#: tolerates the punctuation a sentence carries (`"is not, under the current plan,
+#: allocated 60 %"`).
+_NEGATION_BEFORE_SHARE = re.compile(
+    r"(?:\bnot\b|(?<=\w)n't|\bcannot\b)(?!\s+only\b)"
+    r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the
@@ -1004,8 +1047,7 @@ def check_pair(a: str, b: str, *,
             or _trails_with_alternative(a) or _trails_with_alternative(b)):
         return None
     allowed = None if kinds is None else frozenset(str(k) for k in kinds)
-    qa = [q for q in extract_quantities(a) if _quantity_is_asserted(a, q)]
-    qb = [q for q in extract_quantities(b) if _quantity_is_asserted(b, q)]
+    qa, qb = _asserted_quantities(a), _asserted_quantities(b)
     if not qa and not qb:
         return None
     # ⛔ One side is enough for a DECLARED capacity: "the licence" states no number,
@@ -1236,8 +1278,16 @@ def _alternatives_joined(text: str) -> bool:
     All three are a real sum of one pool that the leg computes correctly with the
     disjunction removed — the silent recall loss this module exists to remove. A
     disjunction speaks about the SHARES only when it sits BETWEEN them, so the test
-    is whether quantities fall on BOTH sides of it (as the capacity branch already
-    does, by scoping to `len(dem) > 1`).
+    is whether shares fall on BOTH sides of it.
+
+    ⚠️ **THE TRADE, STATED IN BOTH DIRECTIONS** (#14978 review cycle 5, P2). A share
+    that is ONE branch of a disjunction whose other branch states no number
+    (*"Marketing takes 60 % of the budget, or we hire an agency instead."*) is still
+    treated as asserted and can be summed — a fabrication, and the shape this test
+    cannot separate from *"for tools or training"* without a verb-object model of the
+    alternative. It predates this test and is pinned as a limitation
+    (`test_a_disjunction_with_a_non_share_branch_is_a_stated_limit`), which is the
+    recall this test buys priced honestly rather than claimed away.
     """
     if not isinstance(text, str) or not text:
         return False
@@ -1268,7 +1318,16 @@ def _leads_with_alternative(text: str) -> bool:
     # trailing full stop defeated the anchored test, so `"— or sales takes 70 %…"`,
     # `"\"or sales takes 70 %…"` and `"…budget, or."` each summed one disjunctive
     # sentence to 130 %. Strip non-word edges first; the connective is the thing read.
-    return bool(re.match(r"\s*(?:or|either)\b", _strip_edges(text), re.IGNORECASE))
+    stripped = _strip_edges(text)
+    if re.match(r"\s*or\b", stripped, re.IGNORECASE):
+        return True
+    # ⛔ A LEADING `either` IS CONNECTIVE WORK ONLY WITH AN `or` TO PAIR WITH (#14978
+    # review cycle 5, P1). Read as connective unconditionally, the DETERMINER was
+    # vetoed: *"Either figure is provisional; marketing takes 60 % of the budget."* and
+    # *"Either way, marketing takes 60 % of the budget."* both went silent while the same
+    # phrase MID-sentence fired — one fact, two outcomes by position.
+    return bool(re.match(r"\s*either\b", stripped, re.IGNORECASE)
+                and re.search(r"\bor\b", stripped, re.IGNORECASE))
 
 
 #: The MIRROR spelling of the same split sentence (#14978 review cycle 2, P2): a
@@ -1378,7 +1437,12 @@ def _same_pool_total(text: str, pool: str) -> Fraction:
     whole it is a share of.
     """
     total = Fraction(0)
-    for quantity in extract_quantities(text):
+    # ⛔ THE SAME EVIDENCE THE SUM USES (#14978 review cycle 5, P2). Reading the raw
+    # quantities here while `check_pair` reads the ASSERTED ones made one text measured
+    # two ways: *"Marketing takes 60 % of the budget, and is not allocated a further 45 %
+    # of the budget."* counted 105 in the guard and 60 in the sum, so the guard's
+    # restatement arithmetic described a number the leg never used.
+    for quantity in _asserted_quantities(text):
         if quantity.unit.split(":", 1)[0] != "pct":
             continue
         holder = quantity.unit.partition(":")[2]
