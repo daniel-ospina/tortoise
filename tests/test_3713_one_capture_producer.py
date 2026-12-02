@@ -2392,3 +2392,177 @@ def test_the_abort_message_does_not_promise_an_unrunnable_restore(
         f"the abort advice did not name the unindexed case: {err}")
     assert "every dropped record is in the quarantine" not in err, (
         f"the abort advice still promises an index that was never written: {err}")
+
+
+def test_reclaim_and_verify_fail_closed_on_an_unreadable_stamp_dir(
+        tmp_path, capsys):
+    """Review cycle 12, P2 — this round's own recursive walk, one shape over.
+
+    `Path.rglob`/`Path.glob` SILENTLY SWALLOW `PermissionError` (pathlib's
+    `_RecursiveWildcardSelector` catches it and skips the subtree), so an
+    unreadable directory contributed zero bytes and zero problems. Measured at
+    the previous head: `.dedupe/S` chmod 000 holding three `.dropped.gz` printed
+    `S: 0 bytes retained (deleting it frees these)` + `quarantines hold no
+    bytes` and exited 0, and `--verify` returned PASS — a false clean over the
+    exact bytes an operator is deciding whether to delete, and a false PASS on
+    the verifier that exists to prove a purge reversible. Same false-clean the
+    `chmod 000` fix closed on the FILE axis, surviving on the DIRECTORY axis.
+
+    Mutations: `rglob("*")` here, or `rglob` again in the no-stamp sweep, and one
+    of the two assertions below goes green over unread state.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    stamp = root / ".dedupe" / "locked"
+    stamp.mkdir(parents=True)
+    for n in range(3):
+        with gzip.open(stamp / f"2026-11-{28 + n}.jsonl.dropped.gz", "wb") as fh:
+            fh.write(b"x" * 1000)
+    os.chmod(stamp, 0o000)
+    try:
+        code = dedupe.main(["--root", str(root), "--check", "--reclaim",
+                            "--today", TODAY.isoformat()])
+        out = capsys.readouterr().out
+        assert code == dedupe.EXIT_ERROR, (
+            f"--reclaim answered {code} over a stamp dir it could not read: {out}")
+        assert "quarantines hold no bytes" not in out, out
+
+        ok, message = dedupe.verify(root, today=TODAY)
+        assert not ok, "verify passed over a quarantine subtree it never opened"
+        assert "cannot read" in message, message
+    finally:
+        os.chmod(stamp, 0o755)
+
+
+def test_a_legal_stamp_name_ending_in_the_suffix_is_not_a_loose_member(tmp_path):
+    """Review cycle 12, P3 — the new loose-member sweep fired on a LEGITIMATE
+    stamp directory.
+
+    `_STAMP_RE` accepts any `[A-Za-z0-9][A-Za-z0-9._-]*`, so a legal `--stamp`
+    can itself end in `.dropped.gz`; `apply` then creates
+    `.dedupe/2026-11-30.jsonl.dropped.gz/` as a DIRECTORY. A name-only match
+    reported that fully-indexed, fully-restorable quarantine as a loose,
+    unreadable member — so ONE legal stamp made the documented
+    `--check -> --apply -> --verify` loop red forever.
+
+    Measured before the fix: apply rc 0, restore rc 0 (1 record), verify rc 3.
+
+    Mutation: drop the `is_file()`/directory discrimination and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    stamp = "2026-11-30.jsonl.dropped.gz"
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp=stamp)
+    assert target is not None and target.is_dir()
+    assert dedupe.main(["--root", str(root), "--verify", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK, (
+        "a legal stamp name made --verify permanently red")
+    assert dedupe.main(["--root", str(root), "--restore", stamp]) == dedupe.EXIT_OK
+
+
+def test_reclaim_counts_a_loose_member_under_the_quarantine_root(
+        tmp_path, capsys):
+    """Review cycle 12, P3 — the other half of the nested-count fix had no
+    falsifier.
+
+    Deleting the whole `if entry.is_file(): …` branch left the suite green: the
+    nested row covers a file inside a stamp dir, and the loose-member row only
+    called `--verify`. So the branch that counts a member sitting DIRECTLY in
+    `.dedupe/` — the number the operator reads before deleting — was unpinned.
+
+    Mutation: remove that branch and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    base = root / ".dedupe"
+    base.mkdir()
+    loose = base / "2026-11-30.jsonl.dropped.gz"
+    with gzip.open(loose, "wb") as fh:
+        fh.write(b'{"session_id": "orphan"}\n')
+    retained = loose.stat().st_size
+    assert retained > 0
+
+    dedupe.main(["--root", str(root), "--check", "--reclaim",
+                 "--today", TODAY.isoformat()])
+    out = capsys.readouterr().out
+    assert "quarantines hold no bytes" not in out, out
+    assert f"{retained} bytes" in out, (
+        f"--reclaim did not count the loose member's {retained} bytes: {out}")
+
+
+def test_verify_and_restore_agree_that_a_bad_day_name_is_unrestorable(tmp_path):
+    """Review cycle 12, P2 — the loader checked `files`, the row objects and
+    `dropped_fingerprints`, but never `day`, so the undo path and the verifier
+    disagreed about one on-disk shape — the exact sentence the non-object arm was
+    graded on ("one shape cannot be both clean and unrestorable").
+
+    Measured at the previous head: a row whose `day` is `"not-a-day-file"` gave
+    `--verify --stamp` exit 0 ("all 1 dropped capture(s) still resolve") and
+    `quarantine_problems` `[]`, while `restore` refused with "is not a day file
+    name". Same damage class as `{"files": 5}`: a half-written or hand-edited
+    index.
+
+    Mutation: drop the `day` check from `_manifest_rows` and verify goes green
+    over a manifest restore refuses.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="baddays")
+    assert target is not None
+    manifest = json.loads((target / "manifest.json").read_text())
+    manifest["files"][0]["day"] = "not-a-day-file"
+    (target / "manifest.json").write_text(json.dumps(manifest))
+
+    ok, message = dedupe.verify(root, "baddays", today=TODAY)
+    assert not ok, "verify certified a manifest whose day name restore refuses"
+    assert "day file name" in message, message
+    assert dedupe.restore(root, "baddays") is not None
+
+
+def test_restore_refuses_an_unindexed_member_beside_a_valid_manifest(
+        tmp_path, monkeypatch):
+    """Review cycle 12, P3 — `restore` never consulted `_unindexed_members`.
+
+    A manifest that indexes SOME rows while a `.dropped.gz` sits beside it
+    unindexed is reachable from `apply`'s OWN crash window (the member is written,
+    then its row is published by `_write_manifest`). Restoring what IS indexed and
+    printing "complete" tells the operator the purge is undone when part of it is
+    not.
+
+    Measured before the fix, with `_write_manifest` raising ENOSPC on the second
+    call: both `.dropped.gz` files on disk, a manifest naming only the first,
+    `--restore` rc 0 "complete", `--verify` rc 3 "has no manifest row".
+
+    Mutation: drop the `_unindexed_members` call from `restore` and this row reds.
+    """
+    root = tmp_path / "session-events"
+    shared = _record("a", _turns(2))
+    # The SAME session on all three days: days 29 and 30 are redundant against 28,
+    # so `apply` rewrites two day files and publishes two manifest rows — which is
+    # what makes the second `_write_manifest` call exist to fail.
+    _write_day(root, date(2026, 11, 28), [shared])
+    _write_day(root, date(2026, 11, 29), [shared])
+    _write_day(root, date(2026, 11, 30), [shared])
+
+    real_write = dedupe._write_manifest
+    calls = {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError(28, "No space left on device")
+        return real_write(*a, **k)
+
+    monkeypatch.setattr(dedupe, "_write_manifest", flaky)
+    with pytest.raises(OSError):
+        dedupe.apply(root, today=TODAY, stamp="stranded")
+
+    target = root / ".dedupe" / "stranded"
+    members = sorted(p.name for p in target.glob("*.dropped.gz"))
+    assert len(members) >= 2, members
+    problem = dedupe.restore(root, "stranded")
+    assert problem is not None, (
+        "restore reported success over quarantine bytes no row indexes")
+    assert "not named by any row" in problem, problem

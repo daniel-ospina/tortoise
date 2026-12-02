@@ -120,6 +120,7 @@ import re
 import stat
 import time
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -730,6 +731,31 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _walk_files(directory: Path) -> Iterator[Path]:
+    """Every FILE under ``directory``, recursively, RAISING on an unreadable dir.
+
+    ⛔ `Path.rglob` / `Path.glob` SILENTLY SWALLOW `PermissionError` (pathlib's
+    `_RecursiveWildcardSelector` catches it and skips the subtree), so an
+    unreadable directory contributed ZERO bytes and ZERO problems. Measured at
+    this head: `.dedupe/S` chmod 000 holding three `.dropped.gz` files read as
+    `S: 0 bytes retained (deleting it frees these)` + `quarantines hold no
+    bytes` + exit 0, and `--verify` returned PASS — a false clean over the exact
+    bytes an operator is deciding whether to delete, and a false PASS on the
+    verifier that exists to prove a purge reversible. That is the same
+    false-clean the `chmod 000` fix closed on the FILE axis, surviving on the
+    DIRECTORY axis. `os.scandir` raises, so this walk fails closed.
+
+    Symlinked directories are NOT followed (they are not day files this tool
+    publishes over), matching `_publish`'s no-follow stance.
+    """
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                yield from _walk_files(Path(entry.path))
+            elif entry.is_file():
+                yield Path(entry.path)
+
+
 _STAMP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -1180,6 +1206,44 @@ def restore(root: Path, stamp: str) -> str | None:
                     f"quarantine file(s) sit beside it ({', '.join(orphans[:3])})")
         return None
 
+    # ⛔ SHAPE FIRST, THEN STRANDED, THEN MUTATE. Both refusals must land before a
+    # single record is re-appended: a restore that half-runs and then reports a
+    # problem has already re-created part of the duplication the purge removed,
+    # against an index it then declares unusable.
+    for row in files:
+        if not isinstance(row, dict):
+            # ⛔ A NON-OBJECT ROW IS NOT "NOTHING TO DO". The rowless arm above
+            # refuses a manifest that names no rows while quarantined bytes sit
+            # beside it, because the manifest is the ONLY thing that says which
+            # day a `.dropped.gz` belongs to. A list whose every entry is a
+            # non-object is the SAME state one shape over: `restore` skipped
+            # each one, `restored` stayed 0, and `main` printed "restore S
+            # complete" with exit 0 over a quarantine holding the only copy of a
+            # dropped record — while `verify`/`quarantine_problems` refuse that
+            # on-disk shape, so the undo path and the verifier disagreed about a
+            # state. Measured: {"files": [5]} beside a live `.dropped.gz` ->
+            # restore rc 0, verify rc 3. A damaged index cannot be undone by
+            # guessing which day each member belongs to, so refuse it.
+            return (f"{manifest_path}: a row is not an object "
+                    f"(got {type(row).__name__}) — its records cannot be "
+                    f"restored, so this manifest cannot be undone")
+
+    # ⛔ A MEMBER BESIDE A VALID, NON-EMPTY MANIFEST CAN STILL BE UNINDEXED, and
+    # `restore` reported "complete" over it. The rowless and non-object arms cover
+    # a damaged INDEX; this is a damaged-or-truncated WRITE SEQUENCE, reachable
+    # from `apply`'s own crash window (the member is written, then its row is
+    # published by `_write_manifest`). Reproduced: `_write_manifest` raising
+    # ENOSPC on the second day left both `.dropped.gz` files on disk with a
+    # manifest naming only the first — `--restore` exited 0 and said "complete",
+    # while `--verify` exited 3 with "has no manifest row — its records can be
+    # neither checked nor restored". Restoring what IS indexed and reporting
+    # success tells the operator the purge is undone when part of it is not.
+    stranded = _unindexed_members(target, files)
+    if stranded:
+        return (f"{manifest_path}: {len(stranded)} quarantine member(s) are not "
+                f"named by any row, so they cannot be restored: "
+                f"{'; '.join(stranded[:3])}")
+
     restored = 0
     for row in files:
         if not isinstance(row, dict):
@@ -1395,6 +1459,26 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
     # which is the whole job of `--verify`.  A row with `dropped == 0` naming no
     # fingerprints stays legitimate (nothing to name).
     for row in rows:
+        # ⛔ `day` AND `quarantine` ARE SHAPE, and this loader did not check them,
+        # so the undo path and the verifier still disagreed about one on-disk
+        # state — the exact sentence the non-object arm was graded on ("one shape
+        # cannot be both clean and unrestorable"). `restore` validates `day`
+        # itself and refuses; `verify`/`quarantine_problems` never looked, so a
+        # row whose day is `"not-a-day-file"` gave `--verify --stamp` exit 0
+        # (`all 1 dropped capture(s) still resolve`) over a quarantine `--restore`
+        # refuses. Same damage class as `{"files": 5}`: a half-written or
+        # hand-edited index. Checking it HERE is what keeps the three paths from
+        # drifting a fourth time.
+        day = row.get("day")
+        rel = row.get("quarantine")
+        if not isinstance(day, str) or not _DAY_FILE_RE.match(day):
+            problems.append(
+                f"{manifest_path}: a row's day is not a day file name "
+                f"({day!r}) — its records cannot be restored")
+        if not isinstance(rel, str):
+            problems.append(
+                f"{manifest_path}: a row names no quarantine path "
+                f"(got {type(rel).__name__}) — its records cannot be found")
         dropped = row.get("dropped_fingerprints")
         claimed = row.get("dropped")
         line_hashes = row.get("dropped_line_sha256")
@@ -1511,27 +1595,50 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         # Measured: a 72-byte `.dedupe/2026-11-30.jsonl.dropped.gz` -> verify ok
         # True. `apply` cannot produce this shape, but "not producible by us" is
         # not "readable as clean", and this tool's whole job is that distinction.
-        for loose in sorted(base.glob(f"*{QUARANTINE_SUFFIX}")):
+        #
+        # ⛔ `is_file()` IS LOAD-BEARING, not defensive: `--stamp` accepts any
+        # `[A-Za-z0-9][A-Za-z0-9._-]*`, so a LEGAL stamp can itself end in
+        # `.dropped.gz` — `apply --stamp 2026-11-30.jsonl.dropped.gz` then creates
+        # `.dedupe/2026-11-30.jsonl.dropped.gz/` as a DIRECTORY. A name-only match
+        # reported that fully-indexed, fully-restorable quarantine as a loose,
+        # unreadable member, so one legal stamp made the documented
+        # `--check -> --apply -> --verify` loop red forever (measured: apply rc 0,
+        # restore rc 0, verify rc 3). A DIRECTORY is never a loose member.
+        try:
+            members = list(_walk_files(base))
+        except OSError as exc:
+            # rglob swallowed this and answered "clean" over a subtree it never
+            # entered (review cycle 12, P2) — the directory axis of the same
+            # false-clean the file axis already refuses.
             problems.append(
-                f"{loose} sits directly in {base}/, under NO stamp directory — "
-                f"no manifest indexes it and its bytes were NOT read. It cannot "
-                f"be restored to a day file; if it holds data you need, inspect "
-                f"it before deleting it (`--reclaim` counts these bytes)")
-        for nested in base.rglob(f"*{QUARANTINE_SUFFIX}"):
-            if nested.parent == base or nested.parent.parent == base:
-                continue
-            problems.append(
-                f"{nested} sits in a nested quarantine ({nested.parent}) that "
-                f"this walk does not enumerate — its bytes were NOT read. "
-                f"Move that directory to a plain name under {base}/ (e.g. "
-                f"`mv '{nested.parent}' '{base}/recovered-{nested.parent.name}'`) "
-                f"and re-run `--verify`")
-        for nested_manifest in base.rglob(MANIFEST_NAME):
-            if nested_manifest.parent == base or nested_manifest.parent.parent == base:
-                continue
-            problems.append(
-                f"{nested_manifest} belongs to a nested quarantine "
-                f"({nested_manifest.parent}) that this walk does not enumerate")
+                f"cannot read a directory under {base}: {exc} — quarantine "
+                f"bytes below it were NOT read, so neither their presence nor "
+                f"their state is known")
+            members = []
+        for member in members:
+            if member.name.endswith(QUARANTINE_SUFFIX):
+                if member.parent == base:
+                    problems.append(
+                        f"{member} sits directly in {base}/, under NO stamp "
+                        f"directory — no manifest indexes it and its bytes were "
+                        f"NOT read. It cannot be restored to a day file; if it "
+                        f"holds data you need, inspect it before deleting it "
+                        f"(`--reclaim` counts these bytes)")
+                elif member.parent.parent != base:
+                    problems.append(
+                        f"{member} sits in a nested quarantine ({member.parent}) "
+                        f"that this walk does not enumerate — its bytes were NOT "
+                        f"read. Move that directory to a plain name under {base}/ "
+                        f"(e.g. `mv '{member.parent}' "
+                        f"'{base}/recovered-{member.parent.name}'`) and re-run "
+                        f"`--verify`")
+                # else: a well-formed stamp dir's member — the row loop reads it.
+            elif (member.name == MANIFEST_NAME
+                  and member.parent != base
+                  and member.parent.parent != base):
+                problems.append(
+                    f"{member} belongs to a nested quarantine "
+                    f"({member.parent}) that this walk does not enumerate")
     for name in stamps:
         manifest_path = base / name / MANIFEST_NAME
         try:
@@ -1910,9 +2017,8 @@ def _print_reclaim(root: Path) -> None:
         # `verify()` returned False on the same tree. Same false-clean the
         # `chmod 000` fix closed, surviving one shape over (a directory, not a
         # permission error).
-        for inner in Path(entry.path).rglob("*"):
-            if inner.is_file():
-                size += inner.stat().st_size
+        for inner in _walk_files(Path(entry.path)):
+            size += inner.stat().st_size
         total += size
         print(f"  {entry.name}: {size} bytes retained (deleting it frees these)")
     if not total:
