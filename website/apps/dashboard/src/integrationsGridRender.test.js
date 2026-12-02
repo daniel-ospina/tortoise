@@ -608,12 +608,19 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // real span can lose `role`/`aria-live` with the test GREEN (measured). This is
   // the same contract `gridOpening()` states for its own selector: uniqueness is
   // the caller's to assert.
-  const announcements = jsxElementsWhere((node) =>
+  const announcements = jsxElementsWhere((node, ancestors) =>
     hasClass(node, 'sr-only')
       && classNameIsStable(node)
-      && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}'))
+      && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}')
+      // ⛔ AND IT MUST BE RENDERED (#14960 review P2): this region carried no
+      // liveness arm while the card, both mounts and the logo branch all did, so
+      // `{false && (<span className="sr-only" …>{wizardStepAnnounce}</span>)}` left
+      // the whole suite 1206/0 GREEN with no live region at all — the row's message
+      // ("still renders the announced string") false about the tree. Its e2e cover
+      // asserts the region's TEXT on the wizard step, which a dead branch removes.
+      && !staticallyDead(node, ancestors))
   assert.equal(announcements.length, 1,
-    "exactly one `.sr-only` region renders `{wizardStepAnnounce}`")
+    "exactly one `.sr-only` region renders `{wizardStepAnnounce}` and is RENDERED — a dead branch is not")
   const [announce] = announcements
   const { openingElement } = announce
   const spanEl = mainCode.slice(announce.start, announce.end)
@@ -735,38 +742,53 @@ const DEAD_CONST_NAMES = (() => {
 // and `{!LEGACY_WIZARD_ARCHIVED ? null : (<MemorySources … />)}` were all 16/0
 // GREEN with the mount never rendering. Folding to UNKNOWN (never a guess) is what
 // keeps this from refusing a correct edit.
-function staticTruth(node) {
-  if (!node) return null
-  if (isFalsyLiteral(node)) return false
+// ⛔ A VALUE fold, not a truthiness fold (#14960 review P2): collapsing each operand
+// to `Boolean(…)` before comparing made `'' === 0` fold TRUE and `1 === true` fold
+// TRUE, so `{'' === 0 ? <card/> : null}` was GREEN with the card never rendered and
+// `{1 === true ? null : <card/>}` was RED with the card rendered — the fold guessed,
+// in both directions. UNKNOWN is a SENTINEL, never a guess; loose `==`/`!=` stay
+// UNKNOWN because coercion is not worth modelling here.
+const UNKNOWN = Symbol('unknown')
+function staticValue(node) {
+  if (!node) return UNKNOWN
   switch (node.type) {
     case 'BooleanLiteral': return node.value
-    case 'NumericLiteral': return node.value !== 0 && !Number.isNaN(node.value)
-    case 'StringLiteral': return node.value !== ''
-    case 'TemplateLiteral': return node.expressions.length > 0 || node.quasis.some((q) => (q.value.cooked ?? '') !== '')
+    case 'NumericLiteral': return node.value
+    case 'StringLiteral': return node.value
+    case 'NullLiteral': return null
+    case 'TemplateLiteral':
+      return node.expressions.length === 0 ? node.quasis.map((q) => q.value.cooked ?? '').join('') : UNKNOWN
     case 'Identifier':
-      if (node.name === 'undefined' || node.name === 'NaN') return false
-      return DEAD_CONST_NAMES.has(node.name) ? false : null
-    case 'UnaryExpression':
-      if (node.operator !== '!') return null
-      { const t = staticTruth(node.argument); return t === null ? null : !t }
+      if (node.name === 'undefined') return undefined
+      if (node.name === 'NaN') return NaN
+      return DEAD_CONST_NAMES.has(node.name) ? false : UNKNOWN
+    case 'UnaryExpression': {
+      if (node.operator !== '!') return UNKNOWN
+      const v = staticValue(node.argument)
+      return v === UNKNOWN ? UNKNOWN : !v
+    }
     case 'LogicalExpression': {
-      const l = staticTruth(node.left)
-      if (node.operator === '&&') { if (l === false) return false; return l === true ? staticTruth(node.right) : null }
-      if (node.operator === '||') { if (l === true) return true; return l === false ? staticTruth(node.right) : null }
-      return null
+      const l = staticValue(node.left)
+      if (l === UNKNOWN) return UNKNOWN
+      if (node.operator === '&&') return l ? staticValue(node.right) : l
+      if (node.operator === '||') return l ? l : staticValue(node.right)
+      return UNKNOWN
     }
     case 'BinaryExpression': {
-      const l = staticTruth(node.left)
-      const r = staticTruth(node.right)
-      if (l === null || r === null) return null
+      const l = staticValue(node.left)
+      const r = staticValue(node.right)
+      if (l === UNKNOWN || r === UNKNOWN) return UNKNOWN
       if (node.operator === '===') return l === r
       if (node.operator === '!==') return l !== r
-      if (node.operator === '==') return l === r
-      if (node.operator === '!=') return l !== r
-      return null
+      return UNKNOWN
     }
-    default: return null
+    default: return UNKNOWN
   }
+}
+
+function staticTruth(node) {
+  const v = staticValue(node)
+  return v === UNKNOWN ? null : Boolean(v)
 }
 
 // ⛔ EVERY SPELLING OF DEATH, since a dead `&&`, a dead `? :` and a dead 
@@ -778,9 +800,21 @@ function staticTruth(node) {
 // read cannot tell which statement list executes), and neither is a dead guard
 // hidden inside a helper. The mount pins certify the WIRING; reachability of the
 // enclosing function is the executed lanes' job.
+// ⛔ EVERY SPELLING OF DEATH, since a dead `&&`, a dead `||`, and a dead `? :` in
+// EITHER direction all render nothing equally (#14960 review P2): `{true || (…)}`
+// short-circuits to `true` — which React renders as nothing — and was 16/0 GREEN on
+// all three live mounts while the last commit folded only `&&`. For a ternary the
+// live arm depends on the test's static truthiness, and containment is by SPAN —
+// dead means "not inside the arm that runs".
+//
+// DECLARED RESIDUAL: a dead `if (…)`/early-return ancestor is NOT refused (a static
+// read cannot tell which statement list executes), and neither is a dead guard
+// hidden inside a helper. The mount pins certify the WIRING; reachability of the
+// enclosing function is the executed lanes' job.
 function staticallyDead(node, ancestors) {
   return ancestors.some((a) => {
     if (a.type === 'LogicalExpression' && a.operator === '&&') return staticTruth(a.left) === false
+    if (a.type === 'LogicalExpression' && a.operator === '||') return staticTruth(a.left) === true
     if (a.type === 'ConditionalExpression') {
       const t = staticTruth(a.test)
       if (t === null) return false
