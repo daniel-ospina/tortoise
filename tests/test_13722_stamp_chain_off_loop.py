@@ -590,7 +590,14 @@ def _unresolved_submissions(
       `_receiver_is_bound` walks the function path and refuses a `@staticmethod` method
       spelling `self`/`cls`, a method whose first parameter is not the receiver, a
       receiver re-bound in the method body, and a receiver re-bound in a nested function —
-      rows (27)/(28). What remains declared here is ARITY only.
+      rows (27)–(31), ONE ROW PER CLAUSE. ⛔ THAT PER-CLAUSE PINNING IS NOT DECORATION
+      (review finding, P2, measured): the parameter test is
+      `if is_static or not params or params[0] != receiver:`, and row (27)'s fixture
+      (`@staticmethod` handler taking `point`) is refused by its PARAM clause, so before
+      rows (30)/(31) existed a fixer could drop `is_static` — or `params[0] !=
+      receiver` — and keep the suite at 128/128 while re-opening a measured `NameError` /
+      `AttributeError`. Each of those two clauses now has a row that reds alone. What
+      remains declared here is ARITY only.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -3147,6 +3154,53 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(
         rebound_for_target, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+
+    # (30) THE `@staticmethod` CLAUSE HAS ITS OWN ROW (review finding, P2, measured). Row (27)'s
+    #      fixture is refused by its PARAMETER clause (its first parameter is `point`, not
+    #      `self`), so measured, dropping `is_static` from
+    #      `if is_static or not params or params[0] != receiver:` left the suite at 128/128
+    #      while THIS shape — a `@staticmethod` whose first parameter IS spelled `self` — ran
+    #      a measured `AttributeError` (`Impl.handler(object(), 1)` → `'object' object has no
+    #      attribute '_stamp_chain'`) with the pin GREEN. The reddening mutant is dropping the
+    #      `is_static` disjunct; this row is what makes that mutant red.
+    static_handler_named_self = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    @staticmethod",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        static_handler_named_self, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            static_handler_named_self, ast.unparse(static_handler_named_self),
+            "static-handler-named-self")
+
+    # (31) …AND SO DOES THE "FIRST PARAMETER IS NOT THE RECEIVER" CLAUSE (review finding, P2,
+    #      measured). `async def handler(me)` with `self._stamp_chain` submitted is a measured
+    #      `NameError` at run time (`self` is not defined), and before this row the CLAUSE had
+    #      no reddening mutant of its own: dropping `not params or params[0] != receiver` left
+    #      the suite at 128/128 because every other fixture has `self` first. The mutant here is
+    #      that disjunct; this row is what reds it.
+    method_first_param_is_not_the_receiver = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(me):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        method_first_param_is_not_the_receiver, {"_stamp_chain"}) == {
+            6: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            method_first_param_is_not_the_receiver,
+            ast.unparse(method_first_param_is_not_the_receiver),
+            "method-first-param-is-not-the-receiver")
 
     legal_loop_over_points = _tree([
         "class Holder:",
