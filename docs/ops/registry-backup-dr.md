@@ -187,7 +187,14 @@ clauses**, in this order:
 2. **`unknown` is not ABSENT/`null`/`false`** — the producer publishes
    `{"unknown": true}` when the last poll produced NO classification at all,
    and it can still show a healthy heartbeat, so every liveness clause below
-   passes while `per_team` is empty. Without this clause the leg would publish
+   passes while `per_team` is empty. THREE states reach this clause, and all
+   three are `unknown` rather than `false`: a poll that produced no
+   classification (`{"unknown": true, "r2_ok": false}`), a poll that RAISED
+   (`{"poll_error": …}` — the wrapper in `backup_watcher.poll` adds the flag so
+   a crashed cycle is not read as an empty census), and a watcher whose first
+   poll has not happened yet (an empty `_last_status`; `/status` reports `true`
+   for it, because an absent classification is not a confirmed one). Without
+   this clause the leg would publish
    `CONFIRMED — 0 org(s) outside the sweep's eligible set`: a VERIFIED claim
    about a classification the run never read;
 3. **a watcher that is not demonstrably live and recent** — `/status` serves
@@ -252,7 +259,7 @@ became eligible after that cached set is labelled `not_eligible` with nothing
 looking stale.
 
 Mechanism (ii) is **CLOSED here**, and it needed no producer redesign: the flag
-already existed on `_last_status` (`:920`) and in the R2 heartbeat (`:960`) and
+already existed on `_last_status` (`:927`) and in the R2 heartbeat (`:967`) and
 was simply never published, so the fix was two lines plus a gate — `/status`'s
 `watcher` block carries `eligible_degraded` (`hosted_api.py`, from
 `_last_status`, the SAME object `per_team` comes from) and this gate requires

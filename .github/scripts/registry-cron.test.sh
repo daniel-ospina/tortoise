@@ -4780,7 +4780,7 @@ unset BACKUP_WATCHER_STALE_MIN
 # healthy: every liveness arm above passes while `per_team` is a cached
 # classification, and an org that became eligible inside that window reads
 # `not_eligible` and is silently un-asserted. The producer put the flag on its
-# heartbeat long ago (:960) and in `_last_status` (:920) but never in /status's
+# heartbeat long ago (:967) and in `_last_status` (:927) but never in /status's
 # `watcher` block, so the driver could not require it — published now
 # (hosted_api.py) and required here. Absent is not degraded: a producer that
 # predates the publish must keep scoping exactly as before, or the gate would

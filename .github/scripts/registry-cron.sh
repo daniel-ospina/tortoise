@@ -1685,7 +1685,19 @@ fi
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ]; then
   log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"
 elif [ "$R2_OK" = "1" ]; then
-  log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
+  # #14981 review P3 (round 11): `SCOPED_OUT_COUNT` is incremented INSIDE the
+  # per-prefix loop, so a run that reached ZERO prefixes publishes 0 by
+  # CONSTRUCTION — and the note would print '<0> outside the sweep's eligible
+  # set' as if the split had been measured, on the one run whose prefix census
+  # never ran. That is the same "unknown reads as zero" shape this block refuses
+  # for the pool counts, one counter over. When the census did not run, name the
+  # population as unmeasured and state only the BEHAVIOUR (nothing was
+  # excluded), which is all this run can know.
+  PARTIAL_SCOPE_NOTE="$POOL_SCOPE_NOTE"
+  if [ "${R2_TEAM_COUNT}" = "0" ]; then
+    PARTIAL_SCOPE_NOTE="prefix population UNKNOWN (0 reached), so the out-of-scope count is UNMEASURED — every org the pool would have named is asserted"
+  fi
+  log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${PARTIAL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
 else
   log "pool: NOT MEASURED (R2_OK=0) — freshness UNKNOWN, which is not an empty pool"
 fi

@@ -652,7 +652,14 @@ class BackupWatcher:
             return self._poll_inner(now)
         except Exception as e:
             logger.exception("watcher poll failed: %s", e)
-            self._last_status = {"poll_error": str(e)}
+            # #14981 review P3 (round 11): a RAISED poll is "no classification",
+            # not "classified and nothing is unknown". Without this flag the
+            # status serves `per_team: {}` beside the default `unknown: false`,
+            # and a reader gating on that flag publishes a VERIFIED
+            # "0 org(s), the whole pool is a DR target" about a poll that never
+            # completed. Same line (not a new one) so the file's line-numbered
+            # cites do not shift.
+            self._last_status = {"poll_error": str(e), "unknown": True}
             return self._last_status
 
     def _poll_inner(self, now: datetime) -> dict[str, Any]:

@@ -51984,7 +51984,17 @@ async def backups_status(request: Request):
         "lock": lock_block,
         "per_team": watcher_status.get("per_team", {}),
         "no_teams": watcher_status.get("no_teams", False),
-        "unknown": watcher_status.get("unknown", False),
+        # #14981 review P3 (round 11): the default was `False`, which conflated
+        # "classified, and nothing is unknown" with "has not classified at all".
+        # `_last_status` starts as `{}` (backup_watcher.py — the loop waits 60 s
+        # before its first poll), and an EMPTY status published
+        # `unknown: false` beside `per_team: {}`, so the DR driver's scope gate
+        # (four refusal clauses, all passing) reported
+        # `CONFIRMED — 0 org(s) outside the sweep's eligible set` — a VERIFIED
+        # claim about a classification this run never read. An absent
+        # classification is `unknown`; only a status that CARRIES the
+        # classification surface (a poll that ran) may default to `False`.
+        "unknown": watcher_status.get("unknown", not watcher_status),
         "last_sweep": last_sweep,
         "last_drill": last_drill,
         "watcher": {

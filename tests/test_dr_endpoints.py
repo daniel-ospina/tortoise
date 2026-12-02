@@ -503,6 +503,55 @@ class TestDrStatus:
             "a CONFIRMED read must report false, not a blanket true"
         )
 
+    def test_status_reports_unknown_when_nothing_was_classified(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#14981 review P3 (round 11): an ABSENT classification is not `false`.
+
+        `_last_status` starts as `{}` — the watcher's loop waits 60 s before its
+        first poll — and `/status` used to publish `unknown: false` beside
+        `per_team: {}` for that state. The DR driver's scope gate treats a
+        trustworthy `unknown: false` as "the classification was read", so it
+        published `CONFIRMED — 0 org(s) outside the sweep's eligible set` about
+        a classification the run had never read. That is a VERIFIED claim about
+        an unread payload, the exact class this PR's other disclosure arms
+        exist to refuse.
+
+        The second arm is the anti-blindfold: a poll that DID carry a
+        classification must still report `false`, so the fix cannot be a
+        blanket `true`.
+        """
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+        class _NeverPolled:
+            _last_status = {}
+
+        class _Polled:
+            _last_status = {"per_team": {"teamA": "ok"}, "unknown": False}
+
+        class _Outer:
+            _thread = _Alive()
+
+            def __init__(self, inner):
+                self._watcher = inner
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(_NeverPolled()))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["unknown"] is True, (
+            "a watcher that has not polled yet has NO classification, so /status "
+            f"must not report it as a confirmed one: {body}"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(_Polled()))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["unknown"] is False, (
+            f"a completed classification must still report false: {body}"
+        )
+
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,
                                                         mem_storage):
         """Boundary: with no ops/state.json the projection is omitted entirely —
