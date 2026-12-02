@@ -135,14 +135,16 @@ recognise — a `for` or
 `with` target, a tuple or walrus target — because refusing a legal spelling is
 friction on a pin, never a silent pass.
 
-⛔ TWO FORMS THAT LOOK LIKE THAT FRICTION ARE NOT (round-15 finding 2, P3,
-measured): an `except … as` target is CLEARED when the handler ends (`exec` of the
-same source leaves the name unbound — the reference's own `finally: del N`
-translation), so refusing it is CORRECT and a reader must not "fix" the
-over-block; and `del` is not a binding at all, so the collector never sees it —
-the STRAY-REFERENCE arm catches that shape, not this leg, which answers
-"resolves" off the preceding assignment. Treating either as a binding would be the
-fail-open this paragraph exists to close.
+⛔ AN `except … as` TARGET IS NOT THAT FRICTION (round-15 finding 2, P3, measured):
+its name is CLEARED when the handler ends (`exec` of the same source leaves it
+unbound — the reference's own `finally: del N` translation), so refusing it is
+CORRECT and a reader must not "fix" the over-block. ⛔ AND `del` IS NOT A BINDING
+BUT IT IS NOT NOTHING EITHER (corrected, round-23): the RECEIVER collector gathers
+`ast.Del` deliberately (`del self` leaves the name unbound, so the submission raises
+`UnboundLocalError`), while the BARE-NAME leg answers "resolves" off the preceding
+assignment and relies on the STRAY-REFERENCE arm. Reading this paragraph as "the
+collector never sees `del`" would delete the receiver arm's `Del` clause and reopen
+the fail-open it closes.
 
 ⛔ ASSUMED, and stated rather than implied (round-15 finding 1, P2, measured): the
 module-level half is accepted on the premise that a submission first EVALUATES
@@ -472,7 +474,8 @@ def _unresolved_submissions(
 
     left the pin GREEN (`1 passed`). At run time the spelling raises at the CALLER's
     own argument evaluation — `hosted_api.py` binds no `self` anywhere at module scope
-    and the enclosing functions (`_report_capture` at `:25061`, `_capture_session_impl`
+    and the enclosing functions (`_report_capture` at `:24958`,
+    `_capture_session_impl`
     at `:23808`) take none, so `self` is UNBOUND and the raise is a `NameError`; in a
     tree where a module-level `self` DID exist it would be an `AttributeError`. Either
     way it raises BEFORE `_run_off_loop` is entered, on the loop, inside the capture's
@@ -845,6 +848,11 @@ def _unresolved_submissions(
 
         def visit(node: ast.AST, in_comprehension: bool = False) -> None:
             for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.Lambda):
+                    # ⛔ A LAMBDA IS ITS OWN SCOPE (round-23 finding, P3, measured): a
+                    # walrus inside it binds the LAMBDA's scope, so attributing that to the
+                    # method refused a legal submission — an undeclared over-block.
+                    continue
                 if isinstance(
                     child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
                 ):
@@ -907,12 +915,16 @@ def _unresolved_submissions(
         handler(self): …` — carries the factory FIRST on its path, and reading `fns[0]`
         graded the FACTORY's first parameter, so an ordinary legal tree was refused with
         "resolves to NO definition" (the defect row (8) exists to refuse).
-        ⛔ AND THE METHOD'S OWN REBINDING IS ORDER-SENSITIVE (round-22 finding, P3):
-        `self = point` AFTER the submission runs later, so the submission still reads the
-        instance and must stay GREEN; a rebinding on or before its line refuses. A nested
-        function's binding has no such order — it shadows for its whole body — so it
-        refuses on any line. ⛔ AND `self` MUST BE A POSITIONAL PARAMETER (round-22, P2):
-        `**self` and `*, self` make the receiver a dict/keyword, not the instance.
+        ⛔ AND THE RULE IS ORDER-INSENSITIVE ON PURPOSE (round-23 finding, P2, measured
+        GREEN in a LOOP): straight-line order made `await …; self = point` legal, but the
+        same two statements inside a `for`/`while` body re-bind the receiver and the SECOND
+        iteration submits a non-instance — the full checker returned silently while `exec`
+        raised `AttributeError` at the submission's own argument evaluation. So ANY
+        rebinding of the receiver in the method refuses, wherever it sits: the later-
+        rebinding shape is declared FRICTION (rename it or hoist it out of the method),
+        which is the direction this file takes wherever it cannot see, and never a silent
+        pass. Row (39) pins that friction; moving the rule back to a line comparison reopens
+        the loop false GREEN and reds row (39).
         """
         if owner_class is None or owner_class not in path_ids:
             return False
@@ -924,7 +936,7 @@ def _unresolved_submissions(
         positional, body_bindings, is_static = fn_info[method]
         if is_static or not positional or positional[0] != receiver:
             return False
-        if any(line <= submission_line for line in body_bindings.get(receiver, ())):
+        if receiver in body_bindings:
             return False
         for inner in method_ids[1:]:
             inner_positional, inner_body, _ = fn_info[inner]
@@ -3445,9 +3457,12 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ]
     assert _unresolved_submissions(_tree(nonlocal_receiver), {"_stamp_chain"}) == {}
 
-    # (38) EVERY COLLECTOR FORM THE DOCSTRING NAMES IS PINNED (round-22 finding, P3, measured:
-    #      deleting any ONE of these clauses left the suite at 128 passed). Each fixture binds
-    #      the receiver, so each must RED on the resolver alone.
+    # (38) EVERY COLLECTOR FORM THE DOCSTRING NAMES IS PINNED (round-22 finding, P3, then
+    #      round-23, P3, which measured FOUR of them still unpinned: `MatchStar`, a nested
+    #      `ClassDef` named `self`, a comprehension-scoped walrus, and the annotation walk —
+    #      deleting any of those clauses left the suite at 128 passed). Each fixture binds the
+    #      receiver, so each must RED on the resolver alone; the four round-23 forms are in
+    #      the list below.
     collector_forms: list[list[str]] = [
         [  # `import … as`
             "        import os as self",
@@ -3473,6 +3488,21 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
             "        def self():",
             "            pass",
         ],
+        [  # a nested CLASS named `self`
+            "        class self:",
+            "            pass",
+        ],
+        [  # `match` sequence star capture
+            "        match point:",
+            "            case [*self]:",
+            "                pass",
+        ],
+        [  # a WALRUS inside a comprehension binds outward, so it counts
+            "        xs = [(self := p) for p in point]",
+        ],
+        [  # a WALRUS inside an ANNOTATION — the annotation walk is a collector too
+            "        self: Annotated[int, (self := point)]",
+        ],
     ]
     for body in collector_forms:
         lines = [
@@ -3489,10 +3519,14 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         assert _unresolved_submissions(_tree(lines), {"_stamp_chain"}) == {
             _sub_line(lines): "self._stamp_chain"}, body
 
-    # (39) …AND A REBINDING AFTER THE SUBMISSION DOES NOT REFUSE IT (round-22 finding, P3,
-    #      measured RED before this row): `self = point` below the submission runs LATER, so
-    #      the submission still reads the instance. Dropping the line-order test reds this
-    #      row; a rebinding ON or ABOVE the submission is row (29).
+    # (39) …AND A REBINDING ANYWHERE IN THE METHOD REFUSES, ORDER-INSENSITIVELY — DECLARED
+    #      FRICTION (round-23 finding, P2, measured GREEN in a LOOP before this row).
+    #      Straight-line order made `await …; self = point` legal, and that was WRONG inside
+    #      a `for`/`while` body: the second iteration submits the rebound object (measured:
+    #      full checker silent, `exec` raising `AttributeError` at the submission's own
+    #      argument evaluation). The conservative rule costs the later-rebinding shape — the
+    #      author renames or hoists — and buys the repeated-block case; reintroducing a line
+    #      comparison reds this row.
     rebind_after_the_submission = [
         "class Holder:",
         "    def _stamp_chain(self, point):",
@@ -3503,7 +3537,43 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         "        self = point",
     ]
     assert _unresolved_submissions(
-        _tree(rebind_after_the_submission), {"_stamp_chain"}) == {}
+        _tree(rebind_after_the_submission), {"_stamp_chain"}) == {
+            _sub_line(rebind_after_the_submission): "self._stamp_chain"}
+
+    # (40) …INCLUDING THE LOOP CASE THE ORDER RULE MISSED (round-23 finding, P2, measured
+    #      GREEN end-to-end before this row): the submission sits in a `for` body and the
+    #      rebinding follows it, so iteration 2 hands the pool a non-instance.
+    rebind_inside_a_loop = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        for _ in range(2):",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "            self = point",
+    ]
+    assert _unresolved_submissions(
+        _tree(rebind_inside_a_loop), {"_stamp_chain"}) == {
+            _sub_line(rebind_inside_a_loop): "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            _tree(rebind_inside_a_loop), ast.unparse(_tree(rebind_inside_a_loop)),
+            "rebind-inside-a-loop")
+
+    # (41) …AND A WALRUS INSIDE A LAMBDA BINDS THE LAMBDA, NOT THE METHOD (round-23 finding,
+    #      P3, measured RED before this row): a lambda is its own scope, so attributing its
+    #      walrus to the method refused a legal submission.
+    lambda_scope_walrus = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        f = lambda: (self := point)",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(_tree(lambda_scope_walrus), {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
