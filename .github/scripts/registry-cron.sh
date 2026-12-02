@@ -53,6 +53,16 @@ STALE_MIN="${BACKUP_STALE_THRESHOLD_MIN:-90}"
 # disabled-but-not-deliberate sweep. Same knob the daemon uses
 # (tortoise/backup_config.py); already exported by registry-backup-cron.yml.
 DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
+# The watcher's own staleness bound (minutes): ONE definition, shared by the §2
+# supervision leg that FILES WATCHER_DOWN and the §0-scope gate that decides
+# whether `per_team` is fresh enough to trust (#14981 review F1). One /status
+# payload is read twice in a run, and the same watcher must not be "not
+# reporting" to one leg and "demonstrably alive AND recent" to the other. The
+# daemon polls every 600 s (backup_watcher.py:1537), so 30 is 3 missed polls —
+# the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
+# DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a different question:
+# "has a sweep landed inside the driver-down window".
+WATCHER_STALE_MIN="${BACKUP_WATCHER_STALE_MIN:-30}"
 REPO="${GH_REPO:-daniel-ospina/tortoise}"
 GH_TOKEN="${GITHUB_TOKEN:-}"
 SIMULATE_APP_DOWN="${SIMULATE_APP_DOWN:-false}"
@@ -1141,7 +1151,7 @@ else
     SCOPE_REASON="/status unreadable this run"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.per_team|type)=="object"' >/dev/null 2>&1; then
     SCOPE_REASON="no per_team object in /status"
-  elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$DRIVER_DOWN_MIN" \
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$WATCHER_STALE_MIN" \
       '(.watcher.running == true) and ((.watcher.age_minutes|type) == "number")
        and (.watcher.age_minutes <= $max)' >/dev/null 2>&1; then
     # #14981 review P1: /status serves `per_team` from the watcher's LAST poll
@@ -1150,7 +1160,7 @@ else
     # `not_eligible` would silently UN-ASSERT a paying org on the one leg that
     # is supposed to survive an app fault. Trust the labels only when the
     # producer is demonstrably alive AND recent; otherwise fail open.
-    SCOPE_REASON="watcher not demonstrably live (running/age_minutes) — its classification may be a frozen snapshot"
+    SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
   else
     SCOPE_TRUSTED=1
     # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
@@ -1161,10 +1171,16 @@ else
     # (`evil\nteamA` yields the perfectly-shaped id `teamA`). Same rule the
     # top-level listing applies to its own prefixes ("skipping unexpected team
     # prefix"), applied to the one data path that trusts app-supplied strings.
+    # The end anchor is `\z`, NOT `$`: in jq `$` also matches immediately before
+    # a FINAL newline, so a `teamA\n` key passed the `$` form and — once jq -r
+    # emitted it and command substitution stripped the newline — became the real,
+    # eligible, stale id `teamA`, which the leg then measured and did NOT assert:
+    # byte-for-byte the outcome this filter exists to prevent (#14981 review F2,
+    # measured on jq-1.7).
     NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
       'if (.per_team|type)=="object" then (.per_team|to_entries[]
          |select(.value=="not_eligible")
-         |.key|select(test("^[A-Za-z0-9_-]+$"))) else empty end' \
+         |.key|select(test("\\A[A-Za-z0-9_-]+\\z"))) else empty end' \
       2>/dev/null || true)"
   fi
 fi
@@ -1467,10 +1483,13 @@ fi
 # (`recovery_streak_for POOL_STALE` + `alert_streak_*`), not a bespoke block —
 # one hysteresis implementation in the driver, with `BACKUP_POOL_RESOLVE_STREAK`
 # kept working as this kind's override.
-# "Measured fresh" is a POSITIVE measurement of the WHOLE pool: every listing
-# answered (R2_LIST_OK=1), the preflight passed (R2_OK=1), and no team is stale
-# or archive-less (STALE_TEAM_COUNT=0, POOL_STALE=0). An unmeasurable pool is
-# never read as fresh — the same rule as everywhere else in this driver.
+# "Measured fresh" is a POSITIVE measurement of the WHOLE DR-COVERED pool
+# (#14981): every listing answered (R2_LIST_OK=1), the preflight passed
+# (R2_OK=1), and no team IN SCOPE is stale or archive-less (STALE_TEAM_COUNT=0,
+# POOL_STALE=0) — a prefix the scope probe put outside the sweep's eligible set
+# is measured and logged but contributes to neither counter, which is exactly
+# what makes the recovery window reachable. An unmeasurable pool is never read
+# as fresh — the same rule as everywhere else in this driver.
 POOL_MEASURED_FRESH=0
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ] && [ "$STALE_TEAM_COUNT" = "0" ] && [ "$POOL_STALE" = "0" ]; then
   POOL_MEASURED_FRESH=1
@@ -1812,7 +1831,7 @@ WATCHER_STALE=0
 if [ "$WATCHER_MEASURED" = "1" ]; then
   watcher_bad=0
   [ "$WATCHER_RUNNING" != "true" ] && watcher_bad=1
-  if [ "$WATCHER_AGE" != "unknown" ] && [ "${WATCHER_AGE%.*}" -gt 30 ] 2>/dev/null; then
+  if [ "$WATCHER_AGE" != "unknown" ] && [ "${WATCHER_AGE%.*}" -gt "$WATCHER_STALE_MIN" ] 2>/dev/null; then
     watcher_bad=1
   fi
   if [ "$watcher_bad" = "1" ]; then

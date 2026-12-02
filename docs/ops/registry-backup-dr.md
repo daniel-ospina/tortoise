@@ -136,12 +136,17 @@ DR-covered ones**: a prefix that outlives an org's eligibility is never written
 again, so its archive ages for ever by design, and counting it as a DR failure
 made the pool permanently unfresh. The measured shape (2026-12-02, run
 `46874172914`): **77** team prefixes declared stale against **28** eligible
-orgs in the same run, so **at least 49 of them were outside the eligible set**;
-intersecting the driver's list with the open per-tenant `[DR] STALE` issues
-(which the watcher files only for eligible orgs) puts 31 of the 77 in the
-eligible population and 46 outside it — the 31-vs-28 gap is eligibility drift
-between the sweep's stamp and the watcher's polls, since a watcher does not
-resolve a `STALE` for an org it now reads as `not_eligible`. So
+orgs in the same run, so **at least 49 of them were outside the eligible set**
+(at most 28 of any 77 can be eligible when the census is 28). That is a FLOOR
+from the census, not a partition; a second, independent source — intersecting
+the driver's list with the open per-tenant `[DR] STALE` issues, which the
+watcher files per eligible org — puts 31 of the 77 in the eligible population
+and 46 outside it, with its own unknown bias. The 31-vs-28 gap is
+eligibility drift between the sweep's census and the watcher's polls plus the
+per-kind recovery window: a watcher RESOLVES an org's `STALE` once it reads the
+org `not_eligible` (§`STALE` below), and every DR kind is held for
+`ALERT_RECOVERY_STREAKS` polls before it clears, so a filing reopened between
+polls can still be open for an org the latest poll calls ineligible. So
 `POOL_MEASURED_FRESH` could never hold and `resolve_global`'s recovery window
 was **inert** — an enforcer that appeared to protect the pool and could not
 fire. Out-of-scope prefixes are still logged with their measured age, and the
@@ -156,26 +161,44 @@ That covers `/status` unreadable, no `per_team` object, `simulate_app_down`, and
 would otherwise keep republishing a frozen classification for ever, and a frozen
 `not_eligible` would silently un-assert a paying org on the one leg built to
 survive an app fault. The gate is `watcher.running == true` **and** a numeric
-`watcher.age_minutes` within `BACKUP_DRIVER_DOWN_THRESHOLD_MIN`. The label KEYS
-are app-supplied, so they are shape-filtered to the team-id shape before use —
-a key carrying a newline would otherwise fabricate two ids, one of which could
-be a real team. All of that can only over-alert; none of it can silence a
-genuinely stale eligible team.
+`watcher.age_minutes` at or under the driver's own watcher-staleness bound
+(`BACKUP_WATCHER_STALE_MIN`, default 30 — the SAME bound §2 uses to file
+`WATCHER_DOWN`, so one `/status` payload cannot produce two opposite verdicts;
+240 is not used here: that window answers "has a sweep landed", not "is this
+classification live"). The label KEYS are app-supplied, so they are
+shape-filtered to the team-id shape (`\A…\z` — `$` also matches before a final
+newline) before use, because a key carrying a newline would otherwise fabricate
+two ids, one of which could be a real team. **The gate's OWN failure modes only
+ever over-alert**; what can still silence a genuinely stale eligible org is the
+classification it is handed, not this gate — see the residual below.
 
-**Known residual — no surface covers it, tracked in #14984.** A silently
-SHORT eligibility read (a PostgREST page truncated at the deployment's
-`max_rows`, #5388) marks an eligible org `not_eligible`. In that window the org
-has **no alarm on any surface**: this leg no longer asserts it, and the watcher
-RESOLVES that org's `STALE` / `NEVER_BACKED_UP` / `METADATA_LOST` /
-`BACKUP_SET_MISSING` and opens nothing (`not_eligible` means "not a DR gap", so
-it closes what a previous eligible poll opened). It clears when a COMPLETE
-eligibility read lands — and note that a `max_rows` truncation is
-deterministic, so for that cause "the next poll fixes it" is not true until the
-read itself is fixed. Before #14981 the driver's whole-pool assertion was the
-accidental backstop for this; that backstop is what the false red cost, and
+**Known residual — no surface covers it, tracked in #14984.** An eligibility
+read that is silently WRONG marks an eligible org `not_eligible`, by either of
+two mechanisms: (i) a SHORT read — a PostgREST page truncated at the
+deployment's `max_rows` (#5388); or (ii) a DEGRADED read — `_eligible_set`
+catches ANY exception, sets `eligible_degraded` and falls back to the
+last-known-good set (`backup_watcher.py:535-553`), and the poll still completes
+and writes its heartbeat, so the driver's liveness gate passes and an org that
+became eligible after that cached set is labelled `not_eligible` with nothing
+looking stale. Mechanism (ii) needs no truncation, no dead watcher and no
+malformed label, and the "completeness-check the page" fix in #14984 does not
+cover it, because this path returns a cached set rather than a short page. In
+that window the org has **no alarm on any surface**: this leg no longer asserts
+it, and the watcher RESOLVES that org's `STALE` / `NEVER_BACKED_UP` /
+`METADATA_LOST` / `BACKUP_SET_MISSING` and opens nothing (`not_eligible` means
+"not a DR gap", so it closes what a previous eligible poll opened). It clears
+when a COMPLETE eligibility read lands — and note that a `max_rows` truncation
+is deterministic, so for that cause "the next poll fixes it" is not true until
+the read itself is fixed. Before #14981 the driver's whole-pool assertion was
+the accidental backstop for this; that backstop is what the false red cost, and
 the widening is recorded in #14984 (the class's earlier form was #4315, closed
-into #5062). The fix belongs in `enumerate_eligible_orgs` (completeness-check
-the page and raise when it is short), not here.
+into #5062). The signal that would close BOTH mechanisms already exists but is
+**not published**: `eligible_degraded` is on `_last_status` and in the R2
+heartbeat, and `/status`'s `watcher` block does not carry it, so this gate
+cannot fail open on it. The two fixes belong in `enumerate_eligible_orgs`
+(completeness-check the page and raise when it is short) and on `/status`
+(publish `eligible_degraded` and require it here), not here — both are #14984's
+scope.
 
 **RTO (per-team restore, per tier):**
 

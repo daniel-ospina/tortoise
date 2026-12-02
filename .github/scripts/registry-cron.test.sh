@@ -4339,6 +4339,26 @@ assert_eq "$RC" 1 "128. a newline-bearing key does not hide a stale eligible tea
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
   "128. … the pooled incident is still filed for it"
 
+# ── 128b. #14981 round-4 review F2: the TRAILING-newline shape of the same key ─
+# The filter's end anchor was `$`, and in jq `$` ALSO matches immediately before
+# a final newline — so `teamA\n` passed it. jq -r then emitted the key, command
+# substitution stripped the trailing newline, and `NOT_ELIGIBLE_IDS` became the
+# real, eligible, stale team: measured (jq-1.7) before the `\A…\z` anchor, this
+# fixture produced `pool: 0 … asserted stale` and NO incident, i.e. exactly the
+# silent un-assertion case 128 exists to stop. The interior-newline fixture 128
+# uses cannot see it, so this row is the only thing that can redden it.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamA\\n":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128b. a TRAILING-newline key cannot un-assert the real team either"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
+  "128b. … no fabricated id survives the filter, so the whole pool is asserted"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128b. … and the stale eligible team is filed"
+
 # ── 129. #14981 review P1: labels are trusted only while their PRODUCER is live ─
 # /status serves `per_team` from the watcher's LAST poll with no liveness check,
 # so a dead thread keeps republishing a frozen classification for ever. Trusting
@@ -4388,6 +4408,28 @@ assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably liv
   "129. … the liveness gate names itself as the reason"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "129. … so BOTH tenants stay asserted (fail-open)"
+
+# 129 (d). The band BETWEEN the two bounds (#14981 round-4 review F1). The scope
+# gate originally reused DRIVER_DOWN_MIN (240m) for its liveness half while §2
+# of the SAME run files WATCHER_DOWN past 30m — one /status payload, two
+# opposite verdicts for any age in (30, 240], and the labels of a watcher the
+# run itself declares dead were trusted to un-assert paying orgs. Nothing in the
+# suite sat in that band, so no mutant could tell the two bounds apart. Both
+# halves are asserted here from ONE body: the supervision leg files WATCHER_DOWN
+# (30m) AND the scope leg stays UNKNOWN, so the two legs cannot disagree again.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":120}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129. a 120m-old classification is not a live one"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129. … the run's own supervision leg declares that watcher dead (30m bound)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129. … and the scope leg agrees with it instead of trusting the frozen labels"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "129. … so BOTH tenants stay asserted"
 
 # ── 130. #14981 review P3: the scope disclosure SURVIVES a partial listing ──
 # Two sequential assignments to one note would drop the scope disclosure on
