@@ -538,6 +538,17 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     record_by_id = {row.get("event_id"): row for row in record_rows_}
     missing = [eid for eid in graph_by_id if eid not in record_by_id]
     extra = [eid for eid in record_by_id if eid not in graph_by_id]
+    # ⛔ PER-ROW COORDINATE PAIRING, not just the population maximum (review round
+    # 13, P2). A PERMUTED population — graph `a@1 b@2 c@3`, record `a@3 b@2 c@1` —
+    # passes every other check here: the counts agree, the `event_id` sets agree, the
+    # types agree and `max(seq)` agrees, so the census certified `covered` over
+    # exactly the silent subscriber gap this module exists to refuse (a subscriber
+    # parked at 2 is served `{a, c}` by the record and `{b, c}` by the graph). A
+    # permutation cannot come from the MIRROR, which copies the authority's own
+    # `seq` — it comes from a BACKFILL that re-derives `seq` from journal order, and
+    # refusing that is precisely what this census is for.
+    reordered = [eid for eid, row in graph_by_id.items()
+                 if eid in record_by_id and _seq(row) != _seq(record_by_id[eid])]
     graph_types: dict[str, int] = {}
     for row in graph_rows:
         key = row.get("type") or ""
@@ -574,12 +585,13 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "missing_types": sorted(t for t in graph_types if t not in record_types),
         "missing_event_ids": len(missing),
         "extra_event_ids": len(extra),
+        "reordered_event_ids": len(reordered),
         "graph_by_type": graph_types,
         "record_by_type": record_types,
     }
     short = (
         len(record_rows_) != len(graph_rows)
-        or bool(missing) or bool(extra)
+        or bool(missing) or bool(extra) or bool(reordered)
         or graph_max != record_max
         or graph_types != record_types
     )
@@ -589,7 +601,9 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             f"record {len(record_rows_)} row(s) against the graph's "
             f"{len(graph_rows)}; max seq {record_max} vs {graph_max}; "
             f"{len(missing)} event_id(s) the graph holds are absent from the "
-            f"record and {len(extra)} the record holds are absent from the graph")
+            f"record and {len(extra)} the record holds are absent from the graph; "
+            f"{len(reordered)} event_id(s) sit at a DIFFERENT seq in the two "
+            "populations")
         return verdict
     verdict["verdict"] = COVERED
     return verdict
