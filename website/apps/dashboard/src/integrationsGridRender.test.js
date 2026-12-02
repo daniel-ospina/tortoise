@@ -20,10 +20,14 @@ import { DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD } from './demandCapture.
 // ⛔ The MOUNT pins below read STRIPPED source, not raw. A JSX comment holding the
 // same text satisfies a raw `src.match` — `{/* <HarnessStatusCard state={state}
 // surface={surface} /> */}` — so a raw pin certifies a tree with NO card mounted at
-// all: measured on this file's first cut, that mutant left 1205/1205 dashboard tests
-// green. The deleted `harnessDisclosureTripwire.test.js` read stripped source for
-// exactly this reason (its docstring lists it among the six targeted evasions), and
-// `stripComments` is the shared helper every sibling tripwire already uses.
+// all: measured on this file's first cut, that mutant left THIS file 16/16 green (and,
+// against a stale `dist/`, the static suite 1205/1205; after `npm test`'s rebuild it is
+// 1204/1205 — the one catch is `distBundle.test.js`'s presence ratchet, which sees total
+// ABSENCE in a built bundle and nothing about the mount SITE). The record of a source pin
+// being walked round six times is `captureRowsDom.test.jsx`'s header, and the JSX-comment
+// case is one of them. `stripComments` is what the comment-strip-aware pins use
+// (`wizardConnectTripwire`, `mintTripwire`, `tdzDepsTripwire`, `keyExpiryTripwire`) —
+// NOT every sibling, which is why these pins say which form they use.
 import { stripComments } from './testSupport.js'
 // The containment arm below walks the AST, not a text slice (#14960 finding 1):
 // `parseModule` / `jsxElementsNamed` are the same Babel parse
