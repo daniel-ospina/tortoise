@@ -527,13 +527,21 @@ def _unresolved_submissions(
 
     # ── the bare-name namespace, resolved LEXICALLY (review finding 1, P2) ────────────────
     # ONE pass, because the rule needs every def's SCOPE PATH and a per-def walk would be
-    # O(nodes x defs) on `hosted_api.py`. `submission_scopes` is filled for the submission
+    # O(nodes x defs) on `hosted_api.py`. `submission_path` is filled for the submission
     # nodes we are about to grade; `def_scopes` holds each def's PARENT scope WITH ITS LINE,
     # because execution order inside one scope decides whether the reference can run at all.
     # "is this name visible at the submission site" asks.
     module_level: set[str] = set()
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # ⛔ `ClassDef` IS HERE DELIBERATELY AND NO ROW CAN RED IT (round-10 P3-1). The
+            # leg's contract is "is this name BOUND at module level", not "is it a function",
+            # and a module-level `class` is a binding. A reddening row would need a
+            # module-level SUBMISSION naming the class, and a module-level `await` is not
+            # parseable, so the shape cannot be expressed — at run time every submission in
+            # `hosted_api.py` is inside a function or method (measured: all four
+            # `_CAPTURE_EXECUTOR` submissions). Deleting it would therefore be an untestable
+            # edit that makes the leg wrong about names, so it stays and this is why.
             module_level.add(stmt.name)
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
             # ⛔ `.add` in a loop, NOT `set.update(…)`: the SDK privatisation sweep
@@ -2387,6 +2395,22 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
     ])
     assert _unresolved_submissions(imported_chain, {"_stamp_chain"}) == {}
+
+    # (16) THE `Assign` ARM (round-10 P3-1). A module-level assignment binds the name the
+    #      submission uses; dropping that branch from `module_level` turns this row RED. The
+    #      shape is real: `sdk = _build_sdk()` at module scope is how several seams take their
+    #      receiver, which is exactly what row (13) then grades further.
+    module_assign = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "holder = Holder()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_assign, {"_stamp_chain"}) == {}
 
     # (15) THE MODULE-WIDE ATTRIBUTE LEG HAS A REDDENING MUTANT (round-8 finding, P3, fail-open
     #      direction). Every fixture that reached this branch was the row-(2) GREEN control, so
