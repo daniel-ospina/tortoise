@@ -691,6 +691,24 @@ assert_eq "$RC" 1 "3. off-while-stale exits RED (1)"
 assert_filed "$(cat "$LOG")" SWEEP_OFF_STALE "3. off-while-stale files SWEEP_OFF_STALE"
 assert_contains "$OUT" "newest archive" "3. direct leg still reports the measured age"
 
+# ── 3b. #14981 round-14 F3: the OFF-while-stale body names the population it JUDGES ─
+# Every arm that can set `POOL_STALE` is gated on `org_scoped = 1`, so the finding
+# can only come from a DR-covered prefix — but the body said "among
+# ${R2_TEAM_COUNT} team prefix(es)", the whole measured pool. Here 2 prefixes are
+# measured and 1 is `not_eligible`, so the arm judges ONE; the old body announced
+# two, overstating the population the same way the pool-freshness leg used to.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 1 "3b. off + a stale IN-SCOPE pool still reds"
+assert_filed "$(cat "$LOG")" SWEEP_OFF_STALE "3b. … and still files SWEEP_OFF_STALE"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*among 1 team prefix\(es\) inside the sweep.s eligible set \(1 more are outside it' \
+  "3b. the body names the population the arm judges, and the excluded count beside it"
+assert_not_match "$(cat "$LOG")" 'among 2 team prefix\(es\)' \
+  "3b. … so the whole measured pool is never reported as the asserted population"
+
 # ── 4. off because storage is down → R2_UNLISTABLE + RED ────────────────────
 # #3147: the app ANSWERED and reports broken storage — the listing/measurement
 # tier, not unreachability. (The reachability tier, R2_DOWN, is filed only by
@@ -4586,6 +4604,36 @@ assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher age is negative" \
   "129c3. a heartbeat stamped in the FUTURE is not a live classification"
 assert_filed "$(cat "$LOG")" WATCHER_DOWN \
   "129c3. … and §2 calls the same stamp dead, so the two legs agree here too"
+
+# 129 (c4). #14981 round-14 review F2: the legs must agree in the FRACTIONAL
+# future-dated band too. `-4200000000` above is an INTEGER, so truncation and floor
+# agree on it and the divergence was invisible. `${WATCHER_AGE%.*}` truncates
+# toward zero, so `-5.5` became `-5`, `[ "-5" -lt -5 ]` was FALSE, and §2 filed
+# NOTHING while the scope gate's `|floor` refused (`-6 < -5`): one stamp, two
+# opposite verdicts, with the silence on the alerting leg. §2 now reads the same
+# floored value, so this row is red under the pre-fix code on the §2 assertion.
+# The `-5` arm is the other side of the grace, kept so the fix cannot be a blanket
+# "any negative age reds": -5.0 floors to -5, which is INSIDE the 300 s skew grace.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":-5.5}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher age is negative" \
+  "129c4. a -5.5m age is refused by the scope gate (floor(-5.5) = -6 < -5)"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129c4. … and §2 files WATCHER_DOWN for it (truncation used to keep §2 silent here)"
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":-5.0}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_not_contains "$OUT" "watcher age is negative" \
+  "129c4. -5.0m is INSIDE the 300 s skew grace, so the scope gate still trusts it"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
+  "129c4. … and §2 does not call it dead (the fix is not a blanket negative-age red)"
 
 # 129 (e). The VALUE of the shared bound, from both sides (#14981 round-6 review F1).
 # 129(d) pins that the two legs read ONE variable; case 132 pins that a malformed

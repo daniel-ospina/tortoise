@@ -657,8 +657,16 @@ class BackupWatcher:
             # status serves `per_team: {}` beside the default `unknown: false`,
             # and a reader gating on that flag publishes a VERIFIED
             # "0 org(s), the whole pool is a DR target" about a poll that never
-            # completed. Same line (not a new one) so the file's line-numbered
-            # cites do not shift.
+            # completed. Assigned on one line with the flag beside it, so the
+            # failed-poll shape cannot diverge from the status it describes.
+            # ⛔ The round-12 review asked for the previous wording ("Same line …
+            # so the file's line-numbered cites do not shift") to be DELETED, and
+            # it was right to: the assurance was false on its own commit, whose
+            # +7-line comment block above this assignment moved
+            # `interval_seconds` from `:1763` to `:1770` and red-rotted the cite
+            # in `registry-cron.sh:66` (#14981 review F8). A comment asserting a
+            # property of the file's line numbers is a claim that cannot survive
+            # the next edit, so it is not made.
             self._last_status = {"poll_error": str(e), "unknown": True}
             return self._last_status
 

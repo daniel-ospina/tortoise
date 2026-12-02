@@ -63,8 +63,14 @@ DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # `finish`es on an APP_DOWN arm and belongs after this leg, and a cached body
 # would hide an app that died between the two reads) — what is shared is the
 # BOUND, which is what makes the two verdicts comparable. The
-# daemon polls every 600 s (backup_watcher.py:1770, `interval_seconds`), so 30
+# daemon polls every 600 s (`tortoise/backup_watcher.py`, `WatcherThread.__init__`'s
+# `interval_seconds: int = 600`), so 30
 # is 3 missed polls —
+# ⛔ CITED BY NAME, NOT BY LINE (#14981 review F8, twice in one session): this
+# anchor was `:1763`, then `:1770`, then `:1778` as comment blocks were added
+# above it — each edit reddened a cite that had just been re-measured, which is
+# the rot class `tests/test_docs_citation_refs.py` records ("cite the target by
+# NAME, never by line number"). The symbol cannot move.
 # the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
 # DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a different question:
 # "has a sweep landed inside the driver-down window".
@@ -109,7 +115,8 @@ fail() { echo "[backup-driver] ERROR: $*" >&2; }
 # #14981 review P2: `WATCHER_STALE_MIN` is a numeric BOUND consumed by two very
 # different tests — a jq comparison in the scope gate (`--argjson max
 # "$WATCHER_STALE_MIN"`) and a `[` test in the §2 `WATCHER_DOWN` age arm
-# (`"${WATCHER_AGE%.*}" -gt "$WATCHER_STALE_MIN"`). A non-numeric value is not symmetric:
+# (`"$WATCHER_AGE_FLOOR" -gt "$WATCHER_STALE_MIN"`, floored to match the gate). A
+# non-numeric value is not symmetric:
 # jq exits 2 (⇒ scope gate UNKNOWN, over-alerting, harmless) while `[ -gt ]`
 # simply ERRORS behind `2>/dev/null` (⇒ the age arm NEVER FIRES, silently
 # disabling the supervision leg). Coerce once, here, so both readers get a
@@ -1249,12 +1256,16 @@ else
     # `not_eligible` would silently UN-ASSERT a paying org on the one leg that
     # is supposed to survive an app fault. Trust the labels only when the
     # producer is demonstrably alive AND recent; otherwise fail open.
-    # #14981 review P3 (round 9): `|floor` is NOT cosmetic — §2 compares the SAME
-    # bound after truncating the float (`${WATCHER_AGE%.*}`), so the raw compare
+    # #14981 review P3 (round 9): `|floor` is NOT cosmetic — §2 compared the SAME
+    # bound after TRUNCATING the float (`${WATCHER_AGE%.*}`), so the raw compare
     # here gave §2 an effective threshold of 31 against this one's 30 and the two
     # legs published opposite verdicts for any age in (30, 31): this gate said
     # UNKNOWN while §2 filed no WATCHER_DOWN. Flooring here makes ONE bound give
     # ONE verdict at every value (integer minutes are the documented granule).
+    # ⛔ §2 now applies the same `|floor` (`WATCHER_AGE_FLOOR`), so the two legs
+    # are one test at every value — including the fractional band on the NEGATIVE
+    # side, where truncation toward zero used to make §2 silent while this gate
+    # refused (#14981 review round 14, F2).
     SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded as $d | $d == null or $d == false)' >/dev/null 2>&1; then
     # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
@@ -1999,9 +2010,24 @@ if [ "$ENABLED" != "true" ]; then
     exit 1
   fi
   if [ "$POOL_STALE" = "1" ]; then
+    # #14981 review round-14 F3: EVERY condition that can set `POOL_STALE` is
+    # gated on `org_scoped = 1` (the age arm, the no-archive arm, and the
+    # unparseable-stamp arm), so this finding can only come from a DR-covered
+    # prefix — yet the body named `${R2_TEAM_COUNT} team prefix(es)`, the WHOLE
+    # measured pool. On this PR's own measured shape (77 measured, >= 49
+    # excluded) that overstates the population ~2.75x, and it is the same
+    # "report a population wider than the one the verdict came from" class the
+    # scoping change closes everywhere else. Name the population the arm
+    # actually judges, and keep the excluded count in the sentence so the total
+    # is never silently short of the R2 prefix count.
+    if [ "$SCOPE_TRUSTED" = "1" ] && [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
+      SWEEP_OFF_POPULATION="$(( R2_TEAM_COUNT - SCOPED_OUT_COUNT )) team prefix(es) inside the sweep's eligible set (${SCOPED_OUT_COUNT} more are outside it, not DR-covered and not asserted)"
+    else
+      SWEEP_OFF_POPULATION="${R2_TEAM_COUNT} team prefix(es)"
+    fi
     log "kill-switch while the R2 pool is stale (oldest > ${DRIVER_DOWN_MIN}m) — filing SWEEP_OFF_STALE (job red)"
     file_alert SWEEP_OFF_STALE "[DR] SWEEP_OFF_STALE — backups off and the pool is stale" \
-      "enabled=false with no config_error, but the direct-R2 leg found a default archive older than ${DRIVER_DOWN_MIN}m (or a team with none at all) among ${R2_TEAM_COUNT} team prefix(es). An intentional pause must not let the pool decay unnoticed: re-enable backups or declare a bounded pause." ""
+      "enabled=false with no config_error, but the direct-R2 leg found a default archive older than ${DRIVER_DOWN_MIN}m (or a team with none at all) among ${SWEEP_OFF_POPULATION}. An intentional pause must not let the pool decay unnoticed: re-enable backups or declare a bounded pause." ""
     fail "backups disabled while the R2 pool is stale (> ${DRIVER_DOWN_MIN}m)"
     exit 1
   fi
@@ -2049,11 +2075,24 @@ fi
 WATCHER_MEASURED="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.running|type)=="boolean" then "1" else "0" end' 2>/dev/null || echo 0)"
 WATCHER_RUNNING="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.running|type)=="boolean" then (.watcher.running|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 WATCHER_AGE="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.age_minutes|type)=="number" then (.watcher.age_minutes|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
+# #14981 review round 14, F2: the age the §2 tests COMPARE must be the `|floor`ed
+# one, because the scope gate compares `(.watcher.age_minutes|floor)`. Reading the
+# raw value here was not a cosmetic difference: `${WATCHER_AGE%.*}` TRUNCATES
+# TOWARD ZERO, so a future-dated `-5.5` became `-5`, `[ "-5" -lt -5 ]` was FALSE,
+# and §2 filed nothing while the scope gate's `|floor` refused (`-6 < -5`). One
+# `/status` stamp, two opposite verdicts, and the silence was on the ALERTING leg —
+# the direction this driver must never take (measured: `[ "-5" -lt -5 ]` → rc 1;
+# `jq -n --argjson a -5.5 '($a|floor) < -5'` → true). Flooring here leaves the
+# positive side untouched (floor == trunc there, so the (30, 31) agreement the
+# scope gate pinned in round 9 still holds) and closes the negative band.
+# `WATCHER_AGE` itself stays RAW for the log/body, so an operator still sees the
+# value the app published rather than a rounded one.
+WATCHER_AGE_FLOOR="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.age_minutes|type)=="number" then (.watcher.age_minutes|floor|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 WATCHER_STALE=0
 if [ "$WATCHER_MEASURED" = "1" ]; then
   watcher_bad=0
   [ "$WATCHER_RUNNING" != "true" ] && watcher_bad=1
-  if [ "$WATCHER_AGE" != "unknown" ] && { [ "${WATCHER_AGE%.*}" -gt "$WATCHER_STALE_MIN" ] 2>/dev/null || [ "${WATCHER_AGE%.*}" -lt -5 ] 2>/dev/null; }; then
+  if [ "$WATCHER_AGE_FLOOR" != "unknown" ] && { [ "$WATCHER_AGE_FLOOR" -gt "$WATCHER_STALE_MIN" ] 2>/dev/null || [ "$WATCHER_AGE_FLOOR" -lt -5 ] 2>/dev/null; }; then
     watcher_bad=1
   fi
   if [ "$watcher_bad" = "1" ]; then
