@@ -535,9 +535,9 @@ def test_every_pinned_token_occurs_exactly_once_in_its_document() -> None:
     This is the surviving half of `_TOKEN_OCCURRENCES` (round 4, P1). That table carried per-token
     counts AND a `declared == pinned` set equality; the set equality is subsumed by `_PINS`, but the
     COUNT was not, and the anti-shrink arm cannot express it: a row deleted and another added inside
-    the same document set satisfies both `docs == {six}` and `len(_PINS) == 28`. Measured at this head:
-    all 28 tokens occur exactly once, so the invariant is green and load-bearing rather than
-    aspirational.
+    the same document set satisfies both the document-set equality and the row count the anti-shrink
+    arm asserts. Measured at this head: every token occurs exactly once, so the invariant is green and
+    load-bearing rather than aspirational.
 
     ⛔ DERIVED, not transcribed: no count is written down here, because a transcribed count is the
     figure-rot class this file exists to catch (a table of 21 literals would be stale the moment a
