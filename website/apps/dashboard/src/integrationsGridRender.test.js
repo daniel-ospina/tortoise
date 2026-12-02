@@ -320,7 +320,7 @@ function wizardMount() {
       // equal-length rewrite defeats, so this row may not lean on it.
       const live = gate && gate.start === liveSourcesGateStart()
       return Boolean(live) && node.start > gate.start && node.end < gate.end
-        && !staticallyDead(ancestors)
+        && !staticallyDead(node, ancestors)
     })
   assert.equal(mounts.length, 1,
     `exactly one <MemorySources> mount INSIDE the wizard step-3 gate — found ${mounts.length}`
@@ -742,9 +742,26 @@ function isStaticallyFalsy(node) {
   return false
 }
 
-function staticallyDead(ancestors) {
-  return ancestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&'
-    && isStaticallyFalsy(a.left))
+// ⛔ BOTH SPELLINGS OF DEATH, since a dead `&&` and a dead `? :` render nothing
+// equally (#14960 review P2): `{false ? <MemorySources … /> : null}` and
+// `{LEGACY_WIZARD_ARCHIVED ? <MemorySources … /> : null}` both left the whole suite
+// GREEN with Settings/the wizard rendering no grid. For a statically-FALSY test the
+// live arm is the ALTERNATE, and containment is by SPAN — the node is dead unless it
+// sits inside the arm that runs.
+//
+// DECLARED RESIDUAL: a dead `if (…)`/early-return ancestor is NOT refused (a static
+// read cannot tell which statement list executes), and neither is a dead guard
+// hidden inside a helper. The mount pins certify the WIRING; reachability of the
+// enclosing function is the executed lanes' job.
+function staticallyDead(node, ancestors) {
+  return ancestors.some((a) => {
+    if (a.type === 'LogicalExpression' && a.operator === '&&') return isStaticallyFalsy(a.left)
+    if (a.type === 'ConditionalExpression' && isStaticallyFalsy(a.test)) {
+      const live = a.alternate
+      return !(live && node.start >= live.start && node.end <= live.end)
+    }
+    return false
+  })
 }
 
 // The `memorySourcesProps` object literal, resolved OFF THE AST with LAST-KEY-WINS,
@@ -1068,7 +1085,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
     const wizardIsNull = wizardOnly.every((a) => a.value
       && a.value.type === 'JSXExpressionContainer'
       && a.value.expression.type === 'NullLiteral')
-    return hasBundle && wizardIsNull && !staticallyDead(ancestors)
+    return hasBundle && wizardIsNull && !staticallyDead(node, ancestors)
   })
   assert.equal(settingsMounts.length, 1,
     `exactly one <MemorySources> mount spreads the bundle and carries no \`wizardHarness\` — found ${settingsMounts.length}`
@@ -1174,7 +1191,7 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // or the file's own `{LEGACY_WIZARD_ARCHIVED && (…)}` idiom, left the whole static
   // suite 1206/0 GREEN with Settings rendering no card. Pre-existing on `main`, but
   // this is the ONE pinned element with no executed cover.
-  assert.ok(!staticallyDead(mounts[0].ancestors),
+  assert.ok(!staticallyDead(mounts[0].node, mounts[0].ancestors),
     'the card must be RENDERED — a statically-false `&&` guard makes the whole branch dead, and a dead mount renders no card')
   const mount = mounts[0].node
   // ⛔ A spread that FOLLOWS a pinned attribute wins at runtime and cannot be
@@ -1298,7 +1315,7 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
   // ternary is RIGHT, not that it runs — `{false && (mark.kind === 'logo' ? … )}`
   // made the whole branch dead with the row green. A literal-false `&&` ancestor
   // is the one shape a static read can refuse.
-  assert.ok(!staticallyDead(logoAncestors),
+  assert.ok(!staticallyDead(logoImg, logoAncestors),
     'the logo branch must be RENDERED — a statically-false `&&` guard makes the whole ternary dead')
 })
 
