@@ -578,7 +578,7 @@ def _unresolved_submissions(
       therefore never exercises it. ⛔ AND THE `@staticmethod` ESCAPE IS NARROWER THAN IT
       LOOKS (review finding, P2, measured): `Holder._stamp_chain` under `@staticmethod`
       with NO PARAMETERS stays GREEN and is legal; a static method that declares one —
-      `@staticmethod def sm(point)` — is ALSO reported GREEN here and still raises
+      `@staticmethod def _stamp_chain(point)` — is ALSO reported GREEN here and still raises
       `TypeError` (missing `point`), which is this same declared limit one spelling over,
       not an exempt spelling.
       ⛔ THE BINDING ITSELF IS NO LONGER ONE OF THESE LIMITS (round-20, P2, FIXED):
