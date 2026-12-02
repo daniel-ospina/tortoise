@@ -333,6 +333,42 @@ test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label',
   }
 })
 
+test('#14907: the VISIBLE half — the label shows the outcome, holds, then reverts', async () => {
+  // ⛔ THE VISIBLE CONTRACT HAD NO TEST OF ITS OWN (#14907 review round 3 P2,
+  // closed here): the announced half got one, and the label was pinned only
+  // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
+  // announcement (`:364` "the flash must still be up", `:325` "the label
+  // reverted"). Nothing failed if the visible flash never appeared, or held the
+  // outcome for ever, as long as the `role="status"` region still spoke: a
+  // sighted user's ONLY feedback is this label (the button's `aria-label` is
+  // deliberately constant), so it needs its own pin.
+  // Mutations, both measured: delete `setLabel(shown)` in `copy` → the label
+  // never flashes and this reds on the first assertion; delete
+  // `setLabel(CAPTURE_COPY_LABEL)` from the revert timer → the label holds the
+  // outcome for ever and this reds on the last.
+  vi.useFakeTimers()
+  try {
+    const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL,
+      'precondition: the control rests on the command label')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'the outcome is VISIBLE on the control itself, not only announced')
+    // The window is the useful half of a flash: a revert at once would be an
+    // unreadable flicker, and a label that never reverted would leave the row
+    // claiming an outcome it no longer has. Success window is 1600 ms.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'the flash HOLDS for the window — a 0 ms revert is not a flash')
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL,
+      'and it reverts to the command label once the window has passed')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('#14907: a re-press INSIDE the flash window still announces', async () => {
   // ⛔ THE WINDOW IS THE CASE THAT MATTERS (#14907 review round 3, measured with a
   // MutationObserver): React bails out when the same string is re-set, so with
