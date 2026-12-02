@@ -447,6 +447,15 @@ def test_a_tenant_scope_refusal_is_not_filed_as_an_insert(monkeypatch):
         f"no INSERT ran, so the stage cannot be `insert`: {record.statements!r}")
     assert "BYPASSES RLS" in (outcome.detail or ""), (
         "the detail must keep the cause the bucketing no longer carries")
+    # ⛔ AND THE HANDLE IS HANDED BACK (round-5 review, P3). This arm is the ONLY
+    # disposer on this path, and `_default_connect` returns a POOLED connection whose
+    # `close()` puts it back — while a scope refusal is a STANDING deployment state
+    # (every append refuses while the role bypasses RLS), so a missing close is one
+    # leaked connection per append until the pool is exhausted. Deleting the block kept
+    # this whole file green (measured), which is why the two lines are pinned here.
+    assert record.rolled_back == 1, (
+        "the GUC's transaction is undone before the handle goes back")
+    assert record.closed == 1, "a refused handle is handed back, not leaked"
 
 
 def test_the_deficit_map_is_not_the_feeds_degraded_state(monkeypatch):

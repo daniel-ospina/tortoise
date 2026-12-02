@@ -647,8 +647,10 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
     """`{"count": n, "max_seq": s, "min_seq": s, "by_type": {...}}` for a tenant.
 
     The AGGREGATE half of the census — the shape the graph readers need too
-    (`capture_watermark`'s `max/min`, `webhook_delivery._head_seq`'s `max`,
-    `purge_overflow`'s count).
+    (`reestablish_watermark`'s `max/min` on `:GraphEvent`, `webhook_delivery._events_head`'s
+    `max`, `purge_overflow`'s count). ⛔ NOT `capture_watermark`, which reads
+    `:GraphEventMeta` and only a `max` (round-5 review, P3) — the two watermarks are
+    different labels and only one of them is this feed.
 
     ⛔ TWO STATEMENTS, AND THEREFORE TWO SNAPSHOTS (round-33 review, P3). The earlier
     docstring said "one statement and not three", and that was FALSE of this body: the
