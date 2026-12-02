@@ -42,8 +42,10 @@ docstring of the test that exists to stop exactly that. MEASURED: under a plain
 `bash -c` harness (no `-e`) the pre-fix body still REDS 7 of the 11 pins, because
 the visibility and warning-count pins grade what reached the log, not the exit
 status; only the `returncode` assertion is defeated, and the one pin that flips is
-`test_every_title_is_still_attempted_after_one_fails`, which reds
-anyway at its visibility assertion. So the harness models `-e` because the
+`test_every_title_is_still_attempted_after_one_fails` — which then PASSES, because it has
+no visibility assertion of its own (`test_a_failed_ledger_search_does_not_red_a_green_sweep`
+is the pin whose `returncode` assertion is defeated AND which reds anyway, at
+`assert "::warning::" in _streams(done)`). So the harness models `-e` because the
 runner does, and the mutant is killed by the pins either way — a weaker claim
 than the one this sentence used to make.
 """
@@ -539,10 +541,31 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # real exit". The cost is exactly the lost-record path the AT pin exists to stop,
         # one clause over: the operator waits for a close that has already landed, and no
         # later tick ever writes the note.
-        assert not unnegated_state_terms(text, "open|opened"), (
+        # ⛔ THE ALTERNATION, STATED BECAUSE IT IS NOT THE FULL VOCABULARY: the CLOSED
+        # family (`closed|close|closure`) is EXCLUDED deliberately — on this arm the close
+        # DID land, so the clause legitimately states CLOSED, and grading it would refuse
+        # the correct artifact. Everything else in `_STATE_TERMS` is graded here, so a
+        # `… remains pending a resolution note` or `… leaves the issue unresolved` reword
+        # reds instead of passing (both measured GREEN before this widening).
+        assert not unnegated_state_terms(text, "open|opened|pending|await\w*|resolved"), (
             "the AFTER-close clause claims a ledger STATE (OPEN) — the close LANDED here, "
             "so the state is correct and only the RECORD is defective; 'still OPEN' sends "
             f"the operator to wait for what cannot happen: {text!r}")
+        # ⛔ NO RETRY PROMISE ON THIS ARM (#14969 review round 19, P1). The close has
+        # LANDED, so the next tick's resolve finds no open match and returns without
+        # writing anything (`auto-file-issue.sh:368`, "nothing to resolve") — a promise to
+        # retry is unperformable, which is exactly what the AT text refuses ("a bare 'it
+        # retries' tells an operator to wait for what cannot happen"). Three phrasings of
+        # it passed all eleven pins before this line (measured):
+        #   `… (the next green tick posts it)`, `… (a later run adds the note)`,
+        #   `… (wait for the next green tick to write it)`.
+        _RETRY_PROMISE = re.compile(
+            r"(?:next green tick|a later (?:run|tick|sweep)|wait for the next|"
+            r"the next tick)", re.I)
+        assert not _RETRY_PROMISE.search(_plain(text)), (
+            "the AFTER-close clause promises a RETRY — the close already landed, so no "
+            "later tick will write the note (the resolve finds nothing open and returns); "
+            f"the operator waits forever and the record is never written: {text!r}")
         # The class conflation, verbatim as it was: the note that EXISTS is called a
         # missing record in the same breath as the one that does not.
         assert ("record missing (no resolution note, or a note whose author could "
@@ -570,6 +593,30 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(_plain(w) in _plain(text) for w in no_write), (
             f"the unattributable-note half lost its remedy (write NOTHING), so the "
             f"operator's only alternative to a duplicate note is guesswork: {text!r}")
+        # ⛔ PRESENCE IS NOT PAIRING (#14969 review round 19, P2). The three families
+        # above are graded somewhere in the segment, so a swap that keeps every lexeme
+        # and switches which ARM owns it passed all eleven pins (measured):
+        #   `either the resolution note exists (write it by hand) or it was never POSTED
+        #    and only its AUTHOR is unverified (write nothing)`
+        # — which tells the operator to hand-write a note that EXISTS (the duplicate this
+        # test exists to prevent) and to write nothing where nothing was written. The
+        # remedy must sit in the SAME clause as the arm it belongs to, so each arm's
+        # family is found and its own remedy alongside it.
+        # ⛔ THE SPLIT INCLUDES `or` — the two arms are one sentence joined by it, so a
+        # split on punctuation alone kept them in the SAME clause and the swap this check
+        # exists for still passed (measured: 11 passed).
+        _clauses = re.split(r"[.;]|\s*—\s*|\bor\b", _plain(text))
+        for _arm, _remedy, _label in (
+                (present, ("write nothing", "do not post a second", "do NOT add a second",
+                           "nothing to add"), "note-EXISTS"),
+                (absent, ("by hand", "write it"), "no-note")):
+            _hit = next((c for c in _clauses
+                         if any(_plain(a) in c for a in _arm)), None)
+            assert _hit is not None and any(_plain(r) in _hit for r in _remedy), (
+                f"the {_label} arm no longer carries ITS OWN remedy — the remedies were "
+                f"found somewhere in the clause but not beside the arm they belong to, "
+                f"so a swap tells the operator to hand-write a note that already exists "
+                f"(the duplicate) or to write nothing where nothing was written: {text!r}")
 
         # ⛔ THE SAME DEFECT ONE SURFACE OUT: §4.4's table is what the operator actually
         # reads, and a merged row there tells the author-unverified arm to 'add the
