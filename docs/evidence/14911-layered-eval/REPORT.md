@@ -10,8 +10,8 @@ instance** · **Model:** `deepseek-v4-flash` (the extraction default; the provid
 clock.
 
 **Thresholds:** `PREREGISTRATION.md` at `8cded3eb160b`, committed and posted on the issue
-(comment 7291642095) **before the first execution**. Nothing in it was edited after the run; two
-disclosures that a reader must see are in §7.
+(comment 7291642095) **before the first execution**. Nothing in its **§1–§6** was edited after the
+run; the disclosures a reader must see are §7 and the dated §8 addendum.
 
 Every write went through `mine_knowledge_from_session`; every read through `graph_overview`,
 `search_knowledge`, `get_entity`, `explore_connections` or `list_knowledge` — the SDK doors the MCP
@@ -35,7 +35,7 @@ over-merge guard holds, but by *naming* each feature after its parent rather tha
 shared noun — which is the same behaviour that makes a genuine portfolio reuse impossible, and it
 appears in this run as `T-portfolio-reuse` scoring **0/1 on both profiles**.
 
-## 2. The pre-registered verdicts — 42 rows over 13 tiers × 2 pack profiles
+## 2. The pre-registered verdicts — 43 rows over 13 tiers × 2 pack profiles
 
 `PASS` = the metric cleared the bar fixed in `PREREGISTRATION.md` §3. `UNMEASURED` = the metric
 could not be computed; it is never counted as a pass.
@@ -54,24 +54,27 @@ could not be computed; it is never counted as a pass.
 | T-nand | NAND recall | ≥ 0.70 | **1.000 PASS** | **1.000 PASS** |
 | T-nand | recall − cosine@0.80 | ≥ +0.20 | **+1.000 PASS** | **+1.000 PASS** |
 | T-nand | recall − cosine best-τ | ≥ +0.10 | **+1.000 PASS** | **+1.000 PASS** |
-| T-nand | false positives on paraphrases | ≤ 1 | **UNMEASURED** (no resolved, undisputed negative — §7.2/§7.3) | **UNMEASURED** (same) |
+| T-nand | false positives on paraphrases | ≤ 1 | **UNMEASURED** (no resolved, undisputed negative — §7.2/§7.3) | **1 PASS** (one resolved undisputed negative; §9.2) |
 | T-mitigation | lands on the operator/claim | ≥ 0.50 | **0.000 FAIL** | **1.000 PASS** |
 | T-noop | node-count invariance | ≥ 0.90 | **0.000 FAIL** | **0.000 FAIL** |
 | T-enrich | same entities + a source | ≥ 0.80 | **0.000 FAIL** | **0.000 FAIL** |
 | T-evidence-ordering | sourced outranks unsourced | ≥ 0.80 | **1.000 PASS** | **0.000 FAIL** |
 | T-minutiae | minutiae-as-node rate | ≤ 0.10 | **UNMEASURED** (0 entities) | **UNMEASURED** (0 entities) |
 | (all) | relation precision | ≥ 0.60 | **0.200 FAIL** (5 planted / 25 written) | |
+| (all) | nand precision (ref 24, added 2026-12-01 — §9) | ≥ 0.90 | **0.609 FAIL** (14 correct of 23 written) | |
 | (all) | cost | ≤ $2.00 | **$0.0411 PASS** | |
 | (all) | tokens | ≤ 2,000,000 | **814,834 PASS** | |
 | (JEV) | entity match / predicate / NLI | ≥ 0.90 each | **UNMEASURED — no credential** | |
 
-Tally over `scores.json.thresholds` (42 rows): **14 PASS, 20 FAIL, 8 UNMEASURED**, broken down as
+Tally over `scores.json.thresholds` (43 rows): **15 PASS, 21 FAIL, 7 UNMEASURED**, broken down as
 
-- **36 per-tier rows** (18 thresholds × 2 profiles): 12 PASS / 19 FAIL / 5 UNMEASURED — the five are
+- **36 per-tier rows** (18 thresholds × 2 profiles): 13 PASS / 19 FAIL / 4 UNMEASURED — the four are
   ref 8 (`T-same-name-different-parent`, core, guard unexercised: no entities), ref 13
-  (`T-nand`, both profiles: `nand_false_positives` with **no resolved, undisputed negative**, so the
-  `<= 1` bar is not a test) and ref 18 (`T-minutiae`, both profiles, no entities to admit);
-- **3 global rows**: precision (19) FAIL, cost (23a) PASS, tokens (23b) PASS;
+  (`T-nand`, **core only**: `nand_false_positives` with no resolved, undisputed negative there, so
+  the `<= 1` bar is not a test on that profile) and ref 18 (`T-minutiae`, both profiles, no entities
+  to admit);
+- **4 global rows**: precision (19) FAIL, **NAND precision (24) FAIL**, cost (23a) PASS,
+  tokens (23b) PASS;
 - **3 JEV rows** (20–22): all UNMEASURED, emitted explicitly with the reason rather than dropped —
   a pre-registered row that is silently absent is indistinguishable from one removed because it
   failed.
@@ -345,7 +348,7 @@ product's own decisions against the adjudicated answer:
 |---|---|---|---|
 | entity match (merge vs keep-apart) | 3 | **0.333** | both alias cases are losses (§3.3); ONE over-merge case is correctly kept apart. `n` is 3, not 4: the other over-merge case never ran (`ids_a` and `ids_b` both empty, `over_merge_unresolved` 1), and `keep-apart` there is the absence of a test — the same reason row 8 for it is UNMEASURED |
 | predicate selection (family correct) | 16 | **0.188** | 3 of 16 — the orientation and missing-edge findings above |
-| NLI triage (contradiction vs not) | 7 | **0.571** | 4 of 7. `n` is 7, not 10: three of the ten pairs never resolved, and `not flagged` on an unresolved pair is not a `not-contradiction` call. Of the 3 misses, one is the `T-evidence-ordering` direct red↔blue pair on **core only** (`no-call`), and two are the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction) |
+| NLI triage (contradiction vs not) | 8 | **0.625** | 5 of 8. `n` is 8, not 10: two of the ten pairs never resolved (§9.1 resolved one more), and `not flagged` on an unresolved pair is not a `not-contradiction` call. Of the 3 misses, one is the `T-evidence-ordering` direct red↔blue pair on **core only** (`no-call`), and two are the mislabelled `T-nand` paraphrase of §7.2 on **both profiles** (read as a contradiction) |
 
 ⛔ None of those three numbers is a JEV reliability figure and none is reported as one. Each
 `n` is the **EXERCISED** denominator, and `scores.json → deterministic_decisions.*.declared` keeps
@@ -374,7 +377,7 @@ populated `t14911_core_t_easy` and `t14911_product_strategy_t_easy`; the freshne
 **correctly refused** the full sweep on those two graphs (`REFUSING TO MEASURE A GRAPH THAT IS NOT
 FRESH`). Both were dropped (`redis-cli GRAPH.DELETE` on this lane's own container — harness
 housekeeping, not a product read) and re-run. The guard's refusal is itself evidence for
-`PREREGISTRATION.md` §4.2.
+`PREREGISTRATION.md` §4.
 
 **7.2 One paraphrase label was found WRONG after the run, and is reported both ways.** The
 `T-nand` hard negative meant to be a restatement resolved to two points that genuinely contradict
@@ -403,10 +406,11 @@ manufactured failure or a manufactured pass** — and each is pinned by a test i
 - provenance edges (`aboutObject`/`aboutSubject`) were excluded from the written-edge population.
 
 **No threshold was changed. No ground-truth expectation was changed except the disclosed label
-defect. `PREREGISTRATION.md` was reformatted for the repo's markdown lint and nothing else** — the
-CI `docs` gate reddens on MD022/MD032, so blank lines were added around headings and lists, and
-`git diff --ignore-blank-lines -w` on that file is **empty**: no threshold, rule or definition moved.
-A one-line check a reviewer can run:
+defect. `PREREGISTRATION.md`'s §1–§6 were reformatted for the repo's markdown lint and nothing else**
+— the CI `docs` gate reddens on MD022/MD032, so blank lines were added around headings and lists. The
+one substantive addition is the **dated §8 addendum** (row 24 and the role-pair scoring definition),
+disclosed in §9 below. A one-line check a reviewer can run, which with whitespace ignored shows that
+addendum and nothing else:
 
 ```text
 git diff --ignore-blank-lines -w 8cded3eb160b -- docs/evidence/14911-layered-eval/PREREGISTRATION.md
@@ -421,7 +425,78 @@ git diff --ignore-blank-lines -w 8cded3eb160b -- docs/evidence/14911-layered-eva
   artifact of N = 1.
 - `T-noop` reaching ΔPoint = 0 → §3.5 is fixed and this report is stale.
 
-## 9. Reproduce
+## 9. Instrument addendum — added 2026-12-01, after the run, BEFORE the next scoring run
+
+⛔ **No pre-registered bar was changed and no ground-truth expectation was edited.** Two defects were
+found in the INSTRUMENT by an independent audit of the #14922 after runs
+(`docs/evidence/14911-nand-audit/`), and this section records what was fixed, why, and what the
+bundle re-scores to. `scores.json` in this directory was regenerated from the committed artifacts by
+the amended scorer; the artifacts themselves are untouched.
+
+**9.1 A declared token set could never match a stopword — so a hard negative never resolved.**
+`T-nand`'s second hard negative is declared as `["red", "not", "ship"]`. `says_tokens` compared a
+declared set against `content_tokens`, which DROPS function words — `not` among them — so that
+declaration could never match any text, in any run. The pair was therefore permanently
+"unresolved", which is one of the two reasons ref 13's negative population was empty. A declared
+token set is what a human wrote, so the test is now membership in the text's words.
+
+**9.2 What that moves.** Ref 13 now resolves on the product-strategy profile: `1 PASS` (it was
+UNMEASURED on both). The pair it flags is the one §7.2 already records as a declared label defect,
+so this PASS is not evidence the mechanism stayed silent — it is evidence that the bar `≤ 1` is too
+loose to say anything. That looseness is exactly why the row below was added rather than tightened
+(tightening a bar after seeing results is what a pre-registration forbids).
+
+**9.3 Row 24 — NAND precision, over every operator every tier wrote (bar ≥ 0.90).** Ref 13 is a
+false-positive bar over `T-nand`'s **two** declared `paraphrase_pairs`; a run that minted fifty
+contradicting operators across the rest of the corpus still reported "NAND holds" — the 50 counted
+operators of run 1 land on **10 tiers, 8 of them declaring no NAND pair** (9 of 10 in run 2), so the
+phrase "the two declaring tiers" describes a corpus, never the spread of this run. Row 24 measures the
+quantity that bar was about, over the population that matters: **every NAND operator the run wrote,
+in every tier**, scored against a per-tier `expect.nand_ground_truth` declaration that says, for each
+pair of statement roles, whether a NAND between them is correct — (a) a stated alternative, (b) two
+options of one decision (ONTOLOGY §8 `mutuallyExclusive`), or (c) spurious, with the subtype naming
+what it actually is. An operator whose statements do not both resolve to a declared role is
+**UNSCORED** and reported (`nand_operators_unscored`) — counted in neither the numerator nor the
+denominator, because assuming it correct hides the defect and assuming it spurious manufactures one.
+
+The declaration is the adjudication of all 131 NAND operators the #14922 after runs wrote, recorded
+row by row with its reason in `docs/evidence/14911-nand-audit/TABLE.md`; it is written into
+`corpus/corpus.json` by `docs/evidence/14911-nand-audit/sync_corpus_ground_truth.py`, whose `--check`
+fails if the corpus and that adjudication drift.
+
+**Measured on this bundle:** 23 operators written, 23 scored, **14 correct → precision 0.609, FAIL**
+(the bar is 0.90). The same metric re-scored on the #14922 after runs reads **0.286** and **0.231** —
+see `docs/evidence/14911-nand-audit/REPORT.md` §3, which is where the over-firing is measured.
+
+**The denominator has a declared floor.** Substring matching over hand-written prose means one
+re-worded document can make a whole tier's operators unscored, and the row already refused to grade
+**zero** resolved operators. Grading **one** was still possible, and that is the same vacuous pass in
+a narrower form. Two rules now bound it:
+
+- **Absolutely, per tier-profile row:** if a row wrote operators and resolved **none** of them, row 24
+  is **UNMEASURED** (`fully_unscored` names the rows). A share over the whole corpus is NOT enough on
+  its own — a tier holding less than the bound of the population could go 100 % unscored and the row
+  would still grade (measured: 20 resolved in one tier + 4 fully unscored in another gives share
+  0.1667 and a **PASS at 1.0**, which is why the absolute rule exists), and on this run **5 of 7
+  tiers hold under 20 %** of the population. Rows 8 and 13 are absolute for the same reason.
+- **Proportionally, over the corpus:** the unscored share of the written operators may not exceed
+  **20 %** (`NAND_UNSCORED_SHARE_MAX`), which catches diffuse degradation across many rows.
+
+Row 24 reports `value_unscored_share`, the bound it was held to, `population_ok`, `unscored_by_tier`
+(the unscored count summed per tier), `fully_unscored`, and — for the rows that graded nothing at all —
+`missing_rows` (a declared `(tier, profile)` that wrote no artifact) and `unmeasured_rows` (one whose
+artifact exists but is not `ok`: refused as stale, or crashed before writing). The last two are
+disjoint and each makes the row UNMEASURED. This is an admissibility rule, not a bar:
+the bar is unchanged at ≥ 0.90, **this run is unaffected** (0 unscored of 23 written), and the rule is
+recorded in PREREGISTRATION §8.2 because it is a rule about what the row may grade at all.
+
+**9.4 What did not change.** The 42 original thresholds, their bars, and every ground-truth
+expectation. The bundle's tally moved 14/20/8 → 15/21/7 for the two reasons above (ref 13 PASS on one
+profile; row 24 added FAIL), and the deterministic NLI-triage denominator moved n=7 → n=8 because the
+declared-token fix resolves one more pair — both are measurement changes, recorded here rather than
+diffed away.
+
+## 10. Reproduce
 
 ```bash
 # 1. a private lane container (never 6379, never live-v5)
