@@ -14888,8 +14888,11 @@ class FalkorProjection(
         # tortoise/projection` was zero hits, so a replay cannot re-create any
         # of it. The writers'
         # contracts make the loss visible rather than benign: `fork` is
-        # set-once and never re-asked, `status` is server-owned and
-        # gate-written. Captured as a SECTION pair (node maps + step links)
+        # changeable while setup is open (for an org that did not inherit its
+        # fork) and final once it is complete (#14907
+        # stage 6), so it CAN move and a lost change is a wrong checklist, not a
+        # cosmetic one; `status` is server-owned and gate-written. Captured as a
+        # SECTION pair (node maps + step links)
         # rather than a `_config_classes()` row because the registry carries
         # nodes with a single identity property while `:OnboardingStep` is
         # composite `(org_id, step_id)` and the edge is not a node at all — a

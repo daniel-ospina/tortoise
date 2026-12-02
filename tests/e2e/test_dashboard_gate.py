@@ -318,13 +318,13 @@ def test_welcome_mode_provisions_and_reveals_key_once(page: Page) -> None:
                               body=json.dumps({"onboarding": {}}))
                 return
             if url.split("?", 1)[0].endswith("/v1/onboarding/state/checkpoint") and route.request.method == "POST":
-                # #2356: the fork pick persists the set-once fork via this
+                # #2356: the fork pick persists the fork answer via this
                 # checkpoint write BEFORE the wizard advances (handleWizardFork
                 # — #1997 W1: self picks advance only after the 2xx; the api
                 # catch-all 401 below used to abort the advance and strand the
                 # page on the fork step). 200 no-op is the keyed-MERGE replay
                 # shape (handleWizardFork never reads the body); the payload
-                # is captured below so the set-once fork write is pinned.
+                # is captured below so the fork write itself is pinned.
                 # Query-strip (the shell pins ?org_id= once a team exists —
                 # #1828) like the onboarding-state branches.
                 fork_payloads.append(json.loads(route.request.post_data or "{}"))
@@ -399,13 +399,13 @@ def test_welcome_mode_provisions_and_reveals_key_once(page: Page) -> None:
     expect(page.locator("body")).to_contain_text("tt_welcome_key_1234567890abcdef", timeout=15_000)
     assert reveal_calls["n"] == 1, \
         f"first-run plaintext rides the canonical provision reveal (exactly once), got {reveal_calls['n']}"
-    # The fork advance rides the set-once checkpoint write — pin that the app
+    # The fork advance rides the checkpoint write — pin that the app
     # actually sent fork=self before the connect step rendered (W1 contract;
     # the #2323-era drift survived because nothing pinned the write).
     # Verified single-fire: the fork buttons disable while busy and the build/
     # harness-connected checkpoint writes are gated off this self path.
     assert fork_payloads == [{"fork": "self"}], \
-        f"the fork pick checkpoints fork=self exactly once (W1 set-once write), got {fork_payloads}"
+        f"the fork pick checkpoints fork=self exactly once (W1 write), got {fork_payloads}"
     # Returning visit: the key is consumed (reveal returns 'pending') → the
     # ready card, no re-reveal.
     reveal_calls["n"] = 0
