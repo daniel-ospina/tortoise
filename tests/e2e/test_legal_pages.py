@@ -173,11 +173,18 @@ TORTISE_HOST_CHECK = os.environ.get("TORTISE_HOST_CHECK") == "1"
 #      follows the root 301 onto the canonical product URL and greps THAT target
 #      for this exact string before exporting `TORTISE_HOST_CHECK=1`. Its
 #      STALE shapes (no answer, a `200` from an older deployment, a `5xx`) only
-#      `::warning::` and skip the host-map comparison; ANY OTHER ANSWER — a
-#      wrong 301 target, a non-301 3xx, a 4xx, a target that is not 200 after
-#      bounded retries, or this marker missing after a correct 301 — is an
-#      `::error::`, because the host answered and that is the deploy's own
-#      artifact (a redirect carrying a Location cannot be stale DNS).
+#      `::warning::` and skip the host-map comparison. The OTHER shapes are
+#      `::error::`: a wrong 301 target, a non-301 3xx, a 4xx. ⛔ That set is
+#      CLOSED — a complement framing (this comment said "ANY OTHER ANSWER" until
+#      a review cycle caught it) is false, because the three stale shapes are
+#      themselves "other answers" and the gate does not red them. The canonical
+#      product URL's own `200` + marker is asserted BEFORE the hop is probed, so
+#      its misses (not `200` after bounded retries, or a missing marker) red for
+#      a different reason: they are THIS deploy's artifact, not the host map.
+#      ⛔ The two 3xx/4xx halves also do not share a reason: a non-301 3xx
+#      carries a `Location` a stale CNAME cannot produce (deduction); a 4xx is a
+#      fail-closed judgement with an accepted false-red risk (unmeasured — no
+#      completed run has ever logged one).
 #   2. `tests/test_website_static.py::TestProductRootMarkerContract` — pinned so
 #      the two strings cannot drift, the marker still occurs in the committed
 #      page, and it stays structural.

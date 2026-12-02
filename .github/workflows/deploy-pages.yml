@@ -1533,9 +1533,13 @@ jobs:
       #     `200`, and it belongs to its apex `/privacy` poll, not to this host
       #     (whose preflight there is a `dig` CNAME check plus a root-marker
       #     curl);
-      #   - ANY OTHER ANSWER — the host answers `301` onto the wrong target, or
-      #     answers a non-301 3xx / a 4xx — is the DEPLOYED MAP as far as this
-      #     gate is concerned: `::error::` + exit 1. ⛔ The two halves do NOT
+      #   - the OTHER shapes are `::error::` + exit 1: a `301` onto the wrong
+      #     target, and a non-301 3xx / a 4xx. ⛔ THIS SET IS CLOSED, and the
+      #     earlier wording ("ANY OTHER ANSWER") was false — the three stale
+      #     shapes above ARE other answers, and the `case` below gives them
+      #     warn+skip, so a complement framing claimed exactly what the code
+      #     refutes (a review finding; the stub matrix exits 0 on `200`, `5xx`
+      #     and `000`). ⛔ The 3xx and 4xx halves do NOT
       #     share a proof, and an earlier version of this comment said they did:
       #     a 3xx carries a `Location` that a stale CNAME cannot produce, so
       #     refusing it is deduction; a 4xx is a JUDGEMENT with an ACCEPTED
@@ -1550,12 +1554,18 @@ jobs:
       #     403/404 at this fixture URL is a real defect, and warn+skip there is
       #     the #8605 false-PASS shape this step exists to retire. No sampled run
       #     has ever logged a 4xx (16 sampled: 12 `301` after the inversion, 4
-      #     `200` before it), so this case is a fail-closed default, not a
-      #     measurement — move it to the warn arm only with a run that shows a
-      #     4xx arising from propagation, and name the run.
-      #   - the 301's target not answering `200` (after 3 attempts, 5 s apart —
-      #     two retries, not three), or the product root-marker missing from it,
-      #     is likewise `::error::`.
+      #     `200` before it — a lane measurement whose run ids were not recorded,
+      #     so it is NOT re-derivable from the API; treat it as this gate's own
+      #     sample, not a repository fact), so this case is a fail-closed
+      #     default, not a measurement — move it to the warn arm only with a run
+      #     that shows a 4xx arising from propagation, and name the run.
+      #   - the CANONICAL PRODUCT URL not answering `200` (after 3 attempts, 5 s
+      #     apart — two retries, not three), or the product root-marker missing
+      #     from it, is likewise `::error::`. ⛔ It is not "the 301's target":
+      #     the step fetches `$CANONICAL_PRODUCT_URL` BEFORE it probes the hop, so
+      #     a 301 that lands elsewhere dies at the Location compare below and can
+      #     never reach these two arms (a review finding — the earlier wording
+      #     named the wrong object).
       #
       # ⛔ THE PRODUCT PAGE IS ASSERTED FIRST, BEFORE EITHER PROPAGATION ARM, and
       # that ordering is the whole point (a review finding of this change). Both

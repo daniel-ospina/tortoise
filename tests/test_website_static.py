@@ -3182,8 +3182,12 @@ class TestMonospaceStackRendersAsAMonoFace:
 # stale is this gate's own measured judgement, not the decision's text, since
 # #677 names no status for THIS host — its tortoise preflight is a `dig` CNAME
 # check plus a root-marker curl, and the one status that issue does name is the
-# `200` of the apex `/privacy` deploy-completion poll). Any OTHER answer — a
-# non-301 3xx, a 4xx — is an `::error::`. ⛔ The two halves do NOT share a reason,
+# `200` of the apex `/privacy` deploy-completion poll). The OTHER shapes — a 301
+# onto the wrong target, a non-301 3xx, a 4xx — are `::error::`. ⛔ That set is
+# CLOSED: the three stale shapes above are themselves "other answers" and they
+# warn+skip, so a complement framing (this comment said "Any OTHER answer" until
+# a review cycle caught it) asserts the opposite of what the gate does. ⛔ The two
+# halves do NOT share a reason,
 # and this comment asserted they did until a review cycle caught it (#14966): a
 # non-301 3xx carries the deployed map, because a redirect carries a `Location`
 # a stale CNAME cannot produce; a 4xx is a fail-closed JUDGEMENT with an accepted
