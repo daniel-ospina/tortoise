@@ -207,8 +207,9 @@ box carries exactly that key.
 
 ### 4b · `tortoise onboard --harness pi`, plain-pi box
 
-`render()` prints exactly four things — the diffs, the `  · ` actions, the `  ⛔ ` refusals, and the
-verdict line (`tortoise/harness_onboard.py::render`). It does NOT print `wrote:` or `entry:`, so this
+`render()` prints exactly four things — the diffs, the action lines (each prefixed `·`), the
+refusal lines (each prefixed `⛔`), and the verdict line
+(`tortoise/harness_onboard.py::render`). It does NOT print `wrote:` or `entry:`, so this
 block is the OUTPUT plus a description of the written entry, and the two are marked as such:
 
 ```text
