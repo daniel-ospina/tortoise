@@ -196,10 +196,16 @@ function staticBooleanish(openingElement, name) {
   if (e.type === 'NullLiteral') return false
   if (e.type === 'NumericLiteral') return e.value !== 0
   if (e.type === 'StringLiteral') return e.value !== ''
+  // `undefined` and `NaN` are IDENTIFIERS to the parser but constants to the
+  // runtime, and both are falsy: leaving them in the "not statically decidable"
+  // branch let `autoFocus={undefined}` keep the row GREEN with focus off (#14960
+  // cycle 11 P3, measured 16/16).
+  if (e.type === 'Identifier' && (e.name === 'undefined' || e.name === 'NaN')) return false
   return undefined
 }
 
-// The element's attribute VALUE node, with the `{…}` container unwrapped, or// `null` when the attribute is absent — so a pin can assert the SHAPE of the
+// The element's attribute VALUE node, with the `{…}` container unwrapped, or
+// `null` when the attribute is absent — so a pin can assert the SHAPE of the
 // value it requires (`harnessPickEstablished ? wizardHarness : null`). Reads the
 // LAST occurrence, for the reason `attributeIdentifier()` states.
 function attributeExpression(element, name) {
@@ -670,6 +676,17 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
     staticBooleanish(closeButton, 'autoFocus'), false,
     'initial focus moves into the dialog (Close autoFocuses, #3513) — a STATICALLY FALSY '
     + '`autoFocus` is the focus move turned off, not the behaviour this row names')
+  // ⛔ AND NO SPREAD AFTER IT (#14960 cycle 11 P3): this file's own doctrine
+  // (`overriddenAfter()`) is that a spread following a pinned attribute wins at
+  // the JSX fold, so a pin on an attribute a later spread can override is “a
+  // claim the test cannot check”. The Close button was the ONE pinned element in
+  // this row without that guard, and `{...{ autoFocus: false }}` appended after
+  // `autoFocus` left the row 16/16 GREEN with focus moved nowhere (measured).
+  const closeNode = closeButtons[0]
+  for (const name of ['autoFocus', 'ref']) {
+    assert.ok(!overriddenAfter(closeNode, name),
+      `\`${name}\` on the Close button must not be followed by a spread — a spread after it wins at the JSX fold`)
+  }
   // The two transitions below (and the restore) live in `MemorySources`'
   // EFFECTS, outside the dialog ELEMENT, so they are pinned over `mainCode`.
   // #3514 review P2: the recorded/failed controls do NOT get focus from
