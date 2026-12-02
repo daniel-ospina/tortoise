@@ -295,23 +295,19 @@ test('#14907: a refused clipboard write says so — a failure never reads as a s
   // clipboard write beating the tick) — which is also why this PR's own
   // "1213 / 0 failed" was not reliably reproducible. The outcome is a React
   // commit, so it is polled, like its siblings.
-  // ⚠️ SCOPE, because "the one" is how a next reviewer stops looking. This file's
-  // remaining bare tick is at the OVERLAPPING-PRESS test, and it is deliberate: it
-  // asserts `deferred.length` — that both handlers REACHED the clipboard — which a
-  // poll cannot express and whose own note says so. ⛔ The two `lastCopied` ticks
-  // were NOT safe and an earlier revision of this note called them so: `lastCopied`
-  // is assigned after the handler's `await`, so a slow clipboard outran them too
-  // (measured with a 120 ms write). They are polled now, as is this one — and so
-  // are the two in "the outcome is SPOKEN", which were the worst of the set.
+  // ⚠️ SCOPE, because "the one" is how a next reviewer stops looking. After this
+  // commit NO await in this file is a bare tick: every settle that awaited an async
+  // handler now polls, except the OVERLAPPING-PRESS test's `deferred.length`
+  // precondition, which needs no wait at all (it is already true synchronously).
   //
-  // ⚠️ DECLARED RESIDUAL, measured with the same 120 ms mock: the two FLASH-WINDOW
-  // tests ("RE-ANNOUNCEABLE", "the VISIBLE half") still red under that probe, and
-  // they are left that way ON PURPOSE — they drive the 1600 ms revert with
-  // `vi.useFakeTimers()`, so an injected latency is a FAKED timer that a zero-width
+  // ⚠️ DECLARED RESIDUAL, measured with a 120 ms mocked write: exactly TWO tests red
+  // under that probe — the two FLASH-WINDOW ones ("RE-ANNOUNCEABLE", "the VISIBLE
+  // half"). They drive the 1600 ms revert with `vi.useFakeTimers()`, so the injected
+  // latency becomes a FAKED timer that their zero-width
   // `advanceTimersByTimeAsync(0)` never flushes. That is a property of injecting
-  // latency into a fake-timer test, not a race: their clipboard mock resolves with
-  // no delay, and the latency they would need to survive does not exist. A test that
-  // needed to be slow-clock-safe would have to drive the window differently.
+  // latency into a fake-timer test (they pass if the advance is widened), not a
+  // race — their clipboard mock resolves with no delay, so the latency they would
+  // need to survive does not exist.
   await waitUntil(
     () => assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL),
     'the refusal must be reported',
@@ -437,10 +433,13 @@ test('#14907: the mounted guard RE-ARMS — the copy still works under StrictMod
   // (`harnessStatusCard.jsx`, the setup half) and this reads `''` instead of OK.
   // That is the whole falsifier — the guard now has both directions pinned.
   // ⛔ REAL TIMERS, NO `advanceTimersByTime` (#14959 review P2): a fake-timer test
-  // cannot survive a slow clipboard at all, because the latency itself is faked and
-  // a zero-width advance never flushes it (measured: this test red under a 120 ms
-  // probe while it still used fake timers). Nothing here tests the flash window, so
-  // real timers + polling is the shape that holds.
+  // cannot survive a slow clipboard ON A ZERO-WIDTH ADVANCE, because the latency is
+  // itself faked and `advanceTimersByTimeAsync(0)` never flushes it (measured: this
+  // test red under a 120 ms probe while it still used fake timers and advanced 0 —
+  // and passes if the same fake-timer version advances 200 ms instead). A polling
+  // `waitUntil` is also a poor fit alongside faked timers, since it measures real
+  // elapsed time. Nothing here tests the flash window, so real timers + polling is
+  // the shape that holds.
   try {
     const { container } = render(
       <React.StrictMode><HarnessStatusCard state={{ session_recording: true }} /></React.StrictMode>,
@@ -612,11 +611,12 @@ test('#14907: overlapping presses resolve in PRESS order, not in clipboard order
     const button = rowOf(container, SUPPORTED).querySelector('button')
     button.click()                       // press 1 — will be made to FAIL, last
     button.click()                       // press 2 — resolves first, succeeds
-    // Both handlers must have REACHED the clipboard before either settles. A bare
-    // tick is enough for that (two synchronous `writeText` calls and their awaits,
-    // no React commit involved), and this is the one wait in this test that a poll
-    // would not help with — the condition is a call having happened, not a render.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    // No wait here at all: `copy()` evaluates `navigator.clipboard.writeText(...)`
+    // SYNCHRONOUSLY inside `click()`, so both calls have happened by the time the
+    // second click returns — this precondition is already true, and it was only
+    // ever asserted as a guard against the clicks not firing (#14959 review P2:
+    // "a poll cannot express this" was false, a poll expresses a positive
+    // precondition fine; only an ABSENCE needs `stays`).
     assert.equal(deferred.length, 2, 'both presses reached the clipboard')
     deferred[1].resolve()                // the LATER press succeeds first
     // ⛔ A BARE TICK IS NOT A SETTLE (#14959 review P3): this is the exact shape the

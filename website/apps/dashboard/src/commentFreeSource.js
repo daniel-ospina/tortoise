@@ -90,42 +90,33 @@
 // covering it.
 //
 // ⚠️ DECLARED RESIDUAL: STRING LITERALS ARE COPIED VERBATIM, so a mount CENSUS can
-// be satisfied by a decoy literal, not a mount. Measured: a source holding
-// `const s = '<MemorySources {...memorySourcesProps} />'` yields a census of 1.
-// Masking literals is REFUSED here, and the reason is narrow: THE MOUNT CENSUS
-// caller also asserts on attribute VALUES (`tabText.includes('id="settings-memory-heading"')`,
-// `'id="settings-setup-guide-heading"'`), and those values ARE string literals, so
-// blanking them reds correct code. ⛔ AND "EVERY CALLER" WOULD BE AN OVER-CLAIM: the
-// sibling pins assert on JSX EXPRESSION CONTAINERS (`'SetupGuideCard state={state}
-// loading={loading}'`, `cardsBlock`'s `OverviewConnectionCard state={onboarding}`).
-// ⚠️ THOSE ARE NOT PART OF THE REASON, and an earlier revision of this note got
-// the direction BACKWARDS: it said they "would stay green under the decoy-literal
-// mutation". Measured, they carry no string literals, so a literal mask leaves the
-// REAL code matching AND blanks a decoy written in a literal — masking would RED a
-// decoy there, i.e. it would help them, not hurt them. What masking actually
-// breaks is narrower and not the `id=…` pins alone: those two, AND `cardsBlock`'s
-// own container anchor — `const CARDS_OPEN = '<div className="cards">'`
-// (`overviewSettings.test.js:68`), located by `ovText.indexOf(CARDS_OPEN)` at
-// `:85` — which masking turns into a `-1` with the markup intact (measured). Any
-// exemption list has to name that one too.
+// be satisfied by a decoy literal instead of a mount — a source holding
+// `const s = '<MemorySources {...memorySourcesProps} />'` yields a census of 1
+// (measured). The COMMENT hole is what this module closes; the LITERAL hole is
+// open and tracked as **#14989** (NOT as a remainder of #8410, whose five named
+// tripwires `mintTripwire` / `keyConfirmDisclosureTripwire` /
+// `deleteGraphErrorTripwire` / `tdzDepsTripwire` / `wizardConnectTripwire` do not
+// include this census, so #8410 can close without touching it — an earlier
+// revision of this note pointed there and was wrong).
 //
-// ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY — say it plainly rather than
-// pointing at a suite that cannot see it. An earlier revision claimed
-// `captureRowsDom.test.jsx` closes it; that file renders `HarnessStatusCard` with
-// fabricated props, mentions `MemorySources` NOWHERE, and its own header states it
-// "cannot see that `main.jsx` still mounts it" — so it covers a ROW, never this
-// CENSUS. ⛔ AND IT IS NOT "THE REMAINDER OF #8410": that issue is about five OTHER
-// tripwires (`mintTripwire`, `keyConfirmDisclosureTripwire`,
-// `deleteGraphErrorTripwire`, `tdzDepsTripwire`, `wizardConnectTripwire`) and its
-// 5/5 indicator can be closed without this census being touched — an earlier
-// revision of this note pointed there and was wrong. It has its own ticket now,
-// #14989. The in-place
-// mechanism that could close it is `jsxSourceProbe.js::extractAll`, which masks
-// literal BODIES and drops a match that STARTS inside one; this module cannot adopt
-// it as-is, because it must hand callers the literal text their `id=…` pins assert
-// on. So: the COMMENT hole is closed here, the LITERAL hole is open and tracked as
-// #14989. ⛔ Do not read this module as "the mount pins now read code": they
-// read comment-free TEXT.
+// ⛔ WHY NOT JUST MASK THE LITERALS: because these callers assert on text that IS
+// literal in correct code — the four `id="settings-…-heading"` home pins
+// (`overviewSettings.test.js:331-334`) and `cardsBlock`'s container anchor,
+// `const CARDS_OPEN = '<div className="cards">'` (`:68`, located by `indexOf` at
+// `:85`). Masking turns every one of those into a miss with the markup intact
+// (measured). ⚠️ The pins that read JSX EXPRESSION CONTAINERS
+// (`'SetupGuideCard state={state} loading={loading}'`, `OverviewConnectionCard
+// state={onboarding}`) are NOT in that set — they contain no literals, so a mask
+// would leave them working and would blank a decoy; they need no exemption. The
+// in-place mechanism that could close the literal hole is
+// `jsxSourceProbe.js::extractAll` (masks literal BODIES, drops a match that STARTS
+// inside one); it is not adopted here because of the four anchors above.
+//
+// ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY. `captureRowsDom.test.jsx`
+// renders `HarnessStatusCard` with fabricated props, mentions `MemorySources`
+// nowhere, and its own header says it "cannot see that `main.jsx` still mounts it"
+// — it covers a ROW, never this CENSUS. ⛔ Do not read this module as "the mount
+// pins now read code": they read comment-free TEXT.
 import { parseModule } from './wizardRenderedCopy.js'
 
 /**
