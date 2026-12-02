@@ -1708,9 +1708,52 @@ def test_sweep_corrupt_node_count_still_accuses_the_census(shared_proj):
         inc = next(i for i in res["incidents"]
                    if i["kind"] == "DATA_LOSS_CANDIDATE")
         assert inc["detail"]["overall_drop_pct"] is None, inc["detail"]
-        assert inc["detail"]["previous"] == 0, inc["detail"]
+        # ⛔ The prior TOTAL was unreadable, so it is reported UNKNOWN, never as
+        # the coerced `0` — `previous: 0` beside `now: 1` reads as growth from
+        # empty inside a DATA_LOSS_CANDIDATE (#12136 review round 3).
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
         assert (inc["detail"]["label_breaches"]["Point"]["previous"],
                 inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
+
+
+def test_sweep_unparsable_state_object_with_a_total_wipe_still_fires(shared_proj):
+    """#12136 (review round 3): the UNPARSABLE baseline is the shape that looks
+    ABSENT, and a total wipe behind it must not be skipped as steady-0.
+
+    `_read_json` collapses a truncated/partial `state.json` to `{}` — the same
+    value a graph with no baseline yields — so `node_count_unreadable` (a FIELD
+    test) is False for it. The `empty_skipped` arm returns before the state
+    write, so without this arm a wiped graph whose baseline is unparsable files
+    nothing on THIS sweep or on any later one, and `empty_skipped` is not
+    `error`, so `graph_error_streaks` / `status: degraded` do not carry it
+    either. `_state_object_exists` already distinguishes the two; the empty arm
+    must consult it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        # A truncated write: PRESENT, non-empty, not JSON.
+        store.upload(_graph_state_key("team_x", "default"), b"{")
+        proj.db.select_graph(_team_graph("team_x")).query(
+            "MATCH (n) DETACH DELETE n")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["now"] == 0, inc["detail"]
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["drop_pct"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        # The corrupt object is left in place (a fire does not write state), so
+        # the operator's remedy is a re-baseline — the same contract as every
+        # other data-loss candidate.
+        assert store.download(_graph_state_key("team_x", "default")) == b"{"
 
 
 @pytest.mark.parametrize("bad_count", ["abc", None, [1], -3, True])
