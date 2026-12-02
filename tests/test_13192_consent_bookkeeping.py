@@ -945,21 +945,28 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 if (word in _GUARD_ANTECEDENT_WORDS
                         and not re.search(rf"\b(?:{_STATE_TERMS})\b",
                                           rest[:m.start()], re.I)):
-                    # ⛔ A COORDINATOR'S OWN PART OF THE CONDITION CANNOT STATE A STATE.
-                    # `(if the PATCH did not land and the issue stays OPEN and no later
-                    # tick writes the record)` read that claim as part of the ANTECEDENT,
-                    # where the negator-before-OPEN licence then excused it: CAUGHT at
-                    # `4215b4f8fb`, MISSED at `cbdaaadd3b` (measured). A SUBORDINATOR
-                    # (`because`/`since`/`though`/`while`) genuinely continues the
-                    # condition; `and` continues it only to the next assertion boundary,
-                    # and if THAT segment states a state term the guard ends HERE — so the
-                    # claim is graded instead of being deleted with the guard.
-                    if word == "and":
-                        nxt = _ASSERT_START.search(rest, m.end())
-                        seg = rest[m.end():nxt.start() if nxt else len(rest)]
-                        if re.search(rf"\b(?:{_STATE_TERMS})\b",
-                                     seg.split(",", 1)[0], re.I):
-                            return m.start()
+                    # ⛔ A CONNECTIVE'S OWN PART OF THE CONDITION CANNOT STATE AN
+                    # UN-NEGATED `open`. `(if the PATCH did not land and the issue stays
+                    # OPEN and no later tick writes the record)` read that claim as part
+                    # of the ANTECEDENT, where the negator-before-OPEN licence then
+                    # excused it: CAUGHT at `4215b4f8fb`, MISSED at `cbdaaadd3b`.
+                    # ⛔ THE TEST IS THE PIN'S OWN, NOT A RAW STATE SCAN: a first version
+                    # of this rule scanned the segment with `_STATE_TERMS` and therefore
+                    # REFUSED five correct wordings of the clause it protects —
+                    # `landed and nothing is pending`, `landed and the issue is not OPEN`,
+                    # `landed and the ledger resolved`, `landed and the issue is CLOSED`,
+                    # `has scope and the issue stays closed` (all GREEN at the parent,
+                    # all RED — measured). `_is_true_sub_case` is exactly "no OPEN, or
+                    # OPEN behind a negator", so a CLOSED branch and a denial stay green
+                    # while a claim cuts the guard.
+                    # …and it applies to EVERY antecedent word, not only `and`: the
+                    # subordinator spelling of the same swallowed claim
+                    # (`… was not confirmed while the issue stays OPEN`) was MISSED by the
+                    # coordinator-only version, for the same reason.
+                    nxt = _ASSERT_START.search(rest, m.end())
+                    seg = rest[m.end():nxt.start() if nxt else len(rest)]
+                    if not _is_true_sub_case(seg.split(",", 1)[0]):
+                        return m.start()     # it claims OPEN: not the guard's
                     i = m.end()              # still inside the antecedent
                     continue
                 if m.group(0) == "(":
