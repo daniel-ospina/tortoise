@@ -541,16 +541,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # real exit". The cost is exactly the lost-record path the AT pin exists to stop,
         # one clause over: the operator waits for a close that has already landed, and no
         # later tick ever writes the note.
-        # ⛔ THE ALTERNATION, STATED BECAUSE IT IS NOT THE FULL VOCABULARY: the CLOSED
-        # family (`closed|close|closure`) is EXCLUDED deliberately — on this arm the close
-        # DID land, so the clause legitimately states CLOSED, and grading it would refuse
-        # the correct artifact. Everything else in `_STATE_TERMS` is graded here, so a
-        # `… remains pending a resolution note` or `… leaves the issue unresolved` reword
-        # reds instead of passing (both measured GREEN before this widening).
-        assert not unnegated_state_terms(text, "open|opened|pending|await\w*|resolved"), (
-            "the AFTER-close clause claims a ledger STATE (OPEN) — the close LANDED here, "
-            "so the state is correct and only the RECORD is defective; 'still OPEN' sends "
-            f"the operator to wait for what cannot happen: {text!r}")
+        # ⛔ THE ALTERNATION, STATED BECAUSE IT IS NOT THE FULL VOCABULARY. TWO FAMILIES
+        # ARE EXCLUDED DELIBERATELY, both because on this arm the close DID land and they
+        # are therefore TRUE statements the pin must not refuse: `closed|close|closure`,
+        # and `resolved` — the substrate posts `✅ **Resolved**`, so `leaves it CLOSED and
+        # the finding RESOLVED` is a correct artifact (both measured RED while `resolved`
+        # was graded here, which is exactly the false-block class this file exists to
+        # prevent). `unresolved` is graded as ITS OWN term, not via `resolved`: `\bresolved\b`
+        # cannot match inside `unresolved`, so the term that was supposed to catch the
+        # fold-back caught nothing and refused true text instead (measured both ways).
+        assert not unnegated_state_terms(
+            text, r"open|opened|pending|await\w*|unresolved"), (
+            "the AFTER-close clause claims a ledger STATE (OPEN/unresolved) — the close "
+            "LANDED here, so the state is correct and only the RECORD is defective; "
+            f"'still OPEN' sends the operator to wait for what cannot happen: {text!r}")
         # ⛔ NO RETRY PROMISE ON THIS ARM (#14969 review round 19, P1). The close has
         # LANDED, so the next tick's resolve finds no open match and returns without
         # writing anything (`auto-file-issue.sh:368`, "nothing to resolve") — a promise to
@@ -559,13 +563,41 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # it passed all eleven pins before this line (measured):
         #   `… (the next green tick posts it)`, `… (a later run adds the note)`,
         #   `… (wait for the next green tick to write it)`.
+        # ⛔ AND A NEGATED RETRY IS THE GUIDANCE, NOT THE DEFECT (#14969 review round 20,
+        # P1). A bare search for the words refused the three correct rewords that say
+        # exactly what this arm must say — `(write nothing; the next tick will not write it
+        # either)`, `(write nothing; do not wait for the next green tick)`, `(write nothing
+        # — a later sweep cannot write it)` — all measured PASS → RED. The denial must be
+        # read in the SAME clause as the match, the way `unnegated_state_terms` reads one.
         _RETRY_PROMISE = re.compile(
             r"(?:next green tick|a later (?:run|tick|sweep)|wait for the next|"
             r"the next tick)", re.I)
-        assert not _RETRY_PROMISE.search(_plain(text)), (
+
+        def _promises_a_retry(segment: str) -> bool:
+            """A retry promise NOT denied in its own clause."""
+            low = _plain(segment)
+            for m in _RETRY_PROMISE.finditer(low):
+                start = max((b.end() for b in _CLAUSE_BREAK.finditer(low, 0, m.start())),
+                            default=0)
+                nxt = _CLAUSE_BREAK.search(low, m.end())
+                if _NEGATOR.search(low[start:nxt.start() if nxt else len(low)]):
+                    continue                 # "will NOT wait for the next tick": guidance
+                return True
+            return False
+
+        assert not _promises_a_retry(text), (
             "the AFTER-close clause promises a RETRY — the close already landed, so no "
             "later tick will write the note (the resolve finds nothing open and returns); "
             f"the operator waits forever and the record is never written: {text!r}")
+        # ⛔ THE SAME PROMISE ON THE AT ARM (#14969 review round 20, P2): the file's own
+        # doctrine is "the retry above applies only when the close did not land", and a
+        # blanket `(the next green tick retries the resolve; only if the PATCH landed is it
+        # CLOSED …)` passes every AT pin (measured). Negation-aware, so the correct
+        # `no later tick writes the record` form stays green.
+        _at_segment = after[0].split("a close whose", 1)[1].split("AFTER a close", 1)[0]
+        assert not _promises_a_retry(_at_segment), (
+            "the AT-the-close arm promises a RETRY — the retry applies only when the close "
+            f"did NOT land, and this arm is the unconfirmed one: {_at_segment!r}")
         # The class conflation, verbatim as it was: the note that EXISTS is called a
         # missing record in the same breath as the one that does not.
         assert ("record missing (no resolution note, or a note whose author could "
@@ -604,8 +636,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # family is found and its own remedy alongside it.
         # ⛔ THE SPLIT INCLUDES `or` — the two arms are one sentence joined by it, so a
         # split on punctuation alone kept them in the SAME clause and the swap this check
-        # exists for still passed (measured: 11 passed).
-        _clauses = re.split(r"[.;]|\s*—\s*|\bor\b", _plain(text))
+        # exists for still passed (measured: 11 passed). ⛔ AND AN EM DASH IS NOT A SPLIT
+        # POINT (#14969 review round 20, P1): a remedy written as an appositive
+        # (`never POSTED — write it by hand — or it exists … — write nothing`) was cut
+        # from its own arm and refused, though it gives the same instruction in this
+        # warning's own voice. Sentence punctuation and `or` separate the arms; a dash
+        # inside one arm does not.
+        _clauses = re.split(r"[.;]|\bor\b", _plain(text))
         for _arm, _remedy, _label in (
                 (present, ("write nothing", "do not post a second", "do NOT add a second",
                            "nothing to add"), "note-EXISTS"),
