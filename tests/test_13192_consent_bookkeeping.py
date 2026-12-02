@@ -219,8 +219,22 @@ _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
 _CLAUSE_CONNECTIVES = (
     r"and|but|so|which|while|yet|whereas|leaving|then|instead|however|though|although|"
     r"since|because|thus|therefore|hence|consequently|meaning|whereupon")
+#: ⛔ EVERY DASH THAT AUTOCONVERTERS PRODUCE IS A BOUNDARY, not just the em dash
+#: (#14969 review round 13, P1 — a BYPASS). The alternation used to be `\s*—\s*`
+#: alone, so the ordinary artefacts an author's editor substitutes for `—` — the en
+#: dash, a spaced hyphen, a doubled hyphen, an ellipsis — broke NO clause, and the
+#: window for a state term then ran back into the PREVIOUS clause, where a denial
+#: excused it. MEASURED at `cbdaaadd3b74` by rewriting the real AT clause and running
+#: this file's own pins (control: 11 passed):
+#:   `… UNVERIFIED – the issue may stay OPEN (…)`   — 11 PASSED  (missed, U+2013)
+#:   `… UNVERIFIED - the issue may stay OPEN (…)`   — 11 PASSED  (missed, hyphen)
+#:   `… UNVERIFIED -- the issue may stay OPEN (…)`  — 11 PASSED  (missed)
+#:   `… UNVERIFIED… the issue may stay OPEN (…)`    — 11 PASSED  (missed, U+2026)
+#:   `… UNVERIFIED — the issue may stay OPEN (…)`   — 1 FAILED   (caught, em dash)
+#: ⚠️ `{{1,2}}` is doubled ON PURPOSE — inside an f-string a bare `{1,2}` is a TUPLE
+#: replacement, not a quantifier, and silently matches nothing.
 _CLAUSE_BREAK = re.compile(
-    rf"[.;:,]|\s*—\s*|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+    rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
 #: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
 #: them out was the largest hole in this rule (#14969 review round 9). With only the
 #: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
@@ -553,6 +567,25 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(_plain(w) in _plain(text) for w in no_write), (
             f"the unattributable-note half lost its remedy (write NOTHING), so the "
             f"operator's only alternative to a duplicate note is guesswork: {text!r}")
+        # ⛔ AND THE BUCKET'S OWN STATE IS GRADED, like the BEFORE and AT arms (#14969
+        # review round 13, P1). This arm is reached only AFTER the close LANDED — the
+        # substrate's line there is `#${n} was CLOSED but the resolution comment failed`
+        # (`auto-file-issue.sh:396`) — so its state is CLOSED, never OPEN and never
+        # UNVERIFIED. The pin graded only the NOTE families, so the state was unpinned in
+        # BOTH directions. MEASURED at `cbdaaadd3b74` by rewording the real warning and
+        # running this file (control: 11 passed):
+        #   `and a failure AFTER a close leaves it OPEN with the RECORD defective`
+        #   `and a failure AFTER a close leaves it UNVERIFIED with the RECORD defective`
+        #                                                   both 11 PASSED (missed)
+        # An operator told "it leaves it OPEN" waits for a tick that can never come (a
+        # later `af_open_issue` matches nothing open) — on a GREEN run, where this warning
+        # is the only signal. `test_the_BEFORE_close_arm_splits_the_retry_promise` pins
+        # the BEFORE state and the AT pin pins the AT state; this was the odd one out.
+        after_state = unnegated_state_terms(_plain(text))
+        assert "open" not in after_state and "closed" in after_state, (
+            "the AFTER-a-close arm mis-states the ledger: a close that LANDED leaves it "
+            f"CLOSED, so OPEN/UNVERIFIED here sends the operator to wait for a tick that "
+            f"cannot come. graded={after_state} text={text!r}")
 
         # ⛔ THE SAME DEFECT ONE SURFACE OUT: §4.4's table is what the operator actually
         # reads, and a merged row there tells the author-unverified arm to 'add the
@@ -905,7 +938,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: STATE TERM belongs to the guard, and any other bracket — one claiming a state,
         #: or one that never closes — is a boundary.
         _ASSERT_START = re.compile(
-            rf"[.;:]|\s*—\s*|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
+            rf"[.;:]|\s*[—–]\s*|\s+-{{1,2}}\s|…|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
 
         #: The ones that can CONTINUE an antecedent rather than start an assertion; see
         #: `_guard_end`. They end the guard only after it has stated a state term.
