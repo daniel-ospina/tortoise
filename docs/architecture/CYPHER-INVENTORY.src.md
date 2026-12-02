@@ -98,7 +98,7 @@ door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\()")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
 1,658 occurrences of the door predicate across 113 files
-2,422 occurrences of the verb predicate across 155 files   (upper-bound shape, see below)
+2,427 occurrences of the verb predicate across 155 files   (upper-bound shape, see below)
 
 1,658  regex door-pattern occurrences
   −55  occurrences on a line carrying NO door call (comments and docstrings)
@@ -119,8 +119,8 @@ the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reprodu
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
-* `rg -io '\b(MATCH|MERGE)\s*\(' <those 325 files>` → **2,408** across **154** files, while the tool
-reports 2,422 / 155. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
+* `rg -io '\b(MATCH|MERGE)\s*\(' <those 325 files>` → **2,413** across **154** files, while the tool
+reports 2,427 / 155. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
 string concatenation, which this paragraph claimed until now: all 14 CROSS-LINE matches (a line that
 ends on the verb whose next line opens the parenthesis) are a comment, docstring or wrapped Cypher
 example — **eleven** are wrapped English sentences / docstring prose (e.g. `oauth.py`'s “limits match” /
@@ -141,12 +141,17 @@ predicate counts and which is why the predicate has to be stated — `tortoise/e
 them, so the count does not ride on that file — and none of the 14 is an executable Cypher literal
 split by implicit
 concatenation (`"… MATCH " "("` occurs nowhere in this tree): the break is prose or a wrapped Cypher
-example INSIDE a docstring, which is why the tool's verb total is an upper bound.
-(A bare case-sensitive `rg` gives 2,130, and `-i` without the exclusion 2,498 — ⛔ both over
+example INSIDE a docstring, which is why the tool's verb total is an upper bound. ⛔ **THE FOUR
+OCCURRENCES `tortoise/constraint_incompatibility.py` CONTRIBUTES ARE ALL PYTHON `re` METHODS, NOT
+CYPHER** — `_THOUSANDS.match(`, `_DECIMAL_COMMA.match(` and `_FINE_PERIOD.match(` twice — which the
+case-INSENSITIVE predicate reads as verbs and the AST never sees, which is why `sites` does not move
+for them. They are a new instance of the upper-bound class this paragraph exists to name, enumerated
+by `rg -in '\b(MATCH|MERGE)\s*\('` on that one module.
+(A bare case-sensitive `rg` gives 2,133, and `-i` without the exclusion 2,503 — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
 number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 325
-`.py` files the same two predicates read **2,127** and **2,408**; with `-t py` and the test-module
-exclusion dropped they read **2,129** and **2,411**. The 87-occurrence 2,411→2,498 gap is entirely
+`.py` files the same two predicates read **2,130** and **2,413**; with `-t py` and the test-module
+exclusion dropped they read **2,132** and **2,416**. The 87-occurrence 2,416→2,503 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 49,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 32, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
