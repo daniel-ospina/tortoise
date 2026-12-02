@@ -1200,8 +1200,14 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # ⛔ …and it must NOT send the operator to `record_span`'s `min_seq`, which is the
     # RECORD's oldest row: every extra row is IN the record, so "absent seqs below
     # it" is false in exactly the purge case it would be asked about (round-2
-    # review, P2).
+    # review, P2). ⛔ `run \`record_span\`` alone pinned ONE PHRASING (round-28 review,
+    # P2): the paragraph could be re-cut to INSTRUCT that comparison — “compare
+    # against `record_span`'s `min_seq` … it is the right number” — and stay green. The
+    # prohibition is pinned as a prohibition now.
     assert "run `record_span`" not in reading, reading
+    assert "never against `record_span`" in reading, (
+        "the reading must PROHIBIT comparing absences against `record_span`'s minimum, "
+        f"not merely avoid one phrasing of the prohibition: {reading}")
     assert "graph_min_seq" in reading, reading
     # ⛔ NEITHER PURGE PATH'S CLAUSE WAS PINNED, AND THREE ROUNDS OF PINS WERE STILL NOT
     # BINDING (round-25/26/27 review). What each earlier cut learned, in order: pinning
@@ -1216,9 +1222,15 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # ⚠️ The `(N)` interpolation is pinned elsewhere — `purged_prefix` asserts the rendered
     # `graph_min_seq` (5) — so a WHOLE-clause deletion reds there.
     assert ("`purge_overflow` deletes the OLDEST (`ORDER BY seq ASC`), so an absence "
-            "ABOVE this verdict's `graph_min_seq`" in reading), (
-        "the reading must bound the OLDEST-first purge to its own conclusion (an absence "
-        f"ABOVE the watermark is not what THAT path produces): {reading}")
+            "ABOVE this verdict's `graph_min_seq`" in reading
+            # ⛔ THE PREDICATE IS PART OF THE CONCLUSION (round-28 review, P1). The first
+            # cut of this span stopped at the watermark, so the clause could be INVERTED
+            # (“is not” → “IS something that path produces”) with the suite green — a
+            # REGRESSION against the bare-substring pin it replaced, which caught it.
+            # The span ends where the claim does.
+            and "is not something THAT path produces" in reading), (
+        "the reading must bound the OLDEST-first purge to its own conclusion — that an "
+        f"absence ABOVE the watermark is NOT what THAT path produces: {reading}")
     assert ("`purge_expired` deletes on `ts`, and a caller-supplied `ts` need not agree "
             "with `seq` order, so THAT path CAN leave an absence above `graph_min_seq`: "
             "for it the `seq` test is the weaker signal, never the tie-breaker." in reading), (
@@ -1479,7 +1491,15 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # rule is not a retention rule, so the scan reads only non-comment lines.
     sql = "\n".join(line for line in MIGRATION.read_text(encoding="utf-8").splitlines()
                     if not line.lstrip().startswith("--")).lower()
-    for forbidden in ("delete from", "truncate", "retention", "max_events", "limit 0"):
+    # ⛔ A RETENTION WINDOW NEED NOT USE ANY OF THE OBVIOUS WORDS (round-28 review,
+    # P2): adding `AND recorded_at > now() - interval '30 days'` to the read policy's
+    # `USING (...)` left this scan green, because an RLS predicate carries no `delete`,
+    # no `truncate` and no `retention`. The shapes retention and caps actually take are
+    # therefore scanned too — a window (`interval`, `now() -`, a `recorded_at`/`ts`
+    # comparison) and a row cap (`limit`).
+    for forbidden in ("delete from", "truncate", "retention", "max_events", "limit",
+                      "interval", "now() -", "recorded_at >", "recorded_at <",
+                      "ts >", "ts <"):
         assert forbidden not in sql, f"the record home must not carry {forbidden!r}"
 
 
@@ -1515,6 +1535,15 @@ def test_the_mirror_is_the_only_record_caller_in_the_event_store():
     src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
     calls = re.findall(r"\b(?:event_record|_er)\.(\w+)\(", src)
     assert sorted(set(calls)) == ["mirror_armed", "mirror_event", "record_refusal"], calls
+    # ⛔ AN ATTRIBUTE SCAN CANNOT SEE A NAME BOUND BY `from … import` (round-28 review,
+    # P3): a second caller added as `from .event_record import mirror_event; …
+    # mirror_event(...)` left `calls` exactly as expected and the guard green. The
+    # module is therefore also required to be reached ONLY as a module (the two lazy
+    # `from . import event_record` / `… as _er` bindings), never by pulling its verbs
+    # into this namespace.
+    assert not re.search(r"^\s*from \.?event_record import ", src, re.MULTILINE), (
+        "event_store binds a record verb DIRECTLY, which this guard cannot see — "
+        "import the module instead (the boundary is the module)")
 
 
 # ════════════════════════════════════════════════════════════════════════════

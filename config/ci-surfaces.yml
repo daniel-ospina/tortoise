@@ -107,8 +107,9 @@ version: 1
 # `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py`, and this PR's own `tests/test_13094_graphevent_record_home.py`
-# (`core`, at the flat 2.0 s default), beside this PR's own `tests/test_record_verb.py`
-# registration (dual `core`+`api`, which added a pool member) — the verb packs ten shards at
+# (`core`, at the flat 2.0 s default), beside `tests/test_record_verb.py`'s registration
+# (dual `core`+`api`, from `#14938` — NOT this PR's, which adds no row for it) — the verb
+# packs ten shards at
 # 791.1 s (a, d, e, f, g, h, i, j, k, l) and two at 791.2 s (b, c), so `ceil(791.2/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
