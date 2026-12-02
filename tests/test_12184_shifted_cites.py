@@ -117,9 +117,10 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # archiving `tortoise_query` moved its #13034 terminal-status predicate INTO
     # `TortoiseSDK.search_knowledge`'s `tag=` arm (`+26` at `:31245`, `+13` at `:31282`, so every
     # address ABOVE the last insert `:31328` rotates `+39`), which is
-    # ABOVE every row here — and `#14943` then folded a further `+129` net into `sdk.py` (`196`
-    # added / `67` removed), of which `+59` sits above these addresses, so the live addresses
-    # these rows pin are
+    # ABOVE every row here. ⛔ `#14943`'s `+129` net (`196` added / `67` removed) is ALREADY in
+    # the base this table was cut against (`f0753381ca` is an ancestor of the base), so it is
+    # NOT a second rotation to add — `38201` → `38240` is the `+39` ALONE (measured at base and
+    # head for every row). The live addresses
     # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260`, re-derived by CONTENT at
     # this head. The document and this table moved TOGETHER. Each pinned fragment was grepped in
     # `tortoise/sdk.py` and the pin re-anchored on the line that carries it — never by arithmetic.
