@@ -3079,6 +3079,89 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheSeventhReviewRound:
+    """#14978 round-31 review — the allow-lists that were still deciding answers.
+
+    Four of the five findings were the SAME property: a closed list standing in for a
+    class. The pins below are written per CLASS, so a new spelling of the same fact
+    cannot pass by not being on a list."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_a_cap_is_a_cap_in_every_position(self) -> None:
+        """P1 — `(?=\s|$)` made `at the most`/`tops` a cap only before whitespace.
+
+        `…, at the most.` (sentence-final, comma-attached) and `… (at the most) …`
+        minted 130 % while `… at the most` abstained: the same two caps, summed because
+        of the PUNCTUATION after the phrase. `\b` closes the phrase; no lookahead is
+        needed, and the tail now also drops a leading `(`.
+        """
+        for spelling in ("Marketing takes 60% of the budget at the most.",
+                         "Marketing takes 60% of the budget, at the most.",
+                         "Marketing takes 60% of the budget (at the most) for the first year.",
+                         "Marketing takes 60% of the budget tops.",
+                         "Marketing takes 60% of the budget, tops.",
+                         "Marketing takes 60% of the budget at worst.",
+                         "Marketing takes 60% of the budget, at the very most."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+
+    def test_an_approximation_is_a_cap_on_either_side(self) -> None:
+        """P1 — `roughly 60 %` abstained while `60 % … , roughly` was summed.
+
+        Prefix approximation was handled (`_BOUND_WORD`); the postfix spelling of the
+        same claim was not, so one fact decided two ways by word order.
+        """
+        for spelling in ("Marketing takes 60% of the budget, roughly.",
+                         "Marketing takes 60% of the budget, approximately.",
+                         "Marketing takes roughly 60% of the budget.",
+                         "Marketing takes approximately 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+
+    def test_every_connective_of_a_span_is_a_span(self) -> None:
+        """P1 — `through`/`across`/`between … and` left both years standalone.
+
+        With only `-–—/to`, *"over 2025 through 2026"* yielded `{2025, 2026}` and its own
+        `2026` intersected a plain `2026`, summing two shares of two different wholes.
+        `and` is admitted only in the `between X and Y` framing — *"in 2025 and 2026"* is
+        a genuine two-year LIST and must still compete with a one-year claim.
+        """
+        other = "Sales takes 70% of the budget in 2026."
+        for spelling in ("Marketing takes 60% of the budget over 2025 through 2026.",
+                         "Marketing takes 60% of the budget across 2025 and 2026.",
+                         "Marketing takes 60% of the budget between 2025 and 2026.",
+                         "Marketing takes 60% of the budget from 2025 to 2026.",
+                         "Marketing takes 60% of the budget in 2025-2026."):
+            assert check_pair(spelling, other) is None, spelling
+        assert check_pair("Marketing takes 60% of the budget in 2025 and 2026.",
+                          other) is not None
+
+    def test_a_span_marker_does_not_depend_on_its_spelling(self) -> None:
+        """P2 — the marker carried the RAW spelling, so `2025-26` never met `2025-2026`."""
+        assert check_pair("Marketing takes 60% of the budget in 2025-26.",
+                          "Sales takes 70% of the budget in 2025-2026.") is not None
+
+    def test_contrast_is_decided_by_word_class(self) -> None:
+        """P1 — an adverb missing from the allow-list read as a CONTRASTED NOUN.
+
+        `(not exactly)`, `(not usually)`, `(not strictly)` deleted the negation and minted
+        130 %, while listed adverbs abstained — the answer depended on whether the word
+        happened to be in a set. A `not <noun phrase>` is a contrast only when it has no
+        predicate word at all (no verb, modal, auxiliary, or `-ly` adverb); `no …` is
+        always a negation (`no plans` = does not plan).
+        """
+        for spelling in ("Marketing is (not exactly) allocated 60% of the budget.",
+                         "Marketing is (not usually) allocated 60% of the budget.",
+                         "Marketing is (not strictly) allocated 60% of the budget.",
+                         "Marketing is (not currently) allocated 60% of the budget.",
+                         "Marketing has (no plans) to take 60% of the budget.",
+                         "Marketing is (not a large share) allocated less than 60%."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # genuine contrasts assert, including the comment-adverbial `not only`
+        for spelling in ("Marketing (not sales) takes 60% of the budget.",
+                         "Marketing (not only sales) takes 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is not None, spelling
+
+
 class TestTheSixthReviewRound:
     """#14978 round-30 review — the long tail of the same three mechanisms.
 

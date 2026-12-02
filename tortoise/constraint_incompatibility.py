@@ -214,6 +214,29 @@ _NEGATION_FILLER = frozenset({"longer", "any", "more", "at", "all", "ever", "yet
                               "currently", "presently", "anymore", "already", "actually",
                               "really", "always", "once", "necessarily", "entirely",
                               "fully", "quite", "still", "even", "remotely"})
+#: The comment-adverbials that negate NOTHING — the same three `_NEGATION_BEFORE_SHARE`
+#: already refuses (`not only`, `not surprisingly`, `not unexpectedly`).
+_NON_NEGATING_ADVERBIALS = frozenset({"only", "surprisingly", "unexpectedly"})
+
+
+#: Determiners that do not make a `not <NP>` phrase any less bare.
+_DETERMINERS = frozenset({"the", "a", "an", "our", "their", "its", "this", "that",
+                          "these", "those", "any", "all", "many", "most"})
+
+
+def _is_predicate_word(word: str) -> bool:
+    """Whether `word` carries predicate force, so a `not` before it NEGATES.
+
+    A verb, a modal, an auxiliary, a contraction stem, or an ADVERB (`-ly`) — the class
+    that an allow-list kept missing. A plain noun or adjective does not.
+    """
+    if word in _NON_NEGATING_ADVERBIALS:
+        return False
+    return (word in _ALLOCATION_VERBS or word in _COPULAS or word in _MODALS
+            or word in _AUX_CONTRACTIONS or word in _NEGATION_FILLER
+            or word.endswith("ly"))
+
+
 #: A contraction as `_WORD` may return it (`hasn't`, `isn’t`).
 _CONTRACTION = re.compile(r"\w+n['\u2019]t")
 #: Contraction stems: `_WORD` splits `hasn't` into `hasn` + `t`, so the stem is what a
@@ -396,27 +419,39 @@ _ASIDE = re.compile(
 
 
 def _strip_asides(text: str) -> str:
-    """Remove every parenthetical aside, KEEPING any negation the aside carried."""
+    """Remove every parenthetical aside, KEEPING any negation the aside carried.
+
+    ⛔ THE DECISION IS A WORD CLASS, NOT AN ALLOW-LIST (#14978 review round 31, P1). The
+    previous cut kept the negation only when a token was in a closed set, so an adverb
+    that happened not to be listed — `(not exactly)`, `(not usually)`, `(not strictly)` —
+    was treated as a CONTRASTED NOUN and the negation was deleted, minting 130 %; the
+    docstring three lines above already said an adverb is not a contrasted noun phrase.
+    The rule now reads the shape:
+
+      * `no <anything>` — a negation (`no plans` = does not plan, `no chance`);
+      * `not` + a bare noun phrase with no verb, no adverb and no auxiliary — a CONTRAST
+        (`(not sales)`), which does not deny the predicate;
+      * anything else carrying a negation (an adverb, a verb, a modal, a contraction) —
+        a negation of the predicate.
+    """
     def _repl(match: re.Match[str]) -> str:
         body = match.group(0)
         if _NEGATION_WORD.search(body) is None:
             return " "
-        # ⛔ A BARE `not <NP>` IS A CONTRAST, NOT A NEGATION OF THE PREDICATE (#14978
-        # review round 29, P2): *"Marketing (not sales) takes 60 %"* ASSERTS the 60 % —
-        # the aside contrasts WHO — but preserving its `not` silenced a real conflict.
-        # The rule is the module's own lexicon: a preserved negation must have a VERB to
-        # negate (`allocated`, `is`, `has`, a modal); a bare noun phrase does not.
-        words = {w.lower() for w in _WORD.findall(body)}
-        # A verb to negate, a pure-negation spelling (`no longer`, `hasn't`) or a bare
-        # `(not)` all keep the negation; only a `not <noun phrase>` CONTRAST does not.
-        if words & (_ALLOCATION_VERBS | _COPULAS | _MODALS | _NEGATION_FILLER
-                    | _AUX_CONTRACTIONS):
+        inner = body.strip("([{—–/ ,])")
+        words = [w.lower() for w in _WORD.findall(inner)]
+        if not words:
             return " not "
-        # `_WORD` may keep `hasn't` whole, so the contraction shape is tested too.
-        if any(_CONTRACTION.fullmatch(w) for w in words):
+        # `no …` is a negation in every shape (a quantifier, not a contrast marker).
+        if words[0] == "no":
             return " not "
-        remainder = {w for w in words if not _NEGATION_WORD.fullmatch(w)}
-        return " not " if not remainder else " "
+        # A bare `not <noun phrase>`: no verb, no modal, no adverb, no auxiliary.
+        rest = [w for w in words[1:] if w not in _DETERMINERS]
+        if (words[0] == "not"
+                and rest and len(rest) <= 3
+                and not any(_is_predicate_word(w) for w in rest)):
+            return " "
+        return " not "
 
     return _ASIDE.sub(_repl, text)
 
@@ -656,7 +691,15 @@ _YEAR_SPAN = re.compile(
     # and a word boundary does not exist between `Y` and `2`, so `FY2025-2026` produced no
     # span token at all — its SECOND year survived as a bare `2026` and a two-year share
     # was summed with a one-year share (round 21's own defect, one prefix away).
-    r"(?<!\d)(20\d\d|19\d\d)\s*(?:-|–|—|/|to)\s*(20\d\d|19\d\d|\d{2})\b",
+    # ⛔ EVERY WAY ENGLISH WRITES A SPAN (#14978 review round 31, P1): with only
+    # `-–—/to`, *"over 2025 through 2026"* and *"across 2025 and 2026"* left BOTH years as
+    # standalone tokens, so a two-year denominator was summed with a one-year one — the
+    # round-21 defect reached through a different connective. `and` is admitted only in
+    # the `between/across/over/from X and Y` framing, because *"in 2025 and 2026"* is a
+    # genuine two-year LIST and must still compete with a one-year claim.
+    r"(?<!\d)(20\d\d|19\d\d)\s*(?:-|–|—|/|to|through|thru|across)\s*"
+    r"(20\d\d|19\d\d|\d{2})\b"
+    r"|\b(?:between|across|over|from)\s+(20\d\d|19\d\d)\s+and\s+(20\d\d|19\d\d)\b",
     re.IGNORECASE)
 
 #: Prose ordinals for the sub-year units, folded to the numeric token.
@@ -1090,8 +1133,8 @@ _PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
 #: *"…, at most"* (this number's phrase) and still cuts *"…, the plan allows a maximum of
 #: three tranches"* (another clause's bound, which must not excuse the demand).
 _COUNT_BOUND_AHEAD = (r"\s*(?:at\s+most|at\s+the\s+most|at\s+the\s+very|at\s+best"
-                      r"|at\s+the\s+outside|tops|max(?:imum)?|or\s+so|or\s+less"
-                      r"|or\s+thereabouts)\b")
+                      r"|at\s+worst|at\s+the\s+outside|tops|max(?:imum)?|or\s+so"
+                      r"|or\s+less|or\s+thereabouts)\b")
 _CLAUSE_TERMINATOR = re.compile(
     rf"[.!?]|;(?!{_COUNT_BOUND_AHEAD})|,\s*(?:and|but|while|although)\b|,(?!{_COUNT_BOUND_AHEAD})")
 _BOUND_TRAILING = re.compile(
@@ -1106,9 +1149,19 @@ _BOUND_TRAILING = re.compile(
     # spelling of the same phrase was summed with its neighbour — *"60 % of the budget at
     # the most"* + *"70 %"* wrote `130 %`, on the share, declared-sumBound AND capacity
     # legs. Two caps are compatible; that is the fabrication this table exists to stop.
-    r"\b(?:at\s+most|at\s+the\s+most(?=\s|$)|at\s+the\s+very(?=\s|$)|at\s+best"
-    r"|at\s+the\s+outside|tops(?=\s|$)|max(?:imum)?|or\s+so|or\s+less"
+    r"\b(?:at\s+most|at\s+the\s+most|at\s+the\s+very|at\s+best|at\s+worst"
+    r"|at\s+the\s+outside|tops|max(?:imum)?|or\s+so|or\s+less"
     r"|or\s+thereabouts)\b",
+    re.IGNORECASE)
+
+
+#: ⛔ AN APPROXIMATION IS NOT AN EXACT NUMBER, whichever side of it the word sits on
+#: (#14978 review round 31, P1). `roughly 60 %` abstained (prefix, via `_BOUND_WORD`)
+#: while *"60 % of the budget, roughly."* — the same claim — was summed to 130 %, because
+#: the postfix table held only `or so`/`or less`. Anchored at the start of the tail: an
+#: approximator anywhere later belongs to another phrase.
+_APPROX_TRAILING = re.compile(
+    r"(?:roughly|approximately|approx\.?|about|around|circa|almost|nearly)\b",
     re.IGNORECASE)
 
 
@@ -1160,7 +1213,10 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # is not part of this share's phrase, which is the rule the rounds above settled.
     tail = _content_window(
         text, match.end(), min(len(text), match.end() + _TAIL_LOOKAHEAD_RAW),
-        keep=_TAIL_LOOKAHEAD).lstrip(" \t,;")
+        # ⛔ A PARENTHESISED OR QUOTED MODIFIER IS STILL THIS NUMBER'S (#14978 review
+        # round 31): the tail was stripped of commas/spaces only, so *"60 % of the budget
+        # (at the most) for the first year"* began with `(` and every cap test missed it.
+        keep=_TAIL_LOOKAHEAD).lstrip(" \t,;(\"'")
     if _RANGE_AFTER.match(tail):
         return True
     if _is_cap_window(match.group(0)):
@@ -1209,6 +1265,8 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # while *"We need 25 people at most …"* abstained. The search is cut at the first
     # clause terminator, so *"…, and the plan allows a maximum of three tranches"* still
     # cannot reach it — the case the anchor was narrowed for.
+    if _APPROX_TRAILING.match(tail):
+        return True
     if (_PERCENT_SPELLED.search(match.group(0)) is None
             and _BOUND_TRAILING.search(_CLAUSE_TERMINATOR.split(tail)[0])):
         return True
@@ -1273,7 +1331,14 @@ def period_tokens(text: str) -> frozenset[str]:
     # read as `{2025}`, or it intersects a plain `2025` and two shares of two different
     # wholes are summed. The span is folded to a marker that intersects nothing.
     for match in _YEAR_SPAN.finditer(text):
-        tokens.add("span:" + match.group(1) + "-" + match.group(2))
+        first = match.group(1) or match.group(3)
+        second = match.group(2) or match.group(4)
+        # ⛔ NORMALISED TO FOUR DIGITS (#14978 review round 31, P2): the marker carried
+        # the RAW spelling, so `2025-26` and `2025-2026` — the same span — never
+        # intersected, and two shares of the same two-year budget went silent.
+        if len(second) == 2 and len(first) == 4:
+            second = first[:2] + second
+        tokens.add("span:" + first + "-" + second)
     for match in _ORDINAL_PERIOD.finditer(text):
         ordinal = _ORDINAL_WORD.get(match.group(1).lower(), "1")
         unit = match.group(2).lower()
