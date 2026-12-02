@@ -245,13 +245,27 @@ class _WriterProgress:
         # tight cadence bound (`_WRITER_PROGRESS_BOUND_S` is 40 s for the real
         # writers, and the fake writer uses 0.5-0.6 s) passes this instead.
         self.startup_s = self.bound_s if startup_s is None else startup_s
-        # The invariant is that the allowance is LOOSER than the cadence bound.
-        # An equal-or-tighter value is not a different bound, it is the #10045
-        # defect restated (`startup_s=bound_s` reproduces `lines seen: '<none>'`
-        # verbatim; `startup_s=0` is tighter than the bug). Enforced HERE rather
-        # than in a source pin, so an aliased / wrapped / `getattr` call site is
-        # caught exactly like a plain one.
-        if startup_s is not None and self.startup_s <= self.bound_s:
+        # Two ways to land on the #10045 defect, both refused HERE rather than
+        # only in a source pin, so an aliased / wrapped / `getattr` call site
+        # (invisible to the static half) is caught exactly like a plain one.
+        if startup_s is None:
+            # 1. OMITTING the allowance at a tight bound. `None` is the legacy
+            #    single-bound behaviour, which is safe only at the class the
+            #    default was measured for; at any tighter bound the first read
+            #    charges the child's start-up to cadence — indistinguishable
+            #    from a deliberate legacy call unless it is refused.
+            if bound_s is not None and bound_s < _WRITER_PROGRESS_BOUND_S:
+                raise ValueError(
+                    f"bound_s={bound_s:g}s was given without an explicit "
+                    "startup_s, so the child's FIRST read is bounded by the "
+                    "cadence bound and its start-up trips it — that is the "
+                    "#10045 defect; pass startup_s=, or leave bound_s at the "
+                    f"{_WRITER_PROGRESS_BOUND_S:g}s default")
+        elif self.startup_s <= self.bound_s:
+            # 2. A value that is not LOOSER than the cadence bound is not a
+            #    different bound, it is the defect restated
+            #    (`startup_s=bound_s` reproduces `lines seen: '<none>'`
+            #    verbatim; `startup_s=0` is tighter than the bug).
             raise ValueError(
                 f"startup_s={self.startup_s:g}s must exceed "
                 f"bound_s={self.bound_s:g}s — an allowance that is not looser "
@@ -700,13 +714,60 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # in a variable. So EVERY call names BOTH bounds, and the pair must be
     # coherent: `startup_s=None` (legacy) only at the 40 s real-writer bound,
     # and a literal allowance strictly LOOSER than its literal cadence bound.
-    # The same invariant is enforced at runtime in `_WriterProgress.__init__`, so
-    # an aliased or wrapped call site cannot slip past the static half.
+    # The same invariant is enforced at runtime in `_WriterProgress.__init__`,
+    # which is what holds for the shapes this static half cannot SEE (a bound in
+    # a variable, an alias, a wrapper) — and why aliasing is itself refused below
+    # rather than merely un-checked: a `_WP = _WriterProgress` alias would route
+    # an unpinned site around both halves' intent by hiding it from the walk.
     tree = ast.parse(Path(__file__).read_text())
+    alias_sites = []
+    for node in ast.walk(tree):
+        if (isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "_WriterProgress"):
+            alias_sites.append(node.lineno)
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and any(isinstance(a, ast.Constant) and a.value == "_WriterProgress"
+                        for a in node.args)):
+            alias_sites.append(node.lineno)
+    assert not alias_sites, (
+        f"lines {alias_sites}: `_WriterProgress` is aliased or reached through "
+        "`getattr`, so its call sites can drop out of this pin's walk — write a "
+        "direct call so the bounds stay visible")
+    parents = {child: node for node in ast.walk(tree)
+               for child in ast.iter_child_nodes(node)}
+
+    def deliberate_refusal(node):
+        """Is this call the NEGATIVE case of a `pytest.raises(ValueError)`?
+
+        The two refusal arms below construct exactly the shapes the rules exist
+        to forbid, so they must be exempt from the static walk — and ONLY that
+        shape is exempt: anywhere else, an omitted or non-looser allowance is the
+        defect. Derived from the AST (not a comment marker) so it cannot be
+        forged by wording.
+        """
+        cur = parents.get(node)
+        while cur is not None:
+            if isinstance(cur, ast.With):
+                for item in cur.items:
+                    ctx = item.context_expr
+                    if (isinstance(ctx, ast.Call)
+                            and getattr(ctx.func, "attr", None) == "raises"
+                            and ctx.args
+                            and isinstance(ctx.args[0], ast.Name)
+                            and ctx.args[0].id == "ValueError"):
+                        return True
+            cur = parents.get(cur)
+        return False
+
     sites = []
     for call in ast.walk(tree):
         if not (isinstance(call, ast.Call)
                 and getattr(call.func, "id", None) == "_WriterProgress"):
+            continue
+        if deliberate_refusal(call):
             continue
         kw = {k.arg: k.value for k in call.keywords if k.arg}
         assert len(kw) == len(call.keywords), (
@@ -780,6 +841,17 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     with pytest.raises(ValueError) as exc:
         _WriterProgress(dead, "equal bounds", bound_s=equal, startup_s=equal)
     assert "must exceed" in str(exc.value), str(exc.value)
+    dead.wait(timeout=10)
+
+    # ... and the OMISSION shape: a tight bound with NO allowance at all is the
+    # same defect, and it is precisely what an aliased or wrapped call site looks
+    # like once it is out of the source pin's sight (round-5 review, conf 78 —
+    # this constructed cleanly before the seam refused it).
+    dead = _fake_writer(lines=0, gap=0.0)
+    omitted = 0.6
+    with pytest.raises(ValueError) as exc:
+        _WriterProgress(dead, "omitted allowance", bound_s=omitted)
+    assert "startup_s" in str(exc.value), str(exc.value)
     dead.wait(timeout=10)
 
 
