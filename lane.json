@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14953-1796183515-p3790029-e6d381d1",
+  "_sha": "f5583546588fecd066ecdd8386fc89c6c41901a1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14953.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13192-bookkeeping-never-reds-a-green-sweep"
+    },
+    {
+      "kind": "sha",
+      "value": "6e29bbba82f25f9f09e72133e0a5d80d2ecdb708"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14953"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 235,
+  "ended_at": 1796183750,
+  "exit_code": 0,
+  "heartbeat_at": 1796183750,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14953-1796183515-p3790029-e6d381d1",
+  "lease_until": 1796220350,
+  "pid": 3790029,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796183515,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-14953",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14953"
+}
