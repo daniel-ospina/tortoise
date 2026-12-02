@@ -685,8 +685,10 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
     # (round 14, P3-1).
     for value in accepted:
         graph = _Graph()
+        # `g=graph` binds the loop variable per iteration (ruff B023) rather than
+        # leaving the closure to read whatever `graph` holds when it runs.
         for door in (lambda v: er.record_rows(_Conn(), org_id="o", graph_id="g", limit=v),
-                     lambda v: event_store.read_after(graph, 0, limit=v)):
+                     lambda v, g=graph: event_store.read_after(g, 0, limit=v)):
             try:
                 door(value)
             except ValueError as exc:  # pragma: no cover - the assertion below
@@ -701,7 +703,7 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
     for value in refused:
         graph = _Graph()
         for door in (lambda v: er.record_rows(_Conn(), org_id="o", graph_id="g", limit=v),
-                     lambda v: event_store.read_after(graph, 0, limit=v)):
+                     lambda v, g=graph: event_store.read_after(g, 0, limit=v)):
             try:
                 door(value)
             except ValueError:
