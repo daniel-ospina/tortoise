@@ -103,7 +103,6 @@ version: 1
 # as this PR's delta would credit this PR's pool move to a row it did not add.
 # With `main`'s entries AND this lane's registration plus its `tier1` membership on the tree —
 # `main`'s `#14858` triple
-# With `main`'s rows AND this PR's registrations on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
@@ -154,9 +153,9 @@ version: 1
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) and its
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) and this block's earlier row
 # `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`), plus `main`'s
-# `tests/test_3713_one_capture_producer.py` (`core`, this fold's row) and its
-# `tests/test_13094_graphevent_record_home.py` (`core`, #14937), plus this PR's
-# `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
+# `tests/test_3713_one_capture_producer.py` (`core`, this fold's row), this PR's
+# `tests/test_14911_layered_eval.py` (`core` — `main`'s row, named because it is on this tree and NOT
+# as this lane's delta: see the paragraph above) and THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py` — EVERY one of those is registered on `main` TOO (measured: each is
 # `core`, or `core`+`api`/`eval`, in BOTH manifests), so none of them is this lane's delta, and
@@ -16896,8 +16895,8 @@ durations:
   # figures quoted here were the emission WITHOUT the `core` registration, `six at 790.9 / six at
   # 791.0`, which no tree this branch produces emits — the row's own tree packed 791.1/791.2).
   # ⛔ THAT MEASUREMENT IS SCOPED TO ITS OWN TREE AND IS NOT A CLAIM ABOUT THIS HEAD (#14969 review
-  # round 28, P2). It said "on this tree", and it is not: this head packs `791.2 s (a, i)` /
-  # `791.3 s (b, c, d, e, f, g, h, j, k, l)` — the `fast_shards` header clause above is the
+  # round 28, P2). It said "on this tree", and it is not: the partition this head packs is stated
+  # ONCE, above, in the `fast_shards` header clause — which is the
   # authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
   # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block

@@ -847,9 +847,15 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # This arm is reached only after `#${n} was CLOSED` (`auto-file-issue.sh:396`),
         # so CLOSED is the state it must STATE. The positive half is what closes the
         # gap: the shared predicate, not a third grader.
+        # ⛔ THE EXEMPTION IS ON THE CLAIM, NOT ON A PHRASE (#14969 review, P2). The first cut
+        # removed the literal `only its AUTHOR is unverified`, so a CORRECT reword that drops one
+        # word — `or it exists and its AUTHOR is unverified (write nothing)` — FALSE-BLOCKED
+        # (measured: 1 failed). What is exempt is any `unverified` whose SUBJECT is the AUTHOR;
+        # a state claim has no such subject and is graded.
+        _body_raw = _plain(after[0])[_am.start():]
         _body = re.sub(
-            r"only\s+its\s+AUTHOR\s+is\s+unverified", "",
-            _plain(after[0])[_am.start():], flags=re.I)
+            r"(?:its|the)\s+AUTHOR\s+(?:is|cannot be|could not be|remains)\s+unverif\w*", "",
+            _body_raw, flags=re.I)
         assert not unnegated_state_terms(_body, r"unverif\w*|unconfirm\w*|uncertain"), (
             "the AFTER-close clause states the state as UNVERIFIED/UNCONFIRMED outside the "
             "one place that is true here (the note EXISTS and only its AUTHOR is unproven) — "
@@ -1299,13 +1305,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # 25, P1): in `… , and, with the state CLOSED, a failure AFTER a close …` the
         # fronted `CLOSED` belongs to the AFTER arm but sits BEFORE this arm's end
         # delimiter, so grading it here reported the AT arm as claiming CLOSED (measured).
-        # ⛔ THE BOUNDARY SET IS NOT A HAND-LIST (#14969 review, P2): `[,;.:]` omitted `:`, the
-        # second dash and the ellipsis, all of which `_CLAUSE_BREAK` declares boundaries — so a
-        # ONE-CHARACTER join of the same fronted state (`: with the state closed`, `– with …`,
-        # `… with …`, ` - with …`) red the AT pin on a CORRECT warning (measured, each 1 failed).
-        # That is the false-block class this file exists to prevent, one boundary over. Built from
-        # the same glyphs `_CLAUSE_BREAK` names so the two cannot drift apart again.
-        _AT_TRIM_BOUND = r"(?:[.;:,]|\s*[\u2014\u2013]\s*|\s+-{1,2}\s|\u2026|\))"
+        # ⛔ THE BOUNDARY SET IS NOT A HAND-LIST (#14969 review, P2): the deleted pattern was
+        # `[,;.—]|\.`, which omitted `:`, the second dash and the ellipsis — all of which
+        # `_CLAUSE_BREAK` declares boundaries — so a ONE-CHARACTER join of the same fronted state
+        # (`: with the state closed`, `– with …`, `… with …`, ` - with …`) red the AT pin on a
+        # CORRECT warning (measured, each 1 failed). That is the false-block class this file
+        # exists to prevent, one boundary over. ⛔ AND THE FIRST FIX STILL OMITTED `(`, which
+        # `_CLAUSE_BREAK` also names — `record) (with the state CLOSED) and a failure AFTER …`
+        # FALSE-BLOCKED the same way (measured, 1 failed) — so the set below is the full glyph
+        # list, brackets included, and the comment claims only what it is: a mirror of
+        # `_CLAUSE_BREAK`'s GLYPHS, which is not derived and must be checked against that rule
+        # when either moves.
+        _AT_TRIM_BOUND = r"(?:[.;:,]|\s*[\u2014\u2013]\s*|\s+-{1,2}\s|\u2026|[()])"
         at = re.sub(
             _AT_TRIM_BOUND + r"\s*(?:and\s*,?\s*)?(?:with|given)\s+(?:the|its)\s+state\b"
             r"[^.;:,\u2014\u2013\u2026]*$",
