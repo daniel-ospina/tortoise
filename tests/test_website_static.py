@@ -3878,21 +3878,36 @@ class TestProductRootMarkerContract:
         poll_code = "\n".join(
             ln for ln in str(poll.get("run") or "").splitlines()
             if not ln.lstrip().startswith("#"))
-        poll_error_at = [
-            i for i, ln in enumerate(poll_code.splitlines()) if "::error::" in ln]
-        assert poll_error_at, (
-            "the `Poll deploy completion` step emits no `::error::` — the "
-            "deploy-completion gate was removed or downgraded to a warning, so "
-            "`verify-legal` can no longer red on a deploy that never completed.")
+        # ⛔ ANCHORED ON THE ARM'S OWN MESSAGE, and the verdict must be that arm's
+        # NEXT statement — not "some non-zero exit occurs nearby". This pin first
+        # shipped built from `"::error::" in ln` plus a fixed 3-line window, which
+        # carries BOTH measured holes the arm pins above were corrected for:
+        #   - a downgrade to `::warning::` REMOVES the arm from the scan instead of
+        #     failing it, so the pin goes green over a step that cannot red at all;
+        #   - a nested `if … exit 1 … fi` inside the arm satisfies a window while
+        #     the arm's REAL `exit 0` — the one that decides the job — sits outside
+        #     it.
+        # Anchoring on the message makes the first a red; requiring adjacency makes
+        # the second unreachable.
         poll_lines = poll_code.splitlines()
-        for i in poll_error_at:
-            assert any(
-                re.fullmatch(r"exit\s+[1-9]\d*", poll_lines[j].strip())
-                for j in range(i, min(i + 3, len(poll_lines)))), (
-                "an `::error::` arm in `Poll deploy completion` does not exit "
-                f"non-zero:\n{poll_lines[i]}\n"
-                "GitHub annotates the error and the step continues, so this "
-                "leg certifies a deploy it never confirmed.")
+        at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if "deploy did not complete after" in ln), None)
+        assert at is not None, (
+            "the `Poll deploy completion` step no longer reports a deploy that "
+            "never completed — this leg can then certify a deploy it never "
+            "confirmed.")
+        assert "::error::" in poll_lines[at], (
+            "the `Poll deploy completion` exhaustion arm no longer emits "
+            "`::error::` at its message — it was downgraded to `::warning::`, so "
+            "`verify-legal` can no longer red on a deploy that never completed.")
+        nxt = next((ln.strip() for ln in poll_lines[at + 1:] if ln.strip()), None)
+        assert nxt is not None and re.fullmatch(r"exit\s+[1-9]\d*", nxt), (
+            "the `Poll deploy completion` exhaustion arm does not exit non-zero "
+            f"as its NEXT statement after its `::error::` message (found {nxt!r}):\n"
+            + "\n".join(poll_lines[at:at + 5]) + "\n"
+            "GitHub annotates the error and the step continues, so this leg "
+            "certifies a deploy it never confirmed.")
 
         # The hop probe still exists and still names the tortoise host, and the
         # target it is compared against is the URL whose body was fetched.
