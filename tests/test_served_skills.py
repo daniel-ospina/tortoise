@@ -153,8 +153,8 @@ KNOWN_STALE_TOOL_NAMES = {
         "tortoise_suggest_entry_points",  # → tortoise_search_knowledge(mode="entry_points", ...)
         # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
         # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
-        # shim), so the mirror's two uses of it are BROKEN rather than redirected, unlike
-        # every other row in this map. RATCHETED anyway, and for the reason the map exists:
+        # shim), so the mirror's FOUR uses of it (SKILL.md:338, 348, 379, 690) are BROKEN
+        # rather than redirected — unlike every other row in this map. RATCHETED anyway, and for the reason the map exists:
         # `how-to-use-tortoise` is sha-pinned in `config/served-skills-upstream.yml`, so
         # re-pointing it HERE drifts the mirror (`tools/served_skills_parity.py
         # --check-local` -> DRIFT) and the next `--sync` reverts the fix. The destination
