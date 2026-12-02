@@ -3713,6 +3713,41 @@ class TestProductRootMarkerContract:
         # “the guard is no longer `if [ "$TARGET_CODE" != "200" ]`”. A false red
         # on a format-only edit is not harmless here: the cheapest way to clear
         # it is to weaken the pin.
+        # ⛔ THE STEP MUST LIVE IN THE JOB THAT RUNS THE SUITE IT ENABLES.
+        # `_deploy_step` and `_deploy_preflight_body` search EVERY job by name,
+        # so MOVING the gate into another job left all 10 pins green. That is not
+        # hypothetical: `verify-blog` declares `continue-on-error: true`, and a
+        # moved `Host preflight` there turns the gate warn-only while
+        # `verify-legal` runs the legal suite with `TORTISE_HOST_CHECK` never
+        # written — the tortoise half then SKIPS green. This pin's own docstring
+        # says the gate must not be disarmed by ADDING something, and a
+        # job-level context is adding something.
+        jobs_map = _deploy_workflow().get("jobs") or {}
+
+        def _step_names(job: object) -> list[str]:
+            return [str((s or {}).get("name", ""))
+                    for s in (job or {}).get("steps") or []]
+
+        legal_jobs = {
+            j for j, job in jobs_map.items()
+            if any(n.startswith("Run legal pages E2E suite")
+                   for n in _step_names(job))}
+        gate_jobs = {
+            j for j, job in jobs_map.items()
+            if any(n.startswith(("Host preflight", "Poll deploy completion"))
+                   for n in _step_names(job))}
+        assert legal_jobs, (
+            "no job runs `Run legal pages E2E suite`, so the preflight's job "
+            "scope cannot be established")
+        assert gate_jobs and gate_jobs <= legal_jobs, (
+            "the deploy gate steps live in "
+            f"{sorted(gate_jobs)} but the legal suite they enable runs in "
+            f"{sorted(legal_jobs)}. The gate must sit in the SAME job as the "
+            "suite: every locator here searches all jobs by name, so moving the "
+            "step elsewhere satisfies them while the suite runs exonerated — "
+            "and `verify-blog` declares `continue-on-error: true`, so a gate "
+            "moved there is warn-only and the tortoise half skips green.")
+
         code = "\n".join(
             ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
         code = re.sub(r"[ \t]*\\\n[ \t]*", " ", code)
@@ -3856,14 +3891,17 @@ class TestProductRootMarkerContract:
         # export is the measured one — empties the file the export just filled,
         # and no `NAME=`-shaped pattern can see it because it names no operand.
         # The step must therefore touch its env file EXACTLY ONCE, in the export.
-        assert code.count('"$GITHUB_ENV"') == 1, (
+        assert code.count("GITHUB_ENV") == 1, (
             "the `Host preflight` step writes `\"$GITHUB_ENV\"` "
-            f"{code.count(chr(34) + '$GITHUB_ENV' + chr(34))} time(s); it must be "
-            "exactly once, in the export. A second writer needs no operand name "
+            f"{code.count('GITHUB_ENV')} time(s); it must be "
+            "exactly once, in the export. ⛔ ANY SPELLING, not only the "
+            "double-quoted one: this counted `\"$GITHUB_ENV\"` alone, so "
+            "appending `: > $GITHUB_ENV` (bare, no quotes) after the export "
+            "left the count at 1 and every pin green while the step exited 0 "
+            "with an EMPTY env file — the #8605 false PASS with the export "
+            "still spelled on its line. A second writer needs no operand name "
             "(`truncate -s 0 \"$GITHUB_ENV\"`, `: > \"$GITHUB_ENV\"`), so no "
-            "name pattern in this class can see it, and the measured effect is "
-            "an EMPTY env file after a green preflight — the #8605 false PASS "
-            "with every other pin green.")
+            "name pattern in this class can see it.")
         env_target = [ln for ln in _live
                       if re.search(r"(?<![\w$])GITHUB_ENV(?::=|=)", ln)
                       or re.search(r"printf\s+-v\s+GITHUB_ENV\b", ln)]
@@ -4010,6 +4048,23 @@ class TestProductRootMarkerContract:
             "the product root-marker `if` no longer ends in `; then` "
             f"(found {marker_probe.strip()!r}), so it no longer branches on "
             "grep's status")
+        # ⛔ THE WHOLE STATEMENT, operands included. `|| true` and `; then` are
+        # necessary but not sufficient: adding a THIRD path operand
+        # (`… "$ROOT_MARKER_FILE" website/product.html`) makes grep always match
+        # — `verify-legal` runs `actions/checkout`, so `website/product.html` is
+        # on disk — and the step then exits 0 printing "product root-marker
+        # present" over a product page that has NO marker, writing
+        # `TORTISE_HOST_CHECK=1`. Measured GREEN on every prior pin.
+        assert re.fullmatch(
+            r"if grep -qF 'data-page=\"product\"' \"\$ROOT_MARKER_FILE\" "
+            r"2>/dev/null; then",
+            marker_probe.strip()), (
+            "the product root-marker `if` is not exactly "
+            "`if grep -qF 'data-page=\"product\"' \"$ROOT_MARKER_FILE\" "
+            f"2>/dev/null; then` (found {marker_probe.strip()!r}). A second path "
+            "operand makes grep match a file that is ALWAYS present in the "
+            "job (`website/product.html`, from `actions/checkout`), so the "
+            "check passes over a product page with no marker at all.")
         case_at = next(
             (i for i, ln in enumerate(arm_lines)
              if ln.strip() == 'case "$HOP_CODE" in'), None)
@@ -4300,6 +4355,49 @@ class TestProductRootMarkerContract:
                 "200` (or a bare `/docs` status) grades the PREVIOUS generation "
                 "because it is a static answer, and `if true; then` certifies "
                 "every deploy on attempt 1.")
+        # ⛔ A DECOY LINE keeps the literal and kills the branch. Measured GREEN
+        # before this pin: a no-op line carrying the exact literal, with the real
+        # branch made inert —
+        #   `if [ "$C" = "301 …/tortoise/docs" ] && [ "$P" = "200" ]; then :; fi`
+        #   `if true; then`
+        # — 10 passed, and driven with a retired-direction answer the poll exits 0
+        # printing `deploy complete … (attempt 1)`. The substring pin above reads
+        # the LITERAL, which a decoy preserves verbatim, so it cannot see that the
+        # branch behind it does nothing.
+        assert not re.search(r"then\s*:\s*;", poll_flat), (
+            "the poll's success branch is a NO-OP (`then :;`). The literal "
+            "condition is still spelled there, so the pin above reads it — but "
+            "the branch does nothing, and the poll then certifies every deploy "
+            "on attempt 1 (measured: a retired-direction answer exits 0).")
+        assert "if true;" not in poll_flat, (
+            "the poll contains a bare `if true;` branch, which certifies every "
+            "deploy on attempt 1 whatever the hosts answered.")
+
+        # ⛔ THE POLL'S REACHABILITY, mirroring the preflight's stray-exit pin. A
+        # step-level `exit 0` inserted after the loop's `sleep 30` was measured
+        # GREEN (10 passed): the loop then exits on attempt 1 whatever the hosts
+        # answered and never reaches the `::error::`/`exit 1`. The preflight got
+        # this pin; the step this PR rewrote did not.
+        poll_stripped = [ln.strip() for ln in poll_code.splitlines()]
+        loop_at = next(
+            (i for i, ln in enumerate(poll_stripped) if ln.startswith("for i in")),
+            None)
+        assert loop_at is not None, (
+            "the `Poll deploy completion` step no longer loops over attempts")
+        guard_at = next(
+            (i for i, ln in enumerate(poll_stripped)
+             if ln == 'if [ "$i" -eq "$MAX_ATTEMPTS" ]; then'), None)
+        assert guard_at is not None, (
+            "the `Poll deploy completion` exhaustion guard is gone, so the "
+            "stray-exit pin below cannot locate it")
+        loop_exits = [i for i, ln in enumerate(poll_stripped)
+                      if re.match(r"^exit\b", ln)]
+        assert len(loop_exits) == 1 and loop_exits[0] > guard_at, (
+            f"the `Poll deploy completion` loop carries exit statement(s) at "
+            f"{loop_exits}; it needs exactly one `exit 1`, INSIDE the "
+            f"exhaustion arm (guard at {guard_at}). An `exit 0` before the "
+            "guard ends the poll on attempt 1 whatever the hosts answered, "
+            "while every arm and message pin stays green.")
 
         # (10) The two REACHES the arm/message pins still could not see, plus the
         # step's `env:`, all measured GREEN at `7a6f180d54` before this block:
