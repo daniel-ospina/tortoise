@@ -3079,6 +3079,83 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheSixthReviewRound:
+    """#14978 round-30 review — the long tail of the same three mechanisms.
+
+    Round 30 found no regression from the previous rewrite, which is why these are narrow:
+    a formal spelling of a cap, the FIRST year of a fiscal span, an adverb inside an
+    aside, and a colon inside an identifier. Each is pinned beside its working neighbour
+    so the class, not the spelling, is what the pins hold."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_every_spelling_of_a_cap_is_a_cap(self) -> None:
+        """P1 — `at the most` was absent, so two CAPS were summed into a false NAND.
+
+        Two caps are compatible (55 % + 60 % satisfies both), so the formal spelling of
+        the phrase minted `130 %` on the share, declared-sumBound AND capacity legs while
+        its short neighbour abstained.
+        """
+        for spelling in ("Marketing takes 60% of the budget at the most.",
+                         "Marketing takes 60% of the budget at best.",
+                         "Marketing takes 60% of the budget tops.",
+                         "Marketing takes 60% of the budget at the outside.",
+                         "Marketing takes 60% of the budget at the very most.",
+                         "Marketing takes 60% of the budget at most."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        for spelling in ("25 people need access at the most.",
+                         "25 people need access, at the most.",
+                         "25 people need access at most."):
+            assert check_pair("The licence is 20 seats.", spelling,
+                              constraints=[CAPACITY]) is None, spelling
+
+    def test_the_first_year_of_a_fiscal_span_is_suppressed_too(self) -> None:
+        """P1 — suppression was by CONTAINMENT, so `fy2025` survived beside its span.
+
+        `_PERIOD` matches the `FY2025` of `FY2025-2026` from the `F` — i.e. it STARTS
+        BEFORE the span — so a containment test left `fy2025` alive, it intersected
+        `{fy2025, span:2025-2026}`, and a ONE-year share was summed with a TWO-year one.
+        Suppression is an OVERLAP test now, and both directions are pinned.
+        """
+        assert check_pair(
+            "Marketing takes 60% of the budget in FY2025.",
+            "Sales takes 70% of the budget in FY2025-2026.") is None
+        assert check_pair(
+            "Marketing takes 60% of the budget in FY2025-2026.",
+            "Sales takes 70% of the budget in 2026.") is None
+        assert check_pair(
+            "Marketing takes 60% of the budget in 2025-2026.",
+            "Sales takes 70% of the budget in 2025-2026.") is not None
+
+    def test_an_adverb_inside_an_aside_is_not_a_contrast(self) -> None:
+        """P1 — `(not currently)` was read as `not <noun phrase>` and the negation deleted.
+
+        The same adverbs OUTSIDE an aside negate normally, and every delimiter form of the
+        aside failed, so the aside alone decided the answer.
+        """
+        for spelling in ("Marketing is (not currently) allocated 60% of the budget.",
+                         "Marketing is — not yet — allocated 60% of the budget.",
+                         "Marketing has (not really) been allocated 60% of the budget.",
+                         "Marketing is [not always] allocated 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # a genuine CONTRAST still asserts — the adverb list must not swallow it
+        assert check_pair("Marketing (not sales) takes 60% of the budget.",
+                          self.OTHER) is not None
+        assert check_pair("Marketing (not only sales) takes 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_a_colon_inside_an_identifier_is_not_a_clause_break(self) -> None:
+        """P2 — `:` broke unconditionally, so `https://`, `1:1` and `9:30` cut a negation."""
+        for spelling in (
+                "Marketing is not per https://example.com/a/b allocated 60% of the budget.",
+                "Marketing is not on a 1:1 basis allocated 60% of the budget.",
+                "Marketing is not at 9:30 allocated 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # a real colon boundary still splits
+        assert check_pair("The travel budget is not approved: sales takes 60% of the "
+                          "budget.", self.OTHER) is not None
+
+
 class TestTheFifthReviewRound:
     """#14978 round-29 review — every fix from the previous round, one step further out.
 

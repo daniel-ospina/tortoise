@@ -205,7 +205,15 @@ _MODALS = frozenset({"will", "would", "shall", "should", "can", "cannot", "must"
                      "might", "has", "have", "had", "do", "does", "did"})
 #: The words that carry no noun phrase when they follow a negation inside an aside
 #: (`no longer`, `not any more`) — read by `_strip_asides`.
-_NEGATION_FILLER = frozenset({"longer", "any", "more", "at", "all", "ever"})
+#: ⛔ AN ADVERB IS NOT A CONTRASTED NOUN PHRASE (#14978 review round 30, P1). The
+#: lexicon rule kept a negation only for a verb/modal/pure spelling, so `(not currently)`,
+#: `(not yet)`, `(not really)`, `(not always)` were treated as `not <NP>` contrasts and
+#: the negation was deleted — in every delimiter form — while the same adverbs OUTSIDE an
+#: aside negate normally.
+_NEGATION_FILLER = frozenset({"longer", "any", "more", "at", "all", "ever", "yet", "now",
+                              "currently", "presently", "anymore", "already", "actually",
+                              "really", "always", "once", "necessarily", "entirely",
+                              "fully", "quite", "still", "even", "remotely"})
 #: A contraction as `_WORD` may return it (`hasn't`, `isn’t`).
 _CONTRACTION = re.compile(r"\w+n['\u2019]t")
 #: Contraction stems: `_WORD` splits `hasn't` into `hasn` + `t`, so the stem is what a
@@ -457,7 +465,10 @@ _NEGATION_BEFORE_SHARE = re.compile(
 #: the fix was pinned only in the direction its own threshold covered. The rule is now the
 #: abbreviation VOCABULARY plus "capital-initial and short", which is what an abbreviation
 #: actually looks like, and `approved. Marketing` still splits.
-_TERMINATOR = re.compile(r"[.!?](?=\s)|[;:]")
+#: ⛔ A `:` INSIDE AN IDENTIFIER IS NOT A BOUNDARY (#14978 review round 30, P2):
+#: `https://…`, `1:1`, `9:30` all bound a negation away from its number. Both `;` and `:`
+#: now require the whitespace a clause boundary has.
+_TERMINATOR = re.compile(r"[.!?](?=\s)|;|:(?=\s)")
 #: The token immediately before a terminator is read against this list.
 _ABBREVIATIONS = frozenset({
     "approx", "assn", "bros", "cf", "corp", "dept", "dr", "e.g", "esp", "est", "etc",
@@ -1078,8 +1089,9 @@ _PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
 #: spelling abstained, so the delimiter alone decided. The negative lookahead keeps
 #: *"…, at most"* (this number's phrase) and still cuts *"…, the plan allows a maximum of
 #: three tranches"* (another clause's bound, which must not excuse the demand).
-_COUNT_BOUND_AHEAD = (r"\s*(?:at\s+most|at\s+the\s+very|max(?:imum)?|or\s+so"
-                      r"|or\s+less|or\s+thereabouts)\b")
+_COUNT_BOUND_AHEAD = (r"\s*(?:at\s+most|at\s+the\s+most|at\s+the\s+very|at\s+best"
+                      r"|at\s+the\s+outside|tops|max(?:imum)?|or\s+so|or\s+less"
+                      r"|or\s+thereabouts)\b")
 _CLAUSE_TERMINATOR = re.compile(
     rf"[.!?]|;(?!{_COUNT_BOUND_AHEAD})|,\s*(?:and|but|while|although)\b|,(?!{_COUNT_BOUND_AHEAD})")
 _BOUND_TRAILING = re.compile(
@@ -1089,8 +1101,14 @@ _BOUND_TRAILING = re.compile(
     # follows the truncated form is judged by `_TRUNCATED_VERY` in `_imprecise`, BEFORE
     # this table runs (#14978 review round 20 — a floor, or a phrase that bounds something
     # else entirely, must not be read as a cap here).
-    r"\b(?:at\s+most|at\s+the\s+very(?=\s|$)|max(?:imum)?|or\s+so|or\s+less|"
-    r"or\s+thereabouts)\b",
+    # ⛔ EVERY SPELLING OF "A CAP", NOT ONLY THE SHORT ONE (#14978 review round 30, P1):
+    # `at the most`, `at best`, `tops` and `at the outside` were absent, so the formal
+    # spelling of the same phrase was summed with its neighbour — *"60 % of the budget at
+    # the most"* + *"70 %"* wrote `130 %`, on the share, declared-sumBound AND capacity
+    # legs. Two caps are compatible; that is the fabrication this table exists to stop.
+    r"\b(?:at\s+most|at\s+the\s+most(?=\s|$)|at\s+the\s+very(?=\s|$)|at\s+best"
+    r"|at\s+the\s+outside|tops(?=\s|$)|max(?:imum)?|or\s+so|or\s+less"
+    r"|or\s+thereabouts)\b",
     re.IGNORECASE)
 
 
@@ -1230,10 +1248,13 @@ def period_tokens(text: str) -> frozenset[str]:
     # unrelated standalone year: *"Fund A takes 60 % of the budget in 2026, and the
     # 2025-2026 plan confirms it"* yielded `{span:2025-2026}` and SILENCED the legitimate
     # *"70 % in 2026"* claim. A `_PERIOD` match is dropped only when its OWN span lies
-    # inside a year span's.
+    # OVERLAPS a year span's — not "lies inside" (#14978 review round 30, P1): `_PERIOD`
+    # matches the `FY2025` of `FY2025-2026` from the `F`, i.e. it STARTS BEFORE the span,
+    # so a containment test left `fy2025` alive beside `span:2025-2026` and a one-year
+    # share was summed with a two-year one — the same defect at the span's FIRST year.
     span_ranges = [m.span() for m in _YEAR_SPAN.finditer(text)]
     tokens = {m.group(1).lower().replace(" ", "") for m in _PERIOD.finditer(text)
-              if not any(lo <= m.start() and m.end() <= hi for lo, hi in span_ranges)}
+              if not any(lo < m.end() and m.start() < hi for lo, hi in span_ranges)}
     # A month is dated only by its context (#14924 review F10) — see _CONTEXTUAL_MONTH.
     # Normalised to its THREE-letter form, which is what `_FINE_PERIOD` names, so a
     # full spelling ("January") compares at the same granularity as the bare one.
