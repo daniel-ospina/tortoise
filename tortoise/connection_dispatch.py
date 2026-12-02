@@ -1384,7 +1384,14 @@ def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
         for a in members:
             row = dict(a)
             row["answer"] = frozenset(row["tokens"] - subject_vocab - ANSWER_FILLER)
-            row.pop("names", None)
+            # ⛔ `names` is KEPT (#14978 review round 3, finding 1). It used to be
+            # popped here, so a broad generator's assertions carried no entity set at
+            # all and the only thing left to gate a declared constraint on was the
+            # group KEY — which for generator 1 is the synthetic `constraint:<unit>`
+            # and for generator 3 is a single entity picked alphabetically. With
+            # `_triage_one` gating on that label, a TRUE declared rule was silently
+            # suppressed (`held`, 0 NAND rows) for 100 % of generator-1 pairs. The
+            # pair's own shared `names` is the evidence; the key is only a grouping.
             built.append(row)
         built.sort(key=lambda a: (a["section"], a["index"]))
         scopes.append({
@@ -1758,13 +1765,24 @@ def _triage_one(
     except Exception:
         check_pair = None  # type: ignore[assignment]
     if check_pair is not None:
-        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review
-        # NEW-2). The scope's own subject list IS the pair's shared entity set, which
-        # is what a pack's `on` names; without it a `sumBound` on `allocationTarget`
-        # fired on "30 % marketing" + "71 % growth" and wrote a NAND.
+        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review NEW-2),
+        # and it is THE PAIR'S OWN SHARED ENTITY SET — not the enclosing scope's
+        # `subject` label. Review round 3, finding 1: two of the three generators mint
+        # a subject that is not an entity at all (generator 1 uses the synthetic
+        # `constraint:<unit>`; generator 3 picks one entity alphabetically), and
+        # NEW-1's cross-scope dedupe means a pair is asked exactly ONCE, under
+        # whichever scope yielded it first — so gating on that label silently
+        # suppressed TRUE declared rules (measured: `held` with 0 NAND rows for a
+        # pair both points state as an `allocationTarget`, while the same pair with
+        # the licence entity alphabetically first fired). The assertions carry their
+        # own `names`, so the intersection is the pair's evidence rather than a
+        # label chosen for grouping.
+        pair_subjects = ((a.get("names") or frozenset())
+                         & (b.get("names") or frozenset()))
         constraint_verdict = check_pair(
             str(a.get("content") or ""), str(b.get("content") or ""),
-            constraints=constraints or (), subjects=scope.get("subject") or ())
+            constraints=constraints or (),
+            subjects=pair_subjects or scope.get("subject") or ())
     if constraint_verdict is not None:
         record |= {
             "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,

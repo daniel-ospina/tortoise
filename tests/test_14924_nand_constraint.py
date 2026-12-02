@@ -536,3 +536,46 @@ class TestSecondReviewRound:
                              constraints=[described])
         assert verdict is not None
         assert verdict.as_record()["description"] == "a seat licence admits one person"
+
+
+class TestTheDeclaredGateReachesTheProductPath:
+    """Round-3 findings 1-2: the gate must be the PAIR's entities, in either spelling.
+
+    The first cut of the `on` gate took the enclosing scope's `subject` label — which
+    for generator 1 is the synthetic `constraint:<unit>` and for generator 3 is one
+    entity chosen alphabetically. Because a pair is now asked exactly ONCE (the
+    cross-scope dedupe), gating on that label silently suppressed TRUE declared rules:
+    measured `held` with 0 NAND rows for a pair both points state as an
+    `allocationTarget`. A fail-closed recall loss in exactly the direction #14924
+    exists to fix, hitting 100 % of generator-1 pairs by construction.
+    """
+
+    def test_a_true_declared_rule_fires_through_the_candidate_generators(self) -> None:
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        batch = _batch("Marketing gets 60% in 2027.",
+                       "Engineering gets 70% in 2027.",
+                       entities=(("allocationTarget", "mandate"),
+                                 ("allocationTarget", "mandate")))
+        ents = [{"name": "allocationTarget", "kind": ""}, {"name": "mandate", "kind": ""}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert len(written) == 1, (
+            "a pair BOTH points state as an `allocationTarget` must fire the declared "
+            f"rule through the generators; got {len(written)} NAND rows and "
+            f"constraint={stats['constraint']} (the scope key here is the synthetic "
+            "`constraint:pct`, so gating on it loses the rule)")
+        assert stats["constraint"] == 1
+
+    def test_a_camelcase_kind_matches_a_spaced_entity_name(self) -> None:
+        """Round-3 finding 2 — `allocationTarget` vs "allocation target", both ways."""
+        from tortoise.constraint_incompatibility import _on_matches
+
+        assert _on_matches("myapp:allocationTarget", ["allocation target"])
+        assert _on_matches("myapp:allocationTarget", ["allocationTarget"])
+        assert _on_matches("dev:licence", ["vendor licence"])
+        assert not _on_matches("myapp:allocationTarget", ["acme"]), (
+            "the gate must still refuse a pair that is not about the declared kind")

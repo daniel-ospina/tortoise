@@ -393,6 +393,21 @@ def check_pair(a: str, b: str, *,
     return None
 
 
+def _kind_tokens(name: str) -> list[str]:
+    """A kind or entity name as comparable words, camelCase split out.
+
+    Manifest kinds are camelCase by convention (`on: myapp:allocationTarget`, the
+    shipped template's own worked example) while a graph entity is usually spelled
+    with spaces (`"allocation target"`). Folding both to lowercase tokens makes the
+    comparison reachable from either spelling — #14978 review round 3, NEW-2b, where
+    `_fold_pool("allocationTarget")` collapsed to the single token
+    `allocationtarget` and could never equal a spaced name, so the documented example
+    could not fire.
+    """
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(name or ""))
+    return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
+
+
 def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
     """Whether a declaration's `on` (the KIND it ranges over) names a shared subject.
 
@@ -405,23 +420,26 @@ def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
     declaration the same pair is `held`.
 
     The declaration supplies the SUBJECT SET, as :mod:`tortoise.declared_constraints`
-    says it does. `on` is a prefixed kind (`myapp:allocationTarget`), while a scope's
-    subjects are entity NAMES (``"vendor licence"``) — so the comparison is the one
-    the vocabularies actually support: the kind's own name, matched against a subject
-    (exact after folding, or as a word inside it). ``"licence"`` matches ``"vendor
-    licence"``; ``"allocationTarget"`` matches nothing about ``"acme"``.
+    says it does. Matching is by WORD (`_kind_tokens`), so `"allocationTarget"`
+    matches `"allocation target"` and `"allocationTarget"`.
 
     ``subjects=None`` keeps the caller's explicit choice — the eval names the
     constraint per case, so it is not second-guessed here.
     """
     if subjects is None:
         return True
-    wanted = _fold_pool(str(on or "").rsplit(":", 1)[-1])
+    wanted = _kind_tokens(str(on or "").rsplit(":", 1)[-1])
     if not wanted:
         return False
+    # ⛔ BOTH SPELLINGS, because the subject arrives already case-folded by
+    # `connection_dispatch._fold`, which lowercases WITHOUT splitting camelCase —
+    # so a kind `allocationTarget` reaches us as `allocationtarget` and the word
+    # comparison alone cannot see it (#14978 review round 3, finding 2). The
+    # collapsed form is compared as one token; the spaced form token by token.
+    collapsed = "".join(wanted)
     for subject in subjects:
-        folded = _fold_pool(str(subject))
-        if folded and (folded == wanted or wanted in folded.split()):
+        have = _kind_tokens(str(subject))
+        if have and (all(token in have for token in wanted) or collapsed in have):
             return True
     return False
 
@@ -434,8 +452,11 @@ def _declared_verdict(spec: Any, a: str, b: str,
 
     Each kind does exactly one thing, and the kinds are closed in
     :mod:`tortoise.declared_constraints` — this function is the OTHER half of that
-    contract: a kind the manifest accepts must be computed here, or it must be
-    refused at load. Nothing here reads a manifest.
+    contract: `sumBound` and `capacity` are computed here; the two CARDINALITY kinds
+    (`exclusive`, `singleOwner`) are answered by
+    :func:`tortoise.declared_constraints.slot_cardinality` and deliberately return
+    `None` from here, so a declared cardinality is not a fabricated value
+    contradiction. Nothing here reads a manifest.
     """
     kind = str(getattr(spec, "kind", ""))
     scope = tuple(getattr(spec, "scope", ()) or ())

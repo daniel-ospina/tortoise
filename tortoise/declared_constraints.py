@@ -41,7 +41,7 @@ ontology:
       bound: 100                        # sumBound: the ceiling
       unit: pct                         # sumBound: the unit the terms are in
       comparator: "<="                  # "<=" or "<"; 100 % is a ceiling, < is a limit
-      scope: [period]                   # period | currency: what must MATCH to compare
+      scope: [period]                   # what must MATCH to compare two statements
       description: >-
         Allocation targets across one mandate share one 100 % budget.
     - id: licence-seats
@@ -113,9 +113,14 @@ class ConstraintSpec:
 
     ⛔ A field the chosen kind cannot use stays ``None`` rather than taking a
     plausible default, so a reader never mistakes absence for a value. ``scope``
-    names what must MATCH before two statements are comparable at all (a period, a
-    currency) — it is the difference between "these conflict" and "these are about
-    different things", and the evaluation found five traps that turn on it.
+    names what must MATCH before two statements are comparable at all — the set is
+    :data:`_SCOPES`, which is ``("period",)``: it is the difference between "these
+    conflict" and "these are about different things", and the evaluation found five
+    traps that turn on it. ⚠️ ``currency`` is NOT accepted (#14978 review round 3,
+    finding 4): this docstring said "(a period, a currency)" while the module refuses
+    it, which a pack author copying the example would hit as a load error. It is
+    refused because the branch that read it was dead and this module never produces a
+    money quantity — ``value_model`` owns money.
     """
 
     id: str
