@@ -25,8 +25,11 @@
 //      object literals, which is where every stamp lives).
 //
 // NOT a second babel config: it uses `wizardRenderedCopy.js::parseModule`, the
-// module that documents itself as "The ONE Babel parse config for main.jsx", so
-// the plugin set cannot drift from the probe's.
+// config every probe in this package parses main.jsx with (`wizardArchived.
+// test.js:17` is where the phrase "The ONE Babel parse config for main.jsx" is
+// written — a NOTE IN A CONSUMER, not in `wizardRenderedCopy.js`, which only says
+// "Export so callers can parse once and share the AST"), so the plugin set cannot
+// drift between them.
 //
 // ⛔ THIS IS THE PACKAGE'S THIRD STRIPPER, AND IT IS DELIBERATELY NOT THE SHARED
 // ONE (#14907 review round 6). `testSupport.js::stripComments` is the helper a
