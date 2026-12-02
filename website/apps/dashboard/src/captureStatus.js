@@ -11,7 +11,6 @@
 // table below. harnesses.js is pure constants (no browser globals, no imports),
 // so this import keeps the module node --test-testable and cannot cycle.
 import {
-  HARNESS_ATTRIBUTION,
   HARNESS_CAPTURE_LAST_ATTEMPT,
   HARNESS_CAPTURE_STATUS_LABEL,
   HARNESS_CAPTURE_SUPPORT,
@@ -36,23 +35,79 @@ export const CAPTURE_STATES = Object.freeze(['off', 'install-pending', 'waiting'
 // saw that prompt. Copy lives here so both mounts cannot drift into two
 // different sentences (this module is the copy home; harnessStatusCard.jsx
 // renders it and authors none).
-export const CAPTURE_INSTALL_POINTER =
-  'Your agent installs the recorder — the setup prompt on the connect step sets it up.'
-
-// #3513 §2 (review P2): the manual-install disclosure's own LABEL is user-visible
-// copy too, so it lives here beside the pointer rather than inline in the card —
-// otherwise the sentence has two homes, the "this module authors no copy"
-// contract is broken by the one line under it, and a test can only assert the
-// card's literal back at itself. The DOM lane reads THIS constant.
 export const CAPTURE_MANUAL_INSTALL_LABEL = 'Install manually'
+
+// ── #14907 stage 4: the Settings rows are ACTIONS, not statuses ─────────────
+//
+// The row's two halves are (a) a plain state word — `Recording` /
+// `No sessions yet` / `Off`, declared with the rest of the state vocabulary in
+// `harnesses.js` so the derivation and its renders cannot drift — and (b) the
+// ONE real action, as a sentence to give the agent, the same way every other
+// step in this product works. **The user never types a command**: the Copy
+// control carries the sentence, and the sentence carries the command, exactly
+// as the connect prompts carry the MCP URL (the agent needs it, the user does
+// not).
+//
+// WHY A SENTENCE AND NOT A SWITCH: the server cannot tell which app sent a
+// session (the harness is the caller's own declaration, #3700), so a
+// per-harness switch in Settings would be theatre — it would toggle a value the
+// server attributes to whoever calls next. The action that actually works is
+// local (`tortoise record on|off --harness <h>`, #14907 stage 5), so the row
+// hands the user the means to run it where it must run.
+//
+// The wording is the spec's own (#14907 `Settings → Memory sources`), and the
+// stop sentence is quoted verbatim — including its trailing clause, which is
+// the promise `tortoise record off` keeps (it never touches the MCP config).
+export const CAPTURE_ACTION_START =
+  'Start recording Tortoise sessions on this machine.'
+export const CAPTURE_ACTION_STOP =
+  'Stop recording Tortoise sessions on this machine.'
+
+//: The verb the action sentence carries. Declared once so the sentence, the
+//: legend under the rows and the CLI cannot spell it three ways.
+export const CAPTURE_RECORD_VERB = 'tortoise record'
+
+export const captureRecordCommand = (harness, mode) =>
+  `${CAPTURE_RECORD_VERB} ${mode} --harness ${harness}`
+
+//: The COPIED sentence — the row's visible action plus the command the agent
+//: runs. `mode` is 'on' | 'off'.
+export function captureCopySentence(harness, mode) {
+  if (mode === 'off') {
+    return `${CAPTURE_ACTION_STOP.slice(0, -1)}: run `
+      + `\`${captureRecordCommand(harness, 'off')}\`. `
+      + 'Leave the MCP connection in place.'
+  }
+  return `${CAPTURE_ACTION_START.slice(0, -1)}: run `
+    + `\`${captureRecordCommand(harness, 'on')}\`.`
+}
+
+//: The legend rendered UNDER the rows. It names the function, not the plumbing
+//: (`hooks status` / `hooks upgrade` are internal diagnostics and never appear
+//: in the interface), and it says who runs it. The placeholder is spelled
+//: `<harness>` rather than the spec's `<h>`: on screen the one-letter form reads
+//: as a truncation, while every COPIED sentence names the real id.
+//: ⛔ "STARTS THE RECORDER", NOT "STARTS RECORDING" (#14907 stage 5 review
+//: round 6, P2): on the three consent-gated seams the CLI refuses to claim
+//: recording starts until the machine opts in (`TORTOISE_CAPTURE`), so a legend
+//: that promised the outcome for all four rows would contradict the verb it is
+//: describing — for claude, codex and cursor.
+export const CAPTURE_RECORD_LEGEND =
+  'Copy hands your agent the command: tortoise record on --harness <harness> '
+  + 'starts the recorder on this machine, tortoise record off --harness <harness> '
+  + 'stops it.'
+
+//: Copy control labels. Three states, so a refused clipboard write can never
+//: read as a success (the #2935 contract the product's other copy buttons keep).
+export const CAPTURE_COPY_LABEL = 'Copy'
+export const CAPTURE_COPY_OK_LABEL = 'Copied'
+export const CAPTURE_COPY_FAILED_LABEL = 'Copy failed'
 
 // Per-harness capture status from onboarding state:
 // - off            — the team's session_recording off-switch is not set
 // - install-pending — recording on, NO server-visible install probe yet (the
-//                     row states that honest state and renders the POINTER in
-//                     the slot the recipe used to occupy — see
-//                     CAPTURE_INSTALL_POINTER and harnessStatusCard.jsx; only
-//                     the SETTINGS mount carries the recipe, collapsed)
+//                     row states that honest state; the ONE action it offers is
+//                     the START sentence — see `captureActionForHarness`)
 // - waiting        — install probe seen (a server-visible install signal), no
 //                    capture receipt yet (waiting shown only after a probe)
 // - active         — a per-harness capture receipt is present
@@ -65,8 +120,35 @@ export const CAPTURE_MANUAL_INSTALL_LABEL = 'Install manually'
 // harness when it has one, and the current caller's declaration when it does
 // not) and `install_probe_<h>` (`body.harness` on the probe POST) — and no
 // credential→harness binding exists. What the server OBSERVES is that a
-// credential reached it; the harness attribution is a self-report. These state
-// words stay plain.
+// credential reached it.
+//
+// ⛔ #14907 stage 4: the rows no longer carry a per-row "· harness reported by
+// your agent" fragment (that constant is deleted). The owner's ruling is that a
+// row is a plain state word plus one real ACTION, and the action is what makes
+// the row honest on its own: `tortoise record on --harness claude` acts on the
+// machine whose `--harness` it names, so the row no longer reads as an
+// attribution claim that needed a caveat.
+// ⛔ WHAT `active` IS, EXACTLY: a CAPTURE RECEIPT the server saw
+// (`session_capture_receipt_<h>`), i.e. a PAST observation, rendered as the
+// present-tense `Recording`. That is the owner-approved word (stage 4) and it is
+// kept — but it is not live state, and `tortoise record off` (stage 5) is a
+// LOCAL act that makes no API call, so IT does not clear this receipt. A user
+// who just stopped recording therefore still sees `Recording` and is still
+// offered the STOP action until one of the two SERVER-side conditions is met:
+// the Organization's recording switch goes off (`session_recording` false ⇒
+// `off`, checked before the receipt is read), or the last captured session for
+// that harness is DELETED — `DELETE /v1/sessions/{id}` recomputes the bucket and
+// clears an orphaned receipt (`hosted_api.py::_reconcile_capture_receipts`, the
+// delete-side half of the T1-P12 invariant; reachable from this product's own
+// Settings → Captured-sessions list). (A newer receipt does NOT clear it:
+// `active` keys on the receipt's PRESENCE, not on its age.)
+// ⛔ Do NOT “fix” that by guessing at the local state: the dashboard cannot stat
+// the user's filesystem, so any local-truth claim here would be the #3502 class
+// (advertising a fact we did not observe). The reconciling sentence lives where
+// its readers are — `tortoise record off`'s OWN OUTPUT (it prints "If Settings →
+// Memory sources still shows a session this machine filed, that row keeps showing
+// the last session the server saw …") and the served
+// SKILL's “Stopping” section.
 export function captureStatusForHarness(state, harness) {
   if (!state) return 'off'
   if (!state.session_recording) return 'off'
@@ -75,39 +157,32 @@ export function captureStatusForHarness(state, harness) {
   return 'install-pending'
 }
 
-// #3700: the RENDERED per-harness status word — the state vocabulary above
-// (the stable API the derivation and its tests read) mapped through the shared
-// label table in harnesses.js. The words are deliberately PLAIN: the
-// attribution belongs to the harness, not to the state, so it is not baked into
-// a state word (where it would read as though the STATE were agent-reported).
+// #14907: the RENDERED per-harness state word — the state vocabulary above (the
+// stable API the derivation and its tests read) mapped through the shared label
+// table in `harnesses.js`. The words are deliberately PLAIN (`Recording` /
+// `No sessions yet` / `Off`), because the OWNER's complaint about this screen
+// was precisely the jargon: "the harness shouldn't have random text like 'not
+// observed' (no idea wtf that means)".
 export function captureStatusLabelForHarness(state, harness) {
   return HARNESS_CAPTURE_STATUS_LABEL[captureStatusForHarness(state, harness)]
 }
 
-// #3700: the per-row harness ATTRIBUTION — the disclosure that the harness a
-// row NAMES is the caller's own declaration, not something Tortoise verified.
+// #14907: which ACTION a row offers, derived from the same status the state word
+// reads. `null` means no action: an `off` row is the Organization switch being
+// off (a local recorder verb cannot turn that back on — that is the switch above
+// the list), and an unsupported harness has no recorder at all.
 //
-// It is a DIFFERENT predicate from `captureClaimForHarness` (that one asks
-// whether a per-harness capability claim is allowed at all, hence its support
-// gate):
-//   * a per-harness STATE key was observed (`active` / `waiting`) and the row
-//     renders a state word for it;
-//   * a per-harness FAILURE was recorded (`session_capture_last_error_<h>`) —
-//     an `install-pending` row after a failed first capture has no receipt and
-//     no probe.
-// Both legs live under the SAME support gate as the render sites in
-// `harnessStatusCard.jsx` (the pill AND the failure line) — the row moved there
-// in #4915 and `main.jsx` only mounts it.
-//
-// Call sites render it as a dim fragment beside the harness name, inside the
-// head's polite live region — never inside the `role="alert"` failure sentence,
-// where a caveat would be announced as part of the failure and could collide
-// with server detail that itself ends in a parenthesis or a full stop.
-export function harnessAttributionForHarness(state, harness) {
+// `install-pending` AND `waiting` both offer START. `waiting` means an install
+// probe was seen, so the recorder is probably already there — and that is fine:
+// `tortoise record on` is idempotent and reports "already records on this machine
+// — nothing to do", so the one action a row offers is never WRONG, only
+// occasionally a no-op. Offering STOP there would be the false claim (a probe is
+// a declaration, not a capture).
+export function captureActionForHarness(state, harness) {
   if (!HARNESS_CAPTURE_SUPPORT[harness]) return null
   const status = captureStatusForHarness(state, harness)
-  if (status === 'active' || status === 'waiting') return HARNESS_ATTRIBUTION
-  if (lastErrorForHarness(state, harness)) return HARNESS_ATTRIBUTION
+  if (status === 'active') return 'off'
+  if (status === 'install-pending' || status === 'waiting') return 'on'
   return null
 }
 
@@ -127,8 +202,10 @@ export function harnessAttributionForHarness(state, harness) {
 //               HARNESS is the caller's declaration (see
 //               `captureStatusForHarness`), so the sentence may claim the
 //               CAPTURE — which the server observed — and never the harness,
-//               which it did not. The row's `harnessAttributionForHarness`
-//               fragment carries the `HARNESS_ATTRIBUTION` for the same reason.
+//               which it did not. (#14907 deleted the per-row attribution
+//               fragment this used to point at: the row is a plain state word
+//               plus one ACTION, and the action names the machine it acts on,
+//               which is a better answer than a caveat.)
 //   'future'  — the install PROBE has been observed server-side, so capture is
 //               installed and has not fired yet (probe with no receipt). The
 //               screen states what WILL happen. The PROBE is what makes the
@@ -139,8 +216,8 @@ export function harnessAttributionForHarness(state, harness) {
 //   'install-pending' — recording is on and the server has observed NOTHING for
 //               this harness: no probe, no receipt (#3782). The screen must
 //               render the honest nothing-observed state — the SAME
-//               "not yet observed" string Settings prints for this state —
-//               never a promise. Collapsing this into 'future' is the #3782
+//               `No sessions yet` word Settings prints for this state
+//               (#14907 replaced the old jargon) — never a promise. Collapsing this into 'future' is the #3782
 //               defect: the success screen promised a capture the server never
 //               saw while the same deployment's Settings contradicted it.
 //   'none'    — print no capture sentence at all: the harness has no capture
@@ -174,10 +251,9 @@ export function lastErrorForHarness(state, harness) {
 // This owns the state read and the null guard and delegates the WORDING to
 // `HARNESS_CAPTURE_LAST_ATTEMPT` (harnesses.js), so no copy is authored here.
 // The sentence carries NO attribution: it renders inside a `role="alert"` live
-// region (the failure must lead the announcement and stand alone) and the row's
-// `harnessAttributionForHarness` fragment already discloses the harness. Like
-// the pill, this line renders only for a SUPPORTED harness (main.jsx), which is
-// the same gate `harnessAttributionForHarness` applies.
+// region, where the failure must lead the announcement and stand alone. Like the
+// state word, this line renders only for a SUPPORTED harness
+// (`harnessStatusCard.jsx`), so an unsupported row makes no per-harness claim.
 // Returns null when there is no recorded error, so callers can use it directly
 // as the render guard.
 export function captureErrorForHarness(state, harness) {

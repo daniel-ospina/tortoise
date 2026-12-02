@@ -6888,6 +6888,41 @@ _PI_RESTART_GUIDANCE = (
     "keeps the environment (that is where TORTOISE_API_KEY lives)."
 )
 
+def _codex_hook_trust_guidance() -> str:
+    """The Codex trust paragraph — ONE declaration, two entry points.
+
+    #3818 P1-3: the capture registration is HOME-scoped (``$CODEX_HOME/
+    hooks.json`` — the ONE hook source Codex 0.154.0 reads). Codex refuses to
+    RUN an untrusted hook, so a user who trusts only the (dead) project-local
+    ``.codex/hooks.json`` captures nothing. `tortoise install codex` printed this
+    and ``tortoise record on --harness codex`` did NOT — so the newer verb
+    claimed "now records" on exactly the machine where the recorded fact was
+    "the hook will not run yet" (#14907 stage 5 review round 5, P1). Both call
+    sites now read this one function, so they cannot drift again.
+    """
+    from pathlib import Path as _P2
+
+    from tortoise.capture_install import codex_home
+    codex_root = codex_home(_P2.home())
+    return (
+        f"Codex runs a hook only after you TRUST it. The capture hook "
+        f"registered in {codex_root / 'hooks.json'} is HOME-scoped: "
+        "trust it from the Hooks menu on the next interactive `codex` run "
+        "(non-interactive runs need `codex exec "
+        "--dangerously-bypass-hook-trust`). Trusting a project-local "
+        ".codex/hooks.json does NOT cover it - Codex reads hook "
+        "registrations from $CODEX_HOME/hooks.json.")
+
+
+#: Cursor's seam limitation, in one line for the `record` verb (the `install`
+#: verb carries the full disclosure): `sessionEnd`/`sessionStart` are
+#: IDE-lifetime events, so a hosted cloud-agent session is not captured.
+_CURSOR_CLOUD_LIMITATION = (
+    "Cursor's seam is IDE-only: a hosted cloud-agent session has no "
+    "editor-lifetime session boundary, so it is not captured (use the MCP pull "
+    "surface there)."
+)
+
 #: Pi's capture seam is its whole install; the MCP wiring is set up by the
 #: dashboard (or ``tortoise setup``), and the extension only loads in a fresh
 #: Pi process. Printed after a real (non-dry-run) run, whether or not that run
@@ -7188,21 +7223,7 @@ def _install_capture_seam(args, install_capture) -> int:
               "surfaced-pointer marker) instead; TORTOISE_VOLUNTEER_DISABLE=1 "
               "switches the seam off.")
     if args.harness == "codex" and not getattr(args, "dry_run", False):
-        # #3818 P1-3: the capture registration is HOME-scoped ($CODEX_HOME/
-        # hooks.json — the ONE hook source Codex 0.154.0 reads). Codex refuses
-        # to RUN an untrusted hook, so a user who only trusts the (dead)
-        # project-local .codex/hooks.json captures nothing while the install
-        # prints success. Name the ACTUAL effective file.
-        from tortoise.capture_install import codex_home
-        codex_root = codex_home(_P.home())
-        print(
-            f"Codex runs a hook only after you TRUST it. The capture hook "
-            f"registered in {codex_root / 'hooks.json'} is HOME-scoped: "
-            "trust it from the Hooks menu on the next interactive `codex` run "
-            "(non-interactive runs need `codex exec "
-            "--dangerously-bypass-hook-trust`). Trusting a project-local "
-            ".codex/hooks.json does NOT cover it - Codex reads hook "
-            "registrations from $CODEX_HOME/hooks.json.")
+        print(_codex_hook_trust_guidance())
     if args.harness == "cursor" and not getattr(args, "dry_run", False):
         # #3819 (owner ruling): the IDE-only limitation is DISCLOSED where the
         # user chooses Cursor — the install surface — not buried. Cursor's own
@@ -7306,6 +7327,239 @@ def _install_capture_seam(args, install_capture) -> int:
             "with `tortoise sessions import --harness openclaw <file>`, e.g. "
             "`for f in ~/.openclaw/tortoise/turns/*.jsonl; do tortoise "
             "sessions import --harness openclaw \"$f\"; done`.")
+    return 0
+
+
+def _cmd_record(args) -> int:
+    """`tortoise record on|off --harness <h>` — the per-machine switch (#14907).
+
+    ``on`` installs the capture seam (the same call `tortoise install` makes —
+    idempotent, and a re-run is the upgrade path); ``off`` is its merge-inverse
+    (:func:`tortoise.capture_install.remove_capture`). Both directions report
+    ONLY what they actually did: an already-stopped machine prints the no-op
+    rather than a claim, which is the #3808 R13 contract applied to the
+    destructive direction.
+
+    The Organization switch is NOT this verb. It is a server-side stop
+    (captures refused) and it lives in Settings → Memory sources; the served
+    onboarding instructions document both, because an agent asked to "stop
+    recording" that found only the Organization switch would stop it for every
+    machine in the org.
+
+    Exit: 0 on success (including a clean no-op), 1 on a refusal.
+    """
+    from pathlib import Path as _P
+
+    from tortoise.capture_consent import (
+        CAPTURE_OPT_IN_ENV,
+        capture_consent_enabled,
+    )
+    from tortoise.capture_install import CONSENT_GATED_SEAMS
+
+    harness = args.harness
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    if args.state == "on":
+        from tortoise.capture_install import install_capture
+
+        # ⛔ `introduce_read_seam=False` (#14907 stage 5 review, P2):
+        # `install_capture` defaults to installing Pi's PER-TURN READ seam as
+        # well (the #2119 pair), which this verb has no business granting —
+        # `record off` deliberately does not remove it, and
+        # `install pi --uninstall` is the verb the user removed it with. Without
+        # this, `record on` would re-install a capability on the way to
+        # starting a recorder, and `on`→`off` would not be a round trip. The
+        # read seam is still REFRESHED when it is already on disk (that is what
+        # the flag means), so a repair path is unaffected.
+        result = install_capture(
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
+            introduce_read_seam=False)
+    else:
+        from tortoise.capture_install import remove_capture
+
+        result = remove_capture(
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+
+    if not result.ok:
+        # Actions first, then the failure (#10241): a failed run can still have
+        # changed state (a registration removed, a script deleted), and a user
+        # told only FAILED cannot tell what is left on their machine.
+        for action in result.actions:
+            print(action)
+        print(f"record {args.state} FAILED for {harness}: {result.error}",
+              file=sys.stderr)
+        return 1
+    for action in result.actions:
+        print(action)
+
+    # ⛔ THE OUTCOME SENTENCES ARE GATED ON A REAL RUN AND ON THE REAL GATE
+    # (#14907 stage 5 review, two P1/P2 findings, both measured):
+    #   * `changed` keeps its WOULD-CHANGE meaning under `--dry-run`
+    #     (`InstallResult`'s own contract), so printing "now records" after a
+    #     dry run claims a write that did not happen;
+    #   * and on the three consent-gated seams the recorder is NOT the whole
+    #     gate — the machine must also export `TORTOISE_CAPTURE` — so "now
+    #     records" printed over a closed gate was the "instructions that fail"
+    #     defect this stage removes, contradicting its own next line.
+    gated = harness in CONSENT_GATED_SEAMS
+    opt_in_present = capture_consent_enabled() if gated else True
+
+    # ⛔ THE SCOPE IS PART OF THE CLAIM (#14907 stage 5 review round 4, P2).
+    # Claude's seam is PROJECT-scoped: "no longer records on this machine" was
+    # false whenever another checkout still carried its own recorder — the same
+    # absence-from-one-directory error the no-op branch below names. The three
+    # HOME-scoped seams really are machine-wide, so they keep the phrase.
+    if harness == "claude":
+        scope_phrase = (f" in {Path(getattr(args, 'dir', '.')).resolve()}"
+                        " (other checkouts keep their own recorder)")
+    else:
+        scope_phrase = " on this machine"
+
+    if dry_run:
+        print("(dry run — nothing was changed)")
+        return 0
+
+    if args.state == "on":
+        if gated and not opt_in_present:
+            # The recorder IS installed (that is what this verb did); recording
+            # is not yet happening, and the sentence says exactly that.
+            print(f"{harness}'s recorder is installed on this machine — it "
+                  "files nothing until the machine opts in.")
+            print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
+                  f"launches {harness} (a credential alone never enables it).")
+        elif harness == "codex":
+            # ⛔ Codex will not RUN the hook until it is trusted, so "now
+            # records" was a claim about a machine where the recorded fact is
+            # "installed, not yet trusted" (#14907 stage 5 review round 5, P1).
+            print(f"{harness}'s recorder is installed{scope_phrase} — it runs "
+                  "once you trust the hook.")
+        elif result.changed:
+            print(f"{harness} now records Tortoise sessions{scope_phrase}.")
+        else:
+            print(f"{harness} already records{scope_phrase} — nothing to do.")
+        if harness == "codex" and result.changed:
+            # Printed on EVERY write, including the consent-closed arm above:
+            # the trust requirement is orthogonal to the opt-in, and a user who
+            # opts in later must not have to re-run the verb to learn it.
+            print(_codex_hook_trust_guidance())
+        if harness == "cursor" and result.changed:
+            print(_CURSOR_CLOUD_LIMITATION)
+        if gated and opt_in_present:
+            print(f"This shell has the capture opt-in ({CAPTURE_OPT_IN_ENV}), "
+                  "so captures from it are filed.")
+        if harness == "pi" and result.changed:
+            print(_PI_RESTART_GUIDANCE)
+    else:
+        # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
+        # decoration (#14907 stage 5 review, P1): a box whose install failed at
+        # the retire step can carry a legacy producer Pi still loads, so
+        # printing "no longer records" beside the warning said both things in
+        # one run. Keyed off the notes, the claim is only made when nothing else
+        # at that path still loads.
+        still_loading = [a for a in result.actions if a.startswith("⚠️")]
+        if result.changed and not still_loading:
+            print(f"{harness} no longer records Tortoise sessions{scope_phrase}.")
+        elif result.changed:
+            print(f"Removed the {harness} recorder this verb owns, but this "
+                  "machine may STILL record — see the warning above.")
+        elif result.actions:
+            # ⛔ NOT a clean no-op (#14907 stage 5 review, P2): `changed` is the
+            # wrote-something signal, and a REFUSAL to delete appends an action
+            # without setting it. Keying the "nothing to stop" sentence on
+            # `changed` alone printed it directly under a "left … in place"
+            # line — two contradictory sentences about one run.
+            print(f"Nothing of {harness}'s recorder was removed — see the "
+                  "notes above.")
+        else:
+            # An ABSENCE is not a verdict, and this verb only inspected ONE
+            # root: Claude's seam is project-scoped, so "no recorder on this
+            # machine" would be a claim about every other checkout made from a
+            # single directory. Name the root that was read, and offer only the
+            # lever that actually relocates it (#14907 stage 5 review, P2:
+            # `--dir` is ignored by the three HOME-scoped seams, so advising it
+            # there was an instruction that cannot work).
+            if harness == "claude":
+                scope = f"{Path(getattr(args, 'dir', '.')).resolve()}"
+                hint = "re-run with --dir if it was installed elsewhere"
+            else:
+                # ⛔ THE SCOPE IS a RESOLVED PATH, NOT A SHELL EXPRESSION (#14907
+                # stage 5 final review, P2): `$CODEX_HOME/hooks.json` was printed
+                # as "the root that was read", and with CODEX_HOME unset (the
+                # default) it names a path the verb never inspected — the same
+                # absence-is-not-a-verdict error this branch exists to correct.
+                # Each HOME-scoped root has ONE resolver in capture_install; read
+                # it, exactly as `_codex_hook_trust_guidance` already does.
+                from tortoise.capture_install import (
+                    codex_home,
+                    cursor_home,
+                    pi_home,
+                )
+                resolver, hint = {
+                    "codex": (lambda: codex_home(Path.home()) / "hooks.json",
+                              "set $CODEX_HOME to relocate it"),
+                    "cursor": (lambda: cursor_home(Path.home()) / "hooks.json",
+                               "HOME is what relocates it"),
+                    "pi": (lambda: pi_home(Path.home()),
+                           "HOME is what relocates it"),
+                }[harness]
+                scope = str(resolver())
+            print(f"No {harness} recorder found in {scope} — nothing to stop "
+                  f"here ({hint}).")
+        # The copied sentence in Settings promises the MCP line, so the verb that
+        # carries it must keep the promise (and be seen to).
+        # ⛔ AND IT MUST NOT PROMISE WHAT THIS RUN JUST REMOVED (#14907 stage 5
+        # review, P1): the claude and cursor seams ship a session-start INJECTION
+        # hook as part of the SAME install contract (#2122 grades the pair as one
+        # generation), so removing the seam removes that too — `tortoise install
+        # <harness>` is what puts both halves back. Saying "still reaches Tortoise
+        # memory" there was true of the MCP connection and false of the harness.
+        # ⛔ GATED ON THIS RUN'S WRITE (#14907 stage 5 review round 3, P1): the
+        # clause is true only of a run that removed something. Ungated it printed
+        # "the seam's session-start memory INJECTION went with the recorder" after
+        # "nothing to stop here" — announcing the loss of an injection that was
+        # never installed, with an instruction to restore it.
+        # ⛔ AND IT IS GATED ON WHICH ARTIFACTS WERE REMOVED, not on `changed`
+        # (#14907 stage 5 review round 5, P2): a Cursor install predating the
+        # injection half (#8110) removes the capture script, sets `changed`, and
+        # would have announced an injection that was never there.
+        injection_artifacts = {"claude": "session-start.sh",
+                               "cursor": "tortoise-session-start.sh"}
+        seam_has_injection = (injection_artifacts.get(harness)
+                              in result.changed_artifacts)
+        print("The MCP connection was not touched."
+              # ⛔ AND NO CONNECTION CLAIM AT ALL (#14907 stage 5 final review,
+              # P2): earlier cuts printed "{harness} still reaches Tortoise
+              # memory" gated on `result.changed`, but `changed` only proves a
+              # RECORDER ARTIFACT was removed — this module never reads or writes
+              # an MCP config, so the reachability was asserted from a fact that
+              # does not establish it (a box can record without ever configuring
+              # MCP). "Not touched" is the only thing this verb knows, and it is
+              # true on every path.
+              + (" The seam's session-start memory INJECTION went with the "
+                 "recorder (they ship as one install); `tortoise install "
+                 f"{harness}` puts both back." if seam_has_injection else "")
+              + " To stop capture for the WHOLE Organization instead, turn off "
+              "Agent session recording in Settings → Memory sources."
+              # ⛔ AND IT RECONCILES THE DASHBOARD (#14907, review P2): Settings
+              # renders `Recording` from a CAPTURE RECEIPT the server observed in
+              # the PAST, and this verb makes no API call, so nothing clears it —
+              # a user who stops here and then opens that page would read the row
+              # as contradicting this sentence. The reconciling line belongs on
+              # the path that CAUSES the mismatch (`captureStatus.js` names both
+              # carriers, and the served SKILL's "Stopping" bullet is the one that
+              # reaches an agent-mediated user).
+              # ⛔ AND SCOPED TO WHAT THIS VERB KNOWS (review, P2): an
+              # unconditional "keeps showing" is false on two reachable paths —
+              # with the Organization switch already OFF the row reads `Off`, and
+              # deleting the captured sessions clears their receipts
+              # (`_reconcile_capture_receipts`). So the sentence is CONDITIONAL,
+              # and the negative is about THIS RUN, which is the only thing a
+              # no-API-call verb can assert.
+              + " If Settings → Memory sources still shows a session this machine "
+              "filed, that row keeps showing the last session the server saw — "
+              "this verb made no API call, so nothing you ran here clears it; the "
+              "Organization's recording switch (or deleting those sessions) is "
+              "what changes it.")
     return 0
 
 
@@ -19221,6 +19475,33 @@ def main(argv: list[str] | None = None) -> int:
     hooks_upgrade.add_argument(
         "--dry-run", action="store_true",
         help="Print the planned writes without touching anything")
+    # tortoise record on|off — the per-MACHINE recording switch (#14907 stage 5).
+    # The Organization switch is a different, server-side stop (captures
+    # refused); this one starts or stops the RECORDER on this machine. It is
+    # its own verb because the recording decision now lives on the onboarding
+    # harness step (block 4), and the user must be able to change their mind
+    # later without re-running the wizard. Deliberately NOT an MCP tool
+    # (#14907: "we don't add it to the MCP") — stopping a recorder is a local
+    # act that needs the shell.
+    rec = sp.add_parser(
+        "record",
+        help="Start or stop recording Tortoise sessions on THIS machine "
+             "(the Organization-wide switch is Settings → Memory sources)")
+    rec.add_argument(
+        "state", choices=["on", "off"],
+        help="on = install the recorder for this harness; off = remove it")
+    rec.add_argument(
+        "--harness", required=True,
+        choices=["claude", "codex", "cursor", "pi"],
+        help="Harness whose recorder to start or stop")
+    rec.add_argument(
+        "--dir", default=".",
+        help="Project directory the Claude Code recorder installs into "
+             "(default: cwd). Ignored by the HOME-scoped harnesses, which "
+             "resolve $CODEX_HOME / ~/.cursor / ~/.pi")
+    rec.add_argument(
+        "--dry-run", action="store_true",
+        help="Print what would change without touching anything")
     # tortoise volunteer — per-turn volunteering-memory reflex (epic #2080
     # end-state platform seams, #2119/#2123 et al). ONE thin CLI over the
     # shared canonical pipeline (POST /v1/context hosted / SDK
@@ -19525,6 +19806,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_context(args)
     elif args.cmd == "install":
         return _cmd_install_hooks(args)
+    elif args.cmd == "record":
+        return _cmd_record(args)
     elif args.cmd == "hooks":
         return _cmd_hooks(args)
     elif args.cmd == "volunteer":

@@ -542,10 +542,11 @@ tortoise install cursor
 //     only render site is the Settings mount's collapsed `details.manual-install`
 //     disclosure in `harnessStatusCard.jsx` (the row itself lives there, not in
 //     `main.jsx`) — NOT the copy a user pastes for capture any more (#3513 §2).
-//     The wizard mount renders `CAPTURE_INSTALL_POINTER` instead, and the
-//     install itself runs in the agent prompt (`wizardPromptText` →
-//     `ONBOARDING_INSTRUCTIONS` → the served `tortoise-onboarding/SKILL.md` §5,
-//     `tortoise install <harness>`; #1728 / #3754 / #3517);
+//     The row hands the user the local verb instead (`tortoise record on|off
+//     --harness <h>`, #14907 stage 5), and the install itself runs in the agent
+//     prompt (`wizardPromptText` → `ONBOARDING_INSTRUCTIONS` → the served
+//     `tortoise-onboarding/SKILL.md` §5, `tortoise install <harness>`;
+//     #1728 / #3754 / #3517);
 //   * `website/docs.html` — the public install commands for a manual setup.
 // So an edit to a SHIPPED behavior in this block must be mirrored to the
 // carrier above, and the test asserting that behavior must assert the carrier
@@ -726,13 +727,12 @@ export const HARNESS_CONTINUE_LABEL = {
 // (extracted from HARNESS_INSTALL so a reader sees only the capture step, not
 // the full MCP setup). claude = in-repo hooks install; pi = extension
 // copy-install.
-// #3513 §2: these are NO LONGER rendered INLINE in the Memory-sources row. The
-// shared row renders the POINTER on every surface, and only the SETTINGS mount
-// renders these steps, collapsed, inside its `details.manual-install`
-// disclosure (a Settings-first user has no other path to them). A reader who
-// never opens it is not pointed at the recipe at all — the agent prompt
-// installs the recorder (epic #1714 decision #2; see captureStatus.js
-// CAPTURE_INSTALL_POINTER for the live carrier).
+// #3513 §2: these are NO LONGER rendered INLINE in the Memory-sources row. Only
+// the SETTINGS mount renders these steps, collapsed, inside its
+// `details.manual-install` disclosure (a Settings-first user has no other path
+// to them); the row itself gives the user the local verb
+// (`tortoise record on|off --harness <h>`, #14907 stage 5) and the agent prompt
+// installs the recorder (epic #1714 decision #2).
 export const HARNESS_CAPTURE_INSTALL = {
   claude: `${CLAUDE_CAPTURE_NOTE}
 # Install from your Tortoise checkout:
@@ -791,28 +791,34 @@ export const HARNESS_CAPTURE_REASON = {
 // Either way the harness is a caller declaration. No credential→harness binding
 // exists (a `tt_`/`tk_` key carries no harness), so the server never OBSERVES
 // which harness captured or installed; it observes that a credential reached
-// it. So the attribution is NOT baked into these state words — it is rendered
-// by `harnessAttributionForHarness` (captureStatus.js) next to the harness name,
-// which is where a self-reported harness belongs. The state VOCABULARY, the key
-// spellings and these state words are unchanged.
+// it — which is why these state words claim nothing about the harness, and why
+// they stay plain.
 //
 // `install-pending` is not in this group: it is the fall-through when NEITHER
 // per-harness STATE key (`session_capture_receipt_<h>` / `install_probe_<h>`) is
-// present, so its LABEL carries no attribution — and, #5450, it must not assert
-// NON-installation either. "not installed yet" claimed a fact the server never
-// observed and cannot observe: the browser cannot stat the user's filesystem,
-// so the ONLY install signals are the credential-bearing beacon and the capture
-// receipt, and this state means neither arrived. The label states what was
-// observed (nothing), not a conclusion drawn from its absence. A row in this
-// state can still disclose one: a recorded per-harness FAILURE
-// (`session_capture_last_error_<h>`) is itself a per-harness signal, and
-// `harnessAttributionForHarness` attributes the row for it.
-export const HARNESS_ATTRIBUTION = 'harness reported by your agent'
+// present. #5450: it must not assert NON-installation either. "not installed
+// yet" claimed a fact the server never observed and cannot observe: the browser
+// cannot stat the user's filesystem, so the ONLY install signals are the
+// credential-bearing beacon and the capture receipt, and this state means
+// neither arrived. The label states what was observed (nothing), never a
+// conclusion drawn from its absence.
+//
+// ⛔ #14907 stage 4 (owner ruling) — THE WORDS ARE NOW PLAIN, AND THE
+// ATTRIBUTION IS GONE. The owner's complaint about this screen was the jargon
+// itself: "the harness shouldn't have random text like 'not observed' (no idea
+// wtf that means)". So `install-pending` and `waiting` both read
+// `No sessions yet` (both are the same fact to a user — nothing has been filed
+// from this harness yet), and `active` reads `Recording`. The
+// `harness reported by your agent` fragment that used to sit beside the name is
+// DELETED with its derivation (`harnessAttributionForHarness`) and its two test
+// files, not disabled: each row now carries one real ACTION
+// (`tortoise record on|off --harness <h>`), and an action that names the machine
+// it acts on supersedes a caveat that only disclaimed an attribution.
 export const HARNESS_CAPTURE_STATUS_LABEL = {
-  off: 'off',
-  'install-pending': 'not yet observed',
-  waiting: 'installed — waiting for first capture',
-  active: 'active',
+  off: 'Off',
+  'install-pending': 'No sessions yet',
+  waiting: 'No sessions yet',
+  active: 'Recording',
 }
 
 // #3700: the per-harness FAILURE sub-line's wording — the sibling of the labels
@@ -821,16 +827,13 @@ export const HARNESS_CAPTURE_STATUS_LABEL = {
 // attribution here: this sentence renders inside a `role="alert"` live region,
 // where an assertive announcement must carry only the failure the user has to
 // act on, and where a trailing caveat would collide with server detail that
-// itself ends in a parenthesis or a full stop. The row already carries the
-// attribution (see above).
+// itself ends in a parenthesis or a full stop.
 //
 // The sentence deliberately names no HARNESS either, even though an assertive
 // announcement then reaches the screen reader without the row it belongs to:
 // the harness is the caller's own declaration, so naming it here would restate
-// a declared label OUTSIDE the disclosure above, in a region that cannot carry
-// it — re-creating the #3700 misreading the disclosure exists to prevent. The
-// alert is a child of the row, so its harness is the row's, named in the
-// head beside that disclosure.
+// a declared label in a region that cannot carry that qualification. The alert
+// is a child of the row, so its harness is the row's, named in the head.
 export const HARNESS_CAPTURE_LAST_ATTEMPT = (detail) =>
   `Last attempt — ${detail}`
 
