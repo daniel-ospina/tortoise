@@ -1859,6 +1859,17 @@ def _strip_sql_comments(source: str) -> str:
             elif source.startswith("*/", index):
                 block_depth -= 1
                 index += 2
+                # ⛔ A BLOCK COMMENT IS WHITESPACE, NOT NOTHING (round-39 review, P2).
+                # PostgreSQL treats a comment as a separator, so DELETING it merges the
+                # tokens on either side and a real form disappears before the scans below:
+                # `DELETE/* x */FROM public.graph_event;` stripped to `DELETEFROM …`, which
+                # matches no pattern — a real purge was invisible and this pin stayed GREEN
+                # over it (measured; the same class `record_projection._strip_sql_comments`
+                # records as its round-9 P2 for `DROP/* … */CONSTRAINT`). Production emits
+                # one space for every removed comment; this replica now does the same for
+                # block comments, and a `--` comment is already separated by the newline it
+                # leaves behind.
+                out.append(" ")
             else:
                 if source[index] == "\n":
                     out.append("\n")
@@ -1914,6 +1925,28 @@ def _strip_sql_comments(source: str) -> str:
         out.append(source[index])
         index += 1
     return "".join(out)
+
+
+def test_a_block_comment_is_whitespace_so_the_tokens_around_it_do_not_merge():
+    """The strip REPLACES a comment, it does not DELETE it.
+
+    ⛔ An instrument that fails open is worse than no instrument: every scan built on
+    `_strip_sql_comments` below reads the stripped text, so a strip that merges the
+    tokens around a comment makes a REAL purge or trigger invisible to all of them at
+    once, silently. PostgreSQL treats a comment as whitespace, and so must this — the
+    shapes pinned here are the two that matter to this file's pins.
+    """
+    for source, expected in (
+        ("DELETE/* probe */FROM public.graph_event;", "delete from"),
+        ("CREATE/* probe */TRIGGER t AFTER INSERT ON g EXECUTE FUNCTION f();",
+         "create trigger"),
+        # A `--` comment is separated by the newline it leaves behind; pinned so the
+        # rule "every removed comment separates tokens" holds for BOTH kinds.
+        ("DELETE -- probe\nFROM public.graph_event;", "delete \nfrom"),
+    ):
+        assert expected in _strip_sql_comments(source).lower(), (
+            f"stripping {source!r} merged the tokens around its comment: "
+            f"{_strip_sql_comments(source)!r} does not contain {expected!r}")
 
 
 def test_the_home_carries_no_cap_and_no_retention_rule():
