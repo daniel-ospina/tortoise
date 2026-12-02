@@ -198,8 +198,11 @@ export function jsxElementsNamed(root, tag) {
  * component's header" (a slice to any convenient later anchor over-reaches past
  * the body, #14960 finding 1) but "the declaration that encloses this element IS
  * the component". Both spellings a component CAN use — `function Name(props)`
- * and `const Name = (props) => …` — resolve, so a benign refactor between them
- * cannot redden a pin that is not about spelling. ⛔ MEASURED, so the claim stays
+ * and `const Name = (props) => …` — resolve, INCLUDING when the declaration is
+ * wrapped in an `export` / `export default`, so a benign refactor between them
+ * cannot redden a pin that is not about spelling. (The export wrapper was
+ * measured missing at #14960 cycle 10: `export function MemorySources(props)`
+ * alone reddened the card-containment row with the wiring untouched.) ⛔ MEASURED, so the claim stays
  * checkable: `main.jsx` declares all 18 of its top-level components with
  * `function Name(…)` (the parameter shapes vary — `({…})` ×14, `(props)` ×3,
  * `()` ×1) and it has ZERO capitalised arrow/function-expression declarators, so
@@ -209,13 +212,28 @@ export function jsxElementsNamed(root, tag) {
  * helper lifted to module scope resolves to itself (the corpse shape).
  */
 export function enclosingDeclarationName(ancestors) {
-  const node = ancestors.find((n, i) => i > 0 && ancestors[i - 1].type === 'Program')
-  if (!node) return null
-  if (node.type === 'FunctionDeclaration') return node.id?.name ?? null
-  if (node.type === 'VariableDeclaration' && node.declarations.length === 1) {
-    return node.declarations[0].id?.name ?? null
+  // ⛔ FILTER ON THE DECLARATION KIND, THEN ON ITS PARENT. Testing the parent
+  // alone selected the wrong node: `ancestors` runs ROOT-first, so for
+  // `export function Name(…)` the ExportNamedDeclaration itself (a direct child
+  // of Program) matched before the FunctionDeclaration under it and the function
+  // returned null — the export wrapper was still a false RED. A node qualifies
+  // only when it IS a top-level declaration, wrapped in an export or not.
+  const isTopLevelDeclaration = (i) => {
+    const node = ancestors[i]
+    const isDeclaration = node.type === 'FunctionDeclaration'
+      || (node.type === 'VariableDeclaration' && node.declarations.length === 1)
+    if (!isDeclaration) return false
+    const parent = ancestors[i - 1]
+    if (!parent) return false
+    if (parent.type === 'Program') return true
+    return (parent.type === 'ExportNamedDeclaration' || parent.type === 'ExportDefaultDeclaration')
+      && Boolean(ancestors[i - 2]) && ancestors[i - 2].type === 'Program'
   }
-  return null
+  const idx = ancestors.findIndex((n, i) => i > 0 && isTopLevelDeclaration(i))
+  if (idx < 0) return null
+  const node = ancestors[idx]
+  if (node.type === 'FunctionDeclaration') return node.id?.name ?? null
+  return node.declarations[0].id?.name ?? null
 }
 
 /** Visit every AST node reachable from `root`. */
@@ -259,17 +277,26 @@ export function readIdentifiers(node) {
 // The static class list of a JSX opening element, or null. Accepts a string
 // attribute or a string inside an expression container — the two spellings that
 // are the same JSX. Anything non-static is not an anchored prose node.
+//
+// ⛔ THE LAST OCCURRENCE, NOT THE FIRST. The JSX fold is LAST-WRITER-WINS, so a
+// duplicate `className` appended after the pinned one wins at runtime and a
+// FIRST-match read certifies a class the element does not have. Measured
+// (#14960 cycle 10): appending `className="not-sr-only"` to the wizard live
+// region, `className="integrations-list"` to the grid `<ul>`, or
+// `className="plain-panel"` to the dialog left the static suite 1206/0 GREEN
+// while the built bundle emitted the duplicate key last — the live region was no
+// longer visually hidden and every pin still read its selector. All three
+// element selectors in `integrationsGridRender.test.js` (`gridOpening()`,
+// `dialogNode()`, the sr-only filter) are built on this read.
 export function staticClassName(openingElement) {
-  for (const attr of openingElement.attributes) {
-    if (attr.type !== 'JSXAttribute') continue
-    if (!attr.name || attr.name.name !== 'className') continue
-    const value = attr.value
-    if (!value) return null
-    if (value.type === 'StringLiteral') return value.value
-    if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
-      return value.expression.value
-    }
-    return null
+  const attr = openingElement.attributes
+    .filter((a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'className')
+    .pop()
+  const value = attr && attr.value
+  if (!value) return null
+  if (value.type === 'StringLiteral') return value.value
+  if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
+    return value.expression.value
   }
   return null
 }

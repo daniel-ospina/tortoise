@@ -242,21 +242,41 @@ function gateIndex(pattern, from = 0) {
 const SOURCES_GATE = /\{\s*wizardStep\s*===\s*3\s*&&\s*\(/g
 const DONE_GATE = /\{\s*wizardStep\s*===\s*4\s*&&\s*\(/g
 const LEGACY_GATE = /\{\s*LEGACY_WIZARD_ARCHIVED\s*&&\s*welcomeOriented\s*&&\s*\(/g
-// The wizard's `<MemorySources>` mount: the ONE mount whose span lies INSIDE the
-// live step-3 branch. Selecting the ELEMENT is what makes the prop pins below
-// unfalsifiable from a sibling — measured at `7c38dcf`, moving the mount's
-// `wizardHarness` onto a neighbouring `<div>` left the WHOLE static suite
-// 1206 pass / 0 fail GREEN with the prop off the mount, because the pin was a
-// text window over the branch and the sibling sat in the same window
-// (#14960 cycle 7 P2).
+
+// The `{wizardStep === <n> && (…)}` gate that ENCLOSES this element, read off the
+// AST, or null.
+//
+// ⛔ CONTAINMENT, NOT A WINDOW BETWEEN TWO REGEX HITS (#14960 cycle 10 P2).
+// `node.start > start && node.end < end` accepts a mount that is a SIBLING of the
+// gate block — anything between `}` of the step-3 gate and the step-4 gate — and
+// a mount moved there renders the grid on EVERY wizard step and none on step 3,
+// with the whole static suite 1206/0 GREEN. That is the same defect
+// `enclosingDeclarationName()` exists to answer one level up: a bound that tests
+// "after X" while claiming "inside X".
+function stepGate(ancestors, step) {
+  return ancestors.find((a) => a.type === 'LogicalExpression'
+    && a.operator === '&&'
+    && a.left && a.left.type === 'BinaryExpression' && a.left.operator === '==='
+    && a.left.left && a.left.left.type === 'Identifier' && a.left.left.name === 'wizardStep'
+    && a.left.right && a.left.right.type === 'NumericLiteral' && a.left.right.value === step) || null
+}
+
+// The wizard's `<MemorySources>` mount: the ONE mount ENCLOSED BY the live step-3
+// gate. Selecting the ELEMENT is what makes the prop pins below unfalsifiable
+// from a sibling — measured at `7c38dcf`, moving the mount's `wizardHarness` onto
+// a neighbouring `<div>` left the WHOLE static suite 1206 pass / 0 fail GREEN
+// with the prop off the mount, because the pin was a text window over the branch
+// and the sibling sat in the same window (#14960 cycle 7 P2).
 function wizardMount() {
-  const start = gateIndex(SOURCES_GATE)
-  const end = gateIndex(DONE_GATE, start)
   const mounts = jsxElementsNamed(mainAst(), 'MemorySources')
-    .filter(({ node }) => node.start > start && node.end < end)
+    .filter(({ node, ancestors }) => {
+      const gate = stepGate(ancestors, 3)
+      return Boolean(gate) && node.start > gate.start && node.end < gate.end
+    })
   assert.equal(mounts.length, 1,
-    `exactly one <MemorySources> mount inside the wizard step-3 branch — found ${mounts.length}`
-    + ' (none: the step renders no grid; two: a second, unpinned grid)')
+    `exactly one <MemorySources> mount INSIDE the wizard step-3 gate — found ${mounts.length}`
+    + ' (none: the step renders no grid; two: a second, unpinned grid;'
+    + ' a mount that is a SIBLING of the gate renders the grid on every step and none on step 3)')
   const mount = mounts[0].node
   // ⛔ Every pin below reads this element's OWN attributes, so a spread AFTER any
   // of them would make the pin a claim the test cannot check (see
@@ -672,8 +692,26 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // full static suite 1206/0 (the row claiming the bundle declares it stayed
   // green with the key gone).
   assert.match(mainCode, /order: DATA_SOURCES_ORDER,/, 'the prop bundle declares the order explicitly')
-  assert.match(mainCode, /<MemorySources \{\.\.\.memorySourcesProps\} \/>/,
-    'Settings spreads the same bundle (same order)')
+  // ⛔ THE SETTINGS MOUNT, SELECTED OFF THE AST — not by its spelling. The regex
+  // `/<MemorySources \{\.\.\.memorySourcesProps\} \/>/` graded LAYOUT: putting the
+  // spread on its own line, or adding a benign `data-testid`, reddened the row
+  // with the mount intact (#14960 cycle 10 P2, measured both ways).
+  //
+  // A SPREAD's CONTENTS are what the AST cannot resolve (see `overriddenAfter()`);
+  // its PRESENCE, ARGUMENT NAME and POSITION all are — which is exactly what
+  // `wizardMount()` pins for the wizard mount. So the Settings mount is "the
+  // `MemorySources` that spreads the bundle and overrides NO `order`" — the
+  // wizard mount spreads it and overrides the order, and the archived mount does
+  // not spread it at all.
+  const settingsMounts = jsxElementsNamed(mainAst(), 'MemorySources').filter(({ node }) =>
+    node.openingElement.attributes.some(
+      (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
+    && namedAttributes(node, 'order').length === 0)
+  assert.equal(settingsMounts.length, 1,
+    `exactly one <MemorySources> mount spreads the bundle WITHOUT overriding \`order\` — found ${settingsMounts.length}`
+    + ' (Settings takes the bundle order; the wizard mount spreads it and overrides the order)')
+  assert.ok(!overriddenAfter(settingsMounts[0].node, 'surface'),
+    'no spread may FOLLOW the Settings mount\'s `surface` — a later spread wins at runtime and no static pin can see it')
   // #3514: the surface a click came from rides the SAME bundle (Settings is the
   // default) and the wizard overrides it, so no mount can forget to say where
   // its click came from — and a third mount cannot appear without one. #3513 §2
