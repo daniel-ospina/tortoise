@@ -238,11 +238,12 @@ _CLAUSE_BREAK = re.compile(
 #: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
 #: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
 _RETRY_PROMISE = re.compile(
-    r"(?:next green tick|a later (?:run|tick|sweep)|wait for the next|the next tick)",
-    re.I)
+    r"(?:next|following|subsequent|later|another)\s+(?:\w+\s+){0,2}"
+    r"(?:tick|run|sweep|pass)|wait\s+(?:for|on)\s+the\s+next", re.I)
 #: A negation bound to the FAILURE of the retry asserts the retry DOES happen, so it is
 #: not a denial — the same rule the file already applies to the record's write.
-_COUNTER_NEGATED = re.compile(r"\b(?:fail\w*\s+to|avoid\w*|neglect\w*)\b")
+_COUNTER_NEGATED = re.compile(
+    r"\bfail\w*\b[^.;]{0,20}\b(?:to|in)\b|\b(?:avoid|neglect)\w*\b")
 
 
 def _promises_a_retry(segment: str) -> bool:
@@ -640,11 +641,23 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # posted` and `post it manually` were REFUSED — by an assertion whose own comment
         # promises that a reword inside one family stays green. A list cannot keep that
         # promise; a pattern can.
-        absent = re.compile(r"(?:never|not|no)\W+(?:been\s+)?post\w*|\bno\s+note\b", re.I)
-        present = re.compile(r"\b(?:it|the note)\s+(?:exists|is present|is there)\b"
-                             r"|\bnote\s+exists\b", re.I)
-        no_write = re.compile(r"write\s+nothing|do\s+n(?:o|')t\s+(?:post|add)|"
-                              r"nothing\s+to\s+add", re.I)
+        #: ⛔ A UNION, NOT A REPLACEMENT (#14969 review round 22, P1): the pattern that
+        #: replaced these tuples DROPPED spellings the tuples accepted (`no resolution
+        #: note was ever POSTED`, `the note is already present`, `write no note`, `add
+        #: nothing`), so a reword that was green became RED. The literals are back
+        #: alongside the patterns, and the residual class is declared below rather than
+        #: chased: an English synonym set cannot be enumerated, and the file's own rule is
+        #: that a false block is the unacceptable side.
+        absent = re.compile(
+            r"(?:never|not|no)\W+(?:been\s+)?post\w*|\bno\s+note\b|"
+            r"\bno\s+resolution\s+note\b|never\s+(?:made\s+it|posted|written)", re.I)
+        present = re.compile(
+            r"\b(?:it|the note|a note)\s+(?:already\s+)?(?:exists?|is\s+(?:already\s+)?"
+            r"present|is\s+there|present)\b|\bnote\s+(?:exists?|present)\b|"
+            r"\bthere\s+is\s+(?:a\s+)?note\b", re.I)
+        no_write = re.compile(
+            r"write\s+nothing|write\s+no\b|do\s+n(?:o|')t\s+(?:post|add)|"
+            r"nothing\s+to\s+add|add\s+nothing", re.I)
         _by_hand = re.compile(r"by\s+hand|manual\w*|hand-?writ\w*", re.I)
         # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
         # bolds the load-bearing words (`the note **EXISTS**`), and a pin defeated by a
@@ -800,7 +813,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
         # refusal repeats every tick and the substrate discards the HTTP status, so
         # "the next tick retries" would be the same false promise as the token case.
-        assert "refused on permissions" in text, (
+        # ⛔ THE RELATION, NOT THE PHRASING (#14969 review round 22, P1): the literal
+        # refused the equally-true `a PATCH that PERMISSIONS refused`.
+        assert re.search(r"(?:refus|reject|deni)\w*\b[^.;]{0,24}\bpermission|"
+                         r"permissions?\b[^.;]{0,24}\b(?:refus|reject|deni)", text), (
             "the permissions-refused PATCH is no longer named in the pre-close clause — "
             f"it is this workflow's own named hazard (`issues: write`): {text!r}")
         filed_not_retried = ("neither is", "is not either", "nor is", "also cannot")
@@ -829,8 +845,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(n in text for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
+        # ⛔ A REPAIR IS A FIX (#14969 review round 22, P1): `repair the credential … until
+        # they are repaired` is the same instruction and was refused.
         remedy = ("fix the credential", "restore the credential",
-                  "until they are fixed")
+                  "repair the credential", "until they are fixed",
+                  "until they are repaired", "until it is fixed",
+                  "until it is repaired")
         assert any(r in text for r in remedy), (
             "the non-retried half lost its remedy (the credential/tool must be FIXED, "
             f"not waited on), so 'not retried' is a dead end: {text!r}")
@@ -903,7 +923,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ THE DELIMITER IS THE WORDS, NOT THE PUNCTUATION (#14969 review round 21,
         # P1): the literal `", and a failure after"` refused a correct em-dash join of the
         # same two clauses, and the message blamed the artifact for a comma.
-        tail = re.split(r"[,;—]?\s*and (?:a |the )?failure (?:after|AFTER)\b",
+        # ⛔ THE COORDINATOR IS OPTIONAL (#14969 review round 22, P1): requiring `and`
+        # refused a correct `… record) — a failure AFTER the close …` and a `… record); a
+        # failure …`, both of which say exactly the same thing.
+        tail = re.split(r"[,;.—]?\s*(?:and\s+)?(?:a |the )?failure\s+(?:after|AFTER)\b",
                         head[1], maxsplit=1)
         assert len(tail) == 2, (
             "the AT arm is no longer TERMINATED where this pin reads it — without the "
@@ -1266,8 +1289,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # two-element tuple refused `leaves its state NOT CONFIRMED` and `UNCERTAIN`,
         # which state exactly what this clause states — the false-block-on-a-correct-
         # artifact class, in the assertion whose own comment promised alternatives.
+        # ⛔ AND NOT SATISFIED BY THE CLAUSE'S OWN OPENING WORDS (#14969 review round 22,
+        # P2): the alternative `(?:not|never) confirm` matched the AT arm's own
+        # `a close whose RESPONSE did not confirm it`, so deleting the STATE word outright
+        # still passed (measured). The state is graded on its own lexemes only.
         _AT_STATE = re.compile(
-            r"un(?:verified|confirmed|certain|known)|(?:not|never)\s+confirm\w*", re.I)
+            r"un(?:verified|confirmed|certain|known|determined|proven|clear|decided)", re.I)
         assert _AT_STATE.search(unguarded), (
             "the AT-the-close response no longer STATES unverified/unconfirmed in its "
             f"own clause (only inside a conditional paren, or not at all): {at!r}")
