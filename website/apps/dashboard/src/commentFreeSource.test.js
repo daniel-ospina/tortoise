@@ -1,5 +1,9 @@
-// commentFreeSource.test.js — the stripper every mount pin in this package
-// depends on, pinned here so its two properties cannot be quietly relaxed.
+// commentFreeSource.test.js — the stripper the MOUNT CENSUS in
+// `overviewSettings.test.js` reads `main.jsx` with, pinned here so its two
+// properties cannot be quietly relaxed. ⛔ NOT "every mount pin in this package"
+// (#14959 review P2): the package's AST-based mount pins
+// (`integrationsGridRender.test.js`, converted by PR #14960) do not use it — see
+// the module header's SCOPE note for the measured import census.
 //
 // The sibling `testSupport.test.js` exists for the same reason and says it: a
 // stripper is what a dozen vocabulary/tripwire guards rely on, so its behaviour

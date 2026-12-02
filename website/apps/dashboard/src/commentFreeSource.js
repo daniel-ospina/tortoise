@@ -1,17 +1,30 @@
-// commentFreeSource — how the mount pins in this package read `main.jsx`.
+// commentFreeSource — the comment stripper the MOUNT CENSUS in
+// `overviewSettings.test.js` reads `main.jsx` with.
 //
-// ⛔ WHY THIS EXISTS (#14907 review rounds 2-5, each measured). Several always-run
-// gates in this package are SOURCE PINS: they read `main.jsx` as text and assert
-// that a component is mounted once, that a mount passes the prop the screen needs.
-// A text pin is satisfied by the TEXT ITSELF, so a commented-out mount kept every
-// suite GREEN while the screen rendered nothing:
-//   · `{/* <HarnessStatusCard … /> */}`  → 16/16 and 1205/1205 green, no rows;
-//   · `{/* <MemorySources {…} /> */}`    → 16/16 and 1205/1205 green, no rows;
-//   · `{/* <BackupsCard … /> */}`        → the "exactly ONE home" pin green.
-// and a hand-rolled regex stripper made it WORSE: `main.jsx` carries a LINE comment
-// containing `/*` (`` // route (`/auth/*`) ``), which opened a fake block comment
-// that ate 1410 lines of live code — a second mount written inside that hole
-// passed the "exactly one mount" pin.
+// ⛔ SCOPE, MEASURED RATHER THAN ASSUMED (#14959 review P2): this module has
+// TWO call sites, both in `overviewSettings.test.js` (`:36` for the mount census,
+// `:76` for `cardsBlock()`, which strips inside the helper because the whitelist
+// test hands it scratch-mutated text). Nothing else under `src/` imports it. The
+// package's other mount-pin suite, `integrationsGridRender.test.js`, does NOT use
+// this module: PR #14960 (`22e8bd1ad4a3`, on `main`) moved those rows onto the
+// Babel AST — a comment parses to a `JSXEmptyExpression`, never a `JSXElement`, so
+// it cannot even be SELECTED as a mount — and reads its remaining text through
+// the offset-free `testSupport.js::stripComments`. #14960 did not convert the
+// POPULATION COUNTS this module serves, which read raw `src`, slice it and index
+// into it; those are what it exists for.
+//
+// ⛔ WHY A PIN LIKE THAT NEEDS STRIPPING AT ALL (#14907 review rounds 2-5, each
+// measured). The always-run gates in this package are SOURCE PINS: they read
+// `main.jsx` as text and assert that a component is mounted once, that a mount
+// passes the prop the screen needs. A text pin is satisfied by the TEXT ITSELF, so
+// a commented-out mount kept every suite GREEN while the screen rendered nothing —
+// `{/* <MemorySources {…} /> */}` left the census at 3 with Settings rendering no
+// rows, and `{/* <BackupsCard … /> */}` left the "exactly ONE home" pin green
+// while the API Keys tab rendered no card. And a hand-rolled regex stripper made
+// it WORSE: `main.jsx` carries a LINE comment whose text contains a
+// block-comment OPENER (the route pattern `` `/auth/*` ``), which opened a fake
+// block comment that ate 1410 lines of live code — a second mount written inside
+// that hole passed the "exactly one mount" pin.
 //
 // So this is a real lexer, and it changes NOTHING but the comment ranges. Two
 // properties are deliberate and each is pinned in `commentFreeSource.test.js`:
@@ -37,9 +50,10 @@
 // `jsxSourceProbe.js:26-27` as "the SHARED quote-aware comment-stripped source".
 // Do NOT swap this module for it, and do not read this file as a vote against
 // it: `stripComments` REMOVES comment text, so its output is SHORTER than its
-// input and no byte offset survives the strip. That is fatal for exactly the
-// callers here, which locate an anchor in the raw text and slice the stripped
-// text (or the reverse) — the offset is the whole contract. It also returns the
+// input and no byte offset survives the strip. That is fatal for exactly the two
+// call sites above, which locate an anchor in raw `src` and slice the stripped
+// text — the offset is the whole contract there, and #14960's rows, which never
+// index a position, are why it can use the cheaper helper. It also returns the
 // source unchanged when there are no comments, where this module throws.
 //
 // The NEAREST sibling is `wizardArchived.test.js::stripCommentsExact` — parser

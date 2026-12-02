@@ -122,6 +122,25 @@ const waitUntil = async (assertion, what, timeout = 400) => {
   }
 }
 
+// The INVERSE primitive, for the one arm that asserts an ABSENCE (#14959 review P3):
+// `waitUntil` resolves as soon as its condition holds, so it cannot see a LATE
+// write — the condition is already true when the damage has not landed yet. `stays`
+// re-asserts over a bounded window and throws on the first violation, which is the
+// only shape that can catch a stale continuation overwriting a committed outcome.
+// It is a window, not a settle: the residual is stated at its one call site.
+const stays = async (assertion, what, window = 100) => {
+  const deadline = Date.now() + window
+  for (;;) {
+    try {
+      assertion()
+    } catch (err) {
+      throw new Error(`${what} (held for ${window} ms): ${err.message}`)
+    }
+    if (Date.now() >= deadline) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 const rowOf = (container, h) => container.querySelector(`#harness-note-${h}`).closest('.harness-status')
 const accessibleName = (el, container) => {
   // HTML-AAM: `aria-labelledby` targets when present, else the text content.
@@ -386,8 +405,13 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // ⛔ THE VISIBLE CONTRACT HAD NO TEST OF ITS OWN (#14907 review round 3 P2,
   // closed here): the announced half got one, and the label was pinned only
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
-  // announcement (`:402` "the flash must still be up", `:325` "the label
-  // reverted"). Both are LABEL assertions inside tests whose SUBJECT is the
+  // announcement ("the flash must still be up", currently `:451`; "the label
+  // reverted", currently `:374`). Both citations had DRIFTED by +49 when the
+  // round-13 unmount test and the overlapping-press test shifted this file
+  // (#14959 review P3), which is why they are named by their ASSERTION TEXT here
+  // and the numbers are marked as the moving part: the strings are the anchor, the
+  // numbers are a convenience.
+  // Both are LABEL assertions inside tests whose SUBJECT is the
   // announcement: what was missing is a test whose subject is the visible
   // control (the button's `aria-label` is deliberately constant, so this label is
   // a sighted user's ONLY feedback — hence a pin of its own, below).
@@ -484,16 +508,38 @@ test('#14907: overlapping presses resolve in PRESS order, not in clipboard order
     const button = rowOf(container, SUPPORTED).querySelector('button')
     button.click()                       // press 1 — will be made to FAIL, last
     button.click()                       // press 2 — resolves first, succeeds
+    // Both handlers must have REACHED the clipboard before either settles. A bare
+    // tick is enough for that (two synchronous `writeText` calls and their awaits,
+    // no React commit involved), and this is the one wait in this test that a poll
+    // would not help with — the condition is a call having happened, not a render.
     await new Promise((resolve) => setTimeout(resolve, 0))
     assert.equal(deferred.length, 2, 'both presses reached the clipboard')
     deferred[1].resolve()                // the LATER press succeeds first
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL)
-    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    // ⛔ A BARE TICK IS NOT A SETTLE (#14959 review P3): this is the exact shape the
+    // `waitUntil` note above measures — the outcome is a React commit, which a single
+    // `setTimeout(resolve, 0)` can beat, so the assertion below would read `''` and
+    // red a CORRECT tree. Polling is what that note prescribes and what the two
+    // announcement tests above already do.
+    await waitUntil(() => {
+      assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL)
+      assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    }, 'the later press must own the row')
     deferred[0].reject(new Error('clipboard refused')) // the EARLIER press lands late
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
-      'a stale press must not overwrite the outcome the user is looking at')
+    // ⛔ THIS ARM ASSERTS AN ABSENCE, AND A POLL CANNOT EXPRESS ONE (#14959 review
+    // P3): the stale continuation's damage is a CHANGE, so `waitUntil(label is OK)`
+    // is satisfied at t=0 in BOTH the fixed and the mutated tree — it would certify
+    // a corpse. So the assertion is HELD over a bounded window and required to stay
+    // true, which is the one shape that can see a late write. 100 ms is two orders of
+    // magnitude past the microtask the stale continuation runs in, so the mutant
+    // (dropping the generation guard) reds here. ⚠️ DECLARED RESIDUAL: a box slow
+    // enough to take >100 ms between the reject and React's commit would let the
+    // mutant through THIS arm — the same class as the `waitUntil` note, in the one
+    // direction polling cannot fix; the positive pins above and the press-order
+    // assertion below are unaffected.
+    await stays(
+      () => assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+        'a stale press must not overwrite the outcome the user is looking at'),
+      'the outcome the user is looking at must not change')
     assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
       'nor what the user is told')
   } finally {
