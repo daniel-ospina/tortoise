@@ -406,11 +406,18 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // class AND by the child it renders (`main.jsx` has another `.sr-only` span —
   // the copy-outcome region — so the class alone graded the wrong one, measured),
   // and its attributes are asserted independently off the opening tag.
-  const announce = jsxElementsNamed(mainAst(), 'span').find(({ node }) =>
+  // ⛔ THE COUNT IS ASSERTED, not assumed (#14960 review): `.find()` takes the FIRST
+  // match, so a SECOND `.sr-only` region that also renders `{wizardStepAnnounce}`
+  // — a duplicate live-region announcement — silently re-points this row and the
+  // real span can lose `role`/`aria-live` with the test GREEN (measured). This is
+  // the same contract `gridOpening()` states for its own selector: uniqueness is
+  // the caller's to assert.
+  const announcements = jsxElementsNamed(mainAst(), 'span').filter(({ node }) =>
     staticClassName(node.openingElement) === 'sr-only'
       && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}'))
-  assert.ok(announce,
-    'the sr-only announcement region must still exist — the row told the user the step count')
+  assert.equal(announcements.length, 1,
+    "exactly one `.sr-only` region renders `{wizardStepAnnounce}`")
+  const [announce] = announcements
   const { openingElement } = announce.node
   const spanTag = mainCode.slice(openingElement.start, openingElement.end)
   const spanEl = mainCode.slice(announce.node.start, announce.node.end)
