@@ -4655,12 +4655,29 @@ class TestProductRootMarkerContract:
         # pin). These two steps use NO read-builtin at all, so the honest pin is
         # the invocation itself: adding one means the operand pins above cannot
         # grade the write, and it must be re-measured then.
-        read_invocation = re.compile(
-            r"(?:^|[;&|(]\s*|\b(?:then|do|else)\s+)"
-            r"(?:read|readarray|mapfile)(?:\s|$)")
+        # ⛔ POSITION-INDEPENDENT, because "command position" is itself a
+        # spelling. A `{ … }` group, an `if …; then`, a `while …; do` and an
+        # `until …; do` all put the builtin after a `{`/`if`/`while`/`until` that
+        # the command-position alternation did not list, so SIX measured forms
+        # stayed GREEN — `{ read -r HOP_CODE HOP_LOC <<< "301
+        # $CANONICAL_PRODUCT_URL"; }` forced both hop operands with all ten pins
+        # passing, and the driven step then exited 0 writing
+        # `TORTISE_HOST_CHECK=1` over a host answering 200 (the #8605 false
+        # PASS); `if read -r P <<< 200; then :; fi` certified a 404 deploy on
+        # attempt 1. The rule the pin's own message states is the right one and
+        # needs no position: these two bodies contain NO read-builtin, so any
+        # occurrence is refused. Quoted spans are blanked first, so a LOG line
+        # that merely says the word (`echo "preflight read HOP_CODE from the
+        # hop"`) is not an assignment — that false RED is what the name list
+        # produced originally.
+        def _unquoted(line: str) -> str:
+            return re.sub(r"'[^']*'|\"[^\"]*\"", "''", line)
+
+        read_invocation = re.compile(r"\b(?:read|readarray|mapfile)\b")
         for lines, where in ((code_lines, "Host preflight"),
                              (poll_lines, "Poll deploy completion")):
-            hits = [ln for ln in lines if read_invocation.search(ln)]
+            hits = [ln for ln in lines
+                    if read_invocation.search(_unquoted(ln))]
             assert hits == [], (
                 f"the `{where}` step invokes a read-builtin "
                 f"(`read`/`readarray`/`mapfile`): {hits}. It writes its "
