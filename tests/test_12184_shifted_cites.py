@@ -219,6 +219,21 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     ("docs/00_index.md", '`sdk.py:28907` at this head', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28907`), so any non-NULL', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29271`', _SDK, 29271, "result = apply_entity_merge("),
+    # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
+    # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
+    # `sdk.py:28635`, which is the filter at NO head measured here (`main`'s is `28870`, this head's is
+    # `28907`) — stale on `main` BEFORE this branch's own `+129`, so the two re-points above left a
+    # reader following the index chain at `# CORRECTS chain so the timeline keeps the outdated belief`.
+    # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
+    # above exist — a re-pointed cite with no row reds nothing and ships green.
+    (_EV, '`sdk.py:28907`', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
+    # survivor-rejection sentence cited `sdk.py:28759`, which at this head is a line of
+    # `_dedup_content_candidates`'s docstring about `fold_allowed` (and on `main` was `# Tier 1: hash vs
+    # existing decisions`). The statement that HONOURS a named survivor is
+    # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
+    # is graded here by content so the pair of cites in this file cannot rot apart again.
+    (_EV, '`sdk.py:29266`', _SDK, 29266, 'if not rejected or str(pair["survivor_id"]) in rejected:'),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
     # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
@@ -317,7 +332,10 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     documented ADDITION only, never with a deletion.
     """
     docs = {row[0] for row in _PINS}
-    assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997}
+    # `_EV` joins at the de-conflict (`#14943`): the D-1 filter's THIRD address lives in
+    # `tortoise/entity_verdict.py:46`, the bullet the `docs/00_index.md` row sends a reader to, so the
+    # document set widens by that source file rather than by a new `docs/` path.
+    assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV}
     # 119 -> 21 at the test-bureaucracy cut: 101 of the 119 rows held at `origin/main`
     # `0fbfbb5b210c` pinned the deleted
     # `CAPABILITY-PLACEMENT-AUDIT.md` (counted BY DOCUMENT, which is why the number is larger than
@@ -344,8 +362,11 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 26 -> 28 on #14737 (final review, P3): the `_M3_BRIEF` §6.2 pair cited `SEARCH-ARCHITECTURE.md`
     # `:247`/`:268` for sentences that live at `:315`/`:336` — no row existed for either, so the
     # mis-cite shipped green inside a merge commit claiming every cite re-verified.
-    assert len(_PINS) == 28, (
-        f"_PINS carries {len(_PINS)} rows, not 28 — a re-pointed cite was added or dropped without "
+    # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
+    # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
+    # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
+    assert len(_PINS) == 30, (
+        f"_PINS carries {len(_PINS)} rows, not 30 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
@@ -514,12 +535,12 @@ def test_every_pinned_token_occurs_exactly_once_in_its_document() -> None:
     This is the surviving half of `_TOKEN_OCCURRENCES` (round 4, P1). That table carried per-token
     counts AND a `declared == pinned` set equality; the set equality is subsumed by `_PINS`, but the
     COUNT was not, and the anti-shrink arm cannot express it: a row deleted and another added inside
-    the same document set satisfies both `docs == {six}` and `len(_PINS) == 28`. Measured at this head:
-    all 28 tokens occur exactly once, so the invariant is green and load-bearing rather than
-    aspirational.
+    the same document set satisfies both the document-set equality and the row count the anti-shrink
+    arm asserts. Measured at this head: every token occurs exactly once, so the invariant is green and
+    load-bearing rather than aspirational.
 
     ⛔ DERIVED, not transcribed: no count is written down here, because a transcribed count is the
-    figure-rot class this file exists to catch (a table of 21 literals would be stale the moment a
+    figure-rot class this file exists to catch (a table of per-token literals would be stale the moment a
     document legitimately mentions a site twice). The remedy for a genuine second mention is the
     file's own convention — carry enough TABLE context in the token to make it unique, and pin the
     second site as its own row.
