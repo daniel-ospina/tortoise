@@ -20,6 +20,7 @@ the file/markers are absent so CI stays green until #1057 lands).
 """
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import shutil
@@ -219,6 +220,77 @@ def test_doc_carries_canonical_enumeration_anchors():
     assert "{error, code" in doc, "§5 failure example missing {error, code..."
     assert "violations" in doc, "§5 failure example missing violations"
     assert "ERR_BUNDLE_INVALID" in doc, "§5 failure example missing the code"
+
+
+# ── doc conformance: every LIVE MCP call example must RESOLVE ─────────
+
+def _mcp_call_examples(doc: str) -> list[tuple[int, str, list[str]]]:
+    """Every ``tortoise_<name>(...)`` call in the doc: (line, name, [kwarg, …]).
+
+    A balanced-paren scan rather than a flat regex — several examples carry
+    nested calls and ``<placeholders>`` inside their argument list, so
+    ``[^)]*`` would stop at the first inner paren and grade half a call.
+    """
+    out: list[tuple[int, str, list[str]]] = []
+    for m in re.finditer(r"\b(tortoise_[a-z_]+)\s*\(", doc):
+        depth, i = 1, m.end()
+        while i < len(doc) and depth:
+            depth += {"(": 1, ")": -1}.get(doc[i], 0)
+            i += 1
+        args = doc[m.end():i - 1]
+        kwargs = re.findall(r"(?<![\w.])([a-z_][a-z0-9_]*)\s*=(?!=)", args)
+        out.append((doc[:m.start()].count("\n") + 1, m.group(1), kwargs))
+    return out
+
+
+def test_every_live_mcp_call_example_names_a_real_parameter():
+    """A contract doc that tells a caller to pass an argument the tool does not
+    accept is the same defect class as a served text naming an archived door:
+    the reader follows it and the boundary refuses — or, worse, drops it.
+
+    #14916 lane P12 introduced one while re-pointing this section: it wrote
+    ``tortoise_search_knowledge(mode="full_text", point_kind="statement")``.
+    ``point_kind=`` belongs to ``list_knowledge``; ``search_knowledge`` names
+    that filter ``kind=`` (it declares ``kind`` and no ``**filters`` of its own
+    — the handler is NARROWER than the SDK method), so the example described a
+    call the server rejects. Nothing graded it: the doc's other anchors are
+    key NAMES, not call arguments.
+
+    DERIVED from the live handler signatures rather than pinned, so a future
+    rename reds here instead of rotting in prose. Calls naming a NON-live tool
+    are skipped on purpose: those are the deliberate historical mentions ("the
+    door this section used to name … is ARCHIVED"), a different class owned by
+    ``test_served_skills.py::TestNoServedTextNamesAnArchivedDoor``.
+    """
+    from tortoise import mcp_server
+    from tortoise.tool_registry import TOOL_REGISTRY
+
+    live = {t.name for t in TOOL_REGISTRY}
+    doc = (REPO_ROOT / "docs" / "INGEST_CONTRACT.md").read_text(
+        encoding="utf-8")
+    checked = 0
+    for line, name, kwargs in _mcp_call_examples(doc):
+        if name not in live:
+            continue
+        handler = getattr(mcp_server, name, None)
+        assert handler is not None, (
+            f"INGEST_CONTRACT.md:{line} — `{name}` is advertised in the registry "
+            "with no `mcp_server` handler; the doc tells a caller to call it")
+        params = inspect.signature(handler).parameters
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            continue
+        bad = sorted(k for k in kwargs if k not in params)
+        assert not bad, (
+            f"INGEST_CONTRACT.md:{line} — `{name}({', '.join(k + '=…' for k in bad)})` "
+            f"names an argument the handler does not accept. It accepts: "
+            f"{sorted(params)}")
+        checked += 1
+    # Non-vacuity floor: the scan must actually REACH the examples. If a doc
+    # rewrite moves them out of the `tortoise_*(` shape, this reds instead of
+    # passing over an empty population — the green-test-over-nothing class.
+    assert checked >= 5, (
+        f"expected at least 5 live MCP call examples in INGEST_CONTRACT.md, "
+        f"scanned {checked}")
 
 
 # ── indicator 2: skill markers (J8 — skip until the section lands) ───
