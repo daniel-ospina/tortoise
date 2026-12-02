@@ -536,11 +536,12 @@ def _unresolved_submissions(
       widening it is deliberate. ⛔ AND A CLASS ATTRIBUTE HOLDING THE CALLABLE IS A
       DIFFERENT SHAPE, NOT THAT ONE (review finding, P2, measured):
       `_stamp_chain = _build()` in a class body is an UNCONDITIONAL statement — there is
-      no branch to guess — and it resolves at run time, so it belongs to the over-block
-      family above (bases; `__init__`-assigned / `setattr` / `__getattr__` attributes):
-      the walk sees class-body METHODS, not arbitrary class-body bindings. It is pinned
-      RED by row (25), deliberately as its own row, because row (24) does NOT cover it —
-      measured in TWO states, named so the sentence is not read as one: with row (25)
+      no branch to guess — and it resolves at run time. It is refused because THE WALK
+      SEES CLASS-BODY METHODS, NOT ARBITRARY CLASS-BODY BINDINGS (`methods_of_class`
+      collects `def`s from a class body's direct statements and nothing else), so it is an
+      over-block of the same KIND as the two above — deliberately, not a bug. Pinned RED by
+      row (25), as its own row, because row (24) does NOT cover it — measured in TWO
+      states, named so the sentence is not read as one: with row (25)
       excised, widening `methods_of_class` to collect class-body `Assign` targets left the
       whole file green (128/128); at this head the same widening reds row (25) and nothing
       else. ⛔ AND AN UNBOUND CLASS FUNCTION IS ACCEPTED MODULE-WIDE (round-18 finding, P3,
@@ -689,10 +690,14 @@ def _unresolved_submissions(
             # `self`/`cls` leg WHILE that leg read `receiver.id in module_level` (the fallback
             # round 18 removed — see the leg's own note below): an annotation-only `self`
             # beside a class that DOES define the method resolved, over a `NameError`. ⛔ THAT
-            # ROUTE IS GONE, so do not read this as describing the present: with no enclosing
-            # class the leg now refuses, and the shape is still RED for that reason (measured
-            # `{8: 'self._stamp_chain'}`). What pins the annotation-only half today is row
-            # (22)'s bare-name leg (`name in module_level`), which is unaffected.
+            # ROUTE IS GONE, so do not read this as describing the present — but do not credit
+            # its removal for red-ing THIS shape either: it is RED for the ROUND-13 reason
+            # below, not the round-18 one, and it stays RED with the fallback restored
+            # (measured `{8: 'self._stamp_chain'}` in BOTH states), because an annotation-only
+            # `self` is absent from `module_level` under either leg. What the round-18 refusal
+            # reds is the BOUND `self = Holder()` shape — row (23). What pins the
+            # annotation-only half today is row (22)'s bare-name leg (`name in
+            # module_level`), which is unaffected.
             for target in (
                 stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             ):
