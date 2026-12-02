@@ -242,9 +242,9 @@ class _WriterProgress:
         self.bound_s = _WRITER_PROGRESS_BOUND_S if bound_s is None else bound_s
         # `None` keeps the historical behaviour (first line bounded by
         # `bound_s`), so every caller AT THE 40 s DEFAULT is byte-identical. ⛔ A
-        # caller with a TIGHTER cadence bound is not unchanged, it is REFUSED
-        # unless it names `startup_s` (refusal 1 below) — which is why the
-        # fake-writer sites in this file were migrated rather than left alone.
+        # caller whose `bound_s` is tighter than the floor is REFUSED unless it
+        # names `startup_s` — which is why the fake-writer sites in this file were
+        # migrated rather than left alone.
         self.startup_s = self.bound_s if startup_s is None else startup_s
         # ⛔ ONE INVARIANT, KEYED ON THE FLOOR: how long the FIRST read gets
         # (`startup_s` when named, else `bound_s`). An earlier version asserted
@@ -637,6 +637,11 @@ _TRIP_ALLOWANCE_S = 0.5
 #: scanner would flag itself; two fragments, no constant equals the name.
 _WP_NAME = "_Writer" + "Progress"
 
+#: The trip subclass's name, assembled for the same reason as `_WP_NAME`: the pin
+#: below forbids this name appearing as anything but the callee of a call, and a
+#: literal would make the pin flag its own scanner.
+_TRIP_NAME = "_Trip" + "WriterProgress"
+
 
 #: The fake writer's START-UP allowance (#10045's remedy, fixed here). A fresh
 #: `[sys.executable, "-c", …]` child pays the host's interpreter start-up before
@@ -795,10 +800,15 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # reddened `test-carve-out (b)` passes `bound_s=bound`, a NAME, and a
     # literal-only filter would skip it (round-2 review, confidence 92) — nor
     # "the child is a `_spawn_writer`" — the real-writer sites pass their child
-    # in a variable. So EVERY call names BOTH bounds, and the pair must be
-    # coherent: `startup_s=None` (legacy) only at the 40 s real-writer bound, and
-    # an allowance that is BOTH looser than its cadence bound AND at or above
-    # `_MIN_STARTUP_ALLOWANCE_S`.
+    # in a variable. So every call's FIRST-read allowance is graded, wherever it
+    # sits: the floor (`_MIN_STARTUP_ALLOWANCE_S`) and the inventory that a site
+    # has not left the walk. ⛔ NOT "every call names both bounds" — an earlier
+    # version of this comment said that, plus "`startup_s=None` only at the 40 s
+    # bound" and "looser than its cadence bound", and all three are now FALSE:
+    # `bound_s=30` alone, `bound_s=0.6, startup_s=20` and the all-defaults call
+    # all construct correctly (round-11 review measured each). The single rule is
+    # `startup_s` when named, else `bound_s`, is the first read's length and must
+    # clear the floor.
     #
     # ⛔ THIS HALF IS ATTRIBUTION AND INVENTORY, NOT THE ONLY DEFENCE. `__init__`
     # refuses a sub-floor allowance on EVERY construction path, so a site reached
@@ -1000,10 +1010,10 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # above the graded sites. A subclass cannot be taken without editing THIS pin.
     trip_calls = [n.lineno for n in ast.walk(tree)
                   if isinstance(n, ast.Call)
-                  and getattr(n.func, "id", None) == "_TripWriterProgress"]
+                  and getattr(n.func, "id", None) == _TRIP_NAME]
     trip_defs = [n.lineno for n in ast.walk(tree)
                  if isinstance(n, ast.ClassDef)
-                 and n.name == "_TripWriterProgress"]
+                 and n.name == _TRIP_NAME]
     assert len(trip_calls) == 1 and len(trip_defs) == 1, (
         f"the pin found {len(trip_calls)} `_TripWriterProgress` call(s) "
         f"({trip_calls}) and {len(trip_defs)} definition(s) ({trip_defs}); expected "
@@ -1012,16 +1022,41 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # ⛔ SUBCLASSES ARE COUNTED TOO, and for the same reason as the flag: the alias
     # rule exempts a ClassDef base, so a `class _Sneaky(_WriterProgress)` with an
     # overridden `_refuse_a_lowered_allowance` would be the same general escape
-    # with a different spelling. Exactly one subclass may exist.
+    # with a different spelling. Exactly one subclass may exist — and its BASE may
+    # only be `_WriterProgress`, never `_TripWriterProgress` (round-11 review: a
+    # second-level subclass inherits the no-op check, is counted by nothing, and
+    # reproduced #10045 verbatim with the pin green).
     subclasses = [n.lineno for n in ast.walk(tree)
                   if isinstance(n, ast.ClassDef)
-                  and any(isinstance(b, ast.Name) and b.id == _WP_NAME
+                  and any(isinstance(b, ast.Name)
+                          and b.id in (_WP_NAME, _TRIP_NAME)
                           for b in n.bases)]
     assert len(subclasses) == 1, (
         f"lines {subclasses}: this pin found {len(subclasses)} subclass(es) of "
-        "`_WriterProgress`, expected exactly 1 (`_TripWriterProgress`) — an extra "
-        "subclass can override the first-read check and re-arm #10045 with every "
-        "other rule green")
+        "`_WriterProgress` (or of `_TripWriterProgress`), expected exactly 1 "
+        "(`_TripWriterProgress`) — an extra subclass can override the first-read "
+        "check and re-arm #10045 with every other rule green, and a subclass of "
+        "the TRIP class inherits its no-op check while no count sees it")
+    # ... and the trip class may be referenced ONLY as its own definition and as
+    # the one counted call — the same positive rule the alias walk applies to
+    # `_WriterProgress`, so `_TripWriterProgress.__new__(…)`, a tuple element or a
+    # `partial` argument all red by line instead of escaping.
+    trip_refs = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == _TRIP_NAME:
+            callee = parents.get(node)
+            if not (isinstance(callee, ast.Call) and callee.func is node):
+                trip_refs.append(node.lineno)
+        elif ((isinstance(node, ast.Constant)
+               and node.value == _TRIP_NAME)
+              or (isinstance(node, ast.Attribute)
+                  and node.attr == _TRIP_NAME)):
+            trip_refs.append(node.lineno)
+    assert not trip_refs, (
+        f"lines {trip_refs}: `_TripWriterProgress` appears as something other "
+        "than the direct callee of a call — `__new__`, `partial`, an attribute "
+        "or a string lookup all reach its no-op first-read check without being "
+        "counted. Call it directly")
     # A writable opt-out flag is a general escape (round-10 review), so the pin
     # refuses one in CODE — an attribute/name reference, not a mention in prose
     # (this paragraph names the flag it forbids, and a text search would fire on
