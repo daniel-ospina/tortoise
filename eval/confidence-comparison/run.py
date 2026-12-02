@@ -395,6 +395,8 @@ def _ident_independent_unusable_cause() -> tuple[float, float, float]:
                 # mutants passed this row before these two conditions were added.
                 and "RESOLUTION" in reason
                 and "baseline-weighted" not in reason
+                and "alpha+beta" in reason
+                and f"tol={DEFAULT_TOL:g}" in reason
                 and "not resolved" not in reason
                 and "did not converge" not in reason
                 and "below 1" not in reason
@@ -429,6 +431,46 @@ def _ident_top_resolution_rule() -> tuple[float, float, float]:
     legitimate = probability_of_superiority((200.0, 1.0), (1.0, 200.0))
     held += 1.0 if legitimate is not None and abs(legitimate - 1.0) <= 1e-9 else 0.0
     return held, 3.0, 0.0
+
+
+def _ident_independent_both_unusable_cause() -> tuple[float, float, float]:
+    """The BOTH-unusable arm must say "neither", not fall through to a survivor claim.
+
+    ⛔ `_estimate`'s `unusable` branch has TWO messages, and the first row written for it
+    (`independent-refusal-cause-is-the-unusable-grid`) is hardcoded to a one-unusable pair, so the
+    `len(unusable) == 2` arm was pinned by nothing: mutating that test to `if False:` left the eval
+    FULLY GREEN, while the fall-through emitted "the candidate-weighted orientation is UNUSABLE …
+    and the other orientation was still moving when the cap ran out … the integrand is genuinely
+    unresolved" — a convergence claim about an orientation that never had a finite grid at all, and
+    exactly the "raise a cap that cannot help" misdirection this branch exists to prevent.
+
+    Both sides are re-derived from `_probability_weights` at `MIN_NODES` rather than assumed, and the
+    survivor clause is forbidden outright: a message that mentions "the other orientation" is the
+    fall-through, not this arm.
+    """
+    from tortoise.confidence_comparison import MIN_NODES, _probability_weights
+
+    candidate, baseline = (100000.0, 1.0), (200000.0, 1.0)
+    both_unusable = (
+        _probability_weights(MIN_NODES, *candidate) is None
+        and _probability_weights(MIN_NODES, *baseline) is None
+    )
+    try:
+        probability_of_superiority(candidate, baseline, strict=True)
+    except SuperiorityUnverifiable as exc:
+        reason = str(exc)
+        return (
+            float(
+                both_unusable
+                and "neither orientation is USABLE" in reason
+                and "the other orientation" not in reason
+                and "alpha+beta" in reason
+            ),
+            1.0,
+            0.0,
+        )
+    # Answered, or raised something else: the contract under test did not hold.
+    return 0.0, 1.0, 0.0
 
 
 def _ident_noise_floor_cause() -> tuple[float, float, float]:
@@ -1012,6 +1054,30 @@ SCENARIOS: list[Scenario] = [
             "to raise a cap that cannot help. Asserted by identity, so a wrong message reddens it."
         ),
         identity=_ident_independent_unusable_cause,
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="independent-refusal-both-orientations-unusable",
+        candidate=(100000.0, 1.0),
+        baseline=(200000.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE OTHER ARM OF THE SAME BRANCH, which the row above cannot reach: `_estimate` "
+            "has TWO messages under `if unusable:`, and `independent-refusal-cause-is-the-unusable-"
+            "grid` is hardcoded to a pair where only the CANDIDATE orientation is unusable. "
+            "Mutating `if len(unusable) == 2:` to `if False:` left the eval fully green, and the "
+            "fall-through then reported a CONVERGENCE failure for an orientation that never had a "
+            "finite grid — measured on `Beta(100000,1)` vs `Beta(200000,1)`: \"the candidate-"
+            "weighted orientation is UNUSABLE … and the other orientation was still moving when "
+            "the cap ran out at n=512\", which sends a caller to raise a cap that cannot help. "
+            "Both sides' non-finiteness is re-derived from `_probability_weights(MIN_NODES, …)` "
+            "here, and any mention of \"the other orientation\" reddens the row because that "
+            "clause belongs to the other arm."
+        ),
+        identity=_ident_independent_both_unusable_cause,
         tol=0.0,
         label_check=False,
         bug_class_catcher=True,
