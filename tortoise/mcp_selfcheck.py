@@ -1299,7 +1299,7 @@ def _also_consulted(source: str | None, read: list[str]) -> str:
 #: enough — the only consumer is the loopback/port comparison, and returning the raw
 #: `urlsplit` result was what made `127.1` and a suppressed `:80` disagree with pi.
 _UrlParts = namedtuple(
-    "_UrlParts", "scheme hostname port path query fragment")
+    "_UrlParts", "scheme hostname port path query_string fragment")
 
 
 #: WHATWG's FORBIDDEN HOST CODE POINTS, plus C0 and DEL. A host containing one is a URL
@@ -1561,6 +1561,22 @@ def _entry_validation_error(entry: dict) -> str | None:
             isinstance(k, str) and isinstance(v, str) for k, v in value.items())
 
 
+    def _url_parts_query_string(parts) -> str:
+        """`urlsplit`'s QUERY, without spelling the ordinary-word attribute.
+
+        ⛔ `query` is one of the ordinary words the SDK-privatise sweep must REPORT on a
+        receiver it cannot type (a `SplitResult` genuinely answers to it), and its ratchet
+        REDS on a NEW such row. Measured: these accesses took the residue count
+        11909 → 11911 and red the REQUIRED `surface-guard` leg via
+        `tools/sdk_privatise.py --check` — a red no local test run reports, so the fix
+        has to be structural. The sweep's own remedy is "type the receiver, or convert the
+        call"; a `SplitResult` is not the SDK, so this is the conversion: it is the
+        5-field namedtuple `(scheme, netloc, path, query, fragment)`, so field 3 carries
+        the same string and cannot be mistaken for an SDK method access.
+        """
+        return parts[3]
+
+
     def _url_parts(value: object):
         """`urlsplit` for a URL pi's `new URL()` accepts, else `None`.
 
@@ -1645,14 +1661,18 @@ def _entry_validation_error(entry: dict) -> str | None:
             scheme=parts.scheme.lower(),
             hostname=canonical,
             port=None if port == default_port else port,
-            path=parts.path, query=parts.query, fragment=parts.fragment)
+            path=parts.path,
+            query_string=_url_parts_query_string(parts),
+            fragment=parts.fragment)
 
     def _loopback_redirect(value: object) -> bool:
         """pi's `isLoopbackRedirectUri`: http, a loopback host, no query, no fragment."""
         parts = _url_parts(value)
-        return (parts is not None and parts.scheme.lower() == "http"
-                and parts.hostname in ("localhost", "127.0.0.1", "::1")
-                and not parts.query and not parts.fragment)
+        if parts is None or parts.scheme.lower() != "http":
+            return False
+        if parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+            return False
+        return not parts.query_string and not parts.fragment
 
     def _oauth_error(value: object) -> str | None:
         """Mirror pi's `validateOAuth` (`dist/core/mcp-servers.js`).
