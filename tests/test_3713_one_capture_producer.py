@@ -2996,3 +2996,70 @@ def test_a_fifo_named_by_a_row_is_refused_rather_than_blocking(tmp_path):
         dedupe.EXIT_VERIFY_FAILED)
     assert dedupe.main(["--root", str(root), "--verify"]) == dedupe.EXIT_VERIFY_FAILED
     assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+
+
+@pytest.mark.timeout(60)
+def test_a_non_regular_restore_destination_is_refused_not_blocked(tmp_path):
+    """Review cycle 3, P2 — the DESTINATION axis of the member fix: the read that
+    precedes the guarded write was unbounded.
+
+    `restore` reads the day file through `read_lines` BEFORE it reaches the
+    `O_NOFOLLOW` append, so the no-follow policy the write documents was not in
+    force on the read that runs first. Measured on a real post-`--apply` stamp:
+
+      * day file replaced by a FIFO -> `--restore` rc 124 (still running, no
+        output at all) while `--verify --stamp` answered 0 — the verifier calling a
+        purge reversible over a tree the undo cannot touch;
+      * day file symlinked to `/dev/zero` -> `--restore` raised `MemoryError` out
+        as interpreter exit **1**, the value this tool documents as
+        `EXIT_REDUNDANT` ("a session was written twice").
+
+    Now `read_lines` and the last-byte probe both go through `open_regular`
+    (`O_RDONLY|O_NONBLOCK`, `S_ISREG` on the open descriptor), `restore` converts
+    the refusal into a RETURNED problem, and `quarantine_problems` reports a
+    destination `--restore` cannot write into — so `--verify` and `--restore`
+    agree about the tree instead of contradicting each other.
+
+    ⛔ `@pytest.mark.timeout(60)` is part of the assertion: a regression is a RED
+    row, never a suite that hangs.
+
+    Mutation: drop `O_NONBLOCK` from `open_regular`'s flags and this row reds by
+    timeout; drop the `S_ISREG` test and it reds on `/dev/zero` (MemoryError /
+    rc 1); drop the `quarantine_problems` destination arm and the agreement
+    assertion reds with `--verify` answering 0 (measured: `1 failed` and only this
+    row).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+
+    # (a) a FIFO at the destination: both commands must ANSWER and AGREE.
+    day.unlink()
+    os.mkfifo(day)
+    problem = dedupe.restore(root, "S")
+    assert problem is not None, "restore claimed success over a FIFO day file"
+    assert "not a regular file" in problem, problem
+    problems = dedupe.quarantine_problems(root, "S")
+    assert problems, "verify answered 0 over a destination restore cannot write into"
+    assert any("not a regular file" in p for p in problems), problems
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+        dedupe.EXIT_VERIFY_FAILED)
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+
+    # (b) a symlink to a character device: refused, never read without a bound.
+    day.unlink()
+    day.symlink_to("/dev/zero")
+    problem = dedupe.restore(root, "S")
+    assert problem is not None, "restore claimed success through a /dev/zero link"
+    assert "not a regular file" in problem or "symlink" in problem, problem
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+        dedupe.EXIT_VERIFY_FAILED)
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+
+    # (c) control: a healthy destination still restores, so this is not an
+    # over-blocking guard.
+    day.unlink()
+    _write_day(root, date(2026, 11, 30), [])
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK

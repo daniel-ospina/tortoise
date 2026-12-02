@@ -315,12 +315,21 @@ def read_lines(path: Path) -> list[Line]:
     A blank line is kept as a ``raw``-only Line: it is a real byte of the file
     and a rewrite that silently ate trailing newlines would be exactly the kind
     of quiet edit this tool must not make.
+
+    ⛔ THE READ IS BOUNDED (`open_regular(follow_symlinks=True)`): a FIFO here
+    raises instead of blocking, and a link to a device raises instead of reading
+    without a bound — while a symlinked day file is still MEASURED, which is this
+    tool's cycle-8 P1 decision. Cycle 3, P2: this read was the destination axis of
+    the cycle-2 member fix — `restore` reads the day file through here BEFORE its
+    `O_NOFOLLOW` write, so a FIFO day file made `--restore` hang (rc 124) while
+    `--verify --stamp` returned 0.
     """
-    if path.suffix == ".gz":
-        with gzip.open(path, "rb") as fh:
-            data = fh.read()
-    else:
-        data = path.read_bytes()
+    with open_regular(path, follow_symlinks=True) as raw:
+        if path.suffix == ".gz":
+            with gzip.GzipFile(fileobj=raw, mode="rb") as gz:
+                data = gz.read()
+        else:
+            data = raw.read()
     out: list[Line] = []
     for raw in data.splitlines(keepends=True):
         if not raw.strip():
@@ -854,43 +863,86 @@ def _quarantine_rel_ok(rel: str) -> bool:
 
 
 @contextlib.contextmanager
-def open_quarantine_member(path: Path):
-    """Open a quarantined ``.dropped.gz`` for reading, refusing anything that is
-    not a REGULAR FILE, and never following a symlink.
+def open_regular(path: Path, *, follow_symlinks: bool = False):
+    """Open ``path`` for binary reading, refusing anything that is not a REGULAR
+    FILE — and, by default, refusing a symlink too.
 
-    ⛔ A NAME GUARD IS NOT A READ GUARD (review cycle 2, P2). `_quarantine_rel_ok`
-    validates the row's `quarantine` STRING, so a member that is a FIFO passes it,
-    and `gzip.open` → `open(2)` then BLOCKS until a writer opens the other end
-    (`man 7 fifo`: "Normally, opening the FIFO blocks until the other end is
-    opened also"). Measured on a stamp whose row names a FIFO member: `--verify
-    --stamp` and `--restore` BOTH ran past a 20 s bound (rc 124) with NO verdict
-    at all — a recovery command that never returns is the one failure an operator
-    cannot read, and it is the same member class (`_walk_files`' own docstring
-    names "a DANGLING SYMLINK, a FIFO, a socket, a device node") that was closed
-    on the unindexed sweep and left open on the two paths that OPEN the member.
+    ⛔ A BOUNDED OPEN IS THE WHOLE FIX, AND IT HAS THREE PARTS.
 
-    `O_NOFOLLOW` additionally makes a symlink member a refusal (`ELOOP`) rather
-    than a read THROUGH the link: the name guard already keeps the row's path
-    inside `.dedupe/`, but a symlink AT that path can still resolve anywhere, and
-    `fh.read()` on `/dev/zero` has no bound. `S_ISREG` on the OPEN DESCRIPTOR is
-    the check that cannot race the open.
+    * `O_NONBLOCK` — NOT OPTIONAL, and `O_NOFOLLOW` does not substitute for it.
+      Opening a FIFO read-only BLOCKS until a writer arrives whatever the other
+      flags are (`man 7 fifo`: "Normally, opening the FIFO blocks until the other
+      end is opened also"). Measured: a first cut with `O_RDONLY|O_NOFOLLOW`
+      still hung, rc 124 on all three commands. On a regular file `O_NONBLOCK`
+      has no effect, so the guard stays one unconditional path.
+    * `S_ISREG` on the OPEN DESCRIPTOR — the test that cannot race the open, and
+      the one that catches a FIFO, a socket, a device node or a directory. It
+      also covers a SYMLINK whose target is one of those, which is what makes
+      `follow_symlinks=True` safe: a link to `/dev/zero` is refused by the same
+      test, so following it can never read without a bound.
+    * `O_NOFOLLOW` — only where the LINK ITSELF must be refused, because there a
+      symlink is a REFUSAL (`ELOOP`), never a read THROUGH the link.
 
-    ⛔ `O_NONBLOCK` IS NOT OPTIONAL AND `O_NOFOLLOW` DOES NOT SUBSTITUTE FOR IT.
-    Opening a FIFO read-only BLOCKS until a writer arrives whatever the other
-    flags are, so a first cut with `O_RDONLY|O_NOFOLLOW` still hung: measured
-    rc 124 on all three commands. `O_NONBLOCK` makes the FIFO open return
-    immediately (with no writer), and the `S_ISREG` test below then refuses it.
-    On a regular file `O_NONBLOCK` has no effect, which is why the guard can be
-    unconditional rather than a second code path.
+    ⛔ THE TWO CALLER CLASSES DIFFER ON PURPOSE, AND IT IS A MEASUREMENT DECISION,
+    not an oversight:
+
+    * READERS OF THE SUBSTRATE (`read_lines` → `measure`/`plan`) pass
+      `follow_symlinks=True`. A symlinked day file MUST be measured — the drain
+      reads those, the seal tool handles them explicitly, and this tool's own
+      cycle-8 P1 was the flagship detector reading green over bytes in a link it
+      never opened. Such a file is DEFERRED: counted and reported, never
+      reclaimed through the link.
+    * READERS OF A RESTORE DESTINATION use the default and refuse the link,
+      because there the tool would WRITE: `restore` appends into that path, and
+      appending through a link publishes captured records to a file the
+      substrate does not own.
+
+    ⛔ ONE OPEN FOR EVERY READER, because the same defect kept reappearing on one
+    axis at a time: cycle 2 found a row-named quarantine member that was a FIFO
+    (`--verify`/`--restore` produced NO verdict in 20 s), and cycle 3 found the
+    mirror shape on the DESTINATION — `restore` read the day file through
+    `read_lines` BEFORE its `O_NOFOLLOW` write, so a FIFO day file blocked
+    (`--restore` rc 124 while `--verify --stamp` said 0, a verifier/undo
+    disagreement) and a day file symlinked to `/dev/zero` raised `MemoryError`
+    out as exit **1**, the value this tool documents as `EXIT_REDUNDANT`. Any
+    reader that reaches the filesystem through here gets the answer, not a hang.
     """
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if not follow_symlinks:
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise OSError(
+                errno.ELOOP,
+                f"{path} is a symlink — refusing to read through it: the "
+                f"substrate owns regular files only, and following it could "
+                f"publish or consume bytes outside that substrate") from exc
+        raise
     raw = os.fdopen(fd, "rb")          # owns the descriptor from here on
     with raw:
         if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
             raise OSError(errno.EINVAL,
-                          "quarantine member is not a regular file", str(path))
-        with gzip.GzipFile(fileobj=raw, mode="rb") as gz:
-            yield gz
+                          "not a regular file", str(path))
+        yield raw
+
+
+@contextlib.contextmanager
+def open_quarantine_member(path: Path):
+    """Open a quarantined ``.dropped.gz`` for reading — through `open_regular`,
+    so a FIFO member cannot block and a symlink member cannot be followed.
+
+    ⛔ A NAME GUARD IS NOT A READ GUARD (review cycle 2, P2). `_quarantine_rel_ok`
+    validates a row's `quarantine` STRING and nothing else, so a member that is a
+    FIFO passed it and `gzip.open` → `open(2)` blocked: measured `--verify
+    --stamp`, `--restore` and `--verify` all past a 20 s bound (rc 124) with NO
+    verdict at all. The member class is `_walk_files`' own docstring (
+    "a DANGLING SYMLINK, a FIFO, a socket, a device node"): closed on the sweep,
+    left open on the paths that OPEN the member.
+    """
+    with open_regular(path) as raw, gzip.GzipFile(fileobj=raw, mode="rb") as gz:
+        yield gz
 
 
 _STAMP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -1485,11 +1537,25 @@ def restore(root: Path, stamp: str) -> str | None:
         # must not re-create the duplication it removed"), which reads wider than
         # this rule — reported to the next lane rather than silently re-scoped.
         present: set[tuple[str, str]] = set()
-        if destination.exists():
-            for line in read_lines(destination):
-                fp = line.fingerprint
-                if fp is not None:
-                    present.add(fp)
+        # ⛔ THE READ IS A REFUSAL OR IT IS NOTHING (review cycle 3, P2). This
+        # read runs BEFORE the `O_NOFOLLOW` write below, so on its own it put the
+        # whole recovery command outside that guard: a FIFO at the day path BLOCKED
+        # (`--restore` rc 124 with no verdict, while `--verify --stamp` answered 0 —
+        # a verifier/undo disagreement over one tree), and a day file symlinked to
+        # `/dev/zero` raised `MemoryError` out as interpreter exit 1, the value
+        # this tool documents as `EXIT_REDUNDANT` ("a session was written twice").
+        # `read_lines` now refuses both through `open_regular`; what is added here
+        # is the CONVERSION into a refusal RETURN rather than an exception, so the
+        # undo path still answers instead of exiting with a traceback.
+        try:
+            existing = read_lines(destination) if destination.exists() else []
+        except OSError as exc:
+            return (f"cannot read {destination} before restoring into it: {exc} "
+                    f"— {restored} record(s) from earlier rows were restored")
+        for line in existing:
+            fp = line.fingerprint
+            if fp is not None:
+                present.add(fp)
         pending = []
         for line in body.splitlines(keepends=True):
             try:
@@ -1512,10 +1578,19 @@ def restore(root: Path, stamp: str) -> str | None:
         # bring back is destroyed. A separator, and a terminator on every
         # restored line, is the difference between appending and splicing.
         needs_separator = False
-        if destination.exists() and destination.stat().st_size:
-            with open(destination, "rb") as fh:
-                fh.seek(-1, os.SEEK_END)
-                needs_separator = fh.read(1) != b"\n"
+        try:
+            if destination.exists():
+                # Same bounded open as the read above, so the last-byte probe
+                # cannot follow a link either (the second site cycle 3 named).
+                # SEEK to the last byte rather than reading the file a second time.
+                with open_regular(destination) as fh:
+                    fh.seek(0, os.SEEK_END)
+                    if fh.tell():
+                        fh.seek(-1, os.SEEK_END)
+                        needs_separator = fh.read(1) != b"\n"
+        except OSError as exc:
+            return (f"cannot read {destination} before restoring into it: {exc} "
+                    f"— {restored} record(s) from earlier rows were restored")
         body = b"".join(
             chunk if chunk.endswith(b"\n") else chunk + b"\n"
             for chunk in pending)
@@ -1882,6 +1957,26 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                     f"path under {QUARANTINE_DIRNAME}/ ({rel!r})")
                 continue
             path = root / rel
+            # ⛔ "PROVEN REVERSIBLE" MUST MEAN `--restore` CAN DO IT (review cycle 3,
+            # P2). `verify` answered 0 over a tree whose day file was a FIFO, while
+            # `--restore` refused the same tree — a false green on the ONE claim
+            # this subcommand makes. The day file is not read here (its content is
+            # not this check's question); what is asked is whether the restore
+            # DESTINATION is a path the undo can write into. A missing day file is
+            # fine (restore creates it); a symlink or a non-regular file is not.
+            destination = root / row["day"]
+            try:
+                dst = os.lstat(destination)
+            except FileNotFoundError:
+                dst = None
+            except OSError as exc:
+                problems.append(f"cannot stat {destination}: {exc}")
+                dst = None
+            if dst is not None and not stat.S_ISREG(dst.st_mode):
+                problems.append(
+                    f"{destination} is not a regular file, so `--restore` cannot "
+                    f"put this row's records back into it — the purge is not "
+                    f"proven reversible")
             try:
                 with open_quarantine_member(path) as fh:
                     body = fh.read()
