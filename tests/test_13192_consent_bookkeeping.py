@@ -225,6 +225,16 @@ _STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
 #: refused correct artifact is the failure class this file exists to prevent.
 _NEG_GOVERNS = r"no|not|never|nobody|neither|nor|without|cannot|can't|unless"
 _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
+#: ⛔ CONTRACTIONS ARE DENIALS TOO, AND THE BEFORE ARM'S POLARITY NOW RESTS ON THIS
+#: (#14969 review round 25, P2). `_NEG_GOVERNS` carries `can't` alone, so a plain
+#: inversion written with any other contraction passed the cause-clause scan — measured:
+#: `a transient search fault won't be retried by the next green tick` and `… isn't
+#: retried …` kept every pin green, while `never` and `does not` red. Kept SEPARATE from
+#: `_NEGATOR` on purpose: widening the STATE predicate's vocabulary is a different
+#: trade (a miss for a false block) and its decision table is not re-measured here.
+_RETRY_DENIAL = re.compile(
+    rf"\b(?:{_NEG_GOVERNS}|won't|isn't|aren't|doesn't|don't|hasn't|haven't|"
+    rf"wouldn't|shouldn't|couldn't)\b")
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
@@ -258,6 +268,17 @@ _CLAUSE_CONNECTIVES = (
 #: replacement, not a quantifier, and silently matches nothing.
 _CLAUSE_BREAK = re.compile(
     rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+#: ⛔ A SENTENCE BOUND IS NOT A CLAUSE BOUND, AND THE DIFFERENCE IS LOAD-BEARING (#14969
+#: review round 25, P1). `_CLAUSE_BREAK` ends at a COMMA and at every connective, which is
+#: right for attributing a state word to the assertion it belongs to — but it means a
+#: denial attached AFTER the promise's own comma is read by no window: measured on the
+#: live clause, `… retried by the next green tick, which will not happen`,
+#: `… , unless the search keeps failing` and `… , though that will not happen` all kept
+#: every pin green. Those are coherent single-sentence rewrites that state the retry will
+#: NOT happen, so the promise's polarity is graded to the end of its SENTENCE: `;`, `.`,
+#: any dash an autocorverter produces, and a bracket — but NOT the comma and NOT the
+#: connectives, which is exactly what lets `, which/that/though/unless` stay inside.
+_SENTENCE_BREAK = re.compile(rf"[.;]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]")
 #: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
 #: them out was the largest hole in this rule (#14969 review round 9). With only the
 #: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
@@ -959,10 +980,32 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _promises_a_retry(text), (
             f"the retryable half (a transient search fault) is no longer named as "
             f"retried: {text!r}")
-        assert not _NEGATOR.search(_cause), (
+        assert _RETRY_PROMISE.search(text) is not None, (
+            f"the retryable half (a transient search fault) is no longer named as "
+            f"retried: {text!r}")
+        assert not _RETRY_DENIAL.search(_cause), (
             "the retryable half (a transient search fault) is now DENIED its retry, so "
             "the arm tells an operator to wait for something it says will not happen: "
             f"{_cause!r}")
+        # ⛔ AND TO THE END OF THE PROMISE'S OWN SENTENCE (#14969 review round 25, P1).
+        # The clause above stops at a comma, so a denial attached AFTER the promise is in
+        # neither window — measured on the live clause, all of these kept every pin green:
+        #   `… retried by the next green tick, which will not happen`
+        #   `… retried by the next green tick, unless the search keeps failing`
+        #   `… retried by the next green tick, though that will not happen`
+        # Each is a coherent single sentence stating the retry will not happen, i.e. the
+        # exact false promise this arm exists to refuse. `_CLAUSE_BREAK` is deliberately
+        # NOT widened for this: it also bounds the STATE grades, whose decision table is
+        # measured against it. A sentence bound does the job without touching them.
+        _promise = _RETRY_PROMISE.search(text)
+        _sent_start = max(
+            (b.end() for b in _SENTENCE_BREAK.finditer(text, 0, _promise.start())),
+            default=0)
+        _sent_next = _SENTENCE_BREAK.search(text, _promise.end())
+        _sentence = text[_sent_start:_sent_next.start() if _sent_next else len(text)]
+        assert not _RETRY_DENIAL.search(_sentence), (
+            "the retryable half promises a retry and then DENIES it in the same "
+            f"sentence, so the arm tells an operator to wait for nothing: {_sentence!r}")
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
         # refusal repeats every tick and the substrate discards the HTTP status, so
         # "the next tick retries" would be the same false promise as the token case.
@@ -1844,13 +1887,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "#!/bin/sh\n"
             "printf '##[error]MARK legacy boom\\n"
             "##[ERROR]MARK case boom\\n"
-            "##[error file=x;line=3]MARK prop boom\\n' >&2\n"
+            "##[error file=x;line=3]MARK prop boom\\n"
+            # ⛔ THE V2 PROPERTY FORM IS ITS OWN SHAPE (#14969 review round 25, P2).
+            # `::error file=x;line=3::boom` does NOT match the `'::error::'` arm (the
+            # command name is followed by a space, not `::`), so it falls to `*)` — and
+            # there the `[ledger]` marker is the ONLY thing standing between it and a
+            # green run annotated red. Measured: dropping the marker from the `*)` arm
+            # kept every pin green, because no fixture fed a captured line in this form.
+            "::error file=x;line=3::MARK v2prop boom\\n' >&2\n"
             "exit 1\n",
             encoding="utf-8")
         done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
                      cwd=tmp_path, env={})
         assert done.returncode == 0, done.stderr
-        for mark in ("legacy boom", "case boom", "prop boom"):
+        for mark in ("legacy boom", "case boom", "prop boom", "v2prop boom"):
             assert mark in _streams(done), (
                 f"the substrate's legacy-prefixed diagnostic {mark!r} was dropped "
                 f"rather than marked inert: {_streams(done)!r}")
