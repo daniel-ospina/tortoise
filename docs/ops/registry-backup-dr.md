@@ -1065,10 +1065,20 @@ change.
   narrowing (suppress only what the change itself explains, advance the baseline
   AND raise the rest) is tracked in #14956.
 A baseline whose `state.json` is **not readable** — an unparsable object, a
-non-dict `node_count`/`label_counts`, or non-numeric / bool / negative /
-`Infinity` counts — is *coerced* rather than raised on, because a raise makes that
+non-dict `node_count`/`label_counts`, or a non-numeric / bool / negative /
+`Infinity` **`node_count` or census entry** — is *coerced* rather than raised
+on, because a raise makes that
 graph return `status: error` on **every** sweep with no state write (a graph that
-never backs up again). The coercion is **per field and per entry**:
+never backs up again). ⛔ **`completed_repairs` is the one baseline field this
+defence does NOT reach** (pre-existing on `main`, deliberately **filed, not
+absorbed**: #14970): it is still read with an unguarded `int()`, so a
+non-numeric value there raises out of the sweep — the same `status: error` with
+no state write, so the corrupt value is never overwritten — and a **negative**
+one is not normalised, which *widens* the repair window (`max(0, now -
+baseline)`) instead of closing it, so a real `OnboardingStep` drop can be
+attributed to repairs that never happened. Until #14970 lands, treat
+`completed_repairs` as an unvalidated operator-writable field, not a coerced
+one. The coercion is **per field and per entry**:
 `node_count` falls back to 0, and each unusable **census entry is dropped while
 the usable ones are kept and still compared** — one corrupt label must not buy
 silence for a real drop on every healthy label in that sweep (it did, on an

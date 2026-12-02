@@ -1464,13 +1464,31 @@ def _backup_graph(
     # nothing to compare, which is the conservative reading of a value the code
     # cannot interpret, and the next accepted sweep re-stamps a clean one.
     raw_census = prior.get("label_counts")
+    # ⛔ ABSENT is not CORRUPT (#12136 review P3). The coercer sees only the
+    # VALUE, so a baseline that records no census at all — every graph whose
+    # baseline predates the field — arrives as `None`, exactly like an explicit
+    # `null`, and it must refuse both as "not an object" because it cannot tell
+    # them apart. Reported through that sentinel, the one line the runbook tells
+    # operators to grep said a census was PRESENT with the wrong type when it was
+    # simply ABSENT. The key's presence is still known here, so name it here.
+    census_absent = "label_counts" not in prior
     prev_label_counts, dropped_labels = _coerce_state_label_counts(raw_census)
     # ⛔ The DROPPED names come from the coercion itself (#12136 review round 3).
     # Re-deriving them here by set difference could not name a non-object census
     # — it printed `dropped: none` beside `0 usable label counts`, contradicting
     # the one line the runbook tells operators to grep. The helper knows exactly
     # what it refused, so it reports it.
-    census_usable = not dropped_labels
+    if census_absent:
+        # Nothing was dropped because nothing was recorded: an absent census is
+        # comparable-with-nothing, not a partial comparison. `{}` stays distinct
+        # — it is a COMPLETE census that happens to be empty.
+        dropped_labels = []
+    census_usable = not dropped_labels and not census_absent
+    # ⛔ Say WHICH of the two it is on the operator line (#12136 review P3):
+    # `dropped: none` alone cannot distinguish an absent census from a complete
+    # empty one, and the shapes carry different meanings for the guards above.
+    dropped_text = ", ".join(dropped_labels) or (
+        "none — no census recorded" if census_absent else "none")
     # ⛔ Only a PRESENT-and-unusable field warns: `prior.get("node_count")` is
     # `None` for a graph with no baseline at all (every new org), and `None != 0`
     # would log the corruption warning on EVERY sweep of every chronic-empty org
@@ -1591,7 +1609,7 @@ def _backup_graph(
             "steady-0",
             org_id, graph_id, prior.get("node_count"),
             raw_census, prev_node_count, len(prev_label_counts),
-            ", ".join(dropped_labels) or "none")
+            dropped_text)
 
     # ── #12136: WHICH content definition produced the baseline census this
     # sweep is about to compare against. Stamped on every accepted run and

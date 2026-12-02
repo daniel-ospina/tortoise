@@ -2193,6 +2193,53 @@ def test_sweep_non_object_census_is_named_in_the_warning(shared_proj, caplog):
             corruption[0]
 
 
+def test_sweep_absent_census_is_not_reported_as_a_corrupt_one(shared_proj, caplog):
+    """#12136 (review P3): an ABSENT census must not be described as a CORRUPT one.
+
+    `_coerce_state_label_counts` sees only the VALUE, so a baseline that records
+    no `label_counts` at all arrives as `None` — exactly like an explicit
+    `null` — and must be refused as "not an object" because the two cannot be
+    told apart there. Printed through that sentinel, the one WARNING the runbook
+    tells operators to grep said the census was PRESENT with the wrong type
+    (`label_counts=None … dropped: <entire census: not an object>`) when nothing
+    had been recorded at all. The call site still knows whether the key exists,
+    so it names the absent shape: `none — no census recorded`, distinct from a
+    COMPLETE-but-empty `{}` census, which prints `none`.
+
+    Behaviour is deliberately unchanged: an absent census is not an unreadable
+    PRIOR TOTAL, so the fire below comes from the unusable `node_count` alone.
+    The companion test (`…non_object_census_is_named…`) pins the other side, so
+    silencing the sentinel for a genuinely corrupt census is still RED.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": "abc",
+                # NO `label_counts` KEY: absent, not corrupt.
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        # The unusable prior total still fires (the absent census is NOT read as
+        # "nothing was ever recorded here").
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", \
+            res["results"]["team_x"]
+        corruption = [r.getMessage() for r in caplog.records
+                      if "is not readable" in r.getMessage()]
+        assert corruption, "an unusable prior count must still be reported"
+        assert "no census recorded" in corruption[0], corruption[0]
+        assert "dropped: <entire census: not an object>" not in corruption[0], \
+            corruption[0]
+
+
 def test_sweep_parsed_empty_state_object_is_not_corruption(shared_proj, caplog):
     """#12136 (review round 6): a `state.json` of `{}` PARSED — it is not corrupt.
 
