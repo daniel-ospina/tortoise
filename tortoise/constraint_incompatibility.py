@@ -1014,7 +1014,16 @@ def period_tokens(text: str) -> frozenset[str]:
     """The periods a statement names, folded. Two DIFFERENT sets never compete."""
     if not isinstance(text, str):
         return frozenset()
-    span_years = {m.group(1) for m in _YEAR_SPAN.finditer(text)}
+    # ⛔ BOTH ENDS OF A SPAN ARE NEUTRALISED, NOT ONLY THE FIRST (#14978 review round
+    # 21, finding 1). Only `group(1)` was suppressed, so `2025-2026` still yielded a
+    # standalone `2026` token BESIDE its span marker: `{2026, span:2025-2026}` then
+    # INTERSECTED a plain `2026` in `_period_ok` and *"60% of the budget in 2026"* was
+    # summed with *"70% of the budget in 2025-2026"* to `130% of one budget` — two
+    # different denominators, so a fabricated NAND from the product capture path. The
+    # reverse direction (`2025` vs `2025-2026`) was already covered, which is why the
+    # only pin could not see it: the guard's stated rule held for the FIRST year of a
+    # span and failed for the second.
+    span_years = {g for m in _YEAR_SPAN.finditer(text) for g in m.groups() if g}
     tokens = {m.group(1).lower().replace(" ", "") for m in _PERIOD.finditer(text)
               if m.group(1) not in span_years}
     # A month is dated only by its context (#14924 review F10) — see _CONTEXTUAL_MONTH.
@@ -1533,7 +1542,8 @@ def _trails_with_alternative(text: str) -> bool:
 
 
 def _is_restatement(a: str, b: str, pool: str = "",
-                    ceiling: Fraction = Fraction(100)) -> bool:
+                    ceiling: Fraction = Fraction(100), *,
+                    strict_ceiling: bool = False) -> bool:
     """Whether two texts are ONE claim, one of them wrapped in attribution.
 
     ⛔ COMPARED AFTER NORMALISING, not as raw text (#14978 review round 5, finding 3).
@@ -1583,6 +1593,15 @@ def _is_restatement(a: str, b: str, pool: str = "",
     right_text = _comparable(b)
     left = _claim_tokens(left_text)
     right = _claim_tokens(right_text)
+    # ⛔ THE SAME FACT IS A RESTATEMENT WHATEVER ITS VALUE (#14978 review round 21,
+    # finding 3's other half). Pricing the possibility test at the DECLARED bound
+    # (below) means a share that violates the pack's own ceiling is "impossible" on
+    # its own — so two token-identical statements of it would compare as a SECOND
+    # CLAIMANT and mint `60 + 60` between one fact and itself. Token equality is the
+    # case where there is no second claimant at all, and it is the only case the
+    # arithmetic test was getting wrong on the bound's behalf.
+    if left == right:
+        return True
     if not (left <= right or right <= left):
         return False
     # ⛔ COUNTING CLAIMS WAS THE WRONG TEST — ASK WHETHER THE LONGER SIDE NAMES A
@@ -1600,7 +1619,15 @@ def _is_restatement(a: str, b: str, pool: str = "",
     # pushes it past one whole (60 + 60 = 120), a breakdown does not (80 + 20 = 100).
     # That needs no vocabulary list and no inflection fold, which is why it is stable.
     longer = b if len(left) <= len(right) else a
-    return _same_pool_total(longer, pool) <= ceiling
+    # ⛔ "IMPOSSIBLE" IS PRICED BY THE RULE THAT IS ASKING (#14978 review round 21,
+    # finding 3). The declared leg called this with the DEFAULT ceiling of 100, so a
+    # pack that declared `sumBound … bound: 50` still had its own conflict suppressed
+    # whenever the longer side totalled anywhere up to 100: the restatement test and
+    # the verdict then disagreed about what "impossible" means, and the guard silenced
+    # exactly the compound sentence it exists to fire on. The caller passes its own
+    # ceiling (and its comparator's strictness) so the possibility test mirrors `over`.
+    total = _same_pool_total(longer, pool)
+    return total < ceiling if strict_ceiling else total <= ceiling
 
 
 def _same_pool_total(text: str, pool: str) -> Fraction:
@@ -1858,10 +1885,16 @@ def _declared_verdict(spec: Any, a: str, b: str,
         #    round 4's finding, re-created one leg over.
         if not (_quantity_is_allocation(a, left) and _quantity_is_allocation(b, right)):
             return None
-        if left.value == right.value and _is_restatement(a, b, _pool_of(left.unit)):
-            return None
         total = left.value + right.value
+        # ⛔ THE RESTATEMENT TEST READS THE DECLARED BOUND, NOT THE IMPLICIT 100 (#14978
+        # review round 21, finding 3). Computed here, before the guard, so the caller
+        # and the guard cannot price "impossible" differently — and its strictness is
+        # the comparator's, mirroring `over` exactly.
         ceiling = Fraction(str(bound))
+        if left.value == right.value and _is_restatement(
+                a, b, _pool_of(left.unit),
+                ceiling=ceiling, strict_ceiling=comparator != "<="):
+            return None
         over = total > ceiling if comparator == "<=" else total >= ceiling
         if not over:
             return None

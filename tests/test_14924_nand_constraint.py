@@ -67,6 +67,22 @@ def _batch(a: str, b: str, *, entities=(("acme",), ("acme",))) -> dict:
     }
 
 
+def _live_call_names(src: str) -> set[str]:
+    """Every function name `src` CALLS — parsed, never grepped (see the pin below)."""
+    import ast
+
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            names.add(func.id)
+        elif isinstance(func, ast.Attribute):
+            names.add(func.attr)
+    return names
+
+
 # ── T-NAND-2: the quantitative class is COMPUTED, and names its constraint ──
 class TestTheNumbersDecide:
     def test_two_shares_of_one_budget_cannot_both_be_spent(self) -> None:
@@ -626,16 +642,44 @@ class TestTheExtractionArmConsultsTheVeto:
         it. The three tests above drive the helper directly, so they stay green if
         `extract_session_v2` stops calling it — this is the assertion that pins the
         CALL, which is the property the review measured as missing.
+
+        ⛔ PARSED, NOT GREPPED (#14978 review round 21, finding 4). This asserted on
+        `inspect.getsource(...)` CONTAINING the call's name, and `getsource` returns
+        the COMMENTS too — so the name sitting in a commented-out call satisfied it,
+        which is the only mutation the arm's own docstring claims to cover. The call
+        graph is now read from the AST, so a comment cannot stand in for a call.
         """
         import inspect
+        import textwrap
 
         from tortoise import extractor_v2
 
-        src = inspect.getsource(extractor_v2.extract_session_v2)
-        assert "_veto_declared_nand_rows(" in src, (
-            "extract_session_v2 must apply the cross-arm veto to its own batch — "
+        src = textwrap.dedent(inspect.getsource(extractor_v2.extract_session_v2))
+        assert "_veto_declared_nand_rows" in _live_call_names(src), (
+            "extract_session_v2 must APPLY the cross-arm veto to its own batch — "
             "without this call the extraction arm writes NANDs on held pairs "
             "again (#14983, #14978 review round 7 finding 4)")
+
+        # ⛔ NON-VACUITY, on the two shapes that matter: the real call is MULTI-LINE,
+        # and the mutation is a COMMENT of it. A detector that reads text passes both.
+        assert "_veto_declared_nand_rows" in _live_call_names(textwrap.dedent("""
+            def live():
+                _veto_declared_nand_rows(
+                    complete_list,
+                    verdicts)
+        """))
+        assert "_veto_declared_nand_rows" not in _live_call_names(textwrap.dedent("""
+            def commented_out():
+                # _veto_declared_nand_rows(
+                #     complete_list,
+                #     verdicts)
+                return 0
+        """)), "a commented-out call must not read as a call"
+        assert "_veto_declared_nand_rows" not in _live_call_names(textwrap.dedent("""
+            def named_in_prose():
+                # `_veto_declared_nand_rows` gates the verdicts the dispatch writes.
+                return 0
+        """)), "a mention in prose must not read as a call"
 
 
 # ── candidate generation: identity, never vocabulary ──────────────────────
@@ -949,6 +993,22 @@ class TestPacksDeclareTheBusinessRules:
         assert slot_cardinality("decision:pick", [PICK]) == "one"
         assert slot_cardinality("something:else", [PICK]) is None
 
+    def test_the_declared_vocabulary_can_only_answer_one(self) -> None:
+        """⛔ `None` IS NOT "many" (#14978 review round 21, finding 5).
+
+        The docstring promised `"one"`/`"many"`, but `_CARDINALITY_KINDS` is
+        `("exclusive", "singleOwner")` and BOTH narrow cardinality to one — no declared
+        token says "many", so the function could only ever return `"one"`. The contract
+        is narrowed in the docstring; this pins it, so widening it silently (or a caller
+        reading `None` as "many") reds.
+        """
+        exclusive = ConstraintSpec(id="only-one", kind="exclusive", on="team:lead")
+        assert slot_cardinality("team:lead", [exclusive]) == "one"
+        assert slot_cardinality("team:lead", [PICK]) is None
+        for declared in ([PICK], [exclusive], [PICK, exclusive]):
+            assert slot_cardinality("decision:pick", declared) in ("one", None)
+            assert slot_cardinality("decision:pick", declared) != "many"
+
     def test_no_declaration_is_not_a_claim_that_constraints_are_off(self) -> None:
         """``None`` means the catalog could not be read; ``[]`` means it declares
         none. A caller must be able to tell those apart.
@@ -1171,8 +1231,38 @@ class TestTheSecondReviewFindings:
             dc.declared_constraints = original
         assert isinstance(result, dict), (
             "a malformed pack must degrade the arithmetic leg, not lose the capture")
-        assert any("declared business constraints" in w
-                   for w in result.get("warnings", [])), result.get("warnings")
+        # ⛔ ONE FAILURE, ONE WARNING (#14978 review round 21, finding 2). The specific
+        # arm appended its message and the `constraints is None` fallback then appended
+        # the GENERIC one too, so the receipt carried two lines for one event and the
+        # second contradicted the first's detail.
+        announced = [w for w in result.get("warnings", [])
+                     if "declared business constraints" in w]
+        assert len(announced) == 1, announced
+        assert "RuntimeError" in announced[0], announced
+
+    def test_a_catalog_that_loads_as_None_is_announced_exactly_once(self) -> None:
+        """The other arm of the same decision (#14978 review round 21, finding 2).
+
+        Making ONE failure produce ONE warning must not be done by deleting the generic
+        line: a loader that ANSWERS `None` (the documented "catalog could not be read")
+        still has to be announced, because silence there reads as a clean run over a
+        rule set nobody looked up. Exactly one line, and it is the generic one — there
+        is no exception to name.
+        """
+        import tortoise.connection_dispatch as dispatch
+        import tortoise.declared_constraints as dc
+
+        original = dc.declared_constraints
+        try:
+            dc.declared_constraints = lambda *_a, **_k: None
+            result = dispatch.dispatch_connections(_batch(
+                "The battery is replaceable.", "The battery is not replaceable."))
+        finally:
+            dc.declared_constraints = original
+        announced = [w for w in result.get("warnings", [])
+                     if "declared business constraints" in w]
+        assert len(announced) == 1, announced
+        assert "could not be read" in announced[0]
 
 
 # ── second review round: the leg's own fail-opens, pinned ─────────────────
@@ -2191,12 +2281,30 @@ class TestTheVerbMustOwnTheNumber:
         It therefore INTERSECTED a plain `2025` and summed a one-year share with a
         two-year share. This is the same rule round 18 applied to `{2025}` vs
         `{q1, 2025}`: a different denominator means the pair is undecidable.
+
+        ⛔ BOTH ENDS OF THE SPAN, NOT ONLY THE FIRST (round 21, finding 1). This test
+        pinned the `2025` direction only, and the SECOND year of the span leaked: the
+        span yielded `{2026, span:2025-2026}` beside a plain `{2026}`, `_period_ok`
+        intersected on `2026` and `60% + 70% = 130% of one budget` was minted on two
+        statements that are simultaneously true (a two-year total and one year of it
+        have different denominators). The reverse direction is asserted here because
+        it is the direction the guard's own stated rule was failing.
         """
         assert check_pair("Marketing takes 60% of the budget in 2025",
                           "Sales takes 70% of the budget in 2025-2026") is None
+        assert check_pair("Marketing takes 60% of the budget in 2026",
+                          "Sales takes 70% of the budget in 2025-2026") is None
+        # ⛔ AND THE SECOND YEAR IS NOT A PERIOD TOKEN OF ITS OWN. The sentence names
+        # ONE period (the span); a bare `2026` beside the span marker is what let
+        # `_period_ok`'s year-set loop intersect two different wholes.
+        assert period_tokens("Sales takes 70% of the budget in 2025-2026") == frozenset(
+            {"span:2025-2026"})
         # Control: two shares of the SAME year still add.
         assert check_pair("Marketing takes 60% of the budget in 2025",
                           "Sales takes 70% of the budget in 2025") is not None
+        # Control: two shares of the SAME span still add.
+        assert check_pair("Marketing takes 60% of the budget in 2025-2026",
+                          "Sales takes 70% of the budget in 2025-2026") is not None
 
     def test_the_sub_year_spellings_are_periods_too(self) -> None:
         """Round 19, finding 1 (P1) — `H1`/`H2` were read and `1H`/`2H` were not.
@@ -3337,3 +3445,88 @@ class TestAPeriodIsNotAlwaysAClauseBreak:
     def test_a_real_sentence_boundary_still_breaks_the_clause(self) -> None:
         assert check_pair("The travel budget is not approved. Marketing takes 60% of "
                           "the budget.", self.OTHER) is not None
+
+
+class TestTheSpanAndTheDeclaredBound:
+    """Round 21's findings, each measured on the pre-fix tree where it went green."""
+
+    def _spec(self, bound: int, *, comparator: str = "<=") -> ConstraintSpec:
+        return ConstraintSpec(id="cap", kind="sumBound", on="team:budget",
+                              bound=bound, unit="pct", comparator=comparator)
+
+    def test_the_second_year_of_a_span_is_not_a_period_of_its_own(self) -> None:
+        """The P2: `2025-2026` neutralised only `group(1)`, so the span still yielded a
+        BARE `2026` beside its own marker.
+
+        `_period_ok`'s year-set loop then intersected `{2026, span:2025-2026}` with a
+        plain `{2026}` and answered "same period", and *"60% of the budget in 2026"* was
+        summed with *"70% of the budget in 2025-2026"* — `130% of one budget` from two
+        statements that are simultaneously true (a two-year total and one year of it
+        have different denominators). The reverse direction was already covered, which
+        is why the round-20 pin could not see it.
+        """
+        assert period_tokens("Sales takes 70% of the budget in 2025-2026") == frozenset(
+            {"span:2025-2026"})
+        assert check_pair("Marketing takes 60% of the budget in 2026",
+                          "Sales takes 70% of the budget in 2025-2026") is None
+
+    def test_a_declared_bound_prices_the_restatement_test(self) -> None:
+        """The P3: `_is_restatement` was called with the DEFAULT ceiling of 100 even
+        when the pack declared a bound of 50.
+
+        The longer side names a SECOND claimant in words (*"Fund B does too"*) and states
+        one number, so the guard's containment question can only be answered by asking
+        whether that sentence is itself impossible. Priced at the implicit 100 it was
+        "possible" (60 <= 100) and the declared conflict was silenced; priced at the
+        declaration's own 50 it is not, and `60 + 60` against a 50 ceiling fires.
+        """
+        a = "Fund A takes 60% of the budget."
+        b = "Fund A takes 60% of the budget. Fund B does too."
+        # pre-fix this was None: the guard and the bound disagreed about "impossible"
+        verdict = check_pair(a, b, constraints=[self._spec(50)],
+                             subjects=["team:budget"])
+        assert verdict is not None, (
+            "a declared bound of 50 must price the restatement test — a compound "
+            "sentence naming a second claimant is not a restatement")
+        assert verdict.bound == 50 and "120" in verdict.expression
+
+    def test_one_fact_repeated_is_a_restatement_whatever_its_value(self) -> None:
+        """The other half of the same finding, and the reason the ceiling alone was not
+        the fix: at a declared bound of 50 a single 60% share is "impossible" ON ITS
+        OWN, so two token-identical statements of it would compare as a second claimant
+        and mint `60 + 60` between one fact and itself. Token equality means there is no
+        second claimant at all.
+
+        ⛔ The pair is deliberately NOT `a == b`: `check_pair` refuses an identical pair
+        upstream, so an exactly-duplicated string would pass this arm while the near
+        duplicate — the one duplicate ingestion actually produces (a trailing full stop,
+        a quoted span) — went on to mint a node NAND-ed against its own content.
+        """
+        a = "Fund A takes 60% of the budget."
+        for near in ("Fund A takes 60% of the budget",
+                     "Fund A takes 60% of the budget. ",
+                     '"Fund A takes 60% of the budget."'):
+            assert check_pair(a, near, constraints=[self._spec(50)],
+                              subjects=["team:budget"]) is None, near
+
+    def test_the_declared_comparator_prices_the_restatement_test_too(self) -> None:
+        """A strict `<` bound is impossible AT the bound, not above it — so the guard
+        must read the comparator as well as the ceiling, or the two legs disagree again
+        one value lower.
+
+        At `<= 60` a single 60% share is possible, so the guard reads the compound as a
+        restatement (round 3's containment limit, unchanged and stated in the docstring).
+        At `< 60` the SAME single share is already impossible, so the pair is the real
+        100% against a limit of 60 and must fire. Same ceiling, different comparator —
+        the mutation a `<=`-only test cannot see.
+        """
+        a = "Fund A takes 60% of the budget."
+        b = "Fund A takes 60% of the budget. Fund B does too."
+        assert check_pair(a, b, constraints=[self._spec(60, comparator="<=")],
+                          subjects=["team:budget"]) is None
+        strict = check_pair(a, b, constraints=[self._spec(60, comparator="<")],
+                            subjects=["team:budget"])
+        assert strict is not None, (
+            "`< 60` makes a single 60% share impossible, so the longer side is not a "
+            "restatement — the guard must read the comparator, not only the ceiling")
+        assert str(strict.bound) == "60" and "<" in strict.expression
