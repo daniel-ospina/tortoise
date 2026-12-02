@@ -2436,3 +2436,41 @@ def test_a_TAB_or_NEWLINE_inside_the_url_is_REMOVED_like_WHATWG(project, tmp_pat
             json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
         assert mcp_selfcheck._entry_validation_error(entry) is None, (
             f"{url!r} is a URL pi accepts")
+
+
+def test_every_PROBED_exit_carries_the_loader(project, tmp_path, monkeypatch):
+    """Each `check()` arm that REBUILDS the verdict must carry `Verdict.loader`.
+
+    ⛔ MEASURED (review round 14, P2 — the THIRD time this field was dropped): round 9
+    carried it on the successful-PROBE arm only, and the three static-rebuild arms were
+    left unpinned, so reverting them kept the whole suite green while `classify` answered
+    `pi-builtin` and `check(live=True)` answered `''` about the SAME file — on the local
+    stdio shape, which is the ordinary customer install. `Verdict.loader` is this PR's
+    answer to "is this the file that RUNS" (#14904), so a pin per arm is the only thing
+    that makes the next occurrence visible instead of silent.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    layer = home / ".pi" / "agent" / "mcp.json"
+
+    # (a) LOCAL STDIO — the `resolves-unprobed` rebuild.
+    layer.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "type": "stdio", "command": "python3", "args": ["-m", "http.server"],
+        "exposure": "direct", "timeout": 60}}}), encoding="utf-8")
+    static = mcp_selfcheck.classify("pi", project_dir=project)
+    probed = mcp_selfcheck.check("pi", project_dir=project, live=True)
+    assert static.loader == "pi-builtin", static.line()
+    assert probed.loader == static.loader, (
+        f"the local-stdio arm dropped the loader: {probed.status} "
+        f"loader={probed.loader!r}")
+
+    # (b) UNREPRODUCIBLE CREDENTIAL — the other rebuild.
+    layer.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": {"Authorization": ""}}}}), encoding="utf-8")
+    static = mcp_selfcheck.classify("pi", project_dir=project)
+    probed = mcp_selfcheck.check("pi", project_dir=project, live=True)
+    assert probed.loader == static.loader, (
+        f"the no-credential arm dropped the loader: {probed.status} "
+        f"loader={probed.loader!r}")
+    assert static.loader == "pi-builtin", static.line()
