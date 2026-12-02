@@ -2608,6 +2608,20 @@ class TestADisjunctionOnlyVetoesWhenItJoinsTheShares:
         assert check_pair("Either marketing takes 60% of the budget",
                           "or sales takes 70% of the budget.") is None
 
+    def test_the_MIRROR_split_is_refused_too(self) -> None:
+        """⛔ A SPLIT SENTENCE CAN END ON THE CONNECTIVE (#14978 review cycle 2, P2).
+
+        The guard first read only the LEADING spelling, so a captured row that ended
+        on `or` — the same disjunctive sentence, line-wrapped the other way — was
+        summed to `60% + 70% = 130% of one budget` through `nand_candidates` →
+        `writes_nand`. Both spellings are pinned here so neither can be dropped.
+        """
+        assert check_pair("Marketing takes 60% of the budget, or",
+                          "sales takes 70% of the budget.") is None
+        # …and the control: without the connective the same two rows DO conflict.
+        assert check_pair("Marketing takes 60% of the budget.",
+                          "sales takes 70% of the budget.") is not None
+
 
 class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     """The PR's headline evidence figure must be able to RED.

@@ -951,7 +951,8 @@ def check_pair(a: str, b: str, *,
     # (*"Either marketing takes 60 %"* / *"or sales takes 70 %"*) is one sentence, so a
     # side that LEADS with the connective is read as joining them too.
     if (_alternatives_joined(a) or _alternatives_joined(b)
-            or _leads_with_alternative(a) or _leads_with_alternative(b)):
+            or _leads_with_alternative(a) or _leads_with_alternative(b)
+            or _trails_with_alternative(a) or _trails_with_alternative(b)):
         return None
     allowed = None if kinds is None else frozenset(str(k) for k in kinds)
     qa, qb = extract_quantities(a), extract_quantities(b)
@@ -1196,6 +1197,22 @@ def _leads_with_alternative(text: str) -> bool:
     return bool(re.match(r"\s*(?:or|either)\b", text or "", re.IGNORECASE))
 
 
+#: The MIRROR spelling of the same split sentence (#14978 review cycle 2, P2): a
+#: captured span can end on the connective instead of beginning with it, and the
+#: leading test cannot see that side. Measured at the head that added
+#: `_leads_with_alternative`: *"Marketing takes 60 % of the budget, or"* beside
+#: *"sales takes 70 % of the budget."* — ONE disjunctive sentence — was summed to
+#: `60% + 70% = 130% of one budget`, i.e. the fabricated NAND the guard exists to
+#: prevent, through `nand_candidates` -> `writes_nand`. A sentence that ENDS in the
+#: connective is a split disjunction in either spelling, so both are read.
+_TRAILING_ALTERNATIVE = re.compile(r"\b(?:or|either)\s*[,;:]?\s*$", re.IGNORECASE)
+
+
+def _trails_with_alternative(text: str) -> bool:
+    """Whether a SIDE ends on `or` / `either` — the mirror of the leading spelling."""
+    return bool(_TRAILING_ALTERNATIVE.search(text or ""))
+
+
 def _is_restatement(a: str, b: str, pool: str = "",
                     ceiling: Fraction = Fraction(100)) -> bool:
     """Whether two texts are ONE claim, one of them wrapped in attribution.
@@ -1239,7 +1256,9 @@ def _is_restatement(a: str, b: str, pool: str = "",
     # 60% of the budget, OR sales takes 70%"* beside *"sales takes 70%"* — satisfied by its
     # second branch — was written as a NAND, and the `either … or` spelling summed the SAME
     # 70 % with itself (`140% of one budget`).
-    if _alternatives_joined(a) or _alternatives_joined(b):
+    if (_alternatives_joined(a) or _alternatives_joined(b)
+            or _leads_with_alternative(a) or _leads_with_alternative(b)
+            or _trails_with_alternative(a) or _trails_with_alternative(b)):
         return False
     left_text = _comparable(a)
     right_text = _comparable(b)
