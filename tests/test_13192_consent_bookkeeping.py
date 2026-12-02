@@ -798,6 +798,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the clause INTRODUCING the AFTER arm states a different state than the one a "
             "landed close leaves (UNVERIFIED/UNCONFIRMED) — the close LANDED here, so this "
             f"arm may state CLOSED and nothing else: {_fronting!r}")
+        # ⛔ AND THE SAME BLACKLIST MUST COVER THE ARM'S OWN BODY, or it is one-directional
+        # (#14969 review, P1, MEASURED). The check above grades the INTRODUCER only, and the
+        # positive check below accepts `closed` ANYWHERE in the window — so a reword that keeps
+        # `closed` in the introducer and states the WRONG state in the body passed:
+        #   `… record), and, with the state CLOSED, a failure AFTER a close leaves it
+        #    UNVERIFIED with the RECORD defective …`   -> 34 passed, all of them green
+        # which is the exact operator mis-description this arm exists to refuse.
+        # ⛔ The removal is the ONE legitimate use of `unverified` on this arm and nothing more:
+        # the substrate can post a note whose AUTHOR is unproven while the STATE is fine, so
+        # `only its AUTHOR is unverified` is true text this pin must not refuse (the same
+        # false-block the `resolved` exclusion above records, measured). Every other occurrence
+        # is a state claim and is graded.
         # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
         # Every other arm was graded for this — the AT segment, its bracket forms, the
         # skip arm — and the AFTER arm was graded only on its record/remedy families, so
@@ -835,6 +847,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # This arm is reached only after `#${n} was CLOSED` (`auto-file-issue.sh:396`),
         # so CLOSED is the state it must STATE. The positive half is what closes the
         # gap: the shared predicate, not a third grader.
+        _body = re.sub(
+            r"only\s+its\s+AUTHOR\s+is\s+unverified", "",
+            _plain(after[0])[_am.start():], flags=re.I)
+        assert not unnegated_state_terms(_body, r"unverif\w*|unconfirm\w*|uncertain"), (
+            "the AFTER-close clause states the state as UNVERIFIED/UNCONFIRMED outside the "
+            "one place that is true here (the note EXISTS and only its AUTHOR is unproven) — "
+            "the close LANDED, so the STATE is correct and only the RECORD is defective: "
+            f"{_body!r}")
         after_state = unnegated_state_terms(_text_state)
         assert "closed" in after_state, (
             "the AFTER-a-close arm no longer states the state a LANDED close leaves "
@@ -1279,9 +1299,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # 25, P1): in `… , and, with the state CLOSED, a failure AFTER a close …` the
         # fronted `CLOSED` belongs to the AFTER arm but sits BEFORE this arm's end
         # delimiter, so grading it here reported the AT arm as claiming CLOSED (measured).
-        # Trimmed only in that exact introducing shape, and only at the tail.
+        # ⛔ THE BOUNDARY SET IS NOT A HAND-LIST (#14969 review, P2): `[,;.:]` omitted `:`, the
+        # second dash and the ellipsis, all of which `_CLAUSE_BREAK` declares boundaries — so a
+        # ONE-CHARACTER join of the same fronted state (`: with the state closed`, `– with …`,
+        # `… with …`, ` - with …`) red the AT pin on a CORRECT warning (measured, each 1 failed).
+        # That is the false-block class this file exists to prevent, one boundary over. Built from
+        # the same glyphs `_CLAUSE_BREAK` names so the two cannot drift apart again.
+        _AT_TRIM_BOUND = r"(?:[.;:,]|\s*[\u2014\u2013]\s*|\s+-{1,2}\s|\u2026|\))"
         at = re.sub(
-            r"(?:[,;.—]|\.)\s*(?:and\s*,?\s*)?(?:with|given)\s+(?:the|its)\s+state\b[^,;.—]*$",
+            _AT_TRIM_BOUND + r"\s*(?:and\s*,?\s*)?(?:with|given)\s+(?:the|its)\s+state\b"
+            r"[^.;:,\u2014\u2013\u2026]*$",
             "", tail[0])
         #: ⛔ the AT arm's state claim may be FRONTED before its label (#14969 review
         #: round 25, P1): `the state is left UNVERIFIED by a close whose RESPONSE did not
