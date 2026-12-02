@@ -104,9 +104,14 @@ leaves the response unchanged is **not** a gate failure, but must be recorded.
 > CONTAINER rows move it: 91 (68 + 23) → 97 (60 + 37) → 103 (59 + 44) → 108 (55 + 53) →
 > **108** (48 + 60) → **108** (46 + 62) → **108** (44 + 64) → **108** (42 + 66) → **108** (40 + 68)
 > → **112** (39 + 73), the last move being the only one since batch 1 that ADDS rows (lane P7
-> registered four approved target names and retired five doors).
+> registered four approved target names and retired five doors). ⛔ TWO waves then moved the split
+> WITHOUT moving the served total, then moved it: lane P11 retired nine doors FORWARD (39 − 9 =
+> **30** live, 73 + 9 = **82** shims, still 112 served), and lane P12 ARCHIVED `tortoise_query` and
+> `tortoise_org_create` — names GONE rather than retired — 30 − 2 = **28** live with the 82 shims
+> untouched, so at this head it is **110 served = 28 live + 82 retired-forward shims**.
 > So the served arithmetic is 99 − 5 + 1 − 4 + 6 + 6 + 5 + 4 = **112**, and the live arithmetic is
-> 68 − 14 + 6 − 7 + 6 − 9 + 5 − 7 − 2 − 2 − 2 − 2 + 4 − 5 = **39**. The target remains **27**.
+> 68 − 14 + 6 − 7 + 6 − 9 + 5 − 7 − 2 − 2 − 2 − 2 + 4 − 5 = **39** at lane P7; after lane P11's nine
+> forward retirements and lane P12's two archives it is **28** live / **82** shims = **110**. The target remains **27**.
 
 **GENERATED — see `docs/product/bridge-table.md`**, produced by
 `uv run python tools/bridge_table.py`.
@@ -138,8 +143,8 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 > rather than a silent drift. The note that used to sit here — that the split had **no generator**
 > and so could not be re-derived without re-bucketing by hand — is false: the generator emits
 > exactly this split.
-> What the counts are OVER: the **served** registry, i.e. the **39** live tools plus the **73**
-> retired-forward names that still answer through the #3883 shim (39 + 73 = the 112 above). Those
+> What the counts are OVER: the **served** registry, i.e. the **28** live tools plus the **82**
+> retired-forward names that still answer through the #3883 shim (28 + 82 = the 110 above). Those
 > two halves are what #11609's door-retirement waves and its confidence-arms wave moved (55 live /
 > 53 retired shims before any of them), so read them from
 > this tree, not from an earlier wave's arithmetic. `Retired: 0` is the no-destination sense

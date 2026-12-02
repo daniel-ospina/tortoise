@@ -1019,8 +1019,9 @@ class TestProtectedDoorsStayLive:
     false, the second on the #9660 ruling that keeps `tortoise_delete` and widens it — FIVE
     by lane P7 in the change that registered their destinations, NINE (the whole envelope
     category) by lane P11 in the change that applied `_row_section_envelope` at the
-    container boundaries, and the LAST ONE by lane P12, which ARCHIVED `tortoise_query`
-    — so `25 − 2 − 2 − 2 − 2 − 5 − 9 − 1 = 1`, and the population at this head is ONE
+    container boundaries, and the LAST TWO by lane P12, which ARCHIVED `tortoise_query`
+    (the paged destination) and `tortoise_org_create` (no MCP destination at all)
+    — so `25 − 2 − 2 − 2 − 2 − 5 − 9 − 2 = 1`, and the population at this head is ONE
     (`tortoise_ingest`, held by `NO_CONTAINER_YET`) and NONE of it carries a retaining
     PROPERTY (`PROTECTED` is empty). Every name in the two tables is read back from the
     code below — none is a name that only appears in a table, which is the weaker

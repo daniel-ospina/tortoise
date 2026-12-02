@@ -31267,10 +31267,10 @@ class TortoiseSDK:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on "
                     f"mode={mode!r} — that arm reads the exact accessor, which applies no "
-                    f"confidence floor, no ordering, no entity type and no filters, so the "
-                    f"value would be DROPPED and the rows served as if it applied (#12500, "
-                    f"#12372, #12455). Use mode='hybrid' for the knobs it applies, or "
-                    f"omit {'/'.join(dropped)} to read the exact population.")
+                    f"confidence floor, no ordering and no entity type (and `filters=` only "
+                    f"on `full_text`), so the value would be DROPPED and the rows served as "
+                    f"if it applied (#12500, #12372, #12455). Use mode='hybrid' for the knobs "
+                    f"it applies, or omit {'/'.join(dropped)} to read the exact population.")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,

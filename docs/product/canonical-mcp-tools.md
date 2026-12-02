@@ -660,8 +660,9 @@ inside `index_files`.
 ⛔ **`query` was ARCHIVED on 2026-12-01 (#11609 lane P12), so it is no longer a row.**
 The sentence above keeps naming it because the closure it describes is what routes the two
 retired pointers, and both still map: they name
-`search_knowledge`'s `mode="full_text"` / `mode="tag"` arms, whose `full_text` arm delegates to
-row 2's `list_knowledge`, and that container runs the
+`search_knowledge`'s `mode="full_text"` / `mode="tag"` arms — the `full_text` arm delegates to
+row 2's `list_knowledge` (which runs `_paginated_query`), while the `tag` arm runs
+`_query_points_by_tag`, the same two accessors the
 same `_paginated_query` / `_query_points_by_tag` accessors. Archiving `query` removed a
 CONTAINER, not a capability.
 
