@@ -1326,33 +1326,70 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         "extra_event_ids", "reason", "reordered_event_ids", "graph_by_type",
         "record_by_type", "record_only_reading", "unorderable_seqs",
     }
-    def _merge_dicts(value: ast.expr | None) -> list[ast.expr]:
-        if not isinstance(value, ast.Dict):
-            return []
-        return [k for k in value.keys if k is not None]
+    # ⛔ …AND THE CARRIER LIST WAS STILL ONE SHORT — THREE TIMES (round-36 review, P2). The
+    # collection above read `verdict` by NAME, from four statement shapes, and returned
+    # `[]` for anything it could not parse, so all three of these were GREEN with the
+    # harmful instruction re-published (measured):
+    #   * `verdict.__setitem__(<key>, …)` — a positional key (the arm beside it, for
+    #     `setdefault`, is positional; `__setitem__` was simply not in the set);
+    #   * an ALIAS — `alias_v = verdict; alias_v[<key>] = …` (the subscript's value is not
+    #     `Name("verdict")`), which is how a two-line edit defeats a name-based scan;
+    #   * `verdict |= <name>` / `verdict.update(<name>)` — a non-`Dict` operand
+    #     contributed NO keys and said nothing, i.e. it failed OPEN.
+    # So: the set of names that ARE the dict is computed (including one-hop aliases), and
+    # an operand whose keys cannot be read is a FAILURE, not an empty contribution.
+    verdict_names = {"verdict"}
+    bindings: list[tuple[str, ast.expr | None]] = []
+    for node in ast.walk(record_tree):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            bindings.append((node.targets[0].id, node.value))
+        elif (isinstance(node, (ast.AnnAssign, ast.NamedExpr))
+              and isinstance(node.target, ast.Name)):
+            bindings.append((node.target.id, node.value))
+    growing = True
+    while growing:              # transitive: `a = verdict; b = a; b[k] = …`
+        growing = False
+        for name, value in bindings:
+            if (name not in verdict_names and isinstance(value, ast.Name)
+                    and value.id in verdict_names):
+                verdict_names.add(name)
+                growing = True
+
+    def _is_verdict(node: ast.expr | None) -> bool:
+        return isinstance(node, ast.Name) and node.id in verdict_names
+
+    def _dict_keys(operand: ast.expr | None, what: str) -> list[ast.expr]:
+        if not isinstance(operand, ast.Dict):
+            raise AssertionError(
+                f"{what} merges a non-Dict operand ({ast.dump(operand) if operand else None}"
+                ") — its keys cannot be read, so this scan cannot say which keys it adds; "
+                "spell the keys in a literal here or extend this pin deliberately")
+        return [k for k in operand.keys if k is not None]
 
     key_exprs: list[ast.expr] = []
     for node in ast.walk(record_tree):
-        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
-                and node.value.id == "verdict"):
+        if isinstance(node, ast.Subscript) and _is_verdict(node.value):
             key_exprs.append(node.slice)
         elif (isinstance(node, ast.Assign) and len(node.targets) == 1
-              and isinstance(node.targets[0], ast.Name)
-              and node.targets[0].id == "verdict"):
-            key_exprs.extend(_merge_dicts(node.value))       # the initial literal
-        elif (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr)
-              and isinstance(node.target, ast.Name) and node.target.id == "verdict"):
-            key_exprs.extend(_merge_dicts(node.value))       # `verdict |= {…}`
+              and _is_verdict(node.targets[0])):
+            key_exprs.extend(_dict_keys(node.value, "the initial verdict literal"))
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr) \
+                and _is_verdict(node.target):
+            key_exprs.extend(_dict_keys(node.value, "`verdict |= …`"))
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and isinstance(node.func.value, ast.Name)
-              and node.func.value.id == "verdict"
-              and node.func.attr == "update"):
-            key_exprs.extend(_merge_dicts(node.args[0] if node.args else None))
+              and _is_verdict(node.func.value)
+              and node.func.attr in {"update", "__setitem__", "setdefault"}
+              and node.args):
+            first = node.args[0]
+            if node.func.attr == "update":
+                key_exprs.extend(_dict_keys(first, "`verdict.update(…)`"))
+            else:
+                key_exprs.append(first)                      # positional key
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and isinstance(node.func.value, ast.Name)
-              and node.func.value.id == "verdict"
-              and node.func.attr == "setdefault" and node.args):
-            key_exprs.append(node.args[0])                   # positional key
+              and _is_verdict(node.func.value) and node.func.attr == "update"
+              and node.keywords):
+            key_exprs.extend(ast.Constant(value=kw.arg) for kw in node.keywords)
     computed = [node for node in key_exprs
                 if not (isinstance(node, ast.Constant) and isinstance(node.value, str))]
     assert not computed, (
@@ -1738,6 +1775,51 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     assert "FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id)" in sql
 
 
+def _strip_sql_comments(source: str) -> str:
+    """`source` with every `--` comment removed, and nothing else touched.
+
+    ⛔ A COMMENT IS A LEXICAL FACT, NOT A REGEX (round-36 review, P2). The first cut
+    dropped whole lines that began with `--`, which let an INLINE comment hide a form
+    from the DDL scan; the second cut stripped from the first `--` on every line, which
+    CUT THROUGH string literals and `$tag$` bodies — so a migration whose notice text
+    contained `--` lost the DDL that followed it on that line, turning a red into a
+    green (measured). This walks the text once, tracking `'…'` (with `''` doubling) and
+    `$tag$…$tag$` quoting, and only treats `--` as a comment outside both. Line ends are
+    preserved so the whitespace collapse downstream still sees word boundaries.
+    """
+    out: list[str] = []
+    index, quote = 0, None
+    while index < len(source):
+        if quote is None:
+            if source.startswith("--", index):
+                while index < len(source) and source[index] != "\n":
+                    index += 1
+                continue
+            tag = re.match(r"\$[A-Za-z_0-9]*\$", source[index:])
+            if tag:
+                quote = tag.group(0)
+                out.append(quote)
+                index += len(quote)
+                continue
+            if source[index] == "'":
+                quote = "'"
+        elif quote == "'":
+            if source[index] == "'":
+                if source[index + 1:index + 2] == "'":
+                    out.append("''")
+                    index += 2
+                    continue
+                quote = None
+        elif source.startswith(quote, index):
+            out.append(quote)
+            index += len(quote)
+            quote = None
+            continue
+        out.append(source[index])
+        index += 1
+    return "".join(out)
+
+
 def test_the_home_carries_no_cap_and_no_retention_rule():
     """The route's own out-of-scope list, made checkable: this migration adds none.
 
@@ -1753,13 +1835,17 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # scan below — `assert not forms` fails OPEN on an empty match, so nothing else
     # caught it. Inline `--` comments are ordinary migration style in this repo (74 of
     # them under `supabase/migrations/`), so this is a live shape, not a hypothetical.
-    text = MIGRATION.read_text(encoding="utf-8")
-    raw = "\n".join(re.sub(r"--[^\n]*", "", line) for line in text.splitlines()).lower()
-    if any(marker in text for marker in ("'--", "--'")):
-        raise AssertionError(
-            "this migration puts a `--` inside a string literal, where stripping it would "
-            "corrupt the DDL this scan reads — re-read the scan before changing the "
-            "migration's text")
+    # ⛔ …AND A `--` INSIDE A STRING IS NOT A COMMENT (round-36 review, P2 — a REGRESSION
+    # the round-35 strip introduced). `re.sub(r"--[^\n]*", "", line)` cut from the FIRST
+    # `--` on a line, so a benign notice string ('note: a -- b') swallowed the rest of
+    # that line — including real DDL — and turned a RED into a GREEN for exactly the
+    # trigger forms rounds 33-34 closed (measured: the OLD whole-line filter reported
+    # `forms = ['trigger']`, the round-35 strip reported `[]`). The strip is a small
+    # scanner now: `--` is a comment only OUTSIDE a `'…'` literal (with `''` doubling)
+    # and outside a `$tag$…$tag$` body, so nothing inside a literal is ever cut and the
+    # separate `'--`/`--'` guard is unnecessary (it also fired on a COMMENT that merely
+    # mentioned the shape, which is a false positive with no DDL behind it).
+    raw = _strip_sql_comments(MIGRATION.read_text(encoding="utf-8")).lower()
     # ⛔ A LINE BREAK IS NOT A NEW STATEMENT (round-29 review, P2). Joining the lines
     # with `\n` left every MULTI-WORD token line-local, so a DDL-formatted
     # `DELETE\n    FROM` (or a double space) walked straight through `"delete from"` —
