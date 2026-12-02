@@ -354,7 +354,7 @@ says *"nothing moved"* while the business changed.
    more, e.g. a 3-input operator that loses one), with **no record and no log line at all**. (Below two inputs,
    nothing is priced either way — `_update_factor` returns.) ⛔ **Draft is the same silence arriving through a
    second condition rather than an ending**: the participation test is `not is_terminal and (status != "draft" or
-   include_draft) and not is_operator_shaped` (`ep.py:2307-2310`) with `include_draft` defaulting to `False`
+   include_draft) and not is_operator_shaped` (`ep.py:2308-2310`) with `include_draft` defaulting to `False`
    (`ep.py:1977`), so a **draft** input degenerates a 2-input operator exactly as a terminal one does — and draft
    is precisely the state an extraction write produces (`#14934`). ⛔ **And on a direct edge the loss is total:**
    the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2005-2008`, applied as a WHERE predicate at
@@ -416,16 +416,26 @@ says *"nothing moved"* while the business changed.
    measurement belongs to the **D4 corpus** (§2.6 item 2), **not** to §7, whose nine steps measure the
    option-ranking case only and state explicitly that the chain case is not demonstrated there.
 
-**Each precondition carries a verdict — and one of them is read-only.** Item 1 → `basis: "unknown-chain"`: the
-reading cannot name a moved link, because nothing propagated. Item 2 → `basis: "unknown-chain"` for the same
-reason, when the link is inert (`-`) or reversed (`<-`). Item 3 → `basis: "measured"`, because the numbers *were*
-taken — so the reading must then **name the masked link**, not report the far end alone and let the reader conclude
-the chain is healthy. ⛔ **`unknown-chain` is a read-only verdict, and the design must say so:** §4.2's recording
-rule fires a log line only when the sweep produced a **change**, and a **fully** defeated chain produces none — so
-no `CommitmentSupportMoved` line can carry it *for a fully-defeated chain*. (A **partly** defeated chain is a
-different case: one link moved, so a line is emitted, and its `basis` may legitimately read `unknown-chain`.)
-Giving a fully-defeated chain a log line is a change to §4.1's recording rule, not a
-wording fix.
+**Each precondition carries a verdict, and two of them are different kinds of non-health.** Items 1 and 2 are
+checked **first and dominate**: if either holds, `basis` is `unknown-chain` and `state` is `unknown`, whatever item
+3 would say; item 3's report is emitted only when both are clean. ⛔ **The overlap is the ordinary case, not an
+edge one** — item 1's own example (a superseded `goal`) sits on a chain whose arrows are one-way extraction
+defaults (item 3's case), so a rule without a precedence order loses whichever requirement the implementer checked
+second.
+
+The verdicts, and why each is not the healthy one: **items 1 or 2 → `basis: "unknown-chain"`**, because the
+reading cannot name the link that should have moved — either nothing propagated, or propagation ran **without**
+the dead input (the runs-on-survivors arm), or (for `<-`) into the **wrong slot**. **Item 3 → `basis:
+"partial"` with a populated `masked[]`**: the numbers *were* taken, so reporting them as healthy (`measured`) is
+precisely the false sentence, and the masked links must be named rather than implied.
+
+⛔ **A fully defeated chain emits no `CommitmentSupportMoved` line at all**, and that is a property of §4.2's
+recording rule rather than of this section: a line is written only when the sweep produced a **change**, and a chain
+in which nothing could propagate produces none. Giving a fully-defeated chain a log line is a change to §4.2's
+recording rule, not a wording fix — which is why `unknown-chain` is absent from that payload's enum while
+`partial` is present. **A partly defeated chain is the different case**: one link moved, so a line *is* emitted —
+and its `basis` is `partial` with `masked[]`, **not** `unknown-chain`, because `unknown-chain` is the verdict of a
+chain that could not move at all.
 
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
@@ -724,10 +734,13 @@ here; whether it arrives automatically on every read or only on request is §4.5
 
 ```jsonc
 "support": {
-  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the derivation rule is NOT yet
-                                                                        //   specified; recorded as an open finding on `#14404`
-                                                                        //   (a band or a branch chosen here would be a design
-                                                                        //   decision, not a wording fix).
+  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the BAND that separates
+                                                                        //   moved-for / within-noise / moved-against is
+                                                                        //   NOT yet specified (an open finding on #14404;
+                                                                        //   choosing one here would be a design decision,
+                                                                        //   not a wording fix). The ONE branch that is
+                                                                        //   decided is `basis: "unknown-chain"` => `state:
+                                                                        //   "unknown"` — §2.5.1 forces it, so it is not a band.
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
   "since_basis": "commitment" | "first-observation",   // what "since" dates — see below, and it is never
                                                        //   upgraded to "commitment" after the fact
@@ -737,14 +750,22 @@ here; whether it arrives automatically on every read or only on request is §4.5
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
-  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on (§4.2's
-                                                                         //   ep_state rules). "unknown-chain" is
-                                                                         //   §2.5.1's silently-defeated chain —
-                                                                         //   report the finding, never "nothing moved",
-                                                                         //   and it excludes `state: "within-noise"`
-                                                                         //   (the claim §2.5.1 forbids) — a constraint on
-                                                                         //   the derivation above, not the band, which stays
-                                                                         //   `#14404`'s open decision.
+  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on:
+                                                                         //   measured      — every link in `chain[]` was read;
+                                                                         //   partial       — some were read and at least one could
+                                                                         //                   not be (see `masked[]`, §2.5.1 item 3);
+                                                                         //   baseline-only — §2.6 came back no (no date or chain);
+                                                                         //   unknown-chain — §2.5.1 items 1–2: NOTHING in the chain
+                                                                         //                   could propagate. READ-ONLY — a fully
+                                                                         //                   defeated chain emits no
+                                                                         //                   `CommitmentSupportMoved` line — and it
+                                                                         //                   FORCES `state: "unknown"`, never
+                                                                         //                   `within-noise` (the "nothing moved" reading
+                                                                         //                   §2.5.1 forbids). A constraint on the
+                                                                         //                   derivation, not the band, which stays
+                                                                         //                   `#14404`'s open decision.
+  "masked": [{"id": "pt_…", "link": "direction"}]   // present iff `basis` is "partial": the links that could not be
+                                                      //   read, and which §2.5.1 precondition masked each one.
 }
 ```
 
@@ -773,7 +794,7 @@ movement *since the commitment* is the false sentence this whole reframe exists 
 reader. This is a technical consequence of the requirement, it is additive, it contradicts no recorded ruling, and
 the fallback is honest rather than silent.
 
-⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
+⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), `support`
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
 reads as *"support is fine"*, which is the one inference this must never license.
 
@@ -915,7 +936,10 @@ and §4.2 records that too, because the log is inclusive).
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
-    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§4.5.1)
+    "basis":           "measured",   // one of: measured | partial | baseline-only (§2.5.1: "unknown-chain" is a
+                                  //   READ-ONLY verdict — a defeated chain produces no change, so it never
+                                  //   reaches this line)
+    "masked":          [{"id": "pt_…", "link": "direction"}],   // iff basis is "partial" (§4.5.1)
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
