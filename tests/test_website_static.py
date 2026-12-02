@@ -3352,8 +3352,12 @@ def _deploy_workflow() -> dict:
     ⛔ NOT CACHED, and the docstring here said "one load, shared by the pins"
     until a review measured it: there is no cache, so
     `test_the_preflight_asserts_the_product_page_before_any_skip_arm` alone parses
-    this ~120 KB workflow **three** times (361,950 bytes) through
-    `_deploy_preflight_step()`, `_verify_legal_job()` and `_deploy_step(…)`.
+    this workflow **three** times (via `_deploy_preflight_step()`,
+    `_verify_legal_job()` and `_deploy_step(…)`). An earlier revision quoted a
+    byte total for those three parses; a review showed the number matched no
+    commit in this branch, which is the same class of unverified figure the
+    surrounding pins exist to catch — so it is gone rather than re-derived by
+    hand.
 
     A module-level cache is deliberately NOT the fix: these pins are
     MUTATION-tested by rewriting the workflow on disk and re-running them, and a

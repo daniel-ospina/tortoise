@@ -1809,7 +1809,7 @@ jobs:
       - name: Effective-date comparison (warn-only)
         if: always()
         run: |
-          SERVED_DATE=$(curl -s https://premiselabs.co/privacy | grep -oP 'Effective date:\s*\K\d{4}-\d{2}-\d{2}' || true)
+          SERVED_DATE=$(curl -s --max-time 20 https://premiselabs.co/privacy | grep -oP 'Effective date:\s*\K\d{4}-\d{2}-\d{2}' || true)
           DEPLOY_DATE=$(git log -1 --format=%cs 2>/dev/null || true)
           echo "served effective date: ${SERVED_DATE:-<not found>}"
           echo "deploy commit date:   ${DEPLOY_DATE:-<not found>}"
