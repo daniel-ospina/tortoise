@@ -188,10 +188,18 @@ _STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
 #: reads the narrow list. The difference is written down HERE rather than discovered
 #: again, and the narrow list is deliberately fail-CLOSED (a refused correct artifact),
 #: never fail-open.
-#: ⛔ `unless` IS IN BOTH. It is accepted as a conditional by the predicate's `_COND_WORD`,
-#: so leaving it out of the denial vocabulary refused a CORRECT sub-case
+#: ⛔ `unless` IS IN BOTH, AND THAT IS A TRADE WITH A COST, STATED (#14969 review round
+#: 11). It is accepted as a conditional by the predicate's `_COND_WORD`, so leaving it out
+#: of the denial vocabulary refused a CORRECT sub-case
 #: (`(unless the PATCH landed, the issue stays OPEN and no later tick writes the record)`,
-#: measured) — the same false-block `cannot` had, one conditional word over.
+#: measured) — the same false-block `cannot` had, one conditional word over. The price is
+#: the residual class above, one word over: a hedge that binds the CLAUSE rather than the
+#: state term now excuses a flat `it leaves the issue OPEN`
+#: (`… unless you disagree, it leaves the issue OPEN`, measured GREEN at the head that
+#: added `unless`, RED before it). A clause-bounded `_NEG_WORD` would reinstate the false
+#: block (measured), so the two are ONE trade and there is no bounded rule that separates
+#: them — the false-block direction is the more likely of the two in a reword, and a
+#: refused correct artifact is the failure class this file exists to prevent.
 _NEG_GOVERNS = r"no|not|never|nobody|neither|nor|without|cannot|can't|unless"
 _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
@@ -766,10 +774,51 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: because the legal guard's own `,` sits INSIDE it (`if the PATCH landed, it is
         #: CLOSED and no later tick writes the record`) and splitting there graded the
         #: guard's own tail — a FALSE BLOCK on the artifact the file exists to protect
-        #: (measured, both directions). Recorded here so the next reader gets the trade
-        #: rather than rediscovering it: an em dash, `;`, `:` or any connective closes it.
+        #: (measured, both directions). An em dash, `;`, `:` or any connective CLOSES it;
+        #: a connective ABSENT from `_CLAUSE_CONNECTIVES` (`plus`, `thereby`, `whereby`,
+        #: `also`, `whilst`) does NOT — that is the same miss, one word over, and the list
+        #: is the whole of what closes it.
+        #: ⛔ THE BRACKET HAS THE SAME TRADE, AND ITS COST IS THE MIRROR (#14969 review
+        #: round 11). Without `\(` a claim inside a following parenthetical was deleted
+        #: (`… retried (the issue stays OPEN) and …`, measured GREEN), so the bracket IS
+        #: a boundary; the price is the shape measured at `6bdd0b4fc9` — a conditional
+        #: whose OWN parenthetical cut the guard before its consequent and graded
+        #: `(if the PATCH landed (as the response would say) it is CLOSED …)` as a claim
+        #: (a FALSE BLOCK). `_guard_end` pays neither: a BALANCED bracket belongs to the
+        #: guard, an UNBALANCED one is a boundary.
         _ASSERT_START = re.compile(
             rf"[.;:]|\s*—\s*|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
+
+        def _guard_end(rest: str) -> int | None:
+            """Where the conditional's own text stops, or `None` if it runs to the end.
+
+            A `\(` that CLOSES inside `rest` and states no STATE TERM opens a parenthetical
+            belonging to the conditional (`if the PATCH landed (as the response would say)
+            it is CLOSED`), so the scan steps over it and looks for the next boundary. A
+            parenthetical that DOES state one is an assertion of its own
+            (`… it is retried (the issue stays OPEN) and …`, measured GREEN when this
+            stepped over every balanced bracket), and an unclosed `\(` starts a new
+            assertion too — both end the guard.
+            """
+            i = 0
+            while True:
+                m = _ASSERT_START.search(rest, i)
+                if m is None:
+                    return None
+                if m.group(0) == "(":
+                    depth = 0
+                    for j in range(m.start(), len(rest)):
+                        depth += {"(": 1, ")": -1}.get(rest[j], 0)
+                        if depth == 0:
+                            break
+                    else:
+                        return m.start()     # never closes: a new assertion
+                    if re.search(rf"\b(?:{_STATE_TERMS})\b", rest[m.start():j + 1], re.I):
+                        return m.start()     # it claims a state: not the guard's
+                    i = j + 1                # a hedge inside the guard
+                    continue
+                return m.start()
+
 
         def _drop_conditional_clauses(text: str) -> str:
             out = []
@@ -782,8 +831,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                     out.append(seg)
                     continue
                 rest = seg[m.start():]
-                end = _ASSERT_START.search(rest)
-                guard, tail = (rest[:end.start()], rest[end.start():]) if end else (rest, "")
+                end = _guard_end(rest)
+                guard, tail = (rest[:end], rest[end:]) if end is not None else (rest, "")
                 out.append(seg[:m.start()] + ("" if _is_true_sub_case(guard) else guard) + tail)
             return "".join(out)
 
