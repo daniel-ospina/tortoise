@@ -91,6 +91,40 @@ The reaper refuses, deliberately, and the schedule passes **no** `--test-org`,
 | `refused-unreadable` | emptiness could not be read for N graphs | the sweep is partly blind; that is a defect in the sweep |
 | `resident total … above the stated band` | the leak outpaces the sweep | #13218 territory: the test orgs themselves. Do not raise the band to silence it |
 
+⛔ **A ledger warning is not a red (#13192).** The last step — resolve the
+adjudication issue after a clean sweep — is BOOKKEEPING, and it runs only on a
+green verdict. When its dedupe search cannot be read (a transient
+`gh api search/issues` failure, measured at ~1 tick in 8 on 2026-12-01/02) the
+incident stays **OPEN** and the next green run retries, so the step warns,
+
+```text
+::warning::the adjudication ledger could not be resolved (exit N) — the sweep
+itself is GREEN; a failed search closes nothing (the issue stays OPEN), and a
+failure AFTER a close leaves it CLOSED (no resolution note, or a note whose
+author could not be verified) (#13192)
+```
+
+and the run stays **green**. The line separates the classes that differ in
+consequence, because only one is self-healing: a **failed search** closes nothing
+and the next green tick retries; a failure **AFTER** a successful close is the
+resolution COMMENT failing or its WRITE-AUTHOR assertion (`af_actor_ok`, the #2706
+non-Actions-token case), so that issue is CLOSED — with no resolution note, or with
+one whose author could not be verified — and read the run's log for which one fired
+before assuming anything retries.
+
+The substrate's own diagnostics for this failure are `::error::` workflow commands
+(`issue search failed …`, `ledger search failed …`). The step captures them and
+re-emits them behind a literal `[ledger]` marker, so they stay in the log as
+evidence but do NOT annotate the run red. ⛔ **Indenting them would not be enough** —
+the runner trims leading whitespace *before* it matches a workflow command
+(`ActionCommand.TryParseV2`), so only a non-whitespace prefix is inert. A green
+`reap` therefore shows its bookkeeping complaint as a `[ledger]` line plus the
+`::warning::` above, never as a red annotation (a genuine substrate `::warning::`
+is passed through, because on this path a warning IS a warning). Look for a red of the sweep's own arms in
+the table above; a run whose only complaint is that warning measured a HEALTHY
+estate. (The filing arm is the opposite and stays loud: on a red reading, a `file`
+that cannot search REFUSES rather than risk a duplicate.)
+
 ## Rehearsing by hand
 
 `workflow_dispatch` with `execute: false` runs plan + verify only and creates
@@ -127,3 +161,17 @@ band statement false.
 - **Refused graph names appear in the artifact and the job summary.** Graph names
   are org-id derived, not credentials; withholding them would defeat the
   adjudication the refusal asks for.
+- **A failed ledger search leaves only a warning (#13192).** The resolve leg is
+  bookkeeping on a green sweep, so its failure is a `::warning::` on the run page
+  and never a red — the substrate's `::error::` diagnostics are re-emitted behind a
+  `[ledger]` marker so they do not annotate the run either (indentation alone is
+  not inert: the runner trims it before matching a command). Consequence, stated rather than implied: a `search/issues`
+  outage lasting many ticks reads as one warning line per tick with the run still
+  green — the incident issue stays OPEN (fail-closed, nothing is closed wrongly),
+  and no counter records how many ticks the ledger was unreadable. The ONE
+  exception in the other direction is a failure AFTER the close took (the
+  resolution COMMENT, or its write-author assertion): that issue is CLOSED — with
+  no note, or with one whose author could not be verified — and nothing
+  re-surfaces it (the next recurrence files a fresh issue, as #8841 intends). The substrate
+  discards `gh`'s stderr (`2>/dev/null` in `af_open_issue`), so the HTTP cause of
+  each failure is not recoverable from the log either.
