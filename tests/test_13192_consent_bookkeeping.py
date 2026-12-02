@@ -1866,8 +1866,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         resolve closes nothing).
 
         Discriminating: with the guard replaced by a bare `errf="$(mktemp)"`, this
-        step exits 1 here (measured: `mktemp: failed to create file via template …`),
-        while every other pin in this file stays green."""
+        step exits 1 here (measured: `mktemp: failed to create file via template …`) —
+        and so does `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`, which
+        drives the same unusable-`$TMPDIR` shape (measured: 2 failed, 35 passed). This pin
+        is therefore NOT the only killer of that mutant; an earlier cut of this docstring
+        claimed it was (round 31, P2)."""
         stub, _calls = _stub(tmp_path, 1)
         done = _bash(_script(), cwd=ROOT, env={
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
@@ -1933,7 +1936,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
 
         MUTANT that reverts the fix: drop any ONE of the three `|| true` guards on this path
         (`done < "$errf" || true`, the `mktemp`-failure warning, the per-title warning) — this pin
-        then exits 1, and every other test in this file stays green (measured, all three).
+        then exits 1. ⛔ NOT ALONE, AND AN EARLIER CUT OF THIS DOCSTRING SAID IT WAS (round 31, P2;
+        the same false-exclusivity class as the two docstrings corrected beside it —
+        no line numbers here, because they drift and that is this file's own rule): dropping `done < "$errf" || true` reds
+        THIS pin AND `test_a_broken_log_stream_cannot_abort_the_green_arm` (2 failed, 35 passed);
+        dropping the per-title warning's guard does the same (2 failed, 35 passed); dropping the
+        `mktemp`-failure warning's guard reds THIS pin alone (1 failed, 36 passed).
         """
         stub, _calls = _stub(tmp_path, 1)
         base = {k: v for k, v in os.environ.items()
