@@ -1538,11 +1538,13 @@ jobs:
           HOP_CODE="${HOP%% *}"
           HOP_LOC="${HOP#* }"
           # curl's `%{redirect_url}` is already ABSOLUTE (resolved against the
-          # effective URL), so there is no relative form to normalize here. The one
-          # tolerance that remains is a trailing slash; another host or path is never
-          # accepted (a `/tortoise` relative form would resolve back onto THIS host —
-          # a second hop off the fixture, which the suite forbids as well).
-          HOP_NORM="${HOP_LOC%/}"
+          # effective URL), so there is no relative form to normalize here, and
+          # NOTHING is normalized: the comparison is exact. ⛔ A trailing-slash
+          # tolerance is not a tolerance — `https://premiselabs.co/tortoise/`
+          # answers its OWN 301 onto the slashless URL (measured), so accepting it
+          # approves a TWO-hop chain while this step reports one hop, and
+          # `tests/e2e/test_legal_pages.py::test_middleware_root_rewrites` pins the
+          # landing string exactly (`== "https://premiselabs.co/tortoise"`).
           if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then
             echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#657/#540: a stale subdomain never reds this job)"
             exit 0
@@ -1551,11 +1553,11 @@ jobs:
             echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, or a stale CNAME onto the legacy project) — tortoise.* tests skipped (#657/#540)"
             exit 0
           fi
-          if [ "$HOP_NORM" != "https://premiselabs.co/tortoise" ]; then
+          if [ "$HOP_LOC" != "https://premiselabs.co/tortoise" ]; then
             echo "::error::tortoise.premiselabs.co/ answers 301 but redirects to '$HOP_LOC' — the host map must land on https://premiselabs.co/tortoise in ONE hop, and this host ANSWERED, so this is the deploy's map and not stale DNS"
             exit 1
           fi
-          MARKER_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-root-marker.html"
+          ROOT_MARKER_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-root-marker.html"
           # ⛔ NOT fail-open, and not warn-only: the correct 301 above already
           # proves the host is reachable and Function-backed, so a target that does
           # not answer 200 is THIS deploy's problem, not propagation (#657/#540
@@ -1563,7 +1565,7 @@ jobs:
           # a single blip does not red the job: 3 attempts, 5s apart.
           TARGET_CODE=""
           for attempt in 1 2 3; do
-            TARGET_CODE=$(curl -s --max-time 20 -o "$MARKER_FILE" -w '%{http_code}' https://premiselabs.co/tortoise || true)
+            TARGET_CODE=$(curl -s --max-time 20 -o "$ROOT_MARKER_FILE" -w '%{http_code}' "$HOP_LOC" || true)
             if [ "$TARGET_CODE" = "200" ]; then break; fi
             echo "the 301's target (premiselabs.co/tortoise) → '${TARGET_CODE:-no answer}' (attempt $attempt/3)"
             if [ "$attempt" -lt 3 ]; then sleep 5; fi
@@ -1572,8 +1574,19 @@ jobs:
             echo "::error::the 301's target https://premiselabs.co/tortoise answered '${TARGET_CODE:-no answer}' after 3 attempts — every redirect in the map must land on a 200 in the same deploy (a 301 that does not is a burned, browser-persistent redirect)"
             exit 1
           fi
-          ROOT_MARKER=$(cat "$MARKER_FILE" 2>/dev/null || true)
-          if echo "$ROOT_MARKER" | grep -qF 'data-page="product"'; then
+          # ⛔ GREP THE FILE, NEVER A PIPE. `echo "$body" | grep -qF` makes grep
+          # exit at the first match — line 2 of the real 43,517-byte document — so
+          # `echo` takes SIGPIPE and, under `pipefail`, the PIPELINE's status is
+          # 141: the `if` takes the else branch and this gate reds a deploy that
+          # served the marker. Measured with the real 43,517-byte document as the
+          # served body, under `bash -eo pipefail`: 4/20 and 6/20 red in one lane,
+          # 3/10 and 13/20 in the review — never zero, and the fraction moves with
+          # machine load because it is a race. Under the `bash -e` this job
+          # currently records (`shell: /usr/bin/bash -e {0}`) it was 0/10, i.e.
+          # correct today by SHELL MODE alone — exactly the "assertion that cannot
+          # pass on a correct deploy" class this change removes. Reading the file
+          # removes the pipe, so the race does not exist: 0/30 after this fix.
+          if grep -qF 'data-page="product"' "$ROOT_MARKER_FILE" 2>/dev/null; then
             echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
             echo "host preflight green — the tortoise.* tests are enabled"
           else
