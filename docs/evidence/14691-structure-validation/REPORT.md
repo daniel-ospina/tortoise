@@ -1277,7 +1277,7 @@ of the site they were written at.
 ⛔ **THE SITE MOVED A TENTH TIME, ON THE `origin/main` REBASE TO `41159f1c3f` — `63078-63173` (main's own
 head) → `63117-63213`, and for the first time the ENDS do NOT share the delta.** The start moves a
 further `+39`, and its cause is not in this file: archiving `tortoise_query` at #11609 lane P12 moved its
-#13034 terminal-status predicate INTO `TortoiseSDK.search_knowledge`'s `tag=` arm (`+40/-1` at
+`#13034` terminal-status predicate INTO `TortoiseSDK.search_knowledge`'s `tag=` arm (`+40/-1` at
 `:31211`-`:31288`), so every `sdk.py` address ABOVE `:31288` rotated together — `63078` → `63117`.
 ⚠️ `main`'s own `63173` is the `return [{**dict(row[0]), "direction": row[1]}` line and the
 continuation `for row in r.result_set]` is `63174` there, so a `+39` applied to its `63173` would land
