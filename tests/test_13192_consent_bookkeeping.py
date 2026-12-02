@@ -127,8 +127,18 @@ def _plain(s: str) -> str:
     false PASS: `_` is a WORD character to Python's `re`, so `\b(?:open|…)\b`
     cannot match `_OPEN_` — the state term went ungraded and the pin stayed green
     on a claim it exists to refuse (measured: `the state is _OPEN_` kept all ten
-    pins green, while `**OPEN**` and plain `OPEN` both red it)."""
-    return s.replace("*", "").replace("_", "").lower()
+    pins green, while `**OPEN**` and plain `OPEN` both red it).
+
+    ⛔ THE TYPOGRAPHIC APOSTROPHE IS A ONE-KEYSTROKE BYPASS OF EVERY CONTRACTION
+    (#14969 review round 26, P1). `_RETRY_DENIAL`'s `won't`/`isn't`/`doesn't` were
+    matched literally, so an autocorrected `won’t` (U+2019) was not a denial AT ALL and
+    kept every pin green (measured: `won’t be retried by the next green tick`,
+    `isn’t retried …`, `doesn’t get retried …`). `_plain()` is the single normalisation
+    point, so the fold belongs HERE — the same reasoning that made every dash an
+    autoformatter produces a clause boundary two definitions up. `_NEG_GOVERNS` carries
+    `can't` and is shared with the STATE predicate, so the same blind spot existed one
+    arm over and is closed by the same line."""
+    return s.replace("*", "").replace("_", "").replace("\u2019", "'").lower()
 
 
 #: The workflow commands that do NOT redden a run. `::warning::` is an annotation,
@@ -265,6 +275,33 @@ _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
 _RETRY_DENIAL = re.compile(
     rf"\b(?:{_NEG_GOVERNS}|won't|isn't|aren't|doesn't|don't|hasn't|haven't|"
     rf"wouldn't|shouldn't|couldn't)\b")
+#: ⛔ A DENIAL OF SOMETHING ELSE IN THE SAME SENTENCE IS NOT A DENIAL OF THE RETRY
+#: (#14969 review round 26, P1). A bare presence test over the promise's sentence
+#: FALSE-RED the arm's plainly-correct forms — measured, every pin red:
+#:   `… is retried by the next green tick, not by the credential`
+#:   `… is retried by the next green tick, and no operator action is needed`
+#:   `… is retried by the next green tick, without operator action`
+#: and the file names that direction as the unacceptable one. A negator whose object is
+#: an AGENT or a NEED is about the operator, not about the retry, so those spans are
+#: removed before the denial is read.
+#: ⚠️ STATED RESIDUAL (measured, not chased): the filter admits a miss —
+#: `… and no action by anyone will retry it` now reads green. So does a denial attached
+#: across an AUTO-CORRECTED DASH (`… next green tick — which will not happen`), because
+#: `_SENTENCE_BREAK` must not break on a dash there: the live sentence re-joined by a
+#: dash (`… next green tick — a missing token or gh/jq is NOT …`) would then FALSE-RED.
+#: Separating the two needs the same object binding one level further, and five rounds of
+#: regex refinement in this file each closed one bypass and opened a false block. The
+#: trigger to revisit is a state the CODE emits, not a better regex.
+_RETRY_DENIAL_BENIGN = re.compile(
+    r"\b(?:not|no|never)\b[^.;]{0,20}\bby\s+(?:the\s+)?(?:credential|operator|"
+    r"hand|manual|human)\b"
+    r"|\bno\b[^.;]{0,24}\b(?:action|intervention|step|repair|credential|further)\b"
+    r"|\bwithout\b[^.;]{0,20}\b(?:operator|manual|human|further|additional)\b")
+
+
+def _denies_the_retry(segment: str) -> bool:
+    """A denial of the RETRY, not merely a negator in the same sentence."""
+    return bool(_RETRY_DENIAL.search(_RETRY_DENIAL_BENIGN.sub("", segment)))
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
@@ -1014,10 +1051,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _promises_a_retry(text), (
             f"the retryable half (a transient search fault) is no longer named as "
             f"retried: {text!r}")
-        assert _RETRY_PROMISE.search(text) is not None, (
-            f"the retryable half (a transient search fault) is no longer named as "
-            f"retried: {text!r}")
-        assert not _RETRY_DENIAL.search(_cause), (
+        assert not _denies_the_retry(_cause), (
             "the retryable half (a transient search fault) is now DENIED its retry, so "
             "the arm tells an operator to wait for something it says will not happen: "
             f"{_cause!r}")
@@ -1037,7 +1071,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             default=0)
         _sent_next = _SENTENCE_BREAK.search(text, _promise.end())
         _sentence = text[_sent_start:_sent_next.start() if _sent_next else len(text)]
-        assert not _RETRY_DENIAL.search(_sentence), (
+        assert not _denies_the_retry(_sentence), (
             "the retryable half promises a retry and then DENIES it in the same "
             f"sentence, so the arm tells an operator to wait for nothing: {_sentence!r}")
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
