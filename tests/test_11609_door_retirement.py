@@ -49,8 +49,9 @@ those are what this file measures:
 
 ⛔ AND THE HALF THAT IS A RECORDED DECISION, NOT A CHOICE THIS FILE MAKES
 -----------------------------------------------------------------------
-Seventeen live names were absent from the approved 27-target after lane P7; **THREE are
-STILL LIVE at this head**, each for a reason already recorded elsewhere.
+Seventeen live names were absent from the approved 27-target after lane P7; **ONE is
+STILL LIVE at this head** (`tortoise_ingest`), the rest having left in the batch that made
+each recorded reason untrue — and lane P12 retired the LAST of the others, `query`.
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
 THAT UNBLOCKS IT, not silently:
@@ -75,9 +76,12 @@ THAT UNBLOCKS IT, not silently:
     `RETIRED_TOOL_REGISTRY` (`test_the_retired_search_door_still_records_its_rest_spec`).
     `issue_insight` and `session_context` carried a `rest_spec` too and left in lane P6,
     the batch that acted on that same measurement;
-  · `query` is the PAGED destination two ALREADY-retired pointers name
-    (`paginated_query`, `query_points_by_tag`), so retiring it is a re-pointing decision,
-    not a door removal;
+  · `query` was the PAGED destination two already-retired pointers named
+    (`paginated_query`, `query_points_by_tag`), so its retirement was a re-pointing
+decision, not a door removal — and lane P12 took it: both pointers now name
+    `tortoise_search_knowledge`'s arms, so the retention reason is false and the name left
+    `PROTECTED` in the same batch, pinned at
+    `tests/test_11609_p12_query_destination.py::TestThePointersAndAliasesResolve`;
   · `create_point` / `diary_write` — RETIRED by #11609 lane P1, the batch that gave
     `create_entity` its `type="point"` / `type="diary"` arms; and `compute_confidence` /
     `recall` — RETIRED by #11609 lane P2, the batch that gave `check_confidence` its
@@ -89,13 +93,14 @@ THAT UNBLOCKS IT, not silently:
 
   0 (envelope: the category is EMPTY — the nine doors it held retired forward in lane P11,
   and the property moved to `TestTheContainersCarryTheEnvelope`) + 0 (rest_spec as a
-  retention reason: measured FALSE, §1.5) + 1 (paged destination) + 0 (no arm) + 2
-  (destination not an MCP door — `org_create`, `ingest`) = 3, and
+  retention reason: measured FALSE, §1.5) + 0 (paged destination — `query` left in lane
+  P12, its two pointers re-pointed) + 0 (no arm) + 1
+  (destination not an MCP door — `ingest`; `org_create` left in lane P12) = 1, and
   `TestProtectedDoorsStayLive` reads EVERY protected name back from the code — a name that
   lands in this list without an assertion behind it is the shape the #13052 review caught.
 
 ⛔ THE COUNT WAS 25 UNTIL #11609 LANE P1, 23 UNTIL LANE P2, 21 UNTIL LANE P6, 19 AFTER THAT
-LANE'S `rest_spec` PAIR, 17 AFTER ITS DELETE PAIR, 12 UNTIL LANE P11, AND **3 AT THIS
+LANE'S `rest_spec` PAIR, 17 AFTER ITS DELETE PAIR, 12 UNTIL LANE P11, 3 UNTIL LANE P12, AND **1 AT THIS
 HEAD** — lane P11 retired the NINE envelope doors forward IN THE BATCH THAT MADE THEIR
 REASON FALSE (`_row_section_envelope` at the four container boundaries), which is the
 contract this file states. #11609 lane P7 retired FIVE more forward in the batch that
@@ -425,7 +430,7 @@ NO_CONTAINER_YET = {
     # `tests/test_11609_p12_query_destination.py`. It sits here for one line of history
     # only — the table it left is EMPTY, see the `PROTECTED` block above.
     # ⛔ The precondition is MEASURED, not asserted: `IngestWriter`
-    # (`tortoise/curation.py:1246`) writes through `tools/curate_graph.py:1087
+    # (`tortoise/curation.py:1246`) writes through `tools/curate_graph.py:1098
     # _live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, the approved
     # SDK row (`write_knowledge_batch`) runs SERVER-SIDE only, and no REST route carries
     # the structured bundle (`/v1/batches` is document capture). Recorded on #14919.

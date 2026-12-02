@@ -24,6 +24,15 @@
 # cannot be green by construction.
 #
 #
+# LOWERED 30 → 28 (tools) on 2026-12-02 by #11609 lane P12, the batch that ARCHIVED
+# `tortoise_org_create` and `tortoise_query`: `counts:` fell 30 → 28 and `cut` carried
+# the pin forward at 30, leaving exactly the two slots the archived names would land
+# under if either were re-registered. `surface-guard` step 7 only reds `live > pin`,
+# so at 30 that re-registration would have stayed GREEN over a surface that grew back.
+# Lowered to the count THIS tree derives — 28, as `counts:` states — same reason as
+# every line below. `tortoise_ingest` — the third door of the batch — is still LIVE
+# (its precondition is #14919), so it is inside both numbers and stays pinned here.
+#
 # LOWERED 105 → 39 (SDK methods) on 2026-11-20 by #12901's FINAL batch (PR #13899), to
 # the count THIS tree derives — 39, as `counts:` states — because the pin was left at
 # the pre-batch 105 by the cut that moved `counts:` (105 → 39) but carried the pin
@@ -1242,7 +1251,7 @@ counts:
     link: 3
     operate: 1
 high_water_counts:
-  tools: 30
+  tools: 28
   sdk_public_methods: 39
 retired:
 - name: tortoise_annotate_operator

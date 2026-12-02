@@ -8905,8 +8905,9 @@ def vector_leg_surface() -> list[dict]:
     stopped-forwarding handler, which it does not and cannot).
 
     ⛔ A `sdk_method` filter ALONE IS INCOMPLETE, and incompleteness here is a
-    false claim rather than an omission: `tortoise_query`'s registry binding is
-    `paginated_query` (its structural arm), yet its MCP handler forwards a
+    false claim rather than an omission: the ARCHIVED `tortoise_query`'s registry binding
+    WAS `paginated_query` (its structural arm; the row is gone — the handler is frozen at
+    `archive/mcp-tools/b12-last-three/tortoise_query.py`), yet it forwarded a
     `text=` argument to `tortoise_fts_query(entity_type=…)`. A census built on
     the binding would therefore name ONE tool where the surface has two. So the
     handler body is AST-scanned for a `tortoise_fts_query` call that passes
