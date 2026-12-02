@@ -111,17 +111,17 @@ from tortoise.session_events_drain import (
 )
 
 __all__ = [
+    "EXIT_ERROR",
     "EXIT_OK",
     "EXIT_REDUNDANT",
-    "EXIT_ERROR",
     "EXIT_VERIFY_FAILED",
     "Report",
+    "apply",
+    "main",
     "measure",
     "plan",
-    "apply",
-    "verify",
     "restore",
-    "main",
+    "verify",
 ]
 
 #: The archive directory `tools/seal_session_events.py` writes into.  Measured

@@ -179,7 +179,7 @@ def test_same_turn_count_with_different_turns_is_never_dropped(tmp_path):
     before = dedupe.measure(root, today=TODAY)
     assert before.distinct_keys == 2
 
-    before_r, after, target, _notes = dedupe.apply(root, today=TODAY)
+    _before_r, after, target, _notes = dedupe.apply(root, today=TODAY)
     assert target is None, "nothing was redundant, so nothing may be quarantined"
     assert after.records == 2
     assert after.distinct_keys == 2
