@@ -423,30 +423,6 @@ def _submitted_names(tree: ast.Module) -> list[ast.Name | ast.Attribute]:
     return out
 
 
-def _scope_is_prefix(
-    scope: tuple[tuple[str, ...], tuple[str, ...]],
-    current: tuple[tuple[str, ...], tuple[str, ...]] | None,
-) -> bool:
-    """Is `scope` an ENCLOSING-OR-EQUAL lexical scope of `current`?
-
-    Both components are compared, in order: the function path AND the class path. A
-    `def` inside a method has function path `('m',)` and a module-level submission has
-    `()`, so neither is a prefix of the other — the class path is what refuses a def
-    that sits in a class body relative to a submission outside it.
-
-    ⛔ PREFIX, NOT EQUALITY (review finding 5, P2, measured). An ENCLOSING-scope `def`
-    is a closure cell the submission genuinely reaches at call time, so an equality
-    test refused a legal hoist with the message "resolves to NO definition" — false
-    about a real definition, which is the friction direction but still a gate that
-    mis-grades correct code.
-    """
-    if current is None:
-        return False
-    depth_f, depth_c = len(scope[0]), len(scope[1])
-    return (current[0][:depth_f] == scope[0]
-            and current[1][:depth_c] == scope[1])
-
-
 def _unresolved_submissions(
     tree: ast.Module, owners: set[str],
 ) -> dict[int, str]:
@@ -535,10 +511,12 @@ def _unresolved_submissions(
     class_attrs = {
         node.name for node in ast.walk(tree) if id(node) in class_methods
     }
-    # ⛔ AND WHICH CLASS (review finding 4, P2): the module-wide set answers "does some
-    # class define it", which is not what `self.x` asks.
-    methods_of_class: dict[str, set[str]] = {
-        node.name: {
+    # ⛔ AND WHICH CLASS (review finding 4, P2; keyed on the NODE by note 1, round 5): the
+    # module-wide set answers "does some class define it", which is not what `self.x` asks —
+    # and a NAME key let two same-named classes collapse, so `self.x` in one `Impl` resolved
+    # against another `Impl`'s methods (measured GREEN).
+    methods_of_class: dict[int, set[str]] = {
+        id(node): {
             child.name for child in node.body
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
@@ -568,29 +546,33 @@ def _unresolved_submissions(
 
     wanted = {id(node) for node in _submitted_names(tree)}
     submission_scopes: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    submission_class: dict[int, int | None] = {}
     def_scopes: dict[
         str, set[tuple[tuple[tuple[str, ...], tuple[str, ...]], int]]
     ] = {}
 
-    def walk(node: ast.AST, funcs: tuple[str, ...],
-             classes: tuple[str, ...]) -> None:
+    def walk(node: ast.AST, funcs: tuple[str, ...], classes: tuple[str, ...],
+             cls_id: int | None) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if id(child) in wanted:
                     submission_scopes[id(child)] = (funcs, classes)
+                    submission_class[id(child)] = cls_id
                 def_scopes.setdefault(child.name, set()).add(
                     ((funcs, classes), child.lineno))
-                walk(child, (*funcs, child.name), classes)
+                walk(child, (*funcs, child.name), classes, cls_id)
             elif isinstance(child, ast.ClassDef):
                 if id(child) in wanted:
                     submission_scopes[id(child)] = (funcs, classes)
-                walk(child, funcs, (*classes, child.name))
+                    submission_class[id(child)] = cls_id
+                walk(child, funcs, (*classes, child.name), id(child))
             else:
                 if id(child) in wanted:
                     submission_scopes[id(child)] = (funcs, classes)
-                walk(child, funcs, classes)
+                    submission_class[id(child)] = cls_id
+                walk(child, funcs, classes, cls_id)
 
-    walk(tree, (), ())
+    walk(tree, (), (), None)
 
     unresolved: dict[int, str] = {}
     for node in _submitted_names(tree):
@@ -604,17 +586,34 @@ def _unresolved_submissions(
             continue
         if isinstance(node, ast.Attribute):
             receiver = node.value
-            mine = submission_scopes.get(id(node), ((), ()))[1]
-            if (mine and isinstance(receiver, ast.Name)
-                    and receiver.id in {"self", "cls"}):
-                resolves = name in methods_of_class.get(mine[-1], set())
+            selfish = (isinstance(receiver, ast.Name)
+                       and receiver.id in {"self", "cls"})
+            if selfish:
+                # ⛔ A `self`/`cls` RECEIVER IS DECIDED BY ITS OWN CLASS, and by nothing at
+                # all when there is no enclosing class (round-5 finding F2, P2, measured):
+                # `self._stamp_chain` in a MODULE-LEVEL function with a class elsewhere in
+                # the file defining that name was GREEN — the module-wide rule this PR calls
+                # "not resolution", and the shape the PR's OWN measured mutant has
+                # (`_capture_session_impl` has no class path). With no enclosing class the
+                # only legal way `self` resolves is a module-level binding (`self = Holder()`).
+                owner_class = submission_class.get(id(node))
+                resolves = (name in methods_of_class.get(owner_class, set())
+                            if owner_class is not None
+                            else receiver.id in module_level)
             else:
+                # A receiver whose type is not statically known (`holder`, `sdk`): the
+                # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
                 resolves = name in class_attrs
         else:
             sub_scope = submission_scopes.get(id(node))
+            # ⛔ FUNCTION SCOPES ONLY (round-5 finding F1, P2, measured): a Python CLASS
+            # block is not a closure scope, so a `def` in a class body does not resolve a
+            # bare name used inside that class's methods (nor in a nested class) — the
+            # prefix test alone resolved it and the pin stayed GREEN over a `NameError`.
             resolves = name in module_level or any(
-                _scope_is_prefix(scope, sub_scope)
-                and (scope != sub_scope or line < node.lineno)
+                scope[1] == () and sub_scope is not None
+                and sub_scope[0][:len(scope[0])] == scope[0]
+                and (sub_scope[0] != scope[0] or line < node.lineno)
                 for (scope, line) in def_scopes.get(name, set()))
         if not resolves:
             unresolved[node.lineno] = ast.unparse(node)
@@ -2268,6 +2267,43 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         "    return inner",
     ])
     assert _unresolved_submissions(closure_capture, {"_stamp_chain"}) == {}
+
+    # (9) A CLASS-BODY `def` DOES NOT RESOLVE A BARE NAME (round-5 finding F1, P2 — GREEN before
+    #     this row). A Python class block is not a closure scope, so a bare name inside that
+    #     class's methods is a `NameError`; the prefix test alone resolved it.
+    bare_from_a_class_body = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        bare_from_a_class_body, {"_stamp_chain"}) == {6: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            bare_from_a_class_body, ast.unparse(bare_from_a_class_body),
+            "bare-from-a-class-body")
+
+    # (10) A `self` RECEIVER WITH NO ENCLOSING CLASS (round-5 finding F2, P2 — GREEN before this
+    #      row). `self` is not bound at module scope, so the reference is a `NameError` however
+    #      many classes happen to define the method name — and this is the SHAPE the PR's own
+    #      measured mutant has (`_capture_session_impl` has no class path).
+    selfish_outside_a_class = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        selfish_outside_a_class, {"_stamp_chain"}) == {6: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            selfish_outside_a_class, ast.unparse(selfish_outside_a_class),
+            "selfish-outside-a-class")
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
