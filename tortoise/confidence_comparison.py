@@ -565,8 +565,10 @@ def probability_of_superiority(
         # needs no grid, so no node budget can make it unanswerable.
         return 0.5
     # A cap below the point where the refinement guard can accept is not a tight
-    # budget, it is a silent disable: the estimator would answer `None` for EVERY
-    # pair, and the refusal reason would blame the caller's beliefs.
+    # budget, it is a silent disable: the estimator would answer `None` for every pair
+    # it can still be ASKED ABOUT — the symmetry identity above answers BEFORE this
+    # guard, so an identical pair is still `0.5` — and the refusal reason would blame
+    # the caller's beliefs.
     # ⛔ The floor is the cap at which `MIN_REFINEMENTS` doublings still produce
     # DISTINCT grids, not `MIN_NODES * 2**MIN_REFINEMENTS`: the doubling CLAMPS at
     # the cap, so a cap inside the sequence makes the loop compare a grid with
@@ -916,6 +918,15 @@ def leader_credible(
     floor, not the caller's tolerance, decided — whereas the independent form honours
     ``1e-12`` exactly on the same pair. Neither path widens ``max_nodes``/``max_inner``;
     those are honoured exactly, as ``coupled_probability_of_superiority`` documents.
+
+    ⛔ The floor moves the CONVERGENCE test as well as the resolution, so ``None`` from
+    the coupled ESTIMATOR does not mean this label refuses the pair: a pair the
+    estimator refuses at ``DEFAULT_TOL`` — a cap exit, which the module's contract
+    calls "not an answer" — can still be retried at ``1e-9`` and labelled. Measured:
+    ``(0.4,0.4)`` against ``(0.7,0.7)`` is ``None`` at the estimator's default and
+    ``0.39218903001631417`` at ``tol=1e-9``, so this function answers ``False`` where
+    the estimator refuses. A caller must therefore read ``label is None`` as "this
+    function could not establish it", never as "the estimator refused it".
 
     The comparison is ``>=`` and the bar is the caller's policy value (§4.2's
     ``superiority_min``), not a constant of the arithmetic. Pass ``coupled=True``

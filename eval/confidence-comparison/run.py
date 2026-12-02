@@ -347,6 +347,53 @@ def _ident_coupled_ceiling_cause() -> tuple[float, float, float]:
     return 0.0, 1.0, 0.0
 
 
+def _ident_independent_unusable_cause() -> tuple[float, float, float]:
+    """The INDEPENDENT refusal must name the UNUSABLE orientation, its survivor, and its order.
+
+    ⛔ The three refusal causes are not interchangeable, and this is the row that says so for the
+    independent form — its coupled counterpart has had one (`coupled-refusal-cause-is-the-grid-not-
+    convergence`), while this form's whole `unusable` branch could be DELETED, or its survivor read
+    off the WRONG orientation, with the eval left green, because every other row asserts only
+    `... is None` and both the right and the reverted cause still return `None`.
+
+    Nothing here is a typed expectation. Three facts are re-derived from the primary source and all
+    three must appear: (a) `_probability_weights` at `MIN_NODES` refuses the CANDIDATE orientation
+    and admits the baseline one, so the cause really is a property of the belief and no cap can
+    help; (b) `_refine`'s own return for the SURVIVING orientation fixes the `n` the message must
+    quote — the failure this branch's own comment warns is "plausible and false" is reporting the
+    other orientation's `n`, and for this pair the two differ (64 vs 512); and (c) the message must
+    NOT fall back on the convergence or endpoint-singularity text, which would send a caller to
+    raise a cap that cannot help.
+    """
+    from tortoise.confidence_comparison import DEFAULT_TOL, MAX_NODES, MIN_NODES
+    from tortoise.confidence_comparison import _probability_weights, _refine
+
+    candidate, baseline = (100000.0, 1.0), (1.0, 1.0)
+    candidate_unusable = _probability_weights(MIN_NODES, *candidate) is None
+    baseline_usable = _probability_weights(MIN_NODES, *baseline) is not None
+    survivor_n = _refine(baseline, candidate, tol=DEFAULT_TOL, max_nodes=MAX_NODES)[1]
+    try:
+        probability_of_superiority(candidate, baseline, strict=True)
+    except SuperiorityUnverifiable as exc:
+        reason = str(exc)
+        return (
+            float(
+                candidate_unusable
+                and baseline_usable
+                and "UNUSABLE" in reason
+                and "candidate-weighted" in reason
+                and f"n={survivor_n}" in reason
+                and "not resolved" not in reason
+                and "did not converge" not in reason
+                and "below 1" not in reason
+            ),
+            1.0,
+            0.0,
+        )
+    # Answered, or raised something else: the contract under test did not hold.
+    return 0.0, 1.0, 0.0
+
+
 def _ident_noise_floor_cause() -> tuple[float, float, float]:
     """The noise-floor refusal NAMES its own cause, and a looser ``tol`` answers the pair.
 
@@ -884,6 +931,29 @@ SCENARIOS: list[Scenario] = [
         label_check=False,
         bug_class_catcher=True,
     ),
+    Scenario(
+        name="independent-refusal-cause-is-the-unusable-grid",
+        candidate=(100000.0, 1.0),
+        baseline=(1.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE INDEPENDENT FORM'S `unusable` BRANCH, which no row reddened. Mutating it away "
+            "(reverting to the generic `did not converge ... typically a belief with alpha or beta "
+            "below 1`) left the eval FULLY GREEN, and so did reading the SURVIVOR off the wrong "
+            "orientation — the swap its own comment calls \"plausible and false\". Every other "
+            "row here asserts only `... is None`, which both the right and the reverted cause "
+            "satisfy. The message must name the candidate-weighted orientation, the belief "
+            "property (`alpha+beta` past the double range), and the SURVIVING orientation's own "
+            "`n` from `_refine` — measured 64 here, where the candidate orientation reaches 512 — "
+            "and it must NOT blame the integrand or a sub-1 parameter, which would send a caller "
+            "to raise a cap that cannot help. Asserted by identity, so a wrong message reddens it."
+        ),
+        identity=_ident_independent_unusable_cause,
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     # ── calibrates the quadrature reference itself ───────────────────────────
     Scenario(
         name="reference-calibration",
@@ -1331,8 +1401,14 @@ SCENARIOS: list[Scenario] = [
             "plateau, so returning it ships a plausible-looking number the loop never "
             "resolved. Measured: mutating `_coupled_one`'s cap exit from `return None` to "
             "`return current` reddens none of the other rows and changes this pair's public "
-            "answer from `None` to `0.39218903001631417` (`leader_credible` `None` -> "
-            "`False`) — and finite-plateau cap exits are reachable (280 over a 7^4 parameter "
+            "answer from `None` to `0.39218903001631417`. ⛔ And NOT the label: "
+            "`leader_credible(..., coupled=True)` answers `False` both before AND after that "
+            "mutant, because its `max(tol, 1e-9)` floor retries the pair at an order the cap "
+            "exit never reached — the floor's second direction, documented at "
+            "`leader_credible`. The row therefore asserts the ESTIMATOR by identity, which is "
+            "the surface the mutant moves; a label-based assertion here would pass on the "
+            "mutant and pin nothing. "
+            "Finite-plateau cap exits are reachable (280 over a 7^4 parameter "
             "grid), so the refusal is not theoretical. Asserted by identity so a returned "
             "number reddens the row."
         ),
