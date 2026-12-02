@@ -26,7 +26,7 @@ threads, and the recorded decisions instead.
 ## 0. Contradiction test — run FIRST, before any candidate was formed
 
 The skill order is fixed: ask *"is there a decision this would contradict?"* **before** cost,
-quality, or convergence. Four recorded decisions were found; three reach the candidates below.
+quality, or convergence. Five recorded decisions were found; four reach the candidates below.
 
 | Recorded decision | Where it is recorded | What it governs | Contradiction result |
 |---|---|---|---|
@@ -34,12 +34,14 @@ quality, or convergence. Four recorded decisions were found; three reach the can
 | **POLICY A** — the SESSION lane of key mint / revoke is owner/admin-only | **#2297** owner decision **2026-09-05**; code comment `tortoise/hosted_api.py:8397`; implemented in **#2366** (merged) | Who may create/revoke API keys from a dashboard session | **HARD STOP for one candidate.** Any invitee experience in which the member **mints their own key during onboarding** contradicts this decision. It is **not adoptable here** — the route is the designated evolution: **#2427** (permissions model) → **#2446** (member self-service keys, phase 2). This doc therefore does **not** design member key minting; it names the dependency. |
 | **One free organization per person, ownership-based** | **#2789** owner decision **2026-09-10** | Creating a second *free* org | **Constrains copy, not the flow.** Multi-org *membership* is explicitly allowed (a mere collaborator does not count against the allowance). |
 | **The invite-JOIN gates stay membership-scoped (not ownership-scoped)** | `tortoise/hosted_api.py:12894-12900` — the `_owned_free_org_ids` docstring: *"the invite-JOIN gates (`_count_active_free_memberships`) still read the membership-scoped count, and #2789's out-of-scope list pins that semantics."* | The 402 a free-capped invitee gets when joining a second free org | **HARD STOP for a "fix".** The asymmetry (create = ownership, join = membership) is deliberate. The join-side 402 at `hosted_api.py:15233` is **not** a bug; do not "fix" it. |
+| **The fork is `CHANGEABLE_WHILE_OPEN`, not set-once** | `tortoise/onboarding/state.py:96-114` — the `⛔ **OVERRIDES:**` line at `:108`; owner decision **2026-11-30**, re-stated in `write_fork` (`state.py:985`) and in the route contract (`hosted_api.py:45311-45316`); tracked on **#14907** | Whether the fork answer is *permanent* — which decides whether "the creator decided once" may be used as a **premise** for the invitee design | **ALIGNS, and it deletes a premise.** The answer is changeable while the org's setup is open **and it did not inherit its fork** (a `compact` org stays set-once — `write_fork`'s CASE spells both conditions, `state.py:1035-1037`, so "open ⇒ changeable" is FALSE), and final once it is `complete`. An invitee is not asked the card because the fact is **org-level**, never because it is permanent. Do **not** re-derive "set-once" from the older plan docs (`docs/plans/**`, `docs/epics/**`) — they predate this override. |
 
 **Searched:** `~/.pi/agent/state/DECISION-LEDGER.md`; this issue (no comments) and #2534 (only a
 close-out notice); `docs/plans/**`; `docs/scoping/**`; Tortoise points (S9 unavailable).
 
-**Contradiction-test verdict:** *adopt the skip (decision #2534) · do not cross POLICY A (route via
-#2427/#2446) · do not touch the join-side free-cap (#2789).*
+**Contradiction-test verdict:** *adopt the skip (decision #2534) · do not cross POLICY A (route
+via #2427/#2446) · do not touch the join-side free-cap (#2789) · do not rest the invitee design
+on the fork being permanent (it is `CHANGEABLE_WHILE_OPEN`, #14907).*
 
 ---
 
@@ -89,24 +91,32 @@ affordances.
 
 ---
 
-## 2. The membership model as it is today (all claims `file:line`)
+## 2. The membership model as it is today (every claim carries its evidence)
+
+> **Anchor note (2026-12-02).** The evidence in this table was re-verified against `main` @ `ace9ddaf94`
+and, wherever it names code, now reads as a **symbol** (or a symbol-adjacent quoted literal) plus the
+line it sits on today — so a moved line is recoverable by searching the symbol (the two migration rows keep bare `:line`: their numbers still
+land). It does NOT describe the rest of the doc: **§0, §1, §3, §5–§10 and the untouched rows of §4**
+were written 2026-09-25 and their Python/JS line numbers have rotted under the #14907 and Settings
+rewrites (§4's Connect row is the worst of them), so do not trust a bare `:line` outside this table
+without checking it. The remaining sweep is tracked on **#2535**.
 
 | Fact | Evidence |
 |---|---|
 | Roles are `owner \| admin \| member`; the column default is `owner` **for the creator's placeholder row** | `supabase/migrations/0003_team_memberships.sql:20` |
 | An **invitation** carries role `admin \| member` with default `member`; `CHECK (role IN ('admin','member'))` | `supabase/migrations/0008_invitations.sql:22,36-37` |
-| The server rejects any other invite role | `tortoise/hosted_api.py:14827-14828` |
-| The dashboard's invite form defaults to `member` | `website/apps/dashboard/src/main.jsx:2080` |
-| Accepting an invite creates the membership **under the invited role** and returns it | `tortoise/hosted_api.py:15117` (accept endpoint); membership write `:15287`; response `:15304` |
-| Accept arms a **per-member** onboarding slot `member_progress[user_id] = []` — it never advances an org-level step and never fakes org completion | `tortoise/hosted_api.py:15588-15610` |
-| Session-lane key **mint** is owner/admin-only (POLICY A) | `tortoise/hosted_api.py:8360`, `:8397`, `:8417`; gate `:14676` |
-| A member's sanctioned connect routes are (i) a **key-less OAuth connector** or (ii) a key **an owner/admin shares** | `website/apps/dashboard/src/onboardingEmptyStateKeyNote.js:96` (#3729); wizard arms `main.jsx:7319-7330` |
-| The **fork** is per-organization and **set-once** (`SET_ONCE`), not per-member | `tortoise/onboarding/state.py:74,92`; card semantics `website/apps/dashboard/src/wizardFlow.js:233` |
-| The wizard has exactly four human steps: org-create → fork → connect → done | `website/apps/dashboard/src/wizardFlow.js:29-58` |
-| Onboarding state (fork, steps, `member_progress`) is **org-scoped**, read per selected `?org_id=` | `tortoise/onboarding/state.py:86-98` |
-| Join-side free-cap: a user with one active free membership is refused a second free org (402) — membership-scoped **by decision** (#2789) | `tortoise/hosted_api.py:15233`; pin `:12894-12900` |
-| The org switcher is **role-independent** and shows for any user with >1 membership | `website/apps/dashboard/src/main.jsx:8589` (account menu); `:9875` (billing) |
-| Every org-scoped dashboard read is pinned to the selected org with `?org_id=` (the user-scoped org **list** `/v1/organizations` at `main.jsx:4014` is the deliberate exception) | `website/apps/dashboard/src/main.jsx:5278` (`loadGraphs`), `:5092` (`switchTeam`) |
+| The server rejects any other invite role | `tortoise/hosted_api.py::invite_to_org` — the role check `:35780-35781` |
+| The dashboard's invite form defaults to `member` | `website/apps/dashboard/src/main.jsx` — `inviteRole` state `:3037`, role `<select>` `:13238` |
+| Accepting an invite creates the membership **under the invited role** and returns it | `tortoise/hosted_api.py::accept_invite` `:36161` — membership write under the invited role `:36333`, role in the response `:36350`; id-addressed path `::accept_invite_by_id` `:37327` |
+| Accept arms a **per-member** onboarding slot `member_progress[user_id] = []` — it never advances an org-level step and never fakes org completion | `tortoise/hosted_api.py::_arm_invitee_member_progress` `:36679`, called from all six accept paths: `:36211`, `:36348`, `:36880`, `:36889`, `:37350`, `:37356` |
+| Session-lane key **mint** is owner/admin-only (POLICY A) | `tortoise/hosted_api.py::create_api_key` `:21538`, gated by `::_require_owner_admin_if_session` (`:35627`; called at `:21595`) |
+| A member's sanctioned connect routes are (i) a **key-less OAuth connector** or (ii) a key **an owner/admin shares** | `website/apps/dashboard/src/onboardingEmptyStateKeyNote.js::MemberEmptyStateKeyNote` (`:97`, #3729); wizard arms `main.jsx` `wizardPasteRow` `:9487` and the key-less lede `:9883` |
+| The **fork** is per-organization, not per-member, and since #14907 stage 6 **`CHANGEABLE_WHILE_OPEN`**: first write wins, a DIFFERENT value is accepted and persisted while the org's setup is open *and* it did not inherit its fork, and a change is refused (409 `fork_already_set`) once the org is `complete` or when it is a `compact` org | `tortoise/onboarding/state.py:114` (`CHANGEABLE_WHILE_OPEN`), `:132` (`PER_KEY_SEMANTICS['fork']`), `write_fork` `:977` with its two-condition CASE `:1035-1037`; route contract `hosted_api.py:45311-45316`; card copy (the changeability sentence) `main.jsx:10058`, gated by `wizardFlow.js::forkAnswerChangeable`, which `main.jsx:2451` evaluates into `forkChangeable` and `:10116` reads for the lock |
+| The wizard has exactly five human steps: org-create → fork → connect → data-sources → done (the data-sources step shipped in #3513 and is `WIZARD_STEPS`' fourth entry) | `website/apps/dashboard/src/wizardFlow.js::WIZARD_STEPS` `:43` (`data-sources` `id` at `:72`, its label at `:84`); rendered at `main.jsx:10915` |
+| Onboarding state (fork, steps, `member_progress`) is **org-scoped**, read per selected `?org_id=` | `tortoise/onboarding/state.py:179` (`ONBOARDING_NODE_LABEL`; every read/write is keyed on `{org_id}`), `read_onboarding_node` `:772` |
+| Join-side free-cap: a user with one active free membership is refused a second free org (402) — membership-scoped **by decision** (#2789) | `tortoise/hosted_api.py::_count_active_free_memberships` `:31752`, versus the ownership-scoped `::_owned_free_org_ids` `:31789` (its docstring `:31806` pins the join-side semantics); the refusal is raised in `::accept_invite` `:36279-36282` |
+| The org switcher is **role-independent** and shows for any user with >1 membership | `website/apps/dashboard/src/main.jsx::switchTeam` `:6751`; rendering is guarded only by `teams.length > 1` (`:11767`, `:13316`) — no role test |
+| Every org-scoped dashboard read is pinned to the selected org with `?org_id=` (the user-scoped org **list** `/v1/organizations` is the deliberate exception) | `website/apps/dashboard/src/main.jsx::loadGraphs` `:7036`, `::switchTeam` `:6751` |
 
 ---
 
@@ -125,9 +135,21 @@ not an onboarding run.
    (`onboardingEmptyStateKeyNote.js:96`; `main.jsx:7319-7330`). Whether the member should be able to
    obtain/hold a *personal* durable key is **not decided** — it is the subject of **#2427**
    (permissions) and its phase 2 (**#2446**, manage-own only). **Not decidable here** (§0).
-3. **Do they go through the fork card?** No, and they should not: the fork is an **organization-level,
-   set-once** fact (`state.py:74,92`) set by whoever first answered it — normally the creator. An
-   invitee does not re-answer it, and must not be asked to.
+3. **Do they go through the fork card?** No, and they should not: the fork is an **organization-level**
+   fact (`state.py::CHANGEABLE_WHILE_OPEN`, `:114`) answered for the whole org, not per member —
+   normally by the creator, who runs the wizard first. It is **not permanent** (#14907 stage 6: a
+   different value is persisted while the org's setup is open and the org did not inherit its fork, and
+   refused `409 fork_already_set` once the org is `complete` **or is a `compact` org**), and neither the
+   card nor the write is role-scoped, so a member *can* reach and change it while setup is open — the
+   checkpoint is dual-auth membership with no role gate (`hosted_api.py:45292-45340`: the route, its
+   dependency, and the only pre-write **org-membership/permission** check, `_reject_graph_bound_org_surface`;
+   the refusals on the route's OTHER arms are credential/ownership-class or validation — `server_owned_key`
+   for a `status` write, `agent_credential_required` for step writes, `member_progress_self_only` and
+   `key_auth_session_required` for `member_progress`, plus 400 single-op, 422 value and 503 graph — and
+   one operation per call keeps every one of them off the fork arm). What makes the invitee
+   conclusion hold is therefore **org-level-ness, not permanence**: a *join* writes
+   `member_progress` and never the org's fork, so an invitee does not re-answer it, and must not be
+   asked to.
 4. **They share the organization's memory graph** — that is the point of the invite; #2789's product
    position ("the person who created the org decided how it's used") is consistent with this.
 
@@ -139,9 +161,10 @@ not an onboarding run.
 |---|---|---|
 | **Orientation** | No | Deleted for everyone in #2536. |
 | **Org-create** | No | The org exists; the member did not create it. |
-| **Fork card** | No | Org-level set-once; the creator's decision (Q1.3). |
+| **Fork card** | No | Org-level, and the creator's decision (Q1.3). It is `CHANGEABLE_WHILE_OPEN` (#14907 stage 6) — changeable while setup is open **for a non-compact org**; a `compact` org inherited its fork and stays set-once (`wizardFlow.js::forkAnswerChangeable`). So the reason it is not the invitee's step is that a *join* never re-opens an org-level question, not that the answer is permanent. |
 | **Connect** | **Yes in substance, no in form** | The member may connect their *own* agent. But the wizard's connect step also owns key **minting**, which POLICY A forbids for a member — so the *step* cannot be handed to a member as-is. Its **role-aware arms already handle this** (`main.jsx:7198-7200`, `:7319-7330`); reaching them means entering the creator's wizard (the unconditional Setup button `main.jsx:8407`, or the re-entry card `main.jsx:6880-6881` while the graph is empty). |
-| **Done** | No | Org-level completion. `_arm_invitee_member_progress` deliberately writes only the member's empty slot (`hosted_api.py:15588`), never an org step. |
+| **Additional data sources** | No | Optional and org-level, and re-configurable any time from Settings → Memory sources (the same `MemorySources` grid, `main.jsx:754-760`; the wizard's copy says so at `:10919`, step block `:10915-10938`); it configures the Organization's memory, not the member's own first-run surface. |
+| **Done** | No | Org-level completion. `_arm_invitee_member_progress` (`hosted_api.py:36679`) deliberately writes only the member's empty slot, never an org step. |
 
 **So the design space is narrow:** the invitee needs *no* wizard step, but the member connect
 guidance the wizard already contains needs a **first-run home the member owns**, rather than a
