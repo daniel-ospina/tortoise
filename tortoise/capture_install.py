@@ -4086,13 +4086,18 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
     ``~``), exactly as :func:`install_capture` resolves them.
 
     Idempotent: an already-stopped machine writes nothing and reports
-    ``changed=False`` with no error.  A refusal (an unparsable settings file, a
-    differing foreign artifact at a path we would delete) returns a populated
-    :attr:`InstallResult.error` and changes nothing further — the same
-    fail-loudly contract the installer has, applied to the destructive
-    direction.  ``actions`` additionally carries "left in place" notes: for a
-    removal the user must be told what did NOT get removed, and that is not a
-    write that landed.
+    ``changed=False`` with no error.  A refusal (an unparsable settings file)
+    returns a populated :attr:`InstallResult.error` and changes nothing further —
+    the same fail-loudly contract the installer has, applied to the destructive
+    direction.  ⛔ A DIFFERING FOREIGN ARTIFACT IS NOT THAT REFUSAL (#14907
+    review round 2): the file is left in place with a "left in place" note in
+    ``actions`` and the result stays ``ok`` — nothing of the user's was lost, so
+    reporting an error would tell the caller the removal failed when the recorder
+    really did stop.  ``actions`` therefore also carries what did NOT get
+    removed; the user must be told, and that is not a write that landed.  (The
+    earlier wording listed this arm as a refusal and the contract as "a populated
+    error", which the code has never done — `test_claude_removal_refuses_to_
+    delete_a_foreign_script` asserts ``res.ok``.)
 
     The MCP config is never touched (``.mcp.json`` / the harness's own MCP
     wiring): stopping capture is not disconnecting Tortoise, and the product's

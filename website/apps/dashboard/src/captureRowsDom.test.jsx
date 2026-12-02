@@ -53,13 +53,13 @@
 // command — `src/domSuite.test.js` (a `node:test` file, inside
 // `node --test src/*.test.js`) runs this suite and reds if any file here is not
 // collected or does not pass. `npm run test:dom` runs it directly.
-import { test, afterEach } from 'vitest'
+import { test, afterEach, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import React from 'react'
-import { render, cleanup } from '@testing-library/react'
+import { render, cleanup, act } from '@testing-library/react'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -247,6 +247,15 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
   assert.ok(region, 'the row carries a live region for the copy outcome')
   assert.equal(region.getAttribute('aria-live'), 'polite')
+  // ⛔ VISUALLY HIDDEN IS HALF THE CONTRACT (#14907 review round 2): dropping
+  // `sr-only` left 18/18 and 1205/1205 green while the row printed the outcome
+  // TWICE to every sighted user — the button label and the "hidden" region. The
+  // class AND the computed style are pinned, because the class alone is a name.
+  assert.equal(region.className, 'sr-only',
+    'the announcement is visually hidden, not a second visible label')
+  const hidden = getComputedStyle(region)
+  assert.equal(hidden.position, 'absolute', 'sr-only takes the node out of flow')
+  assert.equal(hidden.overflow, 'hidden')
   assert.equal(norm(region.textContent), '', 'it must say nothing until it has something to say')
   const button = rowOf(container, SUPPORTED).querySelector('button')
   const nameBefore = button.getAttribute('aria-label')
@@ -265,6 +274,33 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   rowOf(second.container, SUPPORTED).querySelector('button').click()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL)
+})
+
+test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label', async () => {
+  // ⛔ THE SAME-STRING BAIL (#14907 review round 2, measured): `setAnnounce(shown)`
+  // is the only assignment, and React bails out when the same string is set
+  // again — so a region left holding "Copied" said nothing on the next press
+  // that copied. The revert timer now empties it with the label, which is what
+  // makes every press announce. Fake timers are confined to this test.
+  // Mutation: drop `setAnnounce('')` from the revert timer → the second press
+  // below is silent and this reds.
+  vi.useFakeTimers()
+  try {
+    const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1700) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL, 'the label reverted')
+    assert.equal(norm(region.textContent), '',
+      'and the announcement cleared with it, so the next press can speak')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
+      'a second identical copy announces again')
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('#14907: four actionable rows announce four DISTINCT controls', () => {
@@ -352,25 +388,41 @@ test('#14907: the rendered rows are VISIBLE — no stylesheet rule hides them', 
   // an unstyled document certifies nothing.
   assert.ok(document.styleSheets.length > 0,
     'index.css must be loaded into the jsdom document — otherwise the computed-style assertions below are vacuous')
-  const { container } = render(
-    <HarnessStatusCard state={{ session_recording: true }} surface="settings" />)
-  for (const el of [
-    rowOf(container, SUPPORTED).querySelector('.capture-state'),
-    rowOf(container, SUPPORTED).querySelector('button'),
+  // ⛔ EVERY ROW, IN BOTH SWITCH STATES (#14907 review round 2, measured): this
+  // test walked ONE row of seven, rendered with the switch ON (which resolves
+  // `status-install-pending`), so `index.css` gaining
+  // `.harness-status.status-off { display: none }` left it 18/18 green while
+  // every Off row — i.e. most users — vanished from the screen. The population
+  // is asserted FIRST so a rule that removes a row's class cannot pass by
+  // absence, and both renders are checked because the state word drives the
+  // row's modifier class.
+  for (const state of [
+    { session_recording: true },
+    { session_recording: false },
   ]) {
-    assert.ok(el, 'the node must exist before its visibility means anything')
-    // The whole ANCESTOR CHAIN, not only the leaf: a rule hiding
-    // `.harness-status` or `.harness-statuses` leaves the leaf's own computed
-    // style intact and would pass a leaf-only check while the user sees nothing.
-    for (let node = el; node && node !== container; node = node.parentElement) {
-      const style = getComputedStyle(node)
-      assert.notEqual(style.display, 'none',
-        `a CSS rule must not hide the row (${node.className || node.tagName})`)
-      assert.notEqual(style.visibility, 'hidden',
-        `a CSS rule must not hide the row (${node.className || node.tagName})`)
-      assert.notEqual(style.opacity, '0',
-        `a CSS rule must not hide the row (${node.className || node.tagName})`)
+    const { container } = render(<HarnessStatusCard state={state} surface="settings" />)
+    const rows = [...container.querySelectorAll('.harness-status')]
+    assert.equal(rows.length, HARNESS_ORDER.length,
+      'every harness must render a row before any row\'s visibility means anything')
+    for (const row of rows) {
+      const leaves = [row.querySelector('.capture-state'), row.querySelector('button')]
+      for (const el of leaves) {
+        if (!el) continue // an unsupported row renders a reason, not a control
+        // The whole ANCESTOR CHAIN, not only the leaf: a rule hiding
+        // `.harness-status` or `.harness-statuses` leaves the leaf's own computed
+        // style intact and would pass a leaf-only check while the user sees nothing.
+        for (let node = el; node && node !== container; node = node.parentElement) {
+          const style = getComputedStyle(node)
+          assert.notEqual(style.display, 'none',
+            `a CSS rule must not hide the row (${node.className || node.tagName})`)
+          assert.notEqual(style.visibility, 'hidden',
+            `a CSS rule must not hide the row (${node.className || node.tagName})`)
+          assert.notEqual(style.opacity, '0',
+            `a CSS rule must not hide the row (${node.className || node.tagName})`)
+        }
+      }
     }
+    cleanup()
   }
 })
 

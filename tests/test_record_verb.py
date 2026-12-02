@@ -657,6 +657,19 @@ def test_cli_rejects_an_unknown_harness(cli):
     bad = run("record", "on", "--harness", "cline")
     assert bad.returncode != 0, "an unknown harness must not be accepted"
     assert "cline" in bad.stderr and "invalid choice" in bad.stderr, bad.stderr
+    # ⛔ BOTH DIRECTIONS, DERIVED — NOT ONE NAMED OUTSIDER. Rejecting only
+    # `cline` pinned "choices ⊇ RECORD_SEAMS" and nothing else: round 2 measured
+    # that adding `devin` to the parser left 40/40 green and made `record on`
+    # FAIL at runtime ("no capture seam"), and adding `openclaw` left 40/40 green
+    # while the verb STARTED a recorder the spec deliberately does not offer. So
+    # the outsider set is derived from the library: every seam that is NOT
+    # recordable must be refused by the parser, plus a token outside every table.
+    for harness in sorted(set(capture_install.CAPTURE_SEAM) - set(capture_install.RECORD_SEAMS)):
+        res = run("record", "on", "--harness", harness, "--dry-run")
+        assert res.returncode != 0, (
+            f"{harness} has a capture seam but no recorder — the verb must refuse it, "
+            f"not accept it and then fail (or worse, install it)")
+    assert run("record", "on", "--harness", "--not-a-harness--").returncode != 0
     # Every seam the library can act on is accepted by the parser, on BOTH
     # directions of the toggle (`--dry-run` keeps it from touching disk).
     for harness in sorted(capture_install.RECORD_SEAMS):
