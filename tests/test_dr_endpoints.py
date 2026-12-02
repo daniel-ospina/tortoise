@@ -525,11 +525,16 @@ class TestDrStatus:
             def is_alive(self):
                 return True
 
+        # `ClassVar`, not a plain mutable default: these are the watcher's own
+        # class-level status slots, and RUF012 refuses a mutable class attribute
+        # that is not declared as one (the repo-wide convention — see
+        # tests/test_10047_record_every_lane.py:97).
         class _NeverPolled:
-            _last_status = {}
+            _last_status: ClassVar[dict] = {}
 
         class _Polled:
-            _last_status = {"per_team": {"teamA": "ok"}, "unknown": False}
+            _last_status: ClassVar[dict] = {
+                "per_team": {"teamA": "ok"}, "unknown": False}
 
         class _Outer:
             _thread = _Alive()
