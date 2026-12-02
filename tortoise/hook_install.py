@@ -900,15 +900,36 @@ class ArtifactContract:
 
 
 def _pi_extensions_relpath() -> Path:
-    """`getAgentDir()/extensions` as a relpath that expands to it (honours the env var)."""
+    """`getAgentDir()/extensions` as a relpath that expands to it (honours the env var).
+
+    ⛔ THIS RUNS AT IMPORT TIME and so it must NOT raise. The module builds
+    `ARTIFACT_CONTRACTS` at module scope, i.e. before any command has decided it needs pi
+    at all, and `Path.home()` raises `RuntimeError` when `HOME` is unset-and-unresolvable
+    or names a value `~` cannot expand to. Measured before this guard, on this tree:
+    `HOME='~' python -c "import tortoise.hook_install"` raised `Could not determine home
+    directory.`, which took every `hooks status --dir …` path down with it — an explicit
+    `--dir` must keep `HOME` IRRELEVANT, and a refusal must be a POPULATED error rather
+    than a traceback (`tests/test_capture_install.py`'s three `…unresolvable_home…`
+    contracts). `main` did not have this failure mode: its contract carried the literal
+    `Path(".pi") / "agent" / "extensions"`, so it never touched `HOME`.
+
+    The fallback is that same documented default: with no resolvable home, pi's seam is
+    declared relative to whatever home a caller supplies, and any command that genuinely
+    cannot proceed reports it through its own populated error.
+    """
     try:
         from tortoise.mcp_selfcheck import _pi_agent_dir
     except Exception:            # pragma: no cover - import cycle would be a bug, not a path
         return Path(".pi") / "agent" / "extensions"
-    resolved = _pi_agent_dir()
+    try:
+        resolved = _pi_agent_dir()
+    except RuntimeError:
+        # `Path.home()` could not resolve: declare the documented default rather than
+        # aborting the import of the whole module.
+        return Path(".pi") / "agent" / "extensions"
     try:
         return resolved.relative_to(Path.home()) / "extensions"
-    except ValueError:
+    except (ValueError, RuntimeError):
         return resolved / "extensions"      # outside home: an absolute install path
 
 
