@@ -370,8 +370,17 @@ _SENTENCE_BREAK = re.compile(r"[.;]|\s*[—–]\s*|\s+-{1,2}\s|…|[()]")
 #: ⛔ AND 80 ALONE IS NOT SAFE (#14969 review round 26, P1): the previous arm's state
 #: claim measured 59 characters back, not the 250+ an earlier version of this comment
 #: claimed, so a bare lookbehind reached a SIBLING's `CLOSED` and let this arm state
-#: `UNVERIFIED` and stay green. Every window therefore stops at the previous clause
-#: boundary (`)`, `;`, an em dash) — the bound is the boundary, the 80 is only a cap.
+#: `UNVERIFIED` and stay green. The AFTER-close window therefore stops at the previous clause
+#: boundary (`)`, `;`, an em dash) — its bound is the boundary and the 80 is only a cap. ⛔ THE
+#: OTHER TWO WINDOWS ARE STILL BARE CAPS, and this sentence does not cover them: the BEFORE arm's
+#: lookbehind at `start = max(0, _bm.start() - _FRONTING_WINDOW)` and the AT-fronted arm's at
+#: `head[0][-_FRONTING_WINDOW:] + at` are 80-char slices with NO boundary. MEASURED on the text
+#: those arms actually emit, the AT slice reaches NO state term while the BEFORE slice reaches ONE
+#: — `resolved`, the tail of "could not be resolved", cut mid-word so its `not` falls outside the
+#: slice. That grades nothing: the BEFORE arm requires `open` in
+#: `unnegated_state_terms(text)` and asserts nothing about `resolved`. So nothing passes or fails
+#: wrongly on the current prose; the residual is a future false BLOCK, not a bypass. Bounding both
+#: the way the AFTER arm is bounded is the durable fix.
 _FRONTING_WINDOW = 80
 
 #: ⛔ THE ARM LABELS — ONE DEFINITION EACH (#14969 review round 24, P1). A selector is
