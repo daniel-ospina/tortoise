@@ -18354,7 +18354,11 @@ class TestGatedStepsAreReachable:
       → **259 passed, zero red**.
 
     Both are red below, as is the same `exit 0` typed as the loop body's first
-    statement — the block the anchor actually lives in.
+    statement — the block the anchor actually lives in — and the inline spelling
+    `true; exit 0`. Measured on THIS commit: each of those three reds exactly one
+    pin (`1 failed, 260 passed`), while a format-only edit (wrapping the poll's
+    `curl` line with a backslash continuation) stays green (`261 passed`) — a false RED
+    on a pure reflow would be its own defect here.
     """
 
     def test_the_poll_cannot_be_exited_before_it_polls(self):
