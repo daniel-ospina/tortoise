@@ -317,6 +317,43 @@ class _WriterProgress:
             f"lines seen: {seen!r}. stderr: {err or '<empty>'!r}"
         )
 
+    #: Set by the start-up TRIP arm, which deliberately lowers `startup_s` below
+    #: the floor on ONE instance to exercise the trip. A CLASS default rather than
+    #: an `__init__` attribute, so the flag exists on every instance — including
+    #: one built with `__new__`, which never runs `__init__`.
+    _synthetic_trip = False
+
+    def _refuse_a_lowered_allowance(self):
+        """⛔ RE-CHECK THE INVARIANT ON THE FIRST READ, not only at construction.
+
+        `__init__` cannot be the whole guarantee: `startup_s` is a plain attribute,
+        so a site can lower it after a LEGAL construction — the file's own trip arm
+        does exactly that, which puts the shape one line away from any future author
+        who copies it. Measured (round-9 review): at one of the eight graded sites,
+        `prog.startup_s = _TRIP_ALLOWANCE_S` left every static rule green and
+        reproduced #10045 verbatim — `lines seen: '<none>'`, "a hang, not slowness".
+        Checking HERE closes it for the OBJECT as well as for the call site, and
+        also covers an instance built with `__new__`, which never runs `__init__`.
+        """
+        if self._synthetic_trip or getattr(self, "_lines", None):
+            return  # the deliberate trip arm, or not the first read
+        bound = getattr(self, "bound_s", None)
+        allow = getattr(self, "startup_s", None)
+        if (isinstance(allow, (int, float)) and isinstance(bound, (int, float))
+                and allow >= _MIN_STARTUP_ALLOWANCE_S
+                and (allow > bound
+                     or (allow == bound
+                         and bound == _WRITER_PROGRESS_BOUND_S))):
+            return  # the invariant holds: strictly looser, or the blessed default
+        why = (
+            f"startup_s={allow} does not clear bound_s={bound} and the "
+            f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor on the FIRST read — it was "
+            "lowered after construction (or the object was built with `__new__`), "
+            "which re-arms the #10045 false red this class exists to prevent")
+        if getattr(self, "proc", None) is not None:
+            self._fail(why)
+        raise AssertionError(f"{getattr(self, 'label', '<uninitialised>')}: {why}")
+
     def _read(self):
         """One bounded read: `startup_s` for the first line, `bound_s` after it.
 
@@ -326,6 +363,7 @@ class _WriterProgress:
         `lines seen: '<none>'` for exactly this reason), while a child that
         stops talking AFTER a line really has stopped making progress.
         """
+        self._refuse_a_lowered_allowance()
         if self._lines:
             try:
                 return self._q.get(timeout=self.bound_s)
@@ -888,17 +926,31 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
                     f"line {call.lineno}: `{slot_name}` is passed TWICE "
                     "(positionally and by keyword) — write the bounds one way")
                 bounds[slot_name] = call.args[slot]
-        assert "bound_s" in bounds and "startup_s" in bounds, (
-            f"line {call.lineno}: this `_WriterProgress` must supply BOTH bounds "
-            "(as keywords, or in the `(bound_s, startup_s)` positional slots): a "
-            "bound left to a default is a bound nobody can see, and if the "
-            "first read falls back to the cadence bound that is the #10045 "
-            "false red this seam removes")
-        cadence, allowance = bounds["bound_s"], bounds["startup_s"]
+        assert "bound_s" in bounds, (
+            f"line {call.lineno}: this `_WriterProgress` supplies no `bound_s` — "
+            "the cadence bound is what the FIRST read must not be charged to, so "
+            "a site that leaves it to a default is a site this pin cannot grade")
+        cadence = bounds["bound_s"]
         cadence_s = _bound_value(cadence)
         # The default, named OR spelled out OR aliased to a resolvable constant.
         # Drift of the default is caught by the floor below.
         at_default_bound = cadence_s == _WRITER_PROGRESS_BOUND_S
+        if "startup_s" not in bounds:
+            # A single, resolved-to-the-DEFAULT `bound_s` is the shape the seam
+            # itself blesses (`startup_s=None` there means the default's own
+            # allowance), so requiring the allowance to be named here refused a
+            # construction the seam ACCEPTS — a false block whose justification
+            # was untrue for the input it fired on (round-9 review, both ends
+            # run). At a tight cadence the omission IS the #10045 defect.
+            assert at_default_bound, (
+                f"line {call.lineno}: this `_WriterProgress` supplies `bound_s` "
+                "but no `startup_s`, so the child's FIRST read is bounded by the "
+                f"cadence bound ({ast.unparse(cadence)}) and its start-up trips "
+                "it — that is the #10045 false red this class exists to remove. "
+                f"Name `startup_s=` (>= {_MIN_STARTUP_ALLOWANCE_S:g}s)")
+            allowance = ast.Constant(value=None)
+        else:
+            allowance = bounds["startup_s"]
         if isinstance(allowance, ast.Constant) and allowance.value is None:
             if not at_default_bound and isinstance(cadence, ast.Name):
                 # A name this pin cannot resolve (e.g. an alias of the default,
@@ -943,12 +995,12 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
             # so the floor above is what carries this pin there — and the seam
             # enforces the strict pair at run time on every path regardless.
         sites.append(call.lineno)
-    # EXACT, not a floor: 8 pinned sites (the other 2 constructions are the
+    # EXACT, not a floor: 9 pinned sites (the other 2 constructions are the
     # deliberate negatives). A `>= 6` threshold let the walk lose a QUARTER of its
     # sites silently — the alias mutant proved it (7 left, pin still green). If a
     # site is legitimately added or removed, change this number ON PURPOSE.
-    assert len(sites) == 8, (
-        f"the site pin found {len(sites)} `_WriterProgress` call(s), expected 8 — "
+    assert len(sites) == 9, (
+        f"the site pin found {len(sites)} `_WriterProgress` call(s), expected 9 — "
         "this is an INVENTORY, not a floor: a lower count means a site left the "
         "walk (a new alias/spread shape, or a deleted call), and a higher one "
         "means a new site was added without updating this number")
@@ -985,8 +1037,12 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
                            startup_s=_MIN_STARTUP_ALLOWANCE_S)
     # The ONE legitimate sub-floor allowance: this arm exists to exercise the
     # start-up TRIP, so it lowers the instance's allowance after a legal
-    # construction. It cannot be a call-site value — `__init__` refuses a
-    # sub-floor allowance on every construction path (round-7 review).
+    # construction and marks the object as the deliberate trip. It cannot be a
+    # call-site value — `__init__` refuses a sub-floor allowance on every
+    # construction path (round-7 review) — and the mark is what distinguishes it
+    # from a real site lowering the allowance by accident or by copy-paste
+    # (round-9 review).
+    prog._synthetic_trip = True
     prog.startup_s = _TRIP_ALLOWANCE_S
     with pytest.raises(AssertionError) as exc:
         prog.next_line()
@@ -1052,6 +1108,39 @@ def test_a_silent_writer_is_a_named_hang_not_a_blank_timeout():
     assert "no progress for 0.5s" in msg, msg
     assert "WROTE 0" in msg, f"the failure does not show what the child did emit: {msg}"
     assert proc.poll() is not None, "the stalled writer was left alive to orphan"
+
+
+def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_construction():
+    """#10045: `__init__` is not the whole invariant — the OBJECT is reachable.
+
+    Round-9 review ran `prog.startup_s = _TRIP_ALLOWANCE_S` at one of the eight
+    graded sites: the static pin stayed green (the site still named both bounds)
+    and the first read reproduced #10045 verbatim — `lines seen: '<none>'`, "a
+    hang, not slowness". The invariant is therefore re-checked on the first read,
+    which also covers an instance built with `__new__` (it never runs `__init__`).
+
+    Both arms are deterministic: the writers are told to emit nothing, so no
+    timing decides the verdict.
+    """
+    starved = _fake_writer(lines=1, gap=0.0)
+    legal = _WriterProgress(starved, "lowered after construction", bound_s=0.6,
+                            startup_s=_MIN_STARTUP_ALLOWANCE_S)
+    legal.startup_s = _TRIP_ALLOWANCE_S  # the one-line shape a lane would copy
+    with pytest.raises(AssertionError) as exc:
+        legal.next_line()
+    assert "#10045" in str(exc.value), str(exc.value)
+    assert starved.poll() is not None, (
+        "the writer starved by a lowered allowance was left alive to orphan")
+
+    # `__new__` skips `__init__` entirely, so the construction-time refusals never
+    # run. The first read must still refuse the defect.
+    stub = legal.__new__(type(legal))
+    stub.bound_s = 0.6
+    stub.startup_s = 0.6
+    stub.label = "built with __new__"
+    with pytest.raises(AssertionError) as exc:
+        stub._read()
+    assert "#10045" in str(exc.value), str(exc.value)
 
 
 def test_the_writer_progress_bound_stays_under_the_suite_per_test_timeout():
