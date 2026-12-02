@@ -280,6 +280,19 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const hidden = getComputedStyle(region)
   assert.equal(hidden.position, 'absolute', 'sr-only takes the node out of flow')
   assert.equal(hidden.overflow, 'hidden')
+  // ⛔ `position`+`overflow` ALONE DO NOT HIDE IT (#14907 round-12 review P2):
+  // measured, reducing `.sr-only` to `{ position: absolute; overflow: hidden;
+  // border: 0 }` — dropping width/height/margin/clip/clip-path/white-space —
+  // brought back the DOUBLE-VISIBLE outcome the round-2 finding was about
+  // (the row printed the outcome twice to every sighted user) with 22/22 green,
+  // because the node keeps its natural width and wraps into view. jsdom
+  // computes all of these, so pin the declarations that actually shrink and
+  // clip the box — not just the two that name the technique.
+  assert.equal(hidden.width, '1px', 'sr-only must collapse the box to a pixel')
+  assert.equal(hidden.height, '1px')
+  assert.equal(hidden.margin, '-1px')
+  assert.equal(hidden.whiteSpace, 'nowrap')
+  assert.equal(hidden.clipPath, 'inset(50%)', 'the box is clipped out of sight, not merely small')
   // ⛔ `display` IS THE ONE THAT SILENCES IT (#14907 review round 3): measured,
   // appending `.sr-only { display: none }` left 1205/1205 and 99/99 green while the
   // live region was removed from the accessibility tree — a region nobody can
