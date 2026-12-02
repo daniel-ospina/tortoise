@@ -2095,8 +2095,9 @@ _SCHEMA_ERROR_META_KEY = "tortoise_error"
 #: JSON-schema ``type`` → the Python type a value must satisfy. Only the types
 #: a wrap envelope can declare for its ``result`` key. A declared ``anyOf`` (or
 #: no ``type`` at all) is deliberately ABSENT: a dict ``result`` is admissible
-#: there, so there is nothing to repair (`tortoise_query` and
-#: `tortoise_delete_entity` are the two registry tools in that form).
+#: there, so there is nothing to repair (`tortoise_delete_entity`, a RETIRED row
+#: with ``dict | bool``, is the served tool in that form; `tortoise_query` was
+#: the other and #11609 lane P12 ARCHIVED it).
 _WRAP_ENVELOPE_TYPE_CHECKS: dict[str, type | tuple[type, ...]] = {
     "array": list,
     "object": dict,
@@ -2110,8 +2111,8 @@ _WRAP_ENVELOPE_TYPE_CHECKS: dict[str, type | tuple[type, ...]] = {
 #: Resolved wrap-envelope schemas, keyed by the LOCAL provider component key
 #: (``tool:<name>@<version>``) the schema belongs to. ``mcp.get_tool`` REBUILDS
 #: the tool on every call (measured p50 ≈ 0.13–0.4 ms), and a UNION envelope's
-#: legitimate non-list success (`tortoise_delete_entity` → bool,
-#: `tortoise_query` → ``{results, total, hasMore}``) reaches the pre-filter on
+#: legitimate non-list success (`tortoise_delete_entity` → bool) reaches the
+#: pre-filter on
 #: EVERY call — without this the classification would be relearned at a full
 #: rebuild, on the product's read path, for a repair the payload never needed.
 #: The key carries the stored VERSION **and the identity of the live component**,
