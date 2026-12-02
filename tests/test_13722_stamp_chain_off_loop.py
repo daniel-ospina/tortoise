@@ -119,8 +119,11 @@ what did not happen was any stamping: no record, no `PointRevised`, no eventId, 
 chain (measured GREEN before `_unresolved_submissions` existed).
 The spelling must therefore RESOLVE to a definition before it counts: an
 attribute to a method of the class the submission's `self`/`cls` belongs to (bases
-are NOT walked, so an inherited method REDs; any OTHER receiver resolves against
-the module's classes, its type not being statically known), a bare name to a
+are NOT walked, so an inherited method REDs; any OTHER receiver SPELLING — `holder.x`,
+`super().x`, `self.member.x` — is resolved module-wide, because the receiver's type is
+not inferred, and a name only a SIBLING class defines is therefore ACCEPTED there even
+though it raises `AttributeError` at run time — a declared limit of that leg, not a
+claim the receiver was unknowable), a bare name to a
 binding that is IN PLACE where the submission evaluates it — one of the
 module-level forms this walk COLLECTS (a `def`, a `class`, an import, an
 assignment; in place once the module body has FINISHED, which carries an
@@ -496,14 +499,28 @@ def _unresolved_submissions(
       finding 4, P2, measured): `self._stamp_chain` submitted from a class that does
       NOT define it was GREEN as long as a SIBLING class happened to define a method by
       that name, while at run time `self` has no such attribute. The module-wide leg is
-      kept for every OTHER receiver (`holder._stamp_chain` from a plain function has no
-      statically known type); the `self`/`cls` leg is the one that CAN be decided, so it
-      is. ⛔ THE OVER-BLOCK IS INHERITANCE, AND IT IS DELIBERATE (measured, round 16):
-      `class Impl(Base)` in THIS file submitting `self._stamp_chain` where `Base` defines
-      it REDs, even though the MRO resolves it at run time — walking bases needs
-      multiple-inheritance and dynamic-base analysis this walk does not do, so the leg
+      kept for every OTHER receiver SPELLING; the `self`/`cls` leg is the one that CAN
+      be decided, so it is. ⛔ TWO OVER-BLOCKS, BOTH DELIBERATE (measured, round 16),
+      and the boundary is the class's OWN BODY, not inheritance: (a) `class Impl(Base)`
+      submitting `self._stamp_chain` REDs even though the MRO resolves it at run time,
+      because bases are not walked; and (b) an attribute supplied some other way —
+      assigned in `__init__` (`self._stamp_chain = _build_chain()`), set via `setattr`,
+      or provided by `__getattr__` — is not seen either, so it REDs too, although all
+      three resolve at run time. Both need analysis this walk does not do
+      (multiple-inheritance/dynamic-base and instance-attribute tracking), so the leg
       refuses rather than guesses. Friction on a pin, never a silent pass; do not
       "widen the prose" to cover it, and do not re-derive it as a bug.
+
+      ⛔ AND THE MODULE-WIDE LEG ACCEPTS ONE SHAPE IT CANNOT GRADE, DECLARED rather than
+      papered over (round 17, measured): the receiver's TYPE IS NOT INFERRED, so the leg
+      is chosen by SPELLING — only a receiver written literally `self`/`cls` gets the
+      class-scoped treatment, and everything else (`holder._stamp_chain`,
+      `super()._stamp_chain`, `self.member._stamp_chain`) is resolved module-wide. So a
+      `super().x` or a `self.member.x` whose name only a SIBLING class defines is
+      ACCEPTED here while it raises `AttributeError` at run time. That is a LIMIT of this
+      leg — an accepted fail-open, not a claim that the receiver was unknowable — and it
+      is declared so a reader does not read "any OTHER receiver resolves against the
+      module's classes" as a stronger guarantee than it is.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -523,8 +540,9 @@ def _unresolved_submissions(
       the file" is not a resolver (review finding 1, P2, measured), and neither is
       "somewhere in the same scope" (finding 3, P3, measured): a `def` textually
       AFTER the submission in the same scope is a local the compiler has already
-      claimed, so the earlier reference raises `UnboundLocalError` inside the
-      worker. ⛔ AND THE LEG IS A PREFIX, NOT AN EQUALITY (finding 5, P2, measured):
+      claimed, so the earlier reference raises `UnboundLocalError` at the submission's
+      argument evaluation, in the caller, and the chain runs nowhere. ⛔ AND THE LEG IS A
+      PREFIX, NOT AN EQUALITY (finding 5, P2, measured):
       an enclosing-scope `def` is a closure cell the submission genuinely reaches,
       so refusing it reported "resolves to NO definition" about a real definition —
       a false RED on a legal hoist.
@@ -2361,7 +2379,9 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     # (7) THE RECEIVER DECIDES THE ATTRIBUTE LEG (review finding 4, P2 — GREEN before this
     #     row). `self._stamp_chain` from a class that does NOT define it was accepted because
     #     a SIBLING class defines a method by that name; at run time `self` has no such
-    #     attribute, so the worker raises `AttributeError` and the chain runs nowhere.
+    #     attribute, so the caller's argument evaluation raises `AttributeError` and the
+    #     chain runs nowhere (that raise lands in the caller's own `except`, which logs the
+    #     non-fatal warning — what is lost is the stamping).
     receiver_blind = _tree([
         "class Holder:",
         "    def _stamp_chain(self, point):",
@@ -2498,7 +2518,8 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     # (15) THE MODULE-WIDE ATTRIBUTE LEG HAS A REDDENING MUTANT (round-8 finding, P3, fail-open
     #      direction). Every fixture that reached this branch was the row-(2) GREEN control, so
     #      `resolves = True` there left the whole suite green. A non-`self` receiver whose name
-    #      NO class in the module defines is an `AttributeError` inside the capture worker.
+    #      NO class in the module defines is an `AttributeError` at that submission's
+    #      argument evaluation, in the caller.
     receiver_unbacked = _tree([
         "def _stamp_chain(point):",
         f"    {_STAMP_DOOR}(point)",
