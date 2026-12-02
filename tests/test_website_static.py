@@ -3349,15 +3349,15 @@ def _deploy_preflight_body() -> str:
 def _deploy_workflow() -> dict:
     """`deploy-pages.yml` as a PARSED mapping, re-read on every call.
 
-    ⛔ NOT CACHED, and the docstring here said "one load, shared by the pins"
-    until a review measured it: there is no cache, so
-    `test_the_preflight_asserts_the_product_page_before_any_skip_arm` alone parses
-    this workflow **three** times (via `_deploy_preflight_step()`,
-    `_verify_legal_job()` and `_deploy_step(…)`). An earlier revision quoted a
-    byte total for those three parses; a review showed the number matched no
-    commit in this branch, which is the same class of unverified figure the
-    surrounding pins exist to catch — so it is gone rather than re-derived by
-    hand.
+    ⛔ NOT CACHED, and this docstring has been wrong TWICE, both found by
+    review. It said "one load, shared by the pins" — there is no cache. It then
+    said the preflight test parses the workflow "three" times, and an
+    instrumented `yaml.safe_load` measured **five**: the test's own direct load,
+    `_deploy_preflight_step()` twice, `_deploy_step("Poll deploy completion")`,
+    and `_verify_legal_job()`. It also quoted a byte total that matched no commit
+    in this branch. Both are gone: naming a call-site COUNT here is the same
+    unverified-figure defect the surrounding pins exist to catch, because the
+    count moves whenever a helper is added and nothing re-measures it.
 
     A module-level cache is deliberately NOT the fix: these pins are
     MUTATION-tested by rewriting the workflow on disk and re-running them, and a
@@ -4063,7 +4063,14 @@ class TestProductRootMarkerContract:
             "`if grep -qF 'data-page=\"product\"' \"$ROOT_MARKER_FILE\" "
             f"2>/dev/null; then` (found {marker_probe.strip()!r}). A second path "
             "operand makes grep match a file that is ALWAYS present in the "
-            "job (`website/product.html`, from `actions/checkout`), so the "
+            "job IF the marker check also named a path the job has checked out "
+            "— it does not. `Host preflight` is STEP 1 of `verify-legal` and "
+            "`actions/checkout` is step 2, so the workspace is EMPTY when this "
+            "grep runs (measured: the third-operand form exits 1 on an empty "
+            "workspace). The pin still belongs here, because the operand list "
+            "is what decides WHICH file the marker assertion reads, and the "
+            "injection class that defeats it — anything that WRITES into "
+            "`$ROOT_MARKER_FILE` after the fetch — needs no checkout at all."
             "check passes over a product page with no marker at all.")
         case_at = next(
             (i for i, ln in enumerate(arm_lines)
@@ -4954,6 +4961,101 @@ class TestProductRootMarkerContract:
             "statement checks ONE instant, so a single blip reds a correct "
             "deploy. The statement is matched inline too (`… then break; fi`), "
             "which is how this step writes it.")
+
+        # (f) THE `-w` FORMAT each probe passes. The conditions compare the exact
+        # string `curl` is told to PRINT, so the format is part of the contract —
+        # and it was graded by nothing. Measured GREEN, each redding a CORRECT
+        # deploy: the poll's `C` probe `-w '%{http_code} %{redirect_url}'` →
+        # `-w '%{http_code}'`, and the preflight's `TARGET_CODE` probe the reverse.
+        # Both are "assertion that cannot pass on a correct deploy", the class
+        # this PR exists to remove.
+        expected_w = {
+            "C": "%{http_code} %{redirect_url}",
+            "P": "%{http_code}",
+            "T": "%{http_code} %{redirect_url}",
+        }
+        for name, fmt in expected_w.items():
+            line = next(ln for ln in poll_lines
+                        if re.search(rf"(?:^|\s){name}=\$\(curl", ln))
+            assert re.search(
+                r"-w\s+['\"]" + re.escape(fmt) + r"['\"]", line), (
+                f"the poll's `{name}` probe does not pass `-w '{fmt}'` to curl "
+                f"({line!r}). The success condition compares that exact printed "
+                "string, so a different format makes a CORRECT deploy fail — "
+                "the class this PR removes.")
+        for what, line, fmt in (
+                ("the preflight's `TARGET_CODE` probe", target[0],
+                 "%{http_code}"),
+                ("the preflight's hop probe", hop[0],
+                 "%{http_code} %{redirect_url}")):
+            assert re.search(
+                r"-w\s+['\"]" + re.escape(fmt) + r"['\"]", line), (
+                f"{what} does not pass `-w '{fmt}'` to curl ({line!r}). `$HOP` "
+                "is split into code and Location, and `$TARGET_CODE` is compared "
+                "to `200`, so a different format reds a correct deploy.")
+
+        # (g) THE MARKER FILE IS THE GATE'S OWN OPERAND, and it was not guarded.
+        # `$ROOT_MARKER_FILE` is what the marker assertion READS, so anything that
+        # WRITES into it decides the verdict as surely as a forced operand does.
+        # Measured GREEN: `printf '%s' ' data-page="product"' >>
+        # "$ROOT_MARKER_FILE"` between the fetch and the grep — driven, the
+        # marker-less deploy flips from `rc=1` to `rc=0` with
+        # `TORTISE_HOST_CHECK=1`: the #8605 false PASS this step exists to catch.
+        mk_decls = [ln for ln in pre_lines
+                    if ln.strip().startswith("ROOT_MARKER_FILE=")]
+        assert len(mk_decls) == 1, (
+            "the `Host preflight` step declares `ROOT_MARKER_FILE` "
+            f"{len(mk_decls)} time(s): {mk_decls}. It must be defined once, as "
+            "the temp path; a second assignment repoints the file the marker "
+            "assertion reads.")
+        # ⛔ A redirect TARGETED AT the marker file, not any line that mentions
+        # it: `grep -qF … "$ROOT_MARKER_FILE" 2>/dev/null` carries a `>` that
+        # points at `/dev/null` and is the legitimate READ.
+        mk_write_re = re.compile(
+            r">>?\s*\"?\$ROOT_MARKER_FILE"
+            r"|\btee\b[^;|]*\$ROOT_MARKER_FILE"
+            r"|\bcp\b[^;|]*\$ROOT_MARKER_FILE"
+            r"|\bmv\b[^;|]*\$ROOT_MARKER_FILE"
+            r"|sed\s+-i[^;|]*\$ROOT_MARKER_FILE")
+        mk_writes = [ln for ln in pre_lines
+                     if "ROOT_MARKER_FILE" in ln
+                     and not ln.strip().startswith("ROOT_MARKER_FILE=")
+                     and not re.search(r'-o\s+"\$ROOT_MARKER_FILE"', ln)
+                     and mk_write_re.search(ln)]
+        assert mk_writes == [], (
+            "the `Host preflight` step WRITES into `$ROOT_MARKER_FILE` outside "
+            f"the fetch: {mk_writes}. The file is what the marker assertion "
+            "reads, so a redirect, `tee`, `cp`, `sed -i` or `printf >>` into it "
+            "decides the verdict — measured: seeding `data-page=\"product\"` "
+            "into it flipped a marker-LESS deploy from `exit 1` to `exit 0` "
+            "with `TORTISE_HOST_CHECK=1`, with every other pin green.")
+
+        # (h) SHELL-LEVEL DEFUSERS. Every pin in this class reads TEXT, so a
+        # `trap`/function definition that makes the shell itself exit 0 defeats
+        # them all at once. Measured GREEN (10 passed), and DRIVEN: a
+        # `trap 'exit 0' EXIT` before the hop probe turned a wrong-target 301
+        # from `rc=1` into `rc=0`; `exit() { return 0; }` did the same and also
+        # wrote `TORTISE_HOST_CHECK=1`; and a `trap` inside the poll loop turned a
+        # retired-direction answer AND a total network failure from `rc=1` into
+        # `rc=0`. ⛔ RESIDUAL, stated rather than assumed covered: text pins
+        # cannot close this class in general — the only real closure is EXECUTING
+        # the body with stubbed hosts and asserting the VERDICT, which these pins
+        # do not do. What is closed here is the two spellings measured; a new one
+        # is a new pin, not a variant of this one.
+        for lines, where in ((pre_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            defusers = [ln for ln in lines
+                        if re.search(r"(?:^|[;\s])trap\b[^\n]*\bexit\b", ln)
+                        or re.search(
+                            r"^\s*(?:function\s+)?[A-Za-z_]\w*\s*\(\)", ln)]
+            assert defusers == [], (
+                f"the `{where}` step defines a shell DEFUSER: {defusers}. A "
+                "`trap 'exit 0' EXIT` or an `exit() { return 0; }` function "
+                "overrides the exit status of every fail-closed arm at once — "
+                "measured: a wrong-target 301, a retired-direction deploy and a "
+                "total network failure all flipped from `rc=1` to `rc=0` with "
+                "every text pin green. Text pins cannot close this class in "
+                "general; executing the body is the only real closure.")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
