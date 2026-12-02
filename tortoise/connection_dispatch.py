@@ -2376,7 +2376,18 @@ def dispatch_connections(
     # must not lose a capture"). One pack typo therefore lost the dispatch for every
     # capture. A failure here is the documented `None`: the catalog could not be read.
     constraints = None
-    if _declared_rules is not None:
+    # ⛔ ONE FAILURE IS ONE WARNING (#14978 review round 21, finding 2). The `except`
+    # arm appended the SPECIFIC message and the `if constraints is None:` fallback then
+    # appended the GENERIC one as well, because `constraints` was still `None` — so a
+    # receipt carried two lines for one event and the second contradicted the first's
+    # detail. The generic line is now the `else` of the same decision, not a second
+    # reader of the same variable.
+    if _declared_rules is None:
+        warnings.append(
+            "connection dispatch: the packs' declared business constraints could "
+            "not be read — the arithmetic leg ran with the implicit share rule "
+            "only, and any pack-declared sum/exclusivity rule was NOT checked")
+    else:
         try:
             constraints = _declared_rules()
         except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
@@ -2385,11 +2396,12 @@ def dispatch_connections(
                 f"could not be read ({type(exc).__name__}: {exc}) — the arithmetic "
                 "leg ran with the implicit share rule only, and any pack-declared "
                 "sum/exclusivity rule was NOT checked")
-    if constraints is None:
-        warnings.append(
-            "connection dispatch: the packs' declared business constraints could "
-            "not be read — the arithmetic leg ran with the implicit share rule "
-            "only, and any pack-declared sum/exclusivity rule was NOT checked")
+        else:
+            if constraints is None:
+                warnings.append(
+                    "connection dispatch: the packs' declared business constraints could "
+                    "not be read — the arithmetic leg ran with the implicit share rule "
+                    "only, and any pack-declared sum/exclusivity rule was NOT checked")
     try:
         scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(

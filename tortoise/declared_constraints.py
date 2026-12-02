@@ -412,13 +412,23 @@ def declared_constraints(registry: Any = None) -> list[ConstraintSpec] | None:
 
 def slot_cardinality(kind: str | None,
                      constraints: Sequence[ConstraintSpec] | None) -> str | None:
-    """``"one"``/``"many"`` for a kind, when a pack DECLARED it — else ``None``.
+    """``"one"`` for a kind a pack DECLARED single-owner — else ``None``.
 
     This is the modular replacement for asking a model "can this thing hold one value
     or many?". A pack that declares ``type: singleOwner`` (or ``exclusive``) on a kind
     has answered that question for every pair about that kind, once, where the answer
     belongs. ``None`` means no pack answered — the caller falls back to asking, never
     to assuming.
+
+    ⛔ ``None`` IS NOT "many", AND THERE IS NO ``"many"`` (#14978 review round 21,
+    finding 5). This docstring used to promise ``"one"``/``"many"``, but the declared
+    vocabulary has no token that says *many*: ``_CARDINALITY_KINDS`` is
+    ``("exclusive", "singleOwner")`` and both narrow cardinality to one, so the
+    implementation could only ever return ``"one"``. The contract is narrowed here
+    rather than the function widened — inventing a ``"many"`` answer would assert
+    something no pack said, which is the inference this seam exists to remove. A caller
+    that needs to tell "declared many" from "nobody declared anything" cannot, today,
+    and must treat both as "not answered".
 
     ⚠️ ``cardinality`` on a **relation** is a different declaration (it describes an
     edge's arity, and the evaluation found it is declared on 18 predicates and read by
