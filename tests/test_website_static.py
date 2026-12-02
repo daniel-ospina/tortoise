@@ -3619,6 +3619,36 @@ class TestProductRootMarkerContract:
             "That is the #677 propagation arm's answer; it must not be the "
             "answer to this deploy's OWN artifact.")
 
+        # (4) The step must not be DEFUSED at the CONFIG layer. Everything above
+        # reads the shell: it proves that IF the step runs, a marker miss exits
+        # non-zero. A step-level `continue-on-error: true` or an `if:` narrower
+        # than the job's `always()` re-creates the same #8605 false PASS one
+        # layer up — the step fails without failing the job, or does not run at
+        # all, `TORTISE_HOST_CHECK=1` is never written, the tortoise-host half
+        # skips green, and no other leg fetches the product URL. Measured on a
+        # byte-identical copy of this step: `continue-on-error: true` → the
+        # whole static suite stayed green (257 passed); `if: false` → 257
+        # passed. A shell-level pin cannot see either.
+        header = body.split("run:", 1)[0]
+        assert "continue-on-error" not in header, (
+            "the `Host preflight` step carries `continue-on-error`, so its "
+            "`::error::`/`exit 1` arms no longer fail the job: a marker miss "
+            "warns past, TORTISE_HOST_CHECK=1 is never written, the "
+            "tortoise-host half skips green and nothing else fetches the "
+            "product URL — the #8605 false PASS, restored at the config layer.")
+        step_if = re.search(r"^\s+if:\s*(.+)$", header, re.M)
+        assert step_if is None or step_if.group(1).strip() in {
+            "always()", "${{ always() }}"}, (
+            "the `Host preflight` step carries an `if:` narrower than "
+            f"`always()` ({step_if.group(1).strip() if step_if else ''!r}); a "
+            "condition that can skip the step switches off this deploy's own "
+            "product-page assertion — the #8605 false PASS.")
+        assert 'TORTISE_HOST_CHECK=1' in body, (
+            "the `Host preflight` step no longer exports TORTISE_HOST_CHECK=1. "
+            "The assertion above it could stay perfect while this line is "
+            "removed, and the tortoise-host half would then skip green — the "
+            "same disarmed-preflight shape as #8605.")
+
         # The hop probe still exists and still names the tortoise host, and the
         # target it is compared against is the URL whose body was fetched.
         assert "https://tortoise.premiselabs.co/" in body, (
