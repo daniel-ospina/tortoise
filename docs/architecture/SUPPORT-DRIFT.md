@@ -350,8 +350,11 @@ says *"nothing moved"* while the business changed.
    'live' but is **EP-dead**"*, and the consequence is not one uniform "dropped": the strip can skip the factor
    (`degenerate` when it leaves fewer than two inputs of a factor that had at least two, or `source_stripped`
    when the dead node held a non-mutual operator's source slot — recorded in `_last_skipped_factors` **and**
-   logged as a warning that names the ending), or leave it to **run** on its survivors (any strip leaving two or
-   more, e.g. a 3-input operator that loses one), with **no record and no log line at all**. (Below two inputs,
+   logged as a warning that names the ending), or leave it to **run** on its survivors (a strip leaving two or
+   more, **except** when the stripped node held the `idx:0` slot of a non-mutual operator — the `source_stripped`
+   arm above is tested FIRST and wins, `ep.py:2349-2352` against the `elif` at `ep.py:2370`, which is why the source
+   says *"a **bidirectional** operator that merely DEGRADES (3+ inputs → 2) … still runs"*, `ep.py:1407-1409`), with
+   **no record and no log line at all**. (Below two inputs,
    nothing is priced either way — `_update_factor` returns.) ⛔ **Draft is the same silence arriving through a
    second condition rather than an ending**: the participation test is `not is_terminal and (status != "draft" or
    include_draft) and not is_operator_shaped` (`ep.py:2308-2310`) with `include_draft` defaulting to `False`
@@ -423,25 +426,27 @@ says *"nothing moved"* while the business changed.
    option-ranking case only and state explicitly that the chain case is not demonstrated there.
 
 **Each precondition carries a verdict, and two of them are different kinds of non-health.** Items 1 and 2 are
-checked **first and dominate**: if either holds, `basis` is `unknown-chain` and `state` is `unknown`, whatever item
+checked **first and dominate**: if either is **violated**, `basis` is `unknown-chain` and `state` is `unknown`,
+whatever item
 3 would say; item 3's report is emitted only when both are clean. ⛔ **The overlap is the ordinary case, not an
 edge one** — item 1's own example (a superseded `goal`) sits on a chain whose arrows are one-way extraction
 defaults (item 3's case), so a rule without a precedence order loses whichever requirement the implementer checked
 second.
 
 The verdicts, and why each is not the healthy one: **items 1 or 2 → `basis: "unknown-chain"`**, because the
-reading cannot name the link that should have moved — either nothing propagated, or propagation ran **without**
-the dead input (the runs-on-survivors arm), or (for `<-`) into the **wrong slot**. **Item 3 → `basis:
+reading cannot name the link that should have moved — either no factor ran at all, or propagation ran **without**
+the dead input (the runs-on-survivors arm), or into the **wrong slot** — a link wired below the source slot, or a
+`<-` link, whose flow runs `idx 1 → idx 0`. **Item 3 → `basis:
 "partial"` with a populated `masked[]`**: the numbers *were* taken, so reporting them as healthy (`measured`) is
 precisely the false sentence, and the masked links must be named rather than implied.
 
 ⛔ **A fully defeated chain emits no `CommitmentSupportMoved` line at all**, and that is a property of §4.2's
 recording rule rather than of this section: a line is written only when the sweep produced a **change**, and a chain
 in which **no factor ran at all** produces none. Giving such a chain a log line is a change to §4.2's recording
-rule, not a wording fix. ⚠️ **But "no factor ran" is NOT the same as "items 1–2 hold":** the runs-on-survivors arm
-and the wrong-slot arm both move a number, so they *do* emit a line — and because items 1–2 dominate item 3, that
-line's `basis` is `unknown-chain`, not `partial`. `partial` is the narrower case: every link was read and items 1–2
-both hold, and only item 3's back-message was masked.
+rule, not a wording fix. ⚠️ **But "no factor ran" is NOT the same as "item 1 or 2 is violated":** the
+runs-on-survivors arm and the wrong-slot arm both move a number, so they *do* emit a line — and because items 1–2
+dominate item 3, that line's `basis` is `unknown-chain`, not `partial`. `partial` is the narrower case: every link
+was read and items 1–2 are both clean, and only item 3's back-message was masked.
 
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
@@ -758,16 +763,17 @@ here; whether it arrives automatically on every read or only on request is §4.5
   ],
   "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on:
                                                                          //   measured      — every link in `chain[]` was read AND
-                                                                         //                   §2.5.1 items 1–2 hold;
-                                                                         //   partial       — every link was read and items 1–2 hold, but
-                                                                         //                   at least one link's message leg was masked
-                                                                         //                   (see `masked[]`, §2.5.1 item 3);
+                                                                         //                   §2.5.1 items 1 and 2 are both CLEAN;
+                                                                         //   partial       — every link was read and items 1–2 are both
+                                                                         //                   clean, but at least one link's message leg was
+                                                                         //                   masked (see `masked[]`, §2.5.1 item 3);
                                                                          //   baseline-only — §2.6 came back no (no date or chain);
-                                                                         //   unknown-chain — §2.5.1 items 1–2 hold: a dead or draft node
-                                                                         //                   sits in this chain, or the link is inert (`-`)
-                                                                         //                   or reversed (`<-`). The moved number is then
-                                                                         //                   untrustworthy EVEN WHEN a factor ran on its
-                                                                         //                   survivors. Only a chain in which NO factor ran
+                                                                         //   unknown-chain — §2.5.1 item 1 or item 2 is VIOLATED: a dead or
+                                                                         //                   draft node sits in this chain; or the link is
+                                                                         //                   not wired from the source slot (`input_ids[0]`);
+                                                                         //                   or it is inert (`-`) or reversed (`<-`). The moved
+                                                                         //                   number is then untrustworthy EVEN WHEN a factor ran
+                                                                         //                   on its survivors. Only a chain in which NO factor ran
                                                                          //                   emits no `CommitmentSupportMoved` line at all.
                                                                          //                   FORCES `state: "unknown"`, never
                                                                          //                   `within-noise` (the "nothing moved" reading
@@ -831,7 +837,7 @@ alert**, never alert-first.
 | *"this decision reverses"* | *"the evidence behind it has weakened"* |
 | *"you should have done B"* | *"the link that moved is the customer segment; the feature rests on it"* |
 | silence, when support could not be read (`basis: baseline-only`) | *"support: baseline-only — we have not measured this"* |
-| silence, when a dead or inert node defeats the chain (`basis: unknown-chain`) | *"support: unknown — an ended node sits in this chain, so this reading cannot tell you what moved"* |
+| silence, when the chain cannot carry a reading (`basis: unknown-chain`) | *"support: unknown — this chain has a link that does not carry the reading (an ended or draft node, a link not wired from the source slot, or a `-`/`<-` link), so it cannot tell you what moved"* |
 
 **Why the left column is forbidden.** People and agents decide against their evidence routinely, on grounds this
 graph does not hold — timing, relationships, appetite, a customer favour. A system that called that "wrong" would
@@ -951,8 +957,6 @@ and §4.2 records that too, because the log is inclusive).
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
     "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§2.5.1)
-    "masked":          [],           // present iff basis is "partial" (§4.5.1) — a subset of
-                                  //   [{"id": "pt_…", "link": "back-message"}]
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
