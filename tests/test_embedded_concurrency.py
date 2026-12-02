@@ -332,20 +332,26 @@ class _WriterProgress:
         """
         if getattr(self, "_reads", 0):
             return  # not the first read
-        allow = self.startup_s
-        if (isinstance(allow, (int, float))
-                and allow >= _MIN_STARTUP_ALLOWANCE_S):
-            return  # the first read is long enough to survive a loaded host
+        # ⛔ THE CADENCE BOUND IS CHECKED FIRST, and that order is load-bearing:
+        # with a legal allowance the allowance short-circuit returned before the
+        # bound was ever read, so a deleted `_bound_s` survived the first read and
+        # the SECOND read waited on `q.get(timeout=None)` — forever (round-13
+        # follow-up, measured: `timeout 20` → exit 124). An unbounded wait reports
+        # host load as nothing at all, which is the failure mode #10045 is about.
         bound = self.bound_s
         if not isinstance(bound, (int, float)):
             why = (
-                f"the cadence bound is {bound!r} — a bound that is gone is an "
-                "UNBOUNDED wait, which reports host load as nothing at all "
-                "instead of as slowness (#10045)")
+                f"the cadence bound is {bound!r} — a bound that is gone (or was "
+                "replaced with a non-number) is an UNBOUNDED wait, which reports "
+                "host load as nothing at all instead of as slowness (#10045)")
             if getattr(self, "proc", None) is not None:
                 self._fail(why)
             raise AssertionError(
                 f"{getattr(self, 'label', '<uninitialised>')}: {why}")
+        allow = self.startup_s
+        if (isinstance(allow, (int, float))
+                and allow >= _MIN_STARTUP_ALLOWANCE_S):
+            return  # the first read is long enough to survive a loaded host
         why = (
             f"startup_s={allow} gives the FIRST read less than the "
             f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor — the object was built without "
@@ -1071,7 +1077,8 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
                 if (isinstance(target, ast.Subscript)
                         and isinstance(target.slice, ast.Constant)
                         and target.slice.value in readonly
-                        and "__dict__" in ast.unparse(target.value)):
+                        and ("__dict__" in ast.unparse(target.value)
+                             or ast.unparse(target.value).startswith("vars("))):
                     writes.append(node.lineno)
     assert not writes, (
         f"lines {sorted(set(writes))}: a bound (or `_lines`) is assigned outside "
@@ -1266,6 +1273,20 @@ def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_constructi
     with pytest.raises(AssertionError) as exc:
         stub._read()
     assert "#10045" in str(exc.value), str(exc.value)
+
+    # ⛔ A BOUND THAT IS GONE IS AN UNBOUNDED WAIT, and it must be refused BY NAME
+    # on the first read — before the allowance short-circuit can return (round-13
+    # follow-up: with a legal allowance the first read passed and the SECOND read
+    # waited on `q.get(timeout=None)` forever). `vars(...).pop` is a CALL, so no
+    # static rule sees it; the run-time refusal is what covers this shape.
+    boundless = legal.__new__(type(legal))
+    vars(boundless).update({"_bound_s": 0.6,
+                            "_startup_s": _MIN_STARTUP_ALLOWANCE_S,
+                            "label": "bound deleted"})
+    vars(boundless).pop("_bound_s")
+    with pytest.raises(AssertionError) as exc:
+        boundless._read()
+    assert "cadence bound is None" in str(exc.value), str(exc.value)
 
 
 def test_the_writer_progress_bound_stays_under_the_suite_per_test_timeout():
