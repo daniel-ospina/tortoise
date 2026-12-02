@@ -449,8 +449,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(f in text for f in filed_not_retried), (
             "the permissions-refused PATCH is no longer filed with the NON-retried "
             f"causes, so it reads as something to wait out: {text!r}")
+        # ⛔ NO "never clear until" MEMBER. It was added for a wording the live text does
+        # not carry (`every tick fails` already satisfies this family on
+        # `consent-key-drift.yml:310`), and it ADMITS the INVERTED claim: "those never
+        # clear until the next green tick retries them" states the retry promise this
+        # pin exists to refuse, and passed (measured, 10 passed) where the family
+        # without it reds. A member that only ever widens is a bypass, not a synonym.
         not_retried = ("every tick fails", "on every tick", "identically on every tick",
-                       "fails the same way", "never clear until")
+                       "fails the same way")
         assert any(n in text for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
@@ -543,12 +549,24 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # OPEN and the next tick retries") is CORRECT — §4.4's own row says the same —
         # so a bare "open" match false-reds a right artifact (measured).
         folded = ("leaves the state open", "state is open", "state still open",
-                  "leaves it open", "it stays open", "stays open")
-        # ⛔ HEAD ONLY: the parenthetical carries the TRUE sub-case ("if it did not land
-        # the issue stays OPEN and the next tick retries"), which §4.4 states too — a
-        # whole-segment scan refuses a correct warning and calls it a fold-back.
-        assert not any(f in at.split("(", 1)[0] for f in folded), (
-            f"the AT-the-close state is described as OPEN again: {at!r}")
+                  "leaves it open", "it stays open", "stays open", "is still open")
+        # ⛔ GUARDED, never TRUNCATED. An OPEN claim is CORRECT only inside the TRUE
+        # sub-case — the parenthetical "if it did not land … the next tick retries",
+        # which §4.4's own row states — so every CONDITIONAL parenthetical is removed
+        # and an OPEN claim anywhere OUTSIDE one is still refused.
+        # ⛔ Truncating at the first "(" instead (what this pin did) blinds it twice,
+        # both measured GREEN against it: an OPEN claim placed after any parenthesis
+        # (`… (unverified) — it stays OPEN exactly as before …`) escapes, and a clause
+        # that OPENS with one (`a close whose (UNVERIFIED) RESPONSE … so it stays OPEN`)
+        # leaves `at.split("(", 1)[0]` equal to a SINGLE SPACE, making the assertion
+        # vacuous. Removing the guard instead of everything after it keeps the true
+        # sub-case green AND keeps every unguarded claim red.
+        _conditional_paren = re.compile(
+            r"\((?:if|unless|otherwise|where|when)\b[^()]*\)")
+        unguarded = _conditional_paren.sub(" ", at)
+        assert not any(f in unguarded for f in folded), (
+            "the AT-the-close state is described as OPEN again outside the TRUE "
+            f"sub-case: {at!r}")
         # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
         # MEANING (alternatives), because a synonym reword must not red a true pin —
         # `no later tick writes the record` → `no subsequent tick …` did (measured).
@@ -645,8 +663,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ ANCHORED to a subject: a bare substring scan reds "nothing is closed by it"
         # and "never opened a ledger" — lines that claim no state at all — while the claim
         # it refuses is "the ISSUE is/stays OPEN".
+        # ⛔ AN OPTIONAL MODIFIER between the verb and the state is NOT optional to
+        # allow: one adverb re-opens the whole claim. Measured against the
+        # verb-adjacent form below, `and the issue is still open` and `and the issue
+        # was never closed` each stayed GREEN (10 passed) while the same wording
+        # reds without the adverb — the arm's refused claim, one word away.
         state_claim = re.compile(r"(issue|ledger|state)\s+(is|stays|remains|was)\s+"
-                                 r"(open|closed|unverified)")
+                                 r"(?:\w+\s+){0,2}(open|closed|unverified)")
         assert not [ln for ln in skip_warns if state_claim.search(_plain(ln)) or "unverified" in _plain(ln)], (
             "the skip warning claims a ledger STATE (OPEN/UNVERIFIED/CLOSED) for an arm "
             f"that never reached the substrate: {skip_warns}")
