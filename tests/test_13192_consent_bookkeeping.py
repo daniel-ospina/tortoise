@@ -176,17 +176,43 @@ _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::en
 #: closed one bypass and opened a false block, so re-opening this needs a structured
 #: state the code EMITS, not a better regex.
 _STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
-_NEGATOR = re.compile(
-    r"\b(no|not|nothing|nobody|never|neither|nor|without|rather|cannot|can't)\b")
+#: ⛔ TWO DENIAL VOCABULARIES, and the reason is SCOPE, not drift (#14969 review round
+#: 10). `_NEGATOR` is applied to a CLAUSE WINDOW — the text between the last
+#: `_CLAUSE_BREAK` and the state term — where a verb-binding denial such as `nothing` or
+#: `rather` is doing real work (`nothing is closed by it`, `UNVERIFIED rather than OPEN`,
+#: both in the decision table above). `_NEG_GOVERNS` is applied to a WHOLE GUARD, with no
+#: clause bound, and there those same two words excuse a claim in a DIFFERENT clause:
+#:   `(if the PATCH landed nothing is recorded and the issue stays OPEN …)`
+#: measured RED at `cdd35bdd65` and GREEN at `56209cafd8`, because round 9 unified the two
+#: sides onto `_NEGATOR` itself and `nothing` came along — a bypass, so the deletion gate
+#: reads the narrow list. The difference is written down HERE rather than discovered
+#: again, and the narrow list is deliberately fail-CLOSED (a refused correct artifact),
+#: never fail-open.
+#: ⛔ `unless` IS IN BOTH. It is accepted as a conditional by the predicate's `_COND_WORD`,
+#: so leaving it out of the denial vocabulary refused a CORRECT sub-case
+#: (`(unless the PATCH landed, the issue stays OPEN and no later tick writes the record)`,
+#: measured) — the same false-block `cannot` had, one conditional word over.
+_NEG_GOVERNS = r"no|not|never|nobody|neither|nor|without|cannot|can't|unless"
+_NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
 #: the guard's OPEN and went GREEN (measured). The assertion a state word belongs to does
 #: not cross a bracket.
+#: ⛔ ONE CONNECTIVE LIST, READ BY BOTH GATES (#14969 review round 10). Round 9 gave the
+#: DELETION gate its own connective list, NARROWER than this one, so a claim the GRADER
+#: already attributes to a new assertion was deleted along with the guard it followed:
+#:   `… UNVERIFIED, if the PATCH did not land it is retried (no later tick writes the
+#:    record), leaving the issue OPEN`                                   — measured GREEN
+#: `leaving`/`then` are boundaries forty lines up and were missing from the deletion set,
+#: and so were `thus`/`therefore`/`hence`/`consequently`/`meaning`/`whereupon` and the
+#: bracket. A third hand-written list in a file whose thesis is that the predicate is
+#: written down ONCE is itself the defect, so the alternation is stated once here.
+_CLAUSE_CONNECTIVES = (
+    r"and|but|so|which|while|yet|whereas|leaving|then|instead|however|though|although|"
+    r"since|because|thus|therefore|hence|consequently|meaning|whereupon")
 _CLAUSE_BREAK = re.compile(
-    r"[.;:,]|\s*—\s*|[()]|"
-    r"\b(?:and|but|so|which|while|yet|whereas|leaving|then|instead|"
-    r"however|though|although|since|because)\b")
+    rf"[.;:,]|\s*—\s*|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
 #: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
 #: them out was the largest hole in this rule (#14969 review round 9). With only the
 #: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
@@ -692,7 +718,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # artifacts were refused (measured). `_is_true_sub_case` is the SOLE gate; the
         # pattern only has to find a conditional, wherever in the paren it starts.
         _OPEN_WORD = re.compile(r"\bopen\b")
-        _NEG_WORD = _NEGATOR
+        #: THE DELETION GATE's denial vocabulary — the narrow one, for the SCOPE reason
+        #: recorded beside `_NEG_GOVERNS`, and the same for its clause boundary.
+        _NEG_WORD = re.compile(rf"\b(?:{_NEG_GOVERNS})\b")
 
         def _is_true_sub_case(paren: str) -> bool:
             low = _plain(paren)
@@ -729,9 +757,19 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # CLOSED and no later tick writes the record`) and what follows it states no state
         # term, while its `,` is INSIDE the guard — splitting there cut the guard in half
         # and graded its own tail (measured, both directions).
+        #: …and it reads `_CLAUSE_CONNECTIVES`, the SAME alternation the grading side
+        #: uses, plus the bracket (a parenthetical is its own assertion) and minus the
+        #: comma. ⛔ THE BARE-COMMA RESIDUAL, STATED WITH ITS COST (#14969 review round 10):
+        #: a claim introduced by nothing but a comma is still deleted with the guard before
+        #: it — `… if the PATCH did not land it is retried, the issue stays OPEN` measures
+        #: GREEN, and that is a MISS, not a decision that the shape is fine. It is left
+        #: because the legal guard's own `,` sits INSIDE it (`if the PATCH landed, it is
+        #: CLOSED and no later tick writes the record`) and splitting there graded the
+        #: guard's own tail — a FALSE BLOCK on the artifact the file exists to protect
+        #: (measured, both directions). Recorded here so the next reader gets the trade
+        #: rather than rediscovering it: an em dash, `;`, `:` or any connective closes it.
         _ASSERT_START = re.compile(
-            r"[.;:]|\s*—\s*|\b(?:and|but|so|which|while|yet|whereas|then|instead|"
-            r"however|though|although|since|because)\b")
+            rf"[.;:]|\s*—\s*|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
 
         def _drop_conditional_clauses(text: str) -> str:
             out = []
