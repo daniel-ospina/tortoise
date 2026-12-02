@@ -149,7 +149,8 @@ once it reads the org `not_eligible` (§`STALE` below), and every DR kind is hel
 polls can still be open for an org the latest poll calls ineligible. So
 `POOL_MEASURED_FRESH` could never hold and `resolve_global`'s recovery window
 was **inert** — an enforcer that appeared to protect the pool and could not
-fire. Out-of-scope prefixes are still logged with their measured age, and the
+fire. Out-of-scope prefixes are still measured, and logged when stale, unparseable
+or archive-less, and the
 pooled body states how many were excluded and why, so the count is never
 silently short of the R2 prefix count.
 
@@ -183,7 +184,7 @@ two ids, one of which could be a real team. **The gate's OWN failure modes only
 ever over-alert**; what can still silence a genuinely stale eligible org is the
 classification it is handed, not this gate — see the residual below.
 
-**Known residual — no surface covers it, tracked in #14984.** An eligibility
+**Known residual — mechanism (i) has no surface covering it, tracked in #14984.** An eligibility
 read that is silently WRONG marks an eligible org `not_eligible`, by either of
 two mechanisms: (i) a SHORT read — a PostgREST page truncated at the
 deployment's `max_rows` (#5388); or (ii) a DEGRADED read — `_eligible_set`
@@ -195,7 +196,7 @@ became eligible after that cached set is labelled `not_eligible` with nothing
 looking stale.
 
 Mechanism (ii) is **CLOSED here**, and it needed no producer redesign: the flag
-already existed on `_last_status` and in the R2 heartbeat (`:851`, `:920`) and
+already existed on `_last_status` and in the R2 heartbeat (`:960`, `:920`) and
 was simply never published, so the fix was two lines plus a gate — `/status`'s
 `watcher` block carries `eligible_degraded` (`hosted_api.py`, from
 `_last_status`, the SAME object `per_team` comes from) and this gate requires

@@ -452,7 +452,7 @@ class TestDrStatus:
         `per_team` it serves is THIS poll's census.
 
         `_eligible_set` catches ANY exception and returns the last-known-good
-        set (`backup_watcher.py:535-553`) while the poll still COMPLETES — so
+        set (`backup_watcher.py:603-613`) while the poll still COMPLETES — so
         `running` and `age_minutes` look perfectly healthy and a reader that
         grades the labels alone cannot tell a cached classification from a
         measured one. The flag already rode the heartbeat and `_last_status`;

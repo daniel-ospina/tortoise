@@ -4552,13 +4552,18 @@ unset BACKUP_WATCHER_STALE_MIN
 # healthy: every liveness arm above passes while `per_team` is a cached
 # classification, and an org that became eligible inside that window reads
 # `not_eligible` and is silently un-asserted. The producer put the flag on its
-# heartbeat long ago (:851) and in `_last_status` (:920) but never in /status's
+# heartbeat long ago (:960) and in `_last_status` (:920) but never in /status's
 # `watcher` block, so the driver could not require it — published now
 # (hosted_api.py) and required here. Absent is not degraded: a producer that
 # predates the publish must keep scoping exactly as before, or the gate would
 # silently revert to whole-pool assertion for a reason no log line states.
 reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+# teamA is FRESH on purpose (round-6 review P3): with a stale teamA the run was
+# RC=1 whether or not the clause fired, so this row could not move with the guard
+# it names. Now teamB's staleness is the ONLY thing that reds the run, and only
+# when the degraded flag keeps teamB IN scope:
+export R2_DEFAULT_LIST_A="$TS_RECENT"
 export R2_DEFAULT_LIST="$TS_STALE"
 export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":true}}' "$TS_RECENT")"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
@@ -4566,8 +4571,8 @@ run_driver
 assert_eq "$RC" 1 "133. a DEGRADED eligibility read does not scope the leg"
 assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher's last eligibility read was DEGRADED" \
   "133. … and the reason names the cached classification"
-assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
-  "133. … so BOTH tenants are asserted (fail-open)"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "133. … so the out-of-scope tenant is still asserted (fail-open)"
 # The mirror row, so the clause cannot be satisfied by ignoring the field: a
 # CONFIRMED (`false`) read scopes exactly as it did before this clause existed.
 reset_case

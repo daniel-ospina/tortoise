@@ -12,9 +12,9 @@
 #      tenants — #4994: one systemic fault is one issue, not one per tenant;
 #      per-tenant STALE stays watcher-owned). #14981: the accounting is scoped
 #      to the DR-COVERED pool (the sweep's eligible set, read from `per_team:
-#      not_eligible`) — every prefix is still measured and logged, but a pool
-#      the sweep will never write again is not a DR failure. Fail-open: no
-#      eligibility label ⇒ assert the WHOLE pool, as before.
+#      not_eligible`) — every prefix is still measured, and every NON-FRESH one
+#      logged, but a pool the sweep will never write again is not a DR failure.
+#      Fail-open: no eligibility label ⇒ assert the WHOLE pool, as before.
 #   2. GET /status (classify: connect-fail → APP_DOWN; app-503/429 → up)
 #   3. kill-switch check — a DISABLED sweep is NOT automatically intentional:
 #      config_error → SWEEP_CONFIG_ERROR; storage_error → R2_UNLISTABLE (#3147:
@@ -1181,7 +1181,7 @@ else
     # is supposed to survive an app fault. Trust the labels only when the
     # producer is demonstrably alive AND recent; otherwise fail open.
     SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
-  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded != true)' >/dev/null 2>&1; then
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded as $d | $d == null or $d == false)' >/dev/null 2>&1; then
     # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
     # classifies from the producer's last-known-good set
     # (`backup_watcher._eligible_set` catches every exception and returns
