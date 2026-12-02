@@ -676,8 +676,29 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
       && labelExpr.arguments[0].name === 't'
       && labelExpr.arguments[1].name === 'tileStatusInputs',
     'the label names the integration AND its state — `aria-label={tileAriaLabel(t, tileStatusInputs)}` ON the tile, not on a child')
-    assert.equal(namedAttributes(tile, 'disabled').length, 0,
-      'no tile may carry a disabled attribute — not even a coming-soon one')
+    // ⛔ THE VALUE, not just the presence (#14960 review P2, REGRESSION): the tile
+    // is SELECTED by `data-integration-key`, so a presence-only check cannot see
+    // the attribute it selected on change meaning — `{t.key}` → `{t.source}`
+    // (`'agent_sessions'` vs `'sessions'`) left this row and the whole static
+    // suite 1206/0 GREEN, while `main`'s text pin RED it. The demand record keys
+    // on this value.
+    const keyAttr = namedAttributes(tile, 'data-integration-key').pop()
+    const keyExpr = keyAttr && keyAttr.value && keyAttr.value.type === 'JSXExpressionContainer'
+      ? keyAttr.value.expression : null
+    assert.ok(keyExpr && keyExpr.type === 'MemberExpression'
+      && keyExpr.object && keyExpr.object.name === 't'
+      && keyExpr.property && keyExpr.property.name === 'key',
+    'the demand key travels with the tile — `data-integration-key={t.key}`, an ATTRIBUTE of the tile')
+    // ⛔ `disabled` AND `aria-disabled` (#14960 review P2, REGRESSION): `main` pinned
+    // `/\bdisabled\s*=/` over the whole grid slice, whose `\b` crosses the hyphen
+    // inside `aria-disabled` — so dropping to an exact-name check silently lost
+    // that arm. Both spellings are refused: a tile that announces itself as
+    // disabled to assistive tech while staying clickable is two contracts for one
+    // control.
+    for (const name of ['disabled', 'aria-disabled']) {
+      assert.equal(namedAttributes(tile, name).length, 0,
+        `no tile may carry \`${name}\` — not even a coming-soon one`)
+    }
   }
 })
 
