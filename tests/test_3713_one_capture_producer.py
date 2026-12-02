@@ -1736,6 +1736,68 @@ def test_a_legitimate_duplicate_collapse_is_not_refused(tmp_path):
     assert dedupe.quarantine_problems(root) == [], dedupe.quarantine_problems(root)
 
 
+def test_an_impossible_day_name_is_unrestorable_not_written_anywhere(tmp_path):
+    """Review P2, cycle 15.  `restore` and `_manifest_rows` validated a row's `day`
+    with the REGEX only, which checks digit SHAPE (a two-digit group accepts 13 and 45)
+    and not the calendar.  The module already owned the semantic check in
+    `day_of`, and the head commit's own claim was that verify and restore "agree
+    about `day`" — they agreed on the name and both accepted an impossible one.
+
+    Measured on the pre-fix tree with a row `day: "2026-13-45.jsonl"`: `restore`
+    printed `restore S complete`, exited 0, and CREATED `2026-13-45.jsonl` holding
+    the restored record — a name `classified_day_files` skips (because `day_of`
+    returns None for it), so `--check` counted that file in no figure at all. A
+    restore that misses, plus a false clean, on the recovery path.
+
+    ⛔ Both guards are needed and the order is load-bearing: `day_of` reads
+    `Path(name)`, which strips a leading `../`, so `../2026-11-30.jsonl` is
+    regex-REJECTED but day_of-ACCEPTED. Swapping the regex for `day_of` would open
+    a path traversal; the traversal row below pins that it stays closed.
+
+    Mutation: drop the `day_of(...)` arm and this row reports rc 0 and creates the
+    file.
+    """
+    root = tmp_path / "session-events"
+    one = _record("s1", _turns(2))
+    _write_day(root, date(2026, 11, 30), [one, one])
+    _bk, _ap, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"][0]["day"] = "2026-13-45.jsonl"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    rc = dedupe.main(["--root", str(root), "--restore", "S", "--today", TODAY.isoformat()])
+    assert rc != 0, "restore reported success over an impossible day name"
+    assert not (root / "2026-13-45.jsonl").exists(), (
+        "restore WROTE to an impossible day name, where no command reads it")
+    problems = dedupe.quarantine_problems(root)
+    assert any("day" in p for p in problems), problems
+
+
+def test_a_day_name_cannot_traverse_out_of_the_root(tmp_path):
+    """The guard beside the calendar check: `day_of` alone would accept
+    `../2026-11-30.jsonl` (it reads `Path(name)`), so the full-string regex has to
+    stay. This pins that the traversal route is refused, not just improbable.
+    """
+    root = tmp_path / "session-events"
+    one = _record("s1", _turns(2))
+    _write_day(root, date(2026, 11, 30), [one, one])
+    _bk, _ap, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    escape = tmp_path / "2026-11-30.jsonl"
+    manifest["files"][0]["day"] = "../2026-11-30.jsonl"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    before = escape.read_bytes() if escape.exists() else None
+
+    rc = dedupe.main(["--root", str(root), "--restore", "S", "--today", TODAY.isoformat()])
+    assert rc != 0, "restore accepted a traversal day name"
+    assert (escape.read_bytes() if escape.exists() else None) == before, (
+        "restore wrote outside the substrate root")
+
+
 def test_a_missing_count_is_recovered_from_the_per_line_witness(tmp_path):
     """Review P2, cycle 14 — the FALSIFIER for the count-RECOVERY arm.
 

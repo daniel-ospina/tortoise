@@ -1268,7 +1268,18 @@ def restore(root: Path, stamp: str) -> str | None:
         if not isinstance(day, str) or not isinstance(rel, str):
             return f"{manifest_path}: a row is missing day/quarantine"
         destination = root / day
-        if not _DAY_FILE_RE.match(day):
+        # ⛔ BOTH CHECKS, AND THE ORDER MATTERS (review P2, cycle 15).  The regex is
+        # applied to the FULL string so a `../` cannot escape `root`; `day_of`
+        # supplies the CALENDAR check the regex cannot (`\d{2}` accepts `13` and
+        # `45`).  ⛔ `day_of` ALONE IS NOT A SUBSTITUTE — it reads `Path(name)`,
+        # which strips a leading `../`, so `../2026-11-30.jsonl` is regex-REJECTED
+        # but day_of-ACCEPTED (measured); using it alone would open the traversal
+        # hole the regex closes.  Trusting the regex alone accepted
+        # `2026-13-45.jsonl`: `restore` then wrote the record into a name
+        # `classified_day_files` skips (`day_of` → None), printed "restore …
+        # complete", and `--check` counted that file in NO figure at all — a
+        # restore that misses plus a false clean, on the recovery path.
+        if not _DAY_FILE_RE.match(day) or day_of(Path(day)) is None:
             return f"{manifest_path}: {day!r} is not a day file name"
         quarantine_file = root / rel
         try:
@@ -1471,7 +1482,12 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
         # drifting a fourth time.
         day = row.get("day")
         rel = row.get("quarantine")
-        if not isinstance(day, str) or not _DAY_FILE_RE.match(day):
+        # ⛔ BOTH CHECKS — see the sibling arm in `restore` for why `day_of` alone
+        # would readmit `../` traversal: the regex is the SEPARATOR guard (full
+        # string, `^`-anchored) and `day_of` is the CALENDAR guard.  A row naming
+        # `2026-13-45.jsonl` passes the regex and is refused here.
+        if (not isinstance(day, str) or not _DAY_FILE_RE.match(day)
+                or day_of(Path(day)) is None):
             problems.append(
                 f"{manifest_path}: a row's day is not a day file name "
                 f"({day!r}) — its records cannot be restored")
