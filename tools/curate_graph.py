@@ -114,10 +114,21 @@ class MCPReader:
         The census therefore reads the same ordered page from the same accessor; what
         changed is the name on the wire, not the read.
 
-        ⛔ `mode` is set FIRST and `args` spread after it, so a caller can never
-        silently override the discriminator and land on a different arm: `_q` has
-        exactly one question to ask, and the census' guards are built on its answer.
+        ⛔ `mode` is the HELPER'S OWN discriminator and a caller cannot change it: `_q`
+        has exactly one question to ask, and the census' guards are built on its answer.
+        The first spelling of this claim was `args = {"mode": "full_text", **args}`,
+        which says the opposite of what its sentence promised — a later `mode` in `args`
+        WINS in a dict display, so a caller's `mode="hybrid"` would have silently landed
+        on a different arm (latent: no caller passes one, but the comment asserted a safety
+        property the expression did not have — #11609 lane P12 review, finding 8). It is
+        now REFUSED rather than overwritten: an explicit `mode=` is a caller bug, and
+        silently dropping it is the accepted-and-dropped shape this module fixes
+        everywhere else.
         """
+        if "mode" in args:
+            raise ValueError(
+                "MCPReader._q owns the discriminator: mode is always 'full_text' "
+                f"(got mode={args['mode']!r}). Drop the argument.")
         args = {"mode": "full_text", **args}
         if self.graph:
             args["graph"] = self.graph
