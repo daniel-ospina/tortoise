@@ -8,6 +8,13 @@ This directory IS the committed fixture. The suite is a set of JSON files with
 hand-written labels and a stated rationale per label; the mechanisms are separate, swappable scripts
 that read them. Nothing here writes to the checkout it reads.
 
+⛔ **WHAT THIS SUITE MEASURES, AND WHAT IT DOES NOT.** It measures the BUSINESS MAPPING — the
+entities, the declared relations with direction and cardinality, and the labels' stated sources of
+truth. It does **not** measure the shipped arithmetic: `run_constraints.py` re-implements the
+capacity/sumBound leg against its own period/currency regexes and imports nothing from `tortoise/`,
+so a defect in `tortoise/constraint_incompatibility.py` cannot red here (`#14924` review F6).
+`evals/claim-relations` is the suite that imports and calls the shipped `check_pair`.
+
 ```text
 evals/                 the suite (the artefact of record — labels live here, nowhere else)
   01-entities.json       35 items  which KIND is this mention?
