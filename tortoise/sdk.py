@@ -31268,9 +31268,9 @@ class TortoiseSDK:
             if dropped:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
-                    f"asked — this arm does not apply {'/'.join(dropped)}, so the answer would not "
-                    f"honour it (#12500, #12372, #12455). `page=` -> `offset=`; `text=` -> "
-                    f"`mode='hybrid'` with `query=`; `filters=` -> `full_text`; rest -> hybrid.")
+                    f"asked — this arm does not apply {'/'.join(dropped)}, so it would not honour "
+                    f"it (#12500/#12372/#12455). `page=` -> `offset=`; `text=` -> hybrid `query=`; "
+                    f"`filters=` -> `full_text`; rest -> hybrid (`min_confidence`: point).")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
