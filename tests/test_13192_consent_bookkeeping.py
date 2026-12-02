@@ -177,7 +177,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"err={done.stderr}")
         # Silent-and-green is the other fail-open direction: the failure must
         # still be VISIBLE on the run page.
-        assert "::warning::" in done.stderr and "ledger" in done.stderr, (
+        # ⛔ VISIBILITY, not the fd: the runner parses workflow commands from BOTH
+        # streams, so grading `stderr` alone false-reds an equivalent fix that warns on
+        # stdout (measured as a reviewer mutant) and the message would misdiagnose it as
+        # "swallowed".
+        assert "::warning::" in _streams(done) and "ledger" in _streams(done), (
             f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
         # …and the substrate's own reason must survive as evidence. ⛔ BOTH lines:
         # `issue search failed` is `af_open_issue`'s, `ledger search failed` is
@@ -186,7 +190,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # first line alone satisfied the assertion) — the class where an evidence
         # claim is checked by a sibling's evidence.
         for marker in ("issue search failed", "ledger search failed"):
-            assert marker in done.stderr, (
+            assert marker in _streams(done), (
                 f"the substrate's `{marker}` diagnostic was dropped entirely — the "
                 f"log must keep the reason: {done.stderr!r}")
         # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does

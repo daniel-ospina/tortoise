@@ -111,19 +111,17 @@ version: 1
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
 # (1620 / 791.2 = 2.0475) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree.
-# THE MOVEMENTS ARE LISTED OLDEST-FIRST AND THIS DIFF'S IS LAST, because it is necessarily last: a
-# registration this change adds is the final pool member, so it is the movement that produces the
-# figures above. In order: `main`'s pre-`#14911` `six at 789.9 / six at 790.0`; the pre-`#14858` fold's
-# `six at 789.8 / two at 789.7`; a branch pre-fold `six at 789.5 / six at 789.4`; `main`'s
-# `six at 789.0 / six at 788.9`; a branch `six at 829.1 / five at 829.0`; the pre-registration
-# `two at 790.7 / ten at 790.8` (the spelling BEFORE the `#14911` registration named above, on the tree
-# it was measured at — not a spelling of THIS tree); the `#14858`/`#14860`/`#8694` rows and `#14938`'s
-# `tests/test_record_verb.py` (dual `core`+`api`) then moved them again; `main` at this branch's base
-# (`6311c4056d`) emitted `six at 790.9 / six at 791.0`; and THIS DIFF's
-# `tests/test_13192_consent_bookkeeping.py` (#13192, `core`) is what took that to the figures above
-# (re-measured by deleting only this row and re-packing). Every spelling in that list EXCEPT the last
-# pair is a PREVIOUS one; none of those describes this tree, and a carried figure is the class
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree.
+# ⛔ NO HISTORY LIST OF PREVIOUS SPELLINGS IS KEPT HERE, and that is deliberate: the figures in this
+# sentence move with every pool registration, so a list of them is a set of claims about trees that no
+# longer exist at this head — unverifiable by construction, and re-audited to no conclusion in review
+# rounds 3-8 of #13192. What IS gradeable is the LIVE clause above, and
+# `test_the_fast_shards_header_block_states_the_measured_emission` grades exactly that (the shard sets,
+# the `ceil(...)` minute, the two printed watchdog figures and the ratio).
+# The ONE historical fact that is kept is the movement THIS diff caused, because it is re-measurable on
+# this very tree: delete the `test_13192_consent_bookkeeping.py` row from `core` and the verb re-emits
+# `six at 790.9 / six at 791.0`, the emission this branch's base (`6311c4056d`) carries — so this
+# registration is the LAST movement, which is the only ordering claim made here. A carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
