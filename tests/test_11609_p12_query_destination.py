@@ -590,86 +590,107 @@ class TestNoServedTextNamesAnArchivedDoor:
 
 
 class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
-    """The failure this pins: TWO of this batch's own doc examples named the destination
-    with `point_kind=`, which is a parameter of `tortoise_list_knowledge`, not of
+    """The failure this pins: this batch's own doc examples named the destination with
+    `point_kind=`, which is a parameter of `tortoise_list_knowledge`, not of
     `tortoise_search_knowledge` — so the call the docs taught was refused at the wire
-    (`Unexpected keyword argument`), which is the "the argument does not reach the
-    destination" class this batch exists to close, reintroduced by the fix itself
-    (gate review round 15, measured). Nothing read those examples, so they shipped.
+    (`Unexpected keyword argument`), the "the argument does not reach the destination"
+    class this batch exists to close, reintroduced by the fix itself. Nothing read those
+    examples, so they shipped.
 
-    The examples are read from the documents, not restated here: a copied spelling would
-    pass while the document rotted.
+    ⛔ THE SUBJECTS ARE DISCOVERED, NOT DECLARED. Two earlier cuts of this guard shipped a
+    two-document list, and the second one was inert on one of the two: it matched only the
+    parenthesised call form, so `client/README.md`'s CLI/JSON example contributed zero
+    kwargs and the single global floor was met by the other document (measured by the gate
+    review — restoring `point_kind=` there left this test green). A declared list has the
+    same failure one step later: a document added to the tree is simply not graded. So the
+    walk below takes every `.md` under the docs/client/skills roots that NAMES the door, and
+    a document that shows an example shape but yields no kwargs reds instead of passing.
     """
 
-    EXAMPLES = (
-        ("docs/INGEST_CONTRACT.md", "tortoise_search_knowledge"),
-        ("client/README.md", "tortoise_search_knowledge"),
-    )
+    DOOR = "tortoise_search_knowledge"
+    ROOTS = ("docs", "client", "website/apps/dashboard/public/skills")
+
+    @classmethod
+    def _documents(cls, root):
+        for base in cls.ROOTS:
+            for path in sorted((root / base).rglob("*.md")):
+                text = path.read_text(encoding="utf-8")
+                if cls.DOOR in text:
+                    yield path.relative_to(root).as_posix(), text
+
+    @staticmethod
+    def _kwargs_in(excerpt):
+        """`(kwargs, is_an_example_shape)` for one occurrence of the door.
+
+        ⛔ The SHAPE test is what makes the per-document floor honest: a bare mention —
+        "`tortoise_search_knowledge` (\"decision reversal …\") returned …", which the
+        support-drift doc carries — is prose, not an example, and must not be graded as a
+        document whose examples this parser failed to read. A parenthesised body counts as
+        an example only when it carries a `=` (a kwarg list), and a brace only when it
+        parses to a non-empty object.
+        """
+        import json
+        import re
+
+        tail = excerpt.lstrip(" `'\"")
+        if tail.startswith("("):
+            body = tail[1:].split(")", 1)[0]
+            return re.findall(r"([a-z_][a-z0-9_]*)\s*=", body), "=" in body
+        if tail.startswith("{"):
+            depth, end = 0, len(tail)
+            for i, ch in enumerate(tail):
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            try:
+                keys = [k for k in json.loads(tail[:end])]
+            except json.JSONDecodeError:
+                return [], True  # a brace that will not parse IS an example we cannot read
+            return keys, bool(keys)
+        return [], False
 
     def test_the_doc_examples_use_only_kwargs_the_door_declares(self):
-        """⛔ BOTH spellings the documents use, with a floor PER DOCUMENT.
-
-        The first cut matched only the parenthesised call form, so the CLI example —
-        `tortoise-client call tortoise_search_knowledge '{"mode": ...}'`, no paren — was
-        skipped, its document contributed ZERO kwargs, and the single global floor was
-        satisfied by the other document. Measured by the gate review: restoring
-        `point_kind=` in `client/README.md` left this test GREEN, on the very example the
-        commit that added it was repairing. A guard that cannot see one of its two
-        subjects is the no-op-gate class, so the JSON form is read too and the floor is
-        per document.
-        """
         import inspect
-        import json
         import re
         from pathlib import Path
 
         from tortoise import mcp_server
 
+        params = inspect.signature(getattr(mcp_server, self.DOOR)).parameters
         root = Path(__file__).resolve().parents[1]
         graded: dict[str, list[str]] = {}
+        shaped: dict[str, int] = {}
 
-        # ⛔ DRIVEN FROM `EXAMPLES`, not from a copy of it: the first cut of this rewrite
-        # declared the subject list in `EXAMPLES` and then iterated a hand-written tuple,
-        # so a document added to the declaration would have been silently ungraded —
-        # inertness one layer out from the one this guard exists to close.
-        for rel, door in self.EXAMPLES:
-            # ⛔ The signature is read PER ENTRY, and the assertions run per entry too: the
-            # earlier cut asserted after the loop, where `door`/`params` still held the LAST
-            # entry's values — harmless only while both documents name the same door.
-            params = inspect.signature(getattr(mcp_server, door)).parameters
+        for rel, text in self._documents(root):
             names: list[str] = []
-            for line in (root / rel).read_text(encoding="utf-8").splitlines():
-                for m in re.finditer(re.escape(door), line):
-                    tail = line[m.end():].lstrip(" `'\"")
-                    if tail.startswith("("):
-                        names += re.findall(
-                            r"([a-z_][a-z0-9_]*)\s*=", tail[1:].split(")", 1)[0])
-                    elif tail.startswith("{"):
-                        depth, end = 0, len(tail)
-                        for i, ch in enumerate(tail):
-                            if ch == "{":
-                                depth += 1
-                            elif ch == "}":
-                                depth -= 1
-                                if depth == 0:
-                                    end = i + 1
-                                    break
-                        try:
-                            names += [k for k in json.loads(tail[:end])]
-                        except json.JSONDecodeError:
-                            pass
+            shapes = 0
+            for m in re.finditer(re.escape(self.DOOR), text):
+                found, is_shape = self._kwargs_in(text[m.end():m.end() + 400])
+                shapes += 1 if is_shape else 0
+                names += found
+            if shapes:
+                graded[rel] = names
+                shaped[rel] = shapes
+
+        assert len(graded) >= 2, (
+            f"only {len(graded)} document(s) were read as naming {self.DOOR} with an example "
+            "shape — the walk has stopped matching the tree (a no-op gate, not a clean map)")
+        for rel, names in graded.items():
             assert names, (
-                f"{rel}: no example of {door} was READ here — the document's spelling has "
-                "drifted away from this parser, so this arm grades nothing for it (a no-op "
-                "gate, not a clean map). Re-point the parser or fix the document.")
+                f"{rel}: {shaped[rel]} example shape(s) of {self.DOOR} were found but NO "
+                "kwargs could be read from them — the document's spelling has drifted away "
+                "from this parser, so this arm grades nothing for it (a no-op gate). "
+                "Re-point the parser or fix the document.")
             for name in names:
                 assert name in params, (
-                    f"{rel}: an example passes {name}= to {door}, which does not declare it "
-                    f"(it declares {', '.join(params)}). The call the document teaches is "
+                    f"{rel}: an example passes {name}= to {self.DOOR}, which does not declare "
+                    f"it (it declares {', '.join(params)}). The call the document teaches is "
                     "refused at the wire, and nothing else reads it.")
-            graded[rel] = names
-
         total = sum(len(v) for v in graded.values())
-        assert total >= 3, (
-            f"only {total} example kwargs were read — the parser has stopped matching the "
-            "documents' spelling")
+        assert total >= 30, (
+            f"only {total} example kwargs were read across {len(graded)} documents — this "
+            "tree carries well over a hundred, so the parser has stopped matching them")
