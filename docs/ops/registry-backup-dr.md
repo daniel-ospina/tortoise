@@ -177,7 +177,8 @@ read that is silently WRONG marks an eligible org `not_eligible`, by either of
 two mechanisms: (i) a SHORT read — a PostgREST page truncated at the
 deployment's `max_rows` (#5388); or (ii) a DEGRADED read — `_eligible_set`
 catches ANY exception, sets `eligible_degraded` and falls back to the
-last-known-good set (`backup_watcher.py:535-553`), and the poll still completes
+last-known-good set (`backup_watcher.py:603-613`, the `except Exception` →
+`resolved = None` → `cached = self._known_eligible` path), and the poll still completes
 and writes its heartbeat, so the driver's liveness gate passes and an org that
 became eligible after that cached set is labelled `not_eligible` with nothing
 looking stale. Mechanism (ii) needs no truncation, no dead watcher and no
