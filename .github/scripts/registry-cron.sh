@@ -130,17 +130,25 @@ esac
 # 900-minute-old snapshot as "demonstrably live and recent". So the two legs
 # disagree AND neither logs anything. Bound the WIDTH before the range for the
 # reason the sibling `SWEEP_TIMEOUT_S` guard states (the `[ "${#SWEEP_TIMEOUT_S}" -gt 4 ]`
-# width test, #10234 round 3):
-# four digits cannot overflow and covers every value in range. The WIDTH arm is
-# the only one that always LOOSENS (30 replaces an unbounded value), and it is the
-# right direction: the value could not be compared at all. The RANGE arm refuses
-# only the UPPER end — `0` is ACCEPTED, because it is the tightest legal bound and
-# substituting 30 for it would LOOSEN both legs (measured: at bound 0 an age of 5
-# is stale and the scope is UNKNOWN; at the substituted 30 neither holds), i.e. a
-# coercion in the one direction this gate exists to refuse (#14981 round-10 review
-# P3). Both arms log, so an operator can see the substitution.
+# width test, #10234 round 3): four significant digits cannot overflow and covers
+# every value in range.
+#
+# #14981 round-11 review P3: ZERO-PAD first. The width test counts characters, so
+# a padded spelling of a legitimate bound (`00000`, `00030`) tripped it and was
+# replaced by 30 — turning an operator's `0` into the 30-minute window, i.e. a
+# LOOSENING (at bound 0 an age of 5 is stale and its classification is untrusted;
+# at the substituted 30, neither holds), which is the one direction this gate
+# must never take. Strip leading zeros, then measure width on the significant
+# digits.
+WATCHER_STALE_MIN="${WATCHER_STALE_MIN#"${WATCHER_STALE_MIN%%[!0]*}"}"
+WATCHER_STALE_MIN="${WATCHER_STALE_MIN:-0}"
+# Both arms below substitute 30, and BOTH SUBSTITUTIONS ARE TIGHTER THAN EVERY
+# VALUE THEY CATCH: the width arm only ever catches a value above the 4-digit
+# range (so above 1440), and the range arm catches only values above 1440. `0` is
+# therefore HONOURED — the tightest legal bound — and nothing is ever coerced
+# upward. Both arms log, so an operator can see the substitution.
 if [ "${#WATCHER_STALE_MIN}" -gt 4 ] || [ "$WATCHER_STALE_MIN" -gt 1440 ]; then
-  log "WARNING: BACKUP_WATCHER_STALE_MIN='${WATCHER_STALE_MIN}' is outside 0-1440 minutes (or more digits than the shell's integer can compare) — using the 30m default"
+  log "WARNING: BACKUP_WATCHER_STALE_MIN is above the 0-1440 minute range (or has more digits than the shell's integer can compare) — using the 30m default"
   WATCHER_STALE_MIN=30
 fi
 # #2796 (review guidance P2-3): the job must be RED whenever the pipeline is
@@ -1218,6 +1226,20 @@ else
     # Measured on jq-1.7. The form now matches the `eligible_degraded` clause:
     # only ABSENT/null or exactly `false` is trusted.
     SCOPE_REASON="the watcher published no classification this poll (/status unknown is true or not exactly false)"
+  elif printf '%s' "$SCOPE_STATUS" | jq -e \
+      '((.watcher.age_minutes|type) == "number") and ((.watcher.age_minutes|floor) < -5)' >/dev/null 2>&1; then
+    # #14981 review P3 (round 11): a NEGATIVE age is a heartbeat STAMPED IN THE
+    # FUTURE, and it must not read as freshness. `hosted_api.py` derives the age as
+    # `now - last_poll_at`, so clock skew between instances, a restored snapshot or
+    # a corrupted heartbeat object yields a large negative number — and without a
+    # floor `-4200000000 <= 30` is TRUE, so a dead watcher's frozen `not_eligible`
+    # labels would be trusted indefinitely. The 5-minute tolerance mirrors the
+    # 300 s skew grace the driver already applies to a future-dated `last_sweep_at`;
+    # more than that is corruption, not skew. This is a POSITIVE test (`< -5`) so an
+    # absent or non-numeric age does not land here — it falls to the liveness arm
+    # below, which names its own reason. §2 applies the same floor, so one stamp
+    # still gives one verdict on both legs.
+    SCOPE_REASON="watcher age is negative (a heartbeat stamped in the future — clock skew or corruption), so its classification cannot be called live"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$WATCHER_STALE_MIN" \
       '(.watcher.running == true) and ((.watcher.age_minutes|type) == "number")
        and ((.watcher.age_minutes|floor) <= $max)' >/dev/null 2>&1; then
@@ -1683,17 +1705,17 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
     STALE_TEAMS="${STALE_TEAMS}${UNPARSEABLE_TEAMS}- a team's newest-archive timestamp could not be parsed (AGE UNMEASURABLE, see the log for the specific team); fix the corrupt LastModified
 "
   fi
-  # #14981 round-9 review P2 — NOT APPLIED, and the reason is recorded here so it
+  # #14981 round-9 review P2 — NOT APPLIED HERE, and the reason is recorded so it
   # is not re-proposed: the `SWEEP_NO_COVERAGE` arm below asks the WHOLE-pool count
   # a coverage question after the freshness leg stopped asking it whole-pool, so a
   # residue-only pool with 0 teams backed up reds on a check that cannot resolve.
   # That is a real shape, but it is PRE-EXISTING and DELIBERATE: assertions across
   # cases 5, 8, 23, 27, 31b and 112-117 pin exactly this red, and the incident body
   # glosses the same count ("all-empty_skipped means the enumerated graphs hold no
-  # data to write (the pool is residue)"). Scoping that arm would reverse the
-  # decision inside a PR about freshness scoping, so the residual is filed
-  # separately (the resolvable-red half of #14981's own class) and the arm keeps
-  # its whole-pool reading.
+  # data to write (the pool is residue)"). Reversing it is its own change, filed as
+  # **#15001** (a round-11 review measured that the earlier "filed separately" claim
+  # had no issue behind it — the filing is now real), and this arm keeps its
+  # whole-pool reading until that lands.
   POOL_LIST_NOTE=""
   # #14981: the count above is the DR-COVERED population. Say that in the body,
   # or the next reader compares it with the R2 prefix count and concludes the
@@ -2000,7 +2022,7 @@ WATCHER_STALE=0
 if [ "$WATCHER_MEASURED" = "1" ]; then
   watcher_bad=0
   [ "$WATCHER_RUNNING" != "true" ] && watcher_bad=1
-  if [ "$WATCHER_AGE" != "unknown" ] && [ "${WATCHER_AGE%.*}" -gt "$WATCHER_STALE_MIN" ] 2>/dev/null; then
+  if [ "$WATCHER_AGE" != "unknown" ] && { [ "${WATCHER_AGE%.*}" -gt "$WATCHER_STALE_MIN" ] 2>/dev/null || [ "${WATCHER_AGE%.*}" -lt -5 ] 2>/dev/null; }; then
     watcher_bad=1
   fi
   if [ "$watcher_bad" = "1" ]; then

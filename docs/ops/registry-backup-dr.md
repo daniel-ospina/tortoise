@@ -200,12 +200,22 @@ clauses**, in this order:
    variables → Actions → Variables, not a Secret, because a Secret resolves to the
    empty string that the driver's `:-30` default swallows; a non-numeric value, or a
    numeric one above 1440, falls back to 30 with a logged warning, while `0` is
-   accepted as the tightest legal bound and NOT replaced — the shipped bound is 30, the SAME one §2 uses
+   accepted as the tightest legal bound and NOT replaced — including its
+   zero-padded spelling: leading zeros are stripped before the width test, because
+   the width test counts characters and would otherwise turn an operator's `00000`
+   into the 30-minute window, the one direction this gate must never take. Nothing
+   is ever coerced upward — the shipped bound is 30, the SAME one §2 uses
    to file `WATCHER_DOWN`, so the two legs read ONE DEFINITION of the bound and
    cannot produce two opposite verdicts for the same watcher; they take separate
    `/status` reads on purpose, so it is the BOUND that is shared, not the payload;
    240 is not used here: that window answers "has a sweep landed", not "is this
-   classification live");
+   classification live"). A NEGATIVE age is refused too: `age_minutes` is derived
+   as `now - last_poll_at`, so a heartbeat stamped in the FUTURE (clock skew between
+   instances, a restored snapshot, a corrupted heartbeat object) yields a large
+   negative number, and `-4200000000 <= 30` is true — a dead watcher's frozen
+   labels would be trusted for ever. Both legs refuse an age below -5 minutes, the
+   same 300 s skew grace the driver applies to a future-dated `last_sweep_at`, in
+   minutes;
 4. **`watcher.eligible_degraded` is not ABSENT/`null` or exactly
    `false`** — any other value, including the string `"true"`, the number `1`
    and `0`, is refused as UNKNOWN, so the whole pool is asserted (fail open): a
@@ -242,7 +252,7 @@ became eligible after that cached set is labelled `not_eligible` with nothing
 looking stale.
 
 Mechanism (ii) is **CLOSED here**, and it needed no producer redesign: the flag
-already existed on `_last_status` and in the R2 heartbeat (`:960`, `:920`) and
+already existed on `_last_status` (`:920`) and in the R2 heartbeat (`:960`) and
 was simply never published, so the fix was two lines plus a gate — `/status`'s
 `watcher` block carries `eligible_degraded` (`hosted_api.py`, from
 `_last_status`, the SAME object `per_team` comes from) and this gate requires

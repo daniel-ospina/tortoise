@@ -4568,6 +4568,25 @@ assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
 assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
   "129c2. … and §2 does not call the SAME payload dead — the two legs agree at the boundary"
 
+# 129 (c3). #14981 round-11 review P3: a FUTURE-DATED heartbeat is not freshness.
+# `hosted_api.py` derives `age_minutes` as `now - last_poll_at`, so clock skew
+# between instances, a restored snapshot or a corrupted heartbeat yields a large
+# NEGATIVE number — and `-4200000000 <= 30` is TRUE, so without a floor the scope
+# gate would trust a dead watcher's frozen `not_eligible` labels indefinitely and
+# §2 would file nothing. Both legs now treat an age below -5m (the 300 s skew grace
+# the driver already applies to a future-dated `last_sweep_at`, in minutes) as
+# untrustworthy/dead.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":-4200000000}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher age is negative" \
+  "129c3. a heartbeat stamped in the FUTURE is not a live classification"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129c3. … and §2 calls the same stamp dead, so the two legs agree here too"
+
 # 129 (e). The VALUE of the shared bound, from both sides (#14981 round-6 review F1).
 # 129(d) pins that the two legs read ONE variable; case 132 pins that a malformed
 # value is coerced. Neither constrains the NUMBER: every other watcher fixture in
@@ -4575,12 +4594,12 @@ assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
 # tripling the window in which a frozen `not_eligible` may un-assert a paying org —
 # the very 8x overstatement round 4 filed as a P2. 30/31 is that boundary, probed
 # from both sides so a WIDENING and a NARROWING mutant each redden:
-#   `:-90`  -> 831 passed, 2 failed (both 31m rows)   [direction only; RE-MEASURE]
-#   `:-29`  -> 830 passed, 4 failed (the 30m and 30.5m rows)   [direction only; RE-MEASURE]
-# ⛔ Do not quote these as current: they were taken at an earlier head and the suite
-# only grows. What must stay true is the DIRECTION — widening reddens the 31m rows,
-# narrowing reddens the 30m rows AND the 30.5m row 129c2 added — so re-run the
-# mutants and restate the counts at the head you are on, or cite the direction only.
+#   `:-90` reddens the 31m rows;  `:-29` reddens the 30m rows AND the 30.5m row
+#   129c2 added. Direction only — do NOT quote counts here: they were stated as
+#   "measured at <head>" in two earlier rounds and were wrong in both (a round-11
+#   review measured that no committed head on this branch ever produced them: the
+#   suite is 828 at 298c86c6, 836 at f8f6d8d0, 846 at 63a8dc43). Re-run the mutants
+#   and restate, or cite the direction.
 reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
 export R2_DEFAULT_LIST="$TS_STALE"
@@ -4682,7 +4701,7 @@ export R2_DEFAULT_LIST="$TS_STALE"
 export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":3000}}' "$TS_RECENT")"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
 run_driver
-assert_contains "$OUT" "is outside 0-1440 minutes" \
+assert_contains "$OUT" "is above the 0-1440 minute range" \
   "132b. a wider-than-integer bound is refused by the WIDTH arm, and the refusal is logged"
 assert_filed "$(cat "$LOG")" WATCHER_DOWN \
   "132b. … so §2's age arm still fires (the raw `[ -gt ]` would error silently)"
@@ -4700,8 +4719,23 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body true null null true 5000)"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
 run_driver
-assert_contains "$OUT" "BACKUP_WATCHER_STALE_MIN='1441' is outside 0-1440 minutes" \
+assert_contains "$OUT" "is above the 0-1440 minute range" \
   "132c. an out-of-range numeric bound is refused and logged, not silently used"
+# …and the SUBSTITUTED value is 30, not the rejected one. A 45m age is the only
+# test that separates those two: with the substitution it is over the bound (so it
+# reds and is untrusted), and if the range arm only LOGGED while honouring 1441 it
+# would be trusted. A guard that substituted 60 instead of 30 reddens here too.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=1441
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 45)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132c. … and the bound really became 30 (a 45m age reds; honouring 1441 or substituting 60 would not)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "132c. … on both legs"
 unset BACKUP_WATCHER_STALE_MIN
 # `0` is the TIGHTEST legal bound, so substituting 30 for it would LOOSEN both legs
 # (at 0, a 5m age is stale and the scope is UNKNOWN; at the substituted 30, neither
@@ -4713,12 +4747,28 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body true null null true 5)"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
 run_driver
-assert_not_contains "$OUT" "is outside 0-1440 minutes" \
+assert_not_contains "$OUT" "is above the 0-1440 minute range" \
   "132c. a bound of 0 is accepted, not replaced (replacing it would loosen both legs)"
 assert_filed "$(cat "$LOG")" WATCHER_DOWN \
   "132c. … and at bound 0 a 5m-old heartbeat IS stale"
 assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
   "132c. … and its classification is not trusted either — the tightest bound is honoured on both legs"
+unset BACKUP_WATCHER_STALE_MIN
+# …and the PADDED spelling of the same bound is the same bound. The width test
+# counts characters, so `00000` tripped it and was replaced by 30 — turning an
+# operator's `0` into the 30-minute window, the loosening direction this gate must
+# never take (round-11 review measured it).
+reset_case
+export BACKUP_WATCHER_STALE_MIN=00000
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 5)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_not_contains "$OUT" "is above the 0-1440 minute range" \
+  "132c. a ZERO-PADDED bound is stripped to its significant digits, not rejected by width"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132c. … so `00000` still means 0, and a 5m-old heartbeat is still stale"
 unset BACKUP_WATCHER_STALE_MIN
 
 
