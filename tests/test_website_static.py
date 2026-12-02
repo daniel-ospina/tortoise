@@ -64,7 +64,8 @@ Repo-local, zero network, stdlib only except `yaml` for the workflow CONFIG pins
 
 Run:  TORTOISE_TEST_CARVE_OUT=1 python -m pytest tests/test_website_static.py -v
       (a URI-less run fails at session setup by construction — epic #1647 P4;
-      this file is static, offline and stdlib-only, so the carve-out lane fits.)
+      this file is static, offline, and stdlib-only apart from `yaml`, so the
+      carve-out lane fits.)
 """
 from __future__ import annotations
 
@@ -3747,6 +3748,25 @@ class TestProductRootMarkerContract:
             "step elsewhere satisfies them while the suite runs exonerated — "
             "and `verify-blog` declares `continue-on-error: true`, so a gate "
             "moved there is warn-only and the tortoise half skips green.")
+        # ⛔ SAME JOB IS NECESSARY, NOT SUFFICIENT: `GITHUB_ENV` only applies to
+        # SUBSEQUENT steps, so a pure REORDER inside the right job — moving the
+        # gate after the suite — leaves `TORTISE_HOST_CHECK` unwritten when the
+        # suite runs and every `tortoise.*` check skips green. Measured: 10 passed.
+        for jname in sorted(gate_jobs):
+            names = _step_names(jobs_map[jname])
+            suite_i = next(
+                i for i, n in enumerate(names)
+                if n.startswith("Run legal pages E2E suite"))
+            gate_i = min(
+                i for i, n in enumerate(names)
+                if n.startswith(("Host preflight", "Poll deploy completion")))
+            assert gate_i < suite_i, (
+                f"in job `{jname}` the deploy gate (step {gate_i}) runs AFTER "
+                f"`Run legal pages E2E suite` (step {suite_i}). `GITHUB_ENV` "
+                "applies only to SUBSEQUENT steps, so the suite runs with "
+                "`TORTISE_HOST_CHECK` never written and every `tortoise.*` check "
+                "skips green — the #8605 false PASS, reachable by a pure reorder "
+                "with no adversarial spelling.")
 
         code = "\n".join(
             ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
@@ -4064,12 +4084,12 @@ class TestProductRootMarkerContract:
             f"2>/dev/null; then` (found {marker_probe.strip()!r}). A second path "
             "operand makes grep match a file that is ALWAYS present in the "
             "job IF the marker check also named a path the job has checked out "
-            "— it does not. `Host preflight` is STEP 1 of `verify-legal` and "
-            "`actions/checkout` is step 2, so the workspace is EMPTY when this "
-            "grep runs (measured: the third-operand form exits 1 on an empty "
-            "workspace). The pin still belongs here, because the operand list "
-            "is what decides WHICH file the marker assertion reads, and the "
-            "injection class that defeats it — anything that WRITES into "
+            "— it does not. `Host preflight` runs BEFORE `actions/checkout` in "
+            "`verify-legal`, so the workspace is EMPTY when this grep runs "
+            "(measured: the third-operand form exits 1 on an empty workspace). "
+            "The pin still belongs here, because the operand list is what "
+            "decides WHICH file the marker assertion reads, and the injection "
+            "class that defeats it — anything that WRITES into "
             "`$ROOT_MARKER_FILE` after the fetch — needs no checkout at all."
             "check passes over a product page with no marker at all.")
         case_at = next(
@@ -4415,8 +4435,10 @@ class TestProductRootMarkerContract:
         #   - `MAX_ATTEMPTS=20` → `MAX_ATTEMPTS=0`: `seq 1 0` is empty, the loop
         #     body executes nothing at all, exit 0, 7 passed.
         #   - a step-level `env: {GITHUB_ENV: /dev/null}` on `Host preflight`: the
-        #     export still runs, the line is live, the pin reads `>> "$GITHUB_ENV"`
-        #     — and nothing is written. 7 passed, and the tortoise half skips.
+        #     export still runs and the pin still reads `>> "$GITHUB_ENV"`, while
+        #     the destination is settable. (GitHub's reference says `GITHUB_*`
+        #     cannot be overridden, so this is refused as a HARDENING, not as a
+        #     measured bypass — see the assertion's own message.)
         #   - widening the hop `case` arm to `200|5??|*)`: the warn arm swallows
         #     every status, the fail-closed arm is unreachable, 7 passed.
         # Each is one line in the guarded file, none touches a message or an
@@ -4442,10 +4464,13 @@ class TestProductRootMarkerContract:
             assert "GITHUB_ENV" not in step_env, (
                 f"the `{label}` step binds `GITHUB_ENV` in its own `env:` "
                 f"({step_env!r}). The export line still runs and still LOOKS live, "
-                "but it writes wherever that binding points (`/dev/null` is one "
-                "line), so `TORTISE_HOST_CHECK=1` never reaches the suite, the "
-                "tortoise half skips green and nothing else fetches the product "
-                "URL — the #8605 false PASS, one `env:` key wide.")
+                "but its destination is whatever the step `env:` binds. ⛔ THIS "
+                "PIN IS CONSERVATIVE, NOT MEASURED: GitHub's Variables reference "
+                "states that the `GITHUB_*` defaults cannot be overridden, so the "
+                "defuser may not work at all. It is refused on sight anyway "
+                "because a gate whose destination is settable is not a gate — but "
+                "no run id is cited here, and a future author should not read this "
+                "as a measured fact.")
         assert 'if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then' in code, (
             'the `Host preflight` step no longer classifies NO ANSWER with '
             '`if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then`. Any other '
@@ -5056,6 +5081,57 @@ class TestProductRootMarkerContract:
                 "total network failure all flipped from `rc=1` to `rc=0` with "
                 "every text pin green. Text pins cannot close this class in "
                 "general; executing the body is the only real closure.")
+
+        # (i) AN ALWAYS-FALSE GUARD. Every arm pin above grades what a statement
+        # SAYS (its `::error::` anchor, its next-statement `exit 1`, the export's
+        # placement). None of that survives an enclosing `if false; then … fi`.
+        # Measured GREEN (10 passed): wrapping the product-URL + marker block in
+        # `if false; then … fi`, and wrapping only the export. Both restore
+        # exactly the failure the step says it removes, and the step's own
+        # comment calls that block "UNCONDITIONAL … so a stale subdomain cannot
+        # switch it off". ⛔ This is NOT the documented `trap`/function residual:
+        # the same file already treats always-false guards as in scope — it closes
+        # them for the poll's guard by pinning the guard literal — and the
+        # sleep row already excludes `if false`. This closes it for both bodies.
+        for lines, where in ((pre_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            dead_guards = [
+                ln for ln in lines
+                if re.search(r"^\s*(?:if|elif|while)\s+(?:false|!\s*true|" 
+                             r"\[\s*0\s*\])\b", ln)]
+            assert dead_guards == [], (
+                f"the `{where}` step guards code with an ALWAYS-FALSE condition: "
+                f"{dead_guards}. Every pin in this class grades what a statement "
+                "SAYS, so an enclosing `if false; then … fi` makes the whole "
+                "assertion dead while its `::error::`, its `exit 1` and its "
+                "placement all stay intact — measured 10 passed, with the "
+                "product-page block and the export each wrapped separately.")
+
+        # (j) THE PREFLIGHT'S WAIT GUARD. `sleep 5` is graded as a statement, but
+        # it only RUNS under `if [ "$attempt" -lt 3 ]`, which was pinned by
+        # nothing. Measured GREEN: `-lt 3` → `-lt 0`, literal untouched — the
+        # product URL is then fetched three times back-to-back and a correct
+        # deploy reds during ordinary Pages propagation. The poll got the
+        # whole-statement treatment; the preflight did not.
+        wait_guard = 'if [ "$attempt" -lt 3 ]; then sleep 5; fi'
+        assert any(ln.strip() == wait_guard for ln in pre_lines), (
+            "the `Host preflight` retry step no longer runs "
+            f"`{wait_guard}` — its inter-attempt wait is gone. The `sleep 5` "
+            "literal can survive with the guard changed (`-lt 0`), in which case "
+            "the three attempts fire back-to-back and a correct deploy reds "
+            "during ordinary Pages propagation.")
+
+        # (k) THE HOP PROBE ENDS AT `|| true)`. A same-line fallback keeps the
+        # writer COUNT at one, so the operand pin above cannot see it. Measured
+        # GREEN: `HOP=$(curl … || echo "301 $CANONICAL_PRODUCT_URL")` — on a total
+        # probe failure the step prints "host preflight green" and exports
+        # `TORTISE_HOST_CHECK=1` for a host it never reached. The class the pin
+        # names is FORCED OPERAND, not "second assignment".
+        assert re.fullmatch(r"HOP=\$\(curl .*\|\| true\)", hop[0].strip()), (
+            "the hop probe is not exactly `HOP=$(curl … || true)`: "
+            f"{hop[0]!r}. A same-line `||` fallback forces the operand while the "
+            "writer count stays 1 — e.g. `|| echo \"301 "
+            "$CANONICAL_PRODUCT_URL\"` certifies a host that never answered.")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
