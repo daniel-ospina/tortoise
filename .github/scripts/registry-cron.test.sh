@@ -4230,6 +4230,29 @@ assert_not_match "$(cat "$LOG")" '\[DR\] SWEEP_OFF_STALE' \
 assert_contains "$OUT" "prefix present but no default archive — outside the sweep's eligible set" \
   "126. … while still logging what it measured"
 
+# ── 126b. #14981 round-2 review F1: the AGE arm of the same guard ───────────
+# `POOL_STALE=1` under the scope guard has TWO causes: a prefix with NO default
+# archive, and a prefix whose newest archive is older than
+# BACKUP_DRIVER_DOWN_THRESHOLD_MIN. Case 126 pins only the first, so deleting
+# the second's `&& [ "$org_scoped" = "1" ]` left every assertion in this file
+# green (measured by the round-2 reviewer with exactly that mutant) while a
+# paused run false-REDs for ever on an archive nobody will ever refresh. Same
+# probe as 126, with the out-of-scope prefix holding an OLD archive instead of
+# none — this is the deliberate-pause false red #14981 exists to remove.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 0 "126b. a pause whose only >240m archive (the driver-down default) is OUT OF SCOPE stays silent"
+assert_not_match "$(cat "$LOG")" '\[DR\] SWEEP_OFF_STALE' \
+  "126b. … no SWEEP_OFF_STALE from an age the sweep will never refresh"
+assert_contains "$OUT" "team teamB: newest archive" \
+  "126b. … while the out-of-scope age is still measured and stays in the log"
+assert_contains "$OUT" "outside the sweep's eligible set (not DR-covered), not counted" \
+  "126b. … and named as excluded rather than asserted"
+
 # ── 127. #14981: an out-of-scope UNPARSEABLE stamp is not asserted either ───
 # An unparseable LastModified is the one pool-stale cause with no healthy
 # reading (#10234), so it reds the pool even when no tenant is "stale". That
@@ -4313,6 +4336,14 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*Scoped to the DR-covered popul
   "130. … the scope disclosure is still in the body"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*pool listing did NOT complete' \
   "130. … beside the partial-measurement warning (append, never overwrite)"
+# Round-2 review F3: the `pool: PARTIAL` summary branch's whole point is that a
+# partial listing never reports the full-measurement shape, and nothing pinned
+# it — mutating :1487 back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
+# left the suite green. This run IS a partial listing (STUB_FLAT_FAIL=1).
+assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0)" \
+  "130. … and the summary itself names the partial measurement (never the full shape)"
+assert_not_contains "$OUT" "pool: 2 prefix(es) measured," \
+  "130. … so a partial listing is never printed as a full measurement"
 
 # ── 131. #14981 review P3: the summary never reports an UNMEASURED pool ─────
 # Every counter stays 0 when the preflight fails and the listing legs are
