@@ -11,7 +11,7 @@ apply:
      not be reddened by bookkeeping."
 
 These tests execute the real step script as shell (offline: `gh` is a stub, the
-body is never posted) against three shapes that matter:
+body is never posted) against the shapes that matter:
 
 1. **A green reading stays green** when the ledger search fails, and the failure
    is still VISIBLE — `::warning::` on the run page, the substrate's own reason
@@ -21,6 +21,11 @@ body is never posted) against three shapes that matter:
    OPEN forever — the silent direction of the same bug.
 3. **A red reading still fails loudly**, because on that path the failing run IS
    the alert. The fix must not be reachable from it.
+4. **The warning an operator reads says the right thing** — pinned on the meaning,
+   not on a spelling: the AFTER-close partition (a note that exists is not a note
+   that is missing, or the operator posts a duplicate) and the pre-close retry
+   split (a credential fault is not a tick you can wait for). On a green reading
+   the `[ledger]` line and this warning are all the operator gets.
 
 ⛔ The runner invokes `run:` as **`bash -e {0}`** — bash's BINARY, `sh`'s ARG
 FORMAT — because this workflow declares no `shell:` key. `ScriptHandler.cs`
@@ -224,7 +229,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # marker is the half that nothing else protects.
         # ⛔ STATED RESIDUAL: a mutant that KEEPS a marker line but REPLACES the
         # substrate's text with a synthesised one (`echo "    [ledger] the ledger for
-        # '$1' could not be resolved"`) keeps all seven pins green. Catching it would
+        # '$1' could not be resolved"`) keeps every pin in this class green. Catching
+        # it would
         # need this assertion to grade the substrate's WORDING, which is exactly the
         # false-block-on-TRUE-prose pin this file deleted at review cycle 11 — so the
         # gap is the price of the property, taken deliberately. The realistic mutants
