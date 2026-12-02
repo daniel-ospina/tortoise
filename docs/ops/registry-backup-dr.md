@@ -122,8 +122,8 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   counts FAILED UNITS in `errors`: a per-graph failure and an ORG-level failure (a graph list
   that never resolved, a busy per-org lock, a raised per-org sweep) each contribute one, and
   `org_errors` (+ its denominator `orgs_attempted`) appears only when at least one org-level
-  failure contributed (#14981 — before it, org-level failures were dropped and the roll-up could
-  carry `errors: 0` beside `graph_failures: []` while 68 of 115 orgs had failed);
+  failure contributed (#12136 — before it, org-level failures were dropped and the roll-up could
+  carry `errors: 0` beside `graph_failures: []` while 68 of the 112 orgs that run enumerated had failed (its own `last_team_count`; the concurrent census read 116));
 - driver direct-R2 DEFAULT-graph age leg (app-down case) — files ONE pooled
   `POOL_STALE` naming every measured-stale tenant with its age in minutes
   (`STALE` proper stays watcher-owned and per-org — #4994);
@@ -462,7 +462,7 @@ unmeasured pool) is loud. Coverage is read from `graph_totals.backed_up`, not
 `teams_backed_up` — the latter counts only DEFAULT-graph backups, so a team
 whose default graph is legitimately empty while a custom graph archived is not
 a coverage gap. Neither `graph_totals.errors` nor `teams_backed_up` is a rate
-(#14981): `errors` counts failed units of BOTH scopes while `attempted` counts
+(#12136): `errors` counts failed units of BOTH scopes while `attempted` counts
 resolved GRAPHS only, so `errors > attempted` is a legitimate shape (the
 measured one: `attempted 47, errors 68`) — `orgs_attempted` is the org-side
 denominator — and only `backed_up` answers "did this run cover the pool". The
@@ -583,7 +583,7 @@ by the same `KIND_OWNERS` rule. See
 **Publication redaction:** `config_error`/`storage_error`, the raw sweep body,
 the purge failure body and `last_sweep` (whose `graph_failures[]` entries are
 GRAPH- or ORG-scoped, named by `scope` — a graph entry carries `graph_id` and a
-`streak`; an org entry (#14981) carries neither, because it never reached a
+`streak`; an org entry (#12136) carries neither, because it never reached a
 `graph` — and whose `error` carries raw exception text, with `error_kind` naming
 the CAUSE CLASS when one was recognised — `transport` for a connection/parser
 teardown or a transport-class failure, absent otherwise, so **read it before
@@ -606,7 +606,7 @@ token-like is redacted too — a 26-char hex `org_id` (matched by the generic
 ≥20-char token rule), a ≥6-char single-quoted identifier (the historical
 `(got 'AbCdEfGh')` rule), or a word that merely ends in a credential suffix
 (`hockey:`) — so triage keys on the preserved `graph_id` rather
-than the redacted `org_id` where one exists. An ORG-scoped entry (#14981) has no
+than the redacted `org_id` where one exists. An ORG-scoped entry (#12136) has no
 `graph_id` to key on, so its `org_id` can be redacted out of the public body
 entirely: triage it from `results` in the same run body (or the app log), never
 from the published `org_id`. `redact_truncate()` redacts *before*

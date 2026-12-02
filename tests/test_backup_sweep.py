@@ -3081,8 +3081,10 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
     logged `error=68` beside `(graph_totals: attempted 47, backed up 10)`, and
     the roll-up it published — read back by every later run as `last_sweep` —
     carried `"graph_totals": {"attempted": 47, "backed_up": 10, "errors": 0}`
-    with `"graph_failures": []`. Sixty-eight of the 115 enumerated orgs had
-    failed, and the one persisted surface an operator reads said zero errors.
+    with `"graph_failures": []`. Sixty-eight of the 112 orgs the run enumerated
+    (`last_team_count` 112 on its own roll-up; the concurrent census read 116)
+    had failed, and the one persisted surface an operator reads said zero
+    errors.
 
     The cause is the SHAPE of an org-level result: a failed graph-list
     resolution, a busy per-org lock and a raised per-org sweep all return
@@ -3147,8 +3149,9 @@ def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
     `graph_failures` is persisted as a capped list, and an org-level entry is
     high-cardinality — one per failed org — so in result order a partial
     control-plane failure fills every slot and pushes out each PER-GRAPH cause.
-    That is the only place a per-graph `error` survives (`_backup_graph`'s error
-    paths return without logging), so in result order a run with 24 org
+    That is the only place a per-graph `error` survives for the arms that return
+    `_graph_read_error` without logging (the mirror leg and a raised per-graph
+    sweep are logged), so in result order a run with 24 org
     failures plus one real graph failure persisted 20 org entries and no graph
     cause at all, while `graph_totals.errors` still counted the graph failure.
 

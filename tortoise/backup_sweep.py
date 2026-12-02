@@ -2661,7 +2661,9 @@ def run_backup_sweep(
             # of 2026-11-29T19:25:31Z): the driver logged `error=68` beside
             # `(graph_totals: attempted 47, backed up 10)` while the `last_sweep`
             # every later run reads back carried `"errors": 0` and
-            # `"graph_failures": []` — 68 of 115 enumerated orgs had failed and
+            # `"graph_failures": []` — 68 of the 112 orgs THAT RUN enumerated
+            # (`last_team_count` 112 on its own roll-up; the concurrent census
+            # read 116) had failed and
             # the one persisted surface an operator reads said the run was
             # clean. `errors` is that surface; a partial control-plane failure
             # must not read as zero.
@@ -2743,13 +2745,16 @@ def run_backup_sweep(
     # ⛔ SCOPE-AWARE ORDER (#12136 review P2): an org-level entry is
     # high-cardinality — one per failed org — so in result order a partial
     # control-plane failure fills all 20 persisted slots and pushes EVERY
-    # per-graph cause out. That is the one place a per-graph error survives
-    # (`_backup_graph`'s error paths return without logging), so losing it
-    # loses the cause everywhere. Measured on this PR's own measured shape plus
-    # one real graph failure: the old order persisted 20 org entries and no
-    # graph cause; graph causes now sort first, so a graph failure can never be
-    # displaced by org failures. The clean-run shape is untouched (both lists
-    # empty).
+    # per-graph cause out. That is the one place a per-graph error survives —
+    # the `_backup_graph` arms that return `_graph_read_error` WITHOUT logging
+    # (the mirror leg and a raised per-graph sweep are already logged, so those
+    # causes survive elsewhere) — so losing it loses the cause at its only home.
+    # Pinned by
+    # `test_org_scope_failures_never_displace_a_graph_cause_from_the_cap`: 24
+    # org entries + 1 graph failure persisted 20 org entries and no graph cause
+    # under result order; graph causes now sort first, so a graph failure can
+    # never be displaced by org failures. The clean-run shape is untouched (both
+    # lists empty).
     #
     # ONE order for both copies (#12136 review P3): the cap is a PERSISTENCE
     # bound (`[:20]` below), not part of the order, so the returned list is the
