@@ -1463,8 +1463,9 @@ jobs:
       # 19 output lines plus the two echoed script lines that contain the word
       # (`echo "deploy complete — … (attempt $i)"` and
       # `echo "attempt $i/$MAX_ATTEMPTS: …"`). Scope matters: the same grep over
-      # a whole `gh run view --log` returns 56 for that run, because other steps
-      # print the word too.
+      # a whole `gh run view --log` returns 56 for 46777882046 and 55 for
+      # 45916527768, because other steps print the word too — so an unscoped
+      # count is a number about the RUN, not about this step.
       # Measured identical on every `Deploy Landing Pages` run since the
       # inversion, including the two that PRECEDE the ace9ddaf9498 merge
       # (runs 46777882046 / 46680075818), so the red is the assertion's age, not
@@ -1536,8 +1537,9 @@ jobs:
       #     answers a non-301 3xx / a 4xx — is the DEPLOYED MAP, not a
       #     propagation symptom (a redirect carrying a Location cannot be
       #     produced by a stale CNAME): `::error::` + exit 1.
-      #   - the 301's target not answering `200` (after 3 bounded retries), or
-      #     the product root-marker missing from it, is likewise `::error::`.
+      #   - the 301's target not answering `200` (after 3 attempts, 5 s apart —
+      #     two retries, not three), or the product root-marker missing from it,
+      #     is likewise `::error::`.
       #
       # ⛔ THE PRODUCT PAGE IS ASSERTED FIRST, BEFORE EITHER PROPAGATION ARM, and
       # that ordering is the whole point (a review finding of this change). Both
