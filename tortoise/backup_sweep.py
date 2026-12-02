@@ -540,29 +540,46 @@ def _coerce_state_count(value: Any) -> int:
 
     #12136 (review P3): ``state.json`` is writable out-of-band and
     :func:`read_graph_state` type-checks nothing, so ``node_count`` can be
-    ``"abc"``, ``[1]`` or a dict. ``int()`` on any of those raises, and
-    ``_sweep_org``'s per-graph isolation turns that into ``status: error`` with
-    NO state write — so the corrupt value is never overwritten and EVERY later
-    sweep of that graph repeats it until an operator re-baselines. Reading it as
-    0 means "no usable prior count", which is what the guards can honestly
-    compare against (they skip rather than accuse).
+    ``"abc"``, ``[1]``, a dict, or ``Infinity`` (the JSON decoder accepts it,
+    and ``int(float("inf"))`` raises ``OverflowError``, not ``ValueError``). Any
+    of those raises out of the sweep, and ``_sweep_org``'s per-graph isolation
+    turns that into ``status: error`` with NO state write — so the corrupt value
+    is never overwritten and EVERY later sweep of that graph repeats it until an
+    operator re-baselines. Reading it as 0 means "no usable prior count", which
+    is what the guards can honestly compare against (they skip rather than
+    accuse).
+
+    A NEGATIVE count is normalised to 0 too: it makes no sense as a count, keeps
+    `-3` out of an incident's ``previous`` field, and every guard already treats
+    "not > 0" as "nothing to compare".
     """
     try:
-        return int(value)
-    except (TypeError, ValueError):
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
         return 0
+    return count if count > 0 else 0
 
 
 def _coerce_state_label_counts(value: Any) -> dict[str, int]:
     """A usable previous per-label census, or ``{}`` if ANY entry is not a count.
 
     Same corruption surface as :func:`_coerce_state_count`, one level deeper: a
-    dict whose VALUES are not numbers reaches ``_check_per_label_drift``'s
-    ``prev_n <= 0`` and raises there. The WHOLE census is dropped rather than the
-    unusable entries, because dropping entries individually would silently drop
-    a label out of the comparison — i.e. it would blind the guard to exactly the
-    kind of drop it exists to catch. A sweep that accepts the graph re-stamps a
-    clean census, so the condition heals (#12136 review P3).
+    dict whose VALUES are not numbers (or are ``Infinity``) reaches
+    ``_check_per_label_drift``'s ``prev_n <= 0`` and raises there. The WHOLE
+    census is dropped rather than the unusable entries: an entry-wise drop would
+    take a label out of the comparison while leaving the sweep LOOKING like it
+    compared, i.e. it would hide that label's drop behind a clean-looking
+    acceptance, whereas a whole-census drop is one visible, logged, uniform
+    condition (see the call site) — and a per-label census missing one label is
+    not a census at all.
+
+    ⚠️ THE COST, stated because it is a real blind spot: with no usable census
+    the per-label guard does not run for THIS sweep, and an accepted sweep
+    re-stamps the post-drop census as the baseline. So a drop landing in the
+    coercing sweep is not accused and does not survive, exactly the #14956
+    residual. The alternative is worse (a raise means the graph never backs up
+    again); the call site logs every coercion so the condition is visible rather
+    than silent.
     """
     if not isinstance(value, dict):
         return {}
@@ -570,7 +587,7 @@ def _coerce_state_label_counts(value: Any) -> dict[str, int]:
     for label, count in value.items():
         try:
             counts[str(label)] = int(count)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return {}
     return counts
 
@@ -1275,6 +1292,21 @@ def _backup_graph(
     # nothing to compare, which is the conservative reading of a value the code
     # cannot interpret, and the next accepted sweep re-stamps a clean one.
     prev_label_counts = _coerce_state_label_counts(prior.get("label_counts"))
+    if (prev_node_count != prior.get("node_count")
+            or prev_label_counts != prior.get("label_counts")):
+        # ⚠️ LOUD, because the coercion is a one-sweep BLIND SPOT, not a repair:
+        # with `prev_label_counts` dropped the per-label guard does not run at
+        # all, and an accepted sweep re-stamps the post-drop census — so a drop
+        # landing in THIS sweep is neither accused nor kept (the #14956 class).
+        # A silent coercion would make a corrupt baseline look like a clean one.
+        logger.warning(
+            "baseline state for %s/%s is not readable (node_count=%r, "
+            "label_counts=%r) — coerced to node_count=%d and %d usable label "
+            "counts; the baseline guards do not compare against an unreadable "
+            "value on THIS sweep, and the accepted sweep re-stamps a clean "
+            "census, so a drop landing in this sweep is NOT accused",
+            org_id, graph_id, prior.get("node_count"),
+            prior.get("label_counts"), prev_node_count, len(prev_label_counts))
 
     # ── #12136: WHICH content definition produced the baseline census this
     # sweep is about to compare against. Stamped on every accepted run and
@@ -1483,12 +1515,21 @@ def _backup_graph(
                 if label not in explained_breaches
             }
             if unexplained:
-                _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
+                # ⛔ THE ARCHIVE IS DELETED LAST, AFTER THE DETAIL IS BUILT (#12136
+                # review P2). A raise between the two — and `prev_node_count` can
+                # be 0 on a baseline whose COUNT was unreadable while its CENSUS
+                # was not, so the division below must be total — would destroy
+                # this run's archive AND swallow the finding, on every sweep,
+                # forever. Building the detail first means a failure there leaves
+                # the archive and the incident intact.
                 detail: dict[str, Any] = {
                     "previous": prev_node_count,
                     "now": node_count,
-                    "overall_drop_pct": round(
-                        (1 - node_count / prev_node_count) * 100, 1
+                    # `None`, not a raise, when the prior count is unusable: the
+                    # per-label finding is still a finding (#12136 review P2).
+                    "overall_drop_pct": (
+                        round((1 - node_count / prev_node_count) * 100, 1)
+                        if prev_node_count > 0 else None
                     ),
                     "label_breaches": unexplained,
                 }
@@ -1514,6 +1555,8 @@ def _backup_graph(
                         "detail": detail,
                     }
                 )
+                # Last, once the incident is safely built (see above).
+                _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
                 return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
                         "graph_id": graph_id, "node_count": node_count}
             # Every breach is an audited repair's own removal. The archive is

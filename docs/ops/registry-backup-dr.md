@@ -1047,6 +1047,17 @@ change.
   must be reviewed from the sweep response, not from the incident list. A
   narrowing (suppress only what the change itself explains, advance the baseline
   AND raise the rest) is tracked in #14956.
+A baseline whose `state.json` is **not readable** — a non-dict stamp or census, or
+non-numeric counts — is *coerced* rather than raised on: `node_count` reads as 0
+and an unreadable census as no census, because a raise makes that graph return
+`status: error` on **every** sweep with no state write (a graph that never backs
+up again). This is a **one-sweep blind spot, not a repair**: with no usable
+census the per-label guard does not run, and an accepted sweep re-stamps the
+post-drop census, so a drop landing in that sweep is neither accused nor kept
+(the #14956 class). The sweep logs a WARNING naming the org/graph and both raw
+values, so a coerced baseline is visible in the app log rather than looking like
+a clean acceptance — grep it (`baseline state for … is not readable`) when a
+graph's incidents and its state disagree.
 `SIZE_GUARD_ABORT` closes through
 **re-baseline** (`POST /v1/internal/backups/re-baseline` resolves it together with
 `DATA_LOSS_CANDIDATE`). Any kind added here must name the verification the

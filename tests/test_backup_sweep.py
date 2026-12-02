@@ -1634,13 +1634,14 @@ def test_sweep_uncoercible_state_fields_do_not_error(shared_proj):
     """#12136 (review P3): corrupt LEAF values in `state.json` must not raise
     either — the container being a dict is not enough.
 
-    `read_graph_state` type-checks nothing, so `node_count` can be `"abc"`
-    (`int()` → ValueError) and a census can be a dict of non-numbers
-    (`_check_per_label_drift`'s `prev_n <= 0` → TypeError). Either raise becomes
-    `status: error` through per-graph isolation, with no state write, so the
-    corrupt value survives and every later sweep repeats it — a graph that never
-    backs up again. Both normalise to "no usable prior count/census", and the
-    accepted sweep re-stamps, so the corruption heals.
+    `read_graph_state` type-checks nothing, so `node_count` can be `"abc"` or
+    `Infinity` (`int()` → ValueError / **OverflowError**, which the first guard
+    did not catch — the JSON decoder accepts `Infinity`), and a census can be a
+    dict of non-numbers (`_check_per_label_drift`'s `prev_n <= 0` → TypeError).
+    Either raise becomes `status: error` through per-graph isolation, with no
+    state write, so the corrupt value survives and every later sweep repeats it —
+    a graph that never backs up again. Both normalise to "no usable prior
+    count/census", and the accepted sweep re-stamps, so the corruption heals.
     """
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
@@ -1651,7 +1652,7 @@ def test_sweep_uncoercible_state_fields_do_not_error(shared_proj):
         store.upload(
             _graph_state_key("team_x", "default"),
             json.dumps({
-                "node_count": "abc",
+                "node_count": float("inf"),
                 "label_counts": {"Point": "abc"},
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),
@@ -1663,6 +1664,45 @@ def test_sweep_uncoercible_state_fields_do_not_error(shared_proj):
         state = read_graph_state(store, "team_x", "default")
         assert state["node_count"] == 1, state
         assert state["label_counts"] == {"Point": 1}, state
+
+
+def test_sweep_corrupt_node_count_still_accuses_the_census(shared_proj):
+    """#12136 (review P2): an unreadable `node_count` must not turn a real
+    per-label finding into a destroyed archive plus an error.
+
+    The prior COUNT and the prior CENSUS are coerced independently, so a
+    baseline can yield `prev_node_count = 0` with a perfectly usable census. That
+    combination used to divide by zero while building the incident detail —
+    AFTER `_delete_uploaded` had already destroyed this run's archive — so the
+    finding was swallowed, no incident was filed, no state was written, and the
+    next sweep repeated all of it. The archive is now deleted last and
+    `overall_drop_pct` is `None` when there is no prior count to divide by: the
+    per-label breach is still a breach.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": "abc",
+                "label_counts": {"Point": 10},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["overall_drop_pct"] is None, inc["detail"]
+        assert inc["detail"]["previous"] == 0, inc["detail"]
+        assert (inc["detail"]["label_breaches"]["Point"]["previous"],
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
 
 
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
