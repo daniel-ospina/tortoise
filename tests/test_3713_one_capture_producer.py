@@ -1442,3 +1442,194 @@ def test_apply_preserves_the_day_files_mode(tmp_path):
     assert mode == 0o600, (
         f"the purge widened a 0600 day file to {oct(mode)} — captured "
         f"conversations became readable by every user on the box")
+
+
+# ── cycle-8 review: the false-PASS class on `--verify` itself ────────────
+
+
+def test_verify_refuses_a_manifest_that_names_no_files_while_bytes_are_held(
+        tmp_path):
+    """Review P1(a) — `--verify` reported ALL-CLEAR over a quarantine whose
+    manifest named nothing.
+
+    `quarantine_problems` and `verify` both iterated
+    `manifest.get("files") or []`, so a manifest rewritten without its rows
+    produced zero rows, zero problems, and `True, "all 0 dropped capture(s) still
+    resolve"` — while `--restore` on the SAME on-disk state correctly refused
+    ("has no 'files' list — nothing to restore").  One shape cannot be both
+    clean and unrestorable; the capture's only copy was sitting in the
+    quarantine and the verifier said there was nothing to check.
+
+    Mutation: `return [], problems` -> `return [], []` for a non-list `files`,
+    and this row reports a passing purge over an unindexed quarantine.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="A")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    # The rows are gone but the `.dropped.gz` holding the only copy is not.
+    manifest.pop("files")
+    manifest_path.write_text(json.dumps(manifest))
+
+    ok, message = dedupe.verify(root, "A", today=TODAY)
+    assert not ok, (
+        "verify passed a quarantine that holds the only copy of a dropped "
+        f"record but names no rows: {message}")
+    assert dedupe.main(["--root", str(root), "--verify",
+                        "--stamp", "A"]) == dedupe.EXIT_VERIFY_FAILED
+
+
+def test_verify_refuses_a_quarantine_member_no_row_indexes(tmp_path):
+    """Review P1(b) — reachable from the tool's OWN crash window.
+
+    `apply` writes the `.dropped.gz` and THEN appends its manifest row, so a
+    crash between the two leaves an orphaned member.  The stamp-level sweep only
+    noticed a manifest absent ENTIRELY, so a member beside an INTACT manifest was
+    never checked, `--verify` passed, and `--restore` silently restored only the
+    indexed row — the orphan's records unrecoverable, and nothing said so.
+
+    Mutation: make `_unindexed_members` return `[]` and this row reports a
+    passing purge over a stranded capture.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="F")
+    assert target is not None
+    # The crash window: a member on disk that no row names.
+    orphan = target / f"2026-11-29.jsonl{dedupe.QUARANTINE_SUFFIX}"
+    with gzip.open(orphan, "wb") as fh:
+        fh.write(b'{"session_id": "ghost", "conversation": []}\n')
+
+    ok, message = dedupe.verify(root, "F", today=TODAY)
+    assert not ok, (
+        f"verify passed with an unindexed quarantine member on disk: {message}")
+    assert "no manifest row" in message, message
+
+
+def test_verify_does_not_count_a_fingerprint_it_could_not_parse(tmp_path):
+    """Review P1(c) — the count claimed a check nobody ran.
+
+    A row whose `dropped_fingerprints` held a non-string (or a string with no
+    `:`) was `continue`d past, but `total_dropped` counted every entry — so
+    `[123]` produced `True, "all 1 dropped capture(s) still resolve"` having
+    examined zero.  The count and the examination must describe one population.
+
+    Mutation: `continue` on a malformed entry and count it, and this row reads
+    all-clear from an unexamined reference.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="E")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["files"][0]["dropped_fingerprints"] = [123]
+    manifest_path.write_text(json.dumps(manifest))
+
+    ok, message = dedupe.verify(root, "E", today=TODAY)
+    assert not ok, f"verify passed without examining anything: {message}"
+    assert "cannot be checked" in message, message
+
+
+def test_a_malformed_manifest_shape_is_a_verdict_not_a_traceback(tmp_path):
+    """Review P2 — `{"files": 5}` raised `TypeError` out of `verify` and out of
+    `main`, which does not catch it, so the interpreter exited **1** — the
+    documented `EXIT_REDUNDANT`, i.e. "a session was written twice".  A caller
+    reading the documented {1, 4} contract saw a crash as a data finding.
+
+    Mutation: iterate `manifest.get("files")` without the shape check and this
+    row gets a TypeError instead of a refusal.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="T")
+    assert target is not None
+    (target / "manifest.json").write_text(json.dumps({"files": 5}))
+
+    ok, message = dedupe.verify(root, "T", today=TODAY)
+    assert not ok, message
+    assert "files" in message, message
+    # The CLI must deliver a VERDICT, never a traceback: 1 would read as
+    # "reclaimable redundancy" for what is a malformed index, and 2 is the
+    # crash code a TypeError used to escape as.
+    assert dedupe.main(["--root", str(root), "--verify",
+                        "--stamp", "T"]) == dedupe.EXIT_VERIFY_FAILED
+
+
+def test_the_rewrite_refuses_a_line_that_reached_neither_list(tmp_path, monkeypatch):
+    """Review P2 — the old "prove it before publishing" check was a TAUTOLOGY.
+
+    It compared `_split_kept(kept_bytes)` against `[line.raw for line in
+    entry.keep]`, but `kept_bytes` IS the join of exactly those raws and
+    `_split_kept` is the same `splitlines(keepends=True)` that produced them, so
+    it could never fire (deleting it left every byte-preservation row green).
+    The invariant that actually holds a loss out is that keep and drop PARTITION
+    `entry.size` — the bytes the read produced.
+
+    Mutation: the tautology (this row passes); the byte-partition check (this row
+    reds when a line is dropped from BOTH lists).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30),
+               [_record("a", _turns(2)), _record("b", _turns(4))])
+
+    real_plan = dedupe.plan
+
+    def plan_that_loses_a_line_from_both(root_, **kwargs):
+        # ⛔ A line that reached NEITHER list: the silent-loss shape.  Popped from
+        # `keep` only, leaving `drop` non-empty so `touches` stays true — the
+        # keep/drop positions then no longer cover the file exactly once.
+        # `_unchanged_stat` would refuse this file later too, so the PARTITION is
+        # what has to catch it, and it is what makes the row discriminating:
+        # delete the partition proof and the run reaches a rewrite that drops the
+        # line with nothing naming it.
+        plans = real_plan(root_, **kwargs)
+        for entry in plans:
+            if entry.keep and entry.drop:
+                entry.keep.pop()
+        return plans
+
+    monkeypatch.setattr(dedupe, "plan", plan_that_loses_a_line_from_both)
+    # The INVARIANT, not one implementation of it: a line in neither list must be
+    # REFUSED.  Two independent guards can catch this and which one fires first is
+    # an implementation detail — the partition proof ("does not cover") and the
+    # set-based falsifier ("distinct capture(s) vanished").  Deleting BOTH is what
+    # this row exists to make loud.
+    with pytest.raises(RuntimeError,
+                       match="partition does not cover|distinct capture\\(s\\) vanished"):
+        dedupe.apply(root, today=TODAY, stamp="lost")
+
+
+def test_check_reports_reclaimable_bytes_separately_from_all_repeats(tmp_path):
+    """Review P2 — the VERDICT line paired a reclaimable COUNT with an
+    ALL-repeats BYTE figure.
+
+    `redundant_bytes` counted every repeat (archive-only and deferred included)
+    while the count beside it was `redundant_in_plain`, so an operator read
+    "1 reclaimable record — 216 bytes renewable" where only 108 were
+    reclaimable — the R1 "two measures must not be conflated" rule applied to
+    the byte column, on the numbers printed before a destructive run.
+
+    Mutation: print `redundant_bytes` and this row sees bytes the count does not
+    describe.
+    """
+    root = tmp_path / "session-events"
+    long_turns = _turns(6, text="x" * 40)
+    rec = _record("a", long_turns)
+    # One plain duplicate (reclaimable) and one deferred duplicate (not).
+    _write_day(root, date(2026, 11, 29), [rec])
+    _write_day(root, date(2026, 11, 30), [rec])
+    _write_day(root, TODAY, [rec], aged=False)  # deferred: today, unsettled
+
+    report = dedupe.measure(root, today=TODAY)
+    assert report.redundant_in_plain == 1, report
+    assert report.redundant_bytes > report.redundant_bytes_in_plain, (
+        "the fixture must exercise both populations, or the row is vacuous")
+    assert report.redundant_bytes_in_plain > 0

@@ -461,6 +461,11 @@ class Report:
     #: Records sharing a (sid, turns) identity with an EARLIER record.
     redundant_records: int = 0
     redundant_bytes: int = 0
+    #: Bytes belonging to records whose LATER copy is in a rewritable plain file —
+    #: the population the VERDICT line's reclaimable COUNT describes.  Kept
+    #: separate from ``redundant_bytes`` (which covers every repeat) so the two
+    #: figures on one line cannot describe different sets.
+    redundant_bytes_in_plain: int = 0
     #: The issue's own (weaker) measure, so the 47,209 figure is checkable.
     same_session_same_turn_count_repeats: int = 0
     #: Records with no session id — never candidates, always reported.
@@ -1035,6 +1040,18 @@ def restore(root: Path, stamp: str) -> str | None:
         if _sha256(body) != row.get("dropped_sha256"):
             return (f"{quarantine_file}: sha256 does not match the manifest — "
                     "refusing to restore evidence that is not the evidence")
+        # ⚠️ DELIBERATELY `destination`-only.  A reviewer proposed widening this
+        # to the whole substrate so a restore cannot re-create a cross-day
+        # duplicate; that would make `--restore` a NO-OP in the normal case (the
+        # kept copy of a dropped record always exists somewhere by construction),
+        # and it reds three rows whose documented intent is the opposite:
+        # `--restore` is the UNDO of `--apply`, so re-appending what the purge
+        # removed is the job, and the `--check` alarm it re-raises is then
+        # CORRECT (the cleanup was undone).  What is skipped here is only a copy
+        # the TARGET file already holds, which would be a duplicate the file did
+        # not have before.  The open question is the CLI's wording ("a restore
+        # must not re-create the duplication it removed"), which reads wider than
+        # this rule — reported to the next lane rather than silently re-scoped.
         present: set[tuple[str, str]] = set()
         if destination.exists():
             for line in read_lines(destination):
@@ -1079,6 +1096,93 @@ def restore(root: Path, stamp: str) -> str | None:
         restored += len(pending)
     print(f"restored {restored} record(s) from {target}")
     return None
+
+
+def _manifest_rows(stamp_dir: Path, manifest_path: Path,
+                   manifest: object) -> tuple[list[dict], list[str]]:
+    """The manifest's rows, plus every problem with its SHAPE.
+
+    ⛔ ONE loader, because the shape rules are the same in `restore`,
+    `quarantine_problems` and `verify`, and they drifted (review P1/P2).
+
+    A `files` that is absent, empty or not a list is a PROBLEM, never "nothing
+    to check":
+
+      1. `{}` (or a manifest rewritten without its rows) made
+         `manifest.get("files") or []` iterate an empty list, so `verify`
+         returned `True, "all 0 dropped capture(s) still resolve"` — a FALSE
+         PASS over a quarantine that holds the only copy of a dropped record.
+         `restore` on the same state correctly refuses ("nothing to restore"),
+         so the two disagreed about one on-disk shape.
+      2. `{"files": 5}` made `for row in 5` raise `TypeError`, which is not in
+         `main`'s handler, so it escaped as a traceback with interpreter exit
+         **1** — the documented `EXIT_REDUNDANT`, i.e. "a session was written
+         twice", for a crash.
+
+    The absence of a rows list is only benign when the stamp directory holds no
+    quarantine member at all; `_unindexed_members` decides that, using the rows
+    this function returns.
+    """
+    if not isinstance(manifest, dict):
+        return [], [f"{manifest_path} is not a manifest object "
+                    f"(got {type(manifest).__name__})"]
+    raw = manifest.get("files")
+    if not isinstance(raw, list):
+        # ⛔ A structural defect on its own: a `files` that is not a list is a
+        # damaged index even when nothing is on disk, and reading it as "zero
+        # rows" made `--verify` return PASS over a quarantine whose bytes may be
+        # gone (`all 0 dropped capture(s) still resolve`, exit 0).  Stricter than
+        # the empty-list arm below on purpose: an empty list is a legitimate
+        # crash-before-any-work shape, a non-list never is.
+        return [], [f"{manifest_path} has no 'files' list "
+                    f"(got {type(raw).__name__})"]
+    if not raw:
+        # ⛔ "lists no rows" is the phrase the rowless-manifest row asserts, and it
+        # is the right one: a manifest that EXISTS but names no day is the
+        # damaged-index shape, not the empty one — the `.dropped.gz` bytes are on
+        # disk and nothing says which day they belong to, so `restore` cannot
+        # reach them.  Reading row-absence as clean is the same false-PASS the
+        # manifest-ABSENCE arm refuses.  (No rows AND no bytes = crash before any
+        # work, still legitimately clean.)
+        orphans = _unindexed_members(stamp_dir, [])
+        if not orphans:
+            return [], []
+        return [], [f"{manifest_path} lists no rows"] + orphans
+    rows = [row for row in raw if isinstance(row, dict)]
+    problems: list[str] = []
+    if len(rows) != len(raw):
+        problems.append(f"{manifest_path}: {len(raw) - len(rows)} of {len(raw)} "
+                        f"row(s) are not objects")
+    problems.extend(_unindexed_members(stamp_dir, rows))
+    return rows, problems
+
+
+def _unindexed_members(stamp_dir: Path, rows: list[dict]) -> list[str]:
+    """Quarantine members in ``stamp_dir`` that NO row names.
+
+    ⛔ REACHABLE FROM THIS TOOL'S OWN CRASH WINDOW, with no external damage
+    (review P1b): `apply` writes the member and *then* appends its row, so a
+    crash between the two leaves an orphaned `.dropped.gz`.  It is the only
+    copy of the records it holds, `restore` will never put it back (no row says
+    which day), and the stamp-level sweep below only noticed the case where the
+    manifest was absent ENTIRELY.  Reported per member, so the operator is told
+    which file is stranded rather than that "the quarantine" is suspect.
+    """
+    try:
+        members = sorted(e.name for e in os.scandir(stamp_dir)
+                         if e.name.endswith(QUARANTINE_SUFFIX))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [f"cannot list {stamp_dir}: {exc}"]
+    if not members:
+        return []
+    indexed = {Path(rel).name for rel in
+               (row.get("quarantine") for row in rows)
+               if isinstance(rel, str)}
+    return [f"{stamp_dir / name} has no manifest row — its records can be "
+            f"neither checked nor restored"
+            for name in members if name not in indexed]
 
 
 def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
@@ -1136,37 +1240,10 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             problems.append(f"cannot read {manifest_path}: {exc}")
             continue
-        if not isinstance(manifest, dict):
-            problems.append(f"{manifest_path} is not a manifest object "
-                            f"(got {type(manifest).__name__})")
-            continue
-        files = manifest.get("files")
-        if not isinstance(files, list) or not files:
-            # ⛔ A manifest that EXISTS but lists no rows is the damaged-index
-            # shape, not the empty one: the `.dropped.gz` bytes are on disk and
-            # nothing names the day they belong to, so `restore` cannot reach
-            # them. Reading row-absence as clean is the same false-PASS the
-            # manifest-ABSENCE arm below refuses; the asymmetry is what let it
-            # survive. (No rows AND no bytes = crash before any work, still clean.)
-            orphans: list[str] = []
-            try:
-                orphans = sorted(
-                    entry.name
-                    for entry in os.scandir(base / name)
-                    if entry.name.endswith(QUARANTINE_SUFFIX))
-            except OSError as exc:
-                problems.append(f"cannot list {base / name}: {exc}")
-            else:
-                if orphans:
-                    problems.append(
-                        f"{manifest_path} lists no rows — "
-                        f"{len(orphans)} quarantine file(s) in {base / name} are "
-                        f"named by no index, so they can be neither checked nor "
-                        f"restored")
-            continue
-        for row in files:
-            if not isinstance(row, dict):
-                continue
+        rows, shape_problems = _manifest_rows(base / name, manifest_path,
+                                             manifest)
+        problems.extend(shape_problems)
+        for row in rows:
             rel = row.get("quarantine")
             if not isinstance(rel, str):
                 problems.append(f"{manifest_path}: a row has no quarantine path")
@@ -1224,20 +1301,12 @@ def verify(root: Path, stamp: str | None = None, *,
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return False, f"cannot read {manifest_path}: {exc}"
-    if not isinstance(manifest, dict):
-        return False, (f"{manifest_path} is not a manifest object "
-                       f"(got {type(manifest).__name__}) — the purge cannot be "
-                       f"proven reversible")
-    files = manifest.get("files")
-    if not isinstance(files, list):
-        # ⛔ A non-list index is NOT "zero rows". Both siblings refuse this shape
-        # (`restore`, `quarantine_problems`), and reading it as empty here made
-        # `--verify` return PASS over a quarantine whose bytes may be gone —
-        # `all 0 dropped capture(s) still resolve`, exit 0 — a false PASS on the
-        # one verifier that is supposed to prove the purge reversible.
-        return False, (f"{manifest_path} has no 'files' list "
-                       f"(got {type(files).__name__}) — the purge cannot be "
-                       f"proven reversible")
+    rows, shape_problems = _manifest_rows(_quarantine_dir(root, stamp),
+                                          manifest_path, manifest)
+    if shape_problems:
+        return False, ("the quarantine index is not intact, so the purge cannot "
+                       "be proven reversible:\n  "
+                       + "\n  ".join(shape_problems[:20]))
     present: set[tuple[str, str]] = set()
     sealed: set[tuple[str, str]] = set()
     # ⛔ EVERY day file, deferred ones included.  A kept copy can legitimately sit
@@ -1257,11 +1326,18 @@ def verify(root: Path, stamp: str | None = None, *,
             if fp is not None:
                 sealed.add(fp)
     missing: list[str] = []
-    for row in files:
-        if not isinstance(row, dict):
-            continue
+    # ⛔ A fingerprint that cannot be PARSED is reported, not skipped (review
+    # P1c).  `continue` plus a `total_dropped` that counted every entry meant a
+    # row whose `dropped_fingerprints` held `[123]` produced `True, "all 1
+    # dropped capture(s) still resolve"` from zero examined captures — the count
+    # claimed a check nobody ran.  Only examined entries are counted now, and an
+    # unparsable one refuses the verdict.
+    checked = 0
+    malformed: list[str] = []
+    for row in rows:
         for item in row.get("dropped_fingerprints") or []:
             if not isinstance(item, str) or ":" not in item:
+                malformed.append(repr(item))
                 continue
             # ⛔ `rsplit`, not `partition`: a `session_id` is a caller string and
             # MAY contain a colon (measured with `pi:cell-7:01a0b3`), while the
@@ -1270,16 +1346,19 @@ def verify(root: Path, stamp: str | None = None, *,
             # MISSING that was sitting in the kept file — a false refusal on a
             # healthy purge, which is how an operator learns to ignore the check.
             sid, _, digest = item.rpartition(":")
+            checked += 1
             if (sid, digest) not in present and (sid, digest) not in sealed:
                 missing.append(item)
+    if malformed:
+        return False, (f"{len(malformed)} dropped-capture reference(s) in the "
+                       f"manifest are not 'session_id:digest', so they cannot "
+                       f"be checked and the purge cannot be proven reversible:\n  "
+                       + "\n  ".join(malformed[:20]))
     if missing:
         return False, (f"{len(missing)} capture(s) the purge dropped are present "
                        f"NEITHER in a day file NOR in the archive:\n  "
                        + "\n  ".join(missing[:20]))
-    total_dropped = sum(
-        len(row.get("dropped_fingerprints") or [])
-        for row in files if isinstance(row, dict))
-    return True, (f"all {total_dropped} dropped capture(s) still resolve\n"
+    return True, (f"all {checked} dropped capture(s) still resolve\n"
                   + report.render("substrate"))
 
 
