@@ -944,9 +944,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 if m is None:
                     return None
                 word = m.group(0).strip().lower()
-                if (word in _GUARD_ANTECEDENT_WORDS
-                        and not re.search(rf"\b(?:{_STATE_TERMS})\b",
-                                          rest[:m.start()], re.I)):
+                if word in _GUARD_ANTECEDENT_WORDS:
                     # ⛔ A CONNECTIVE'S OWN PART OF THE CONDITION CANNOT STATE AN
                     # UN-NEGATED `open`. `(if the PATCH did not land and the issue stays
                     # OPEN and no later tick writes the record)` read that claim as part
@@ -965,6 +963,28 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                     # subordinator spelling of the same swallowed claim
                     # (`… was not confirmed while the issue stays OPEN`) was MISSED by the
                     # coordinator-only version, for the same reason.
+                    # ⛔ THE TEST IS THE PIN'S OWN, AND ONLY THE SEGMENT'S (#14969 review
+                    # round 16, P1). Two earlier forms were measured wrong:
+                    #   · a pre-check over `rest[:m.start()]` with the FULL `_STATE_TERMS`
+                    #     — it fired on `CLOSED`, so a landed-case guard joined to its own
+                    #     consequent was cut at the `and` and refused:
+                    #     `(if the PATCH landed and it is CLOSED, no later tick writes the
+                    #     record)` RED here, GREEN at `cbdaaadd3b` (five spellings, measured).
+                    #     It was also REDUNDANT: this segment test already ends the guard
+                    #     on every shape it caught.
+                    # `_is_true_sub_case` reads `_plain()` first, so `_OPEN_` emphasis no
+                    # longer defeats it either (it did at the raw `_STATE_TERMS` scan this
+                    # replaced, measured).
+                    # ⛔ `seg.split(",", 1)[0]` STAYS, and the cost is the DECLARED comma
+                    # miss one connective over: `(… did not land and the retry is cheap,
+                    # the issue stays OPEN …)` measures GREEN. Removing it closes that row
+                    # and RE-OPENS a false block on the shape the licence exists for —
+                    # `cannot land BECAUSE the token lacks scope, the issue stays OPEN`,
+                    # whose segment (`… the token lacks scope, the issue stays OPEN`) is
+                    # then read as a claim (measured: `[]` → `['open']`). A refused
+                    # correct artifact is the failure class this file exists to prevent,
+                    # so the comma truncation is the side to keep, and the miss it buys is
+                    # already stated with its cost above.
                     nxt = _ASSERT_START.search(rest, m.end())
                     seg = rest[m.end():nxt.start() if nxt else len(rest)]
                     if not _is_true_sub_case(seg.split(",", 1)[0]):
@@ -979,8 +999,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                             break
                     else:
                         return m.start()     # never closes: a new assertion
-                    if re.search(rf"\b(?:{_STATE_TERMS})\b", rest[m.start():j + 1], re.I):
-                        return m.start()     # it claims a state: not the guard's
+                    if not _is_true_sub_case(rest[m.start():j + 1]):
+                        return m.start()     # it claims OPEN: not the guard's
                     i = j + 1                # a hedge inside the guard
                     continue
                 return m.start()
@@ -1033,6 +1053,17 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
              "later tick writes the record", ["open"]),
             ("; if the PATCH did not land it is retried, thus the issue stays OPEN and "
              "no later tick writes the record", ["open"]),
+            # the coordinator-antecedent licence is not a licence to DELETE a claim
+            ("(if the PATCH did not land and the issue stays OPEN and no later tick "
+             "writes the record)", ["open"]),
+            ("if the PATCH did not land and the issue stays OPEN and no later tick "
+             "writes the record", ["open"]),
+            # …while a landed-case guard may state CLOSED, joined by `and` or not
+            ("(if the PATCH landed and it is CLOSED, no later tick writes the record)", []),
+            ("(if the PATCH landed and the issue was closed, no later tick writes the "
+             "record)", []),
+            ("(if the PATCH cannot land because the token lacks scope, the issue stays "
+             "OPEN and no later tick writes the record)", []),
         ):
             _graded = unnegated_state_terms(
                 _drop_conditional_clauses(_drop_true_sub_case_parens(_shape)))
