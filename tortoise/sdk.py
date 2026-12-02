@@ -31250,10 +31250,9 @@ class TortoiseSDK:
         # be accepted-and-dropped here. `min_confidence`/`order_by` are hybrid-only;
         # `entity_type` is taken by neither exact accessor; `filters=` is forwarded only
         # on `full_text`; and the door's `text=`/`page=` spellings land in `**filters` as
-        # property filters that match nothing — an authoritative empty page (#6146).
-        # Served, each answers as if it applied (`entity_type="operator"` → the POINTS
-        # population with a real `total`, #12372; `status=` → the whole tag, #12455). The
-        # "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
+        # property filters that match nothing — an authoritative empty page (#6146). Served,
+        # each answers as if it applied (`entity_type="operator"` → the POINTS population
+        # with a real `total` (#12372); `status=` → the whole tag (#12455)).
         if mode in ("full_text", "tag"):
             dropped = []
             if min_confidence:
@@ -31268,9 +31267,10 @@ class TortoiseSDK:
             if dropped:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on "
-                    f"mode={mode!r}; that arm reads the exact accessor (query=/offset=), so the "
-                    f"value would be DROPPED and the rows served as if it applied (#12500, "
-                    f"#12372, #12455). hybrid applies entity_type/min_confidence/order_by only.")
+                    f"mode={mode!r} — that arm applies none of them, so the value would be "
+                    f"DROPPED and the rows served as if it applied (#12500, #12372, "
+                    f"#12455). `text=` -> hybrid `query=`; `page=` -> `offset=`; "
+                    f"`filters=` -> `full_text`; rest -> hybrid (`min_confidence`: point).")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
