@@ -142,6 +142,14 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("connectors", "last_sync_at"),
     ("connectors", "updated_at"),
     ("deck_views", "viewed_at"),
+    # #13094 steps 1-2 (migration 20261201000001): `public.graph_event`, the change
+    # feed's record home. `ts` is the node's own instant stored as `timestamptz`
+    # ON PURPOSE (the migration header's retention argument) and `recorded_at` is the
+    # mirror's own audit instant — both declared `timestamptz`, so the derivation sees
+    # them and the registry must declare them too (a forgotten column is the #4243 bug
+    # recurring: the fake silently accepts a write the real seam rejects).
+    ("graph_event", "recorded_at"),
+    ("graph_event", "ts"),
     ("graphs", "created_at"),
     ("graphs", "deleted_at"),
     ("graphs", "purged_at"),

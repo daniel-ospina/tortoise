@@ -400,6 +400,92 @@ prevent). The order is: restore the product seam, then drain the backlog
 through its existing store-sync leg, then apply a retention (seal/compress with
 `tools/seal_session_events.py`) — never a delete to make a directory small.
 
+#### The substrate is retired as a WRITE PATH, not as data (#3713)
+
+The producer decision, stated once so a later lane does not re-litigate it:
+
+- **The survivor is the product's own seam** (`tortoise/pi-hooks/`, the durable
+  spool). It has a working drain, a content-derived `capture_key` that makes a
+  second POST an upsert, and it is the artifact this repo ships.
+- **The losers are retired in code, not by remembering to.** `#14695` extends
+  the install's #3713 guard to agent-infra's `reflect-hook.ts`: after
+  `assert_seam_target` has verified the replacement is on disk, it is renamed to
+  `reflect-hook.ts.disabled` — a name Pi's loader does not load — so the retire
+  is structural, not a setting. `tests/test_capture_install.py`'s
+  `test_pi_install_leaves_exactly_one_registered_capture_producer` reads that
+  through the loader's OWN rule, not an exact path.
+  **⛔ The residual, stated rather than glossed:** the guard runs when
+  *Tortoise's* installer runs, and agent-infra's farm is idempotent — it
+  re-materialises `reflect-hook.ts` on a bootstrap (the one-shot-guard-vs-
+  idempotent-farm finding this issue opened with). So "retired" holds from an
+  install until the next farm sync, and the next install re-asserts it. Tortoise
+  cannot stop a file it does not own from being written; the cross-repo fix is
+  agent-infra#1671 (reduce both recorders to the shim) and the loader-rule
+  tripwire is tortoise#14724. **This PR adds no third guard** — the owner
+  rejected one, and a guard here would be the symptom-fix, not the fix.
+- **What follows for `session-events/`: the WRITER goes, the DATA stays.**
+  `reflect-hook` was the substrate's only writer, so retiring it makes this
+  directory stop growing — and it stays exactly where it is. Every record keeps
+  its drain (`tortoise/session_events_drain.py`), its seal
+  (`tools/seal_session_events.py`) and now its dedupe
+  (`tools/dedupe_session_events.py`). "Retire the producer" is not "delete the
+  substrate", and ~73,500 of the owner box's 74,351 sessions exist nowhere else.
+
+**MEASURED, 2026-12-02, and it confirms the thesis from the other side.** A cell
+carrying exactly **one** producer (`reflect-hook.ts` present, the product seam
+not installed):
+
+```text
+~/.tortoise/session-events/   36 settled day-files (today excluded), 137 MB
+                              26,352 records
+                              26,339 distinct session_ids
+                                   0 redundant records
+                                  13 unparsable lines (torn, preserved)
+```
+
+The box that filed #3713 carried **three** producers and 47,209 repeats (38 %).
+This box carries one and zero. **The duplication is the two-producer defect, not
+a property of the substrate** — which is why the purge below must be safe on a
+box that has neither problem, and why `--check` doubles as the only executable
+detector of the defect (a duplicate in this directory IS the signature of two
+writes for one session).
+
+#### Purging only the provably redundant (`tools/dedupe_session_events.py`)
+
+The rule is **`(session_id, content_digest(conversation))`** — content equality,
+deliberately STRICTER than the `same session_id + same turn count` measure the
+issue offers. Two records can agree on the turn COUNT and disagree on the turns
+(a resumed session, a truncated retry); dropping those is a silent loss dressed
+as a dedupe, so the tool reports both measures independently and drops by the
+strict one only. Nothing is destroyed: the redundant copies move to
+`.dedupe/<stamp>/` (gzip, per-line sha256, round-trip verified before the day
+file is published) and `--restore` puts them back.
+
+⛔ **The non-obvious constraint: a rewrite may not cause a SKIP.** The drain's
+cursor is a consumed-record COUNT bound to `(device, inode)`, so dropping a
+record from a file it has partly consumed would shift that index and skip
+records that were never filed. The rewrite therefore publishes onto a **new
+inode**, which makes the drain's own `_Cursor.note_identity` reset that day's
+index space — the cost is a re-read (a re-POST the server upserts on
+`session_id`), not a lost capture. An in-place truncate-and-rewrite is the
+data-loss bug this design exists to avoid, and
+`tests/test_3713_one_capture_producer.py` pins the inode change directly.
+
+**MEASURED on a copy of this box's real 137 MB corpus, with the two-producer
+shape injected onto real records (9,612 copies re-appended across 12 days):**
+
+| | records | bytes | distinct `(session_id, turns)` | unparsable |
+|---|---|---|---|---|
+| before | 35,529 | 179,043,717 | 26,339 | 15 |
+| after | 26,354 | 137,024,031 | **26,339** | **15** |
+
+9,175 copies moved (42,019,686 bytes), 11.7 MB retained in the quarantine, and
+`--verify` confirmed **all 9,175 dropped captures still resolve**. The distinct
+set is unchanged on both sides — which is the invariant, and it is why "74,351
+distinct minus 47,209 repeats" is arithmetic rather than evidence. Two duplicate
+*torn* lines were deliberately NOT dropped: a line with no identity can never be
+proven redundant, so the fail-closed direction wins over the byte count.
+
 **Its egress gate changed under this record.** Until agent-infra `7e77470e4`
 (2026-10-16 UTC, agent-infra #803 / #848) `reflect-hook` uploaded whenever the API
 key was present; it now shares `extensions/shared/capture-gate.ts` with the

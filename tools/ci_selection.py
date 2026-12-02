@@ -2042,6 +2042,16 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # "the core fallback covers it" claim #3261 removed). Pinned by
              # tests/test_ci_selection.py::test_seal_session_events_tool_change_selects_core_not_tier1.
              "tools/seal_session_events.py",
+             # #3713: `tools/dedupe_session_events.py` is the purge half of the
+             # session-events programme, guarded by
+             # tests/test_3713_one_capture_producer.py, which is `core`-registered.
+             # Without its CORE_ALSO entry this is the identical #6388 silent-drop
+             # class: `tools/` is swallowed by NON_PYTHON_PREFIXES before the
+             # `core` fallback, so a tool-only diff (i.e. the file whose whole
+             # purpose is deciding what may be DELETED from the substrate) selects
+             # NO surface and its guard never runs. Pinned by
+             # tests/test_ci_selection.py::test_dedupe_session_events_tool_change_selects_core_not_tier1.
+             "tools/dedupe_session_events.py",
              # #6138 review P1: the queue-conflict census owns
              # tests/test_queue_conflict_census.py, which is `core`-registered,
              # but `tools/` is swallowed by NON_PYTHON_PREFIXES and no

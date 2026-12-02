@@ -118,7 +118,12 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   and pushes a false resolution). It is NOT covered by the census's
   `per_team = census ∪ r2_orgs` invariant, because eligibility is checked before
   the archive read.
-- per-run sweep roll-up (totals/failures/streaks) — `/status` → `last_sweep`;
+- per-run sweep roll-up (totals/failures/streaks) — `/status` → `last_sweep`. `graph_totals`
+  counts FAILED UNITS in `errors`: a per-graph failure and an ORG-level failure (a graph list
+  that never resolved, a busy per-org lock, a raised per-org sweep) each contribute one, and
+  `org_error_count` (+ `orgs_enumerated`, how many orgs were looked at) appears only when at least one org-level
+  failure contributed (#14996 — before it, org-level failures were dropped and the roll-up could
+  carry `errors: 0` beside `graph_failures: []` while 68 of the 112 orgs that run enumerated had failed (its own `last_team_count`; the concurrent census read 116));
 - driver direct-R2 DEFAULT-graph age leg (app-down case) — files ONE pooled
   `POOL_STALE` naming every measured-stale tenant with its age in minutes
   (`STALE` proper stays watcher-owned and per-org — #4994);
@@ -456,7 +461,27 @@ filed. Both surfaces must be empty before silence is allowed; a mismatch (or an
 unmeasured pool) is loud. Coverage is read from `graph_totals.backed_up`, not
 `teams_backed_up` — the latter counts only DEFAULT-graph backups, so a team
 whose default graph is legitimately empty while a custom graph archived is not
-a coverage gap.
+a coverage gap. Neither `graph_totals.errors` nor `teams_backed_up` is a rate
+(#12136): `errors` counts failed units of BOTH scopes while `attempted` counts
+resolved GRAPHS only, so `errors > attempted` is a legitimate shape — this
+PR's incident measured `attempted 47` with 68 org-level failures, which the
+fixed summation publishes as `errors: 68` (no persisted roll-up has ever
+carried it: the pre-fix one read `errors: 0`). ⚠️ Neither published field is a
+ratio denominator: `attempted` counts resolved graphs and `errors` counts
+graph+org units, so the unit denominator is `attempted + org_error_count`;
+`orgs_enumerated` counts every enumerated org (resolved ones included) and equals
+`last_team_count`. ⚠️ No AUTOMATED consumer reads these counts yet (#12136): the
+driver's self-heal still resolves a coverage incident on `status` alone
+(`.github/scripts/registry-cron.sh`), so an org-heavy run that backed one graph
+up still logs "closed open incidents for a healthy run" — measured on the very
+run this section cites (68 of 112 orgs failed, that line at 19:32:54).
+`graph_totals` makes the failure MEASURABLE; it does not yet make it ALARM.
+Only `backed_up` answers "did this run cover the pool". The
+sweep's own `status` stays a GRAPH-level verdict: an org-level failure is
+counted in `graph_totals`/`graph_failures[]` (a capped 20-entry sample, org
+entries last) and does NOT turn `status` into `degraded`, so
+`status: backed_up` beside `errors > 0` is intended — judge the run by
+`graph_totals`.
 
 **Storage errors are not the kill-switch.** A non-null `storage_error` files
 **R2_UNLISTABLE** whether or not the sweep is enabled (the enabled path used to
@@ -568,9 +593,15 @@ by the same `KIND_OWNERS` rule. See
 `docs/adr/ADR-011-resolution-authority-for-dr-alerts.md`.
 
 **Publication redaction:** `config_error`/`storage_error`, the raw sweep body,
-the purge failure body and `last_sweep` (whose `graph_failures[].error` carries
-raw per-graph exception text, and whose `graph_failures[].error_kind` names the
-CAUSE CLASS when one was recognised — `transport` for a connection/parser
+the purge failure body and `last_sweep` (whose `graph_failures[]` entries are
+GRAPH- or ORG-scoped — ⛔ and the discriminator is one-sided: an ORG entry
+carries `scope: "org"` and no `graph_id`, while a GRAPH entry carries
+`graph_id` + `streak` and **no `scope` key at all**, so filter on
+`f.get("scope") == "org"` and never on `== "graph"` — that test matches
+nothing and an empty list reads as "no graph failures", the opposite of the
+truth. An org entry (#14996) has no graph because it never reached one
+— and whose `error` carries raw exception text, with `error_kind` naming
+the CAUSE CLASS when one was recognised — `transport` for a connection/parser
 teardown or a transport-class failure, absent otherwise, so **read it before
 triaging the graph's data**: `transport` means the box or the connection was the
 problem, and the same graph may back up cleanly on the next run — #6977) are
@@ -591,7 +622,25 @@ token-like is redacted too — a 26-char hex `org_id` (matched by the generic
 ≥20-char token rule), a ≥6-char single-quoted identifier (the historical
 `(got 'AbCdEfGh')` rule), or a word that merely ends in a credential suffix
 (`hockey:`) — so triage keys on the preserved `graph_id` rather
-than the redacted `org_id`. `redact_truncate()` redacts *before*
+than the redacted `org_id` where one exists. An ORG-scoped entry (#14996) has no
+`graph_id` to key on, and its `org_id` can be redacted out of the public body
+entirely — so the published incident may not name the org at all, and the
+identity is not recoverable from the harness-side body: `results`
+is NOT in the persisted roll-up, and the only published copy of the sweep
+*response* is a 300-character redacted truncation, far short of it. Triage starts
+from what the body does say — `graph_totals.org_error_count` (failed orgs) and
+`errors` (failed UNITS, graph + org — subtract `org_error_count` for the graph half);
+the `scope: "org"` entries visible in that truncated prefix are a LOWER BOUND
+(at most one or two fit in 300 characters, and the `last_sweep` block in the
+same body is the PREVIOUS run's), never a count — `org_error_count` is the count. The
+identity is read on the APP side: from the sweep response's `results`, or the app
+log for the one shape that logs (a raised per-org sweep; the busy-lock and
+resolution-failure arms log nothing). The INTERNAL route is `/status` →
+`last_sweep.graph_failures[].org_id` — that roll-up is pre-publication, so
+`redact()` never touched it — but it is the same capped 20-entry sample, with org
+entries sorted last: with 20+ graph causes it names no org at all, so read
+`org_error_count` for the count and this list only for the causes that fit. Never
+from the published `org_id`. `redact_truncate()` redacts *before*
 truncating so a secret is never cut into a sub-threshold fragment. Known
 residuals (regex-inherent, both bounded): a secret with no recognisable prefix
 split by raw whitespace into fragments each under 20 characters, and a value
