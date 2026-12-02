@@ -338,7 +338,20 @@ function wizardMount() {
   // ⛔ Every pin below reads this element's OWN attributes, so a spread AFTER any
   // of them would make the pin a claim the test cannot check (see
   // `overriddenAfter()`).
+  //
+  // ⛔ EXCEPT WHEN THE VALUE IS THE ONE THE BUNDLE ALREADY CARRIES (#14960 review P2):
+  // the file resolves the bundle off the AST (`bundleProp()`), so an explicit
+  // `state={onboarding}` / `order={DATA_SOURCES_ORDER}` is provably a NO-OP and a
+  // following spread cannot change what the element receives. Refusing it was a false
+  // RED on a behaviour-identical annotation — and it contradicted the `state` check
+  // seven lines above, which contemplates exactly that attribute, while the SETTINGS
+  // mount accepts the same edit.
   for (const name of ['order', 'surface', 'wizardHarness', 'state']) {
+    const own = namedAttributes(mount, name)
+    if (!own.length) continue
+    const ownValue = attributeIdentifier(mount, name)
+    const bundleValue = (bundleProp(name) || {}).name
+    if (ownValue && bundleValue && ownValue === bundleValue) continue
     assert.ok(!overriddenAfter(mount, name),
       `no spread may FOLLOW the wizard mount's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
   }
@@ -482,8 +495,15 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
     'the wizard mount must spread `{...memorySourcesProps}` — without `state` the panel renders its error card')
   const orderAt = attrsOf(mount).findIndex(
     (a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'order')
-  assert.ok(orderAt >= 0 && spreadAt < orderAt,
-    'the spread must PRECEDE the explicit `order` — after it, the spread would override it')
+  // ⛔ POSITION IS NOT THE CONTRACT, THE FOLDED VALUE IS (#14960 review P2): the guard
+  // exists so a spread cannot override `order`, and it CANNOT when the explicit value
+  // already equals the bundle's. Requiring `spreadAt < orderAt` unconditionally
+  // refused moving `{...memorySourcesProps}` between `order` and `surface` — identical
+  // output. Fail closed only when the values actually differ.
+  const orderMatchesBundle = attributeIdentifier(mount, 'order')
+    && (bundleProp('order') || {}).name === attributeIdentifier(mount, 'order')
+  assert.ok(orderAt < 0 || (spreadAt < orderAt) || orderMatchesBundle,
+    'the spread must PRECEDE the explicit `order` — after it, the spread would override it — unless the explicit value is the bundle\'s own')
   assert.equal(attributeIdentifier(mount, 'order'), 'DATA_SOURCES_ORDER',
     'the wizard mount must pass the explicit order')
   // #3514: `surface` is BACK, and this time it is READ — it is the request
