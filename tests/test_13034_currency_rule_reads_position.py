@@ -1333,6 +1333,17 @@ def _scope_tree(tree: ast.AST, source: str,
         the outer genexpr was then resolved against the inner block's target
         (review round 3, P3). The tie is broken by the node's OWN bound names:
         a genexpr block's identifiers include its targets.
+
+        ⛔ AND A REFERENCE IS NOT A BINDING, so the comparison is against the
+        candidate's LOCAL identifiers only. `get_identifiers()` also lists names
+        the block merely READS: in
+        `any(s in T for T in ((set() if T else set()) for x in other))` BOTH
+        candidates list `T` (the inner block reads it, the outer block binds it),
+        so the unfiltered set matched both, index order won again, and the outer
+        node took the inner block — the outer `T` is then a `set()`, so that is a
+        FALSE RED, a membership reported for a name the runtime rebound away from
+        the vocabulary (review round 4, P3). Pinned in
+        `test_a_REBOUND_alias_is_not_the_vocabulary`.
         """
         used = taken.setdefault(id(block), set())
         candidates = [
@@ -1349,8 +1360,16 @@ def _scope_tree(tree: ast.AST, source: str,
                       for generator in getattr(node, "generators", ())
                       for target in ast.walk(generator.target)
                       if isinstance(target, ast.Name)}
+            def _bound_here(child: symtable.SymbolTable) -> set[str]:
+                """The names this block BINDS (not the ones it only reads)."""
+                return {
+                    ident for ident in child.get_identifiers()
+                    if (symbol := child.lookup(ident)).is_local()
+                    or symbol.is_parameter()
+                }
+
             candidates.sort(key=lambda item: (
-                0 if wanted and wanted <= set(item[1].get_identifiers()) else 1,
+                0 if wanted and wanted <= _bound_here(item[1]) else 1,
                 item[0]))
         index, child = candidates[0]
         used.add(index)
@@ -2163,6 +2182,13 @@ class TestNoModuleSpellsAVocabularyMembership:
              "    {(T := TERMINAL_EXCLUDED_STATUSES) for _ in [1]}\n"
              "    return status in T\n",
              "status in T"),
+            ("walrus in an inlined dict comprehension",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "\n"
+             "def decide(status):\n"
+             "    {(T := TERMINAL_EXCLUDED_STATUSES): 1 for _ in [1]}\n"
+             "    return status in T\n",
+             "status in T"),
             ("augassign accumulation",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
              "T = set()\n"
@@ -2519,6 +2545,16 @@ class TestNoModuleSpellsAVocabularyMembership:
              "        TERMS = {'live'}\n"
              "        return s in TERMS\n"
              "    return inner(status)\n"),
+            # ⛔ The same (name, lineno) collision as the fail-open genexpr pin,
+            # from the other side: the sibling only REFERENCES the name, and
+            # `get_identifiers()` lists references too, so an UNFILTERED tie-break
+            # matched both candidates and index order handed the outer node the
+            # inner block. The outer target `T` is `set()`, so reporting it is a
+            # false block (MEASURED, review round 4, P3).
+            ("same-line sibling genexpr that only references the name",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "def decide(s, other):\n"
+             "    return any(s in T for T in ((set() if T else set()) for x in other))\n"),
         ):
             shadow = tmp_path / f"scratch_shadow2_{abs(hash(label))}.py"
             shadow.write_text(source, encoding="utf-8")
@@ -2533,7 +2569,8 @@ class TestNoModuleSpellsAVocabularyMembership:
         A `match` capture, a starred capture, a `**rest` capture and a PEP 695
         `type X = ...` each bind a name; without a shadow record the module-level
         alias survived and the membership was reported as the vocabulary —
-        MEASURED as three false rows before the arms existed (review round 5, P2:
+        MEASURED as FOUR false rows before the arms existed, one per case below
+        (review rounds 4-5, P2:
         the arms were the only thing carrying that behaviour and nothing asserted
         it, so a later cut could delete them and stay green).
         """
