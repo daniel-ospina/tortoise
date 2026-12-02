@@ -2003,17 +2003,27 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"the warning was re-marked as the error stream: {passthrough}")
 
     def test_a_broken_log_stream_cannot_abort_the_green_arm(self, tmp_path):
-        """The `done < "$errf" || true` guard, PINNED (#14969 review round 28, P2).
+        """The `done < "$errf" || true` guard, on the EXTRACTED function (#14969 review, P2).
 
         That guard exists so a failing `>&2` write inside the drain loop cannot abort
         `resolve_ledger` under the runner's `-e` — the #13192 class arriving through its
-        own fix, on a GREEN reading. Its comment says "MEASURED on the extracted function
-        with fd 2 closed", and the comment was the only thing saying it: deleting the
-        guard left every pin in this file GREEN (measured).
+        own fix, on a GREEN reading. MEASURED here: as shipped rc=0, with the guard
+        deleted rc=1.
 
-        The shape has to close fd 2 AROUND the call, because that is the only way `>&2`
-        fails; a whole-step run re-opens fd 2 with the `2>"$errf"` redirection and never
-        reaches it. MEASURED both ways here: as shipped rc=0, with the guard removed rc=1.
+        ⛔ NOT THE ONLY PIN ON IT, AND AN EARLIER VERSION OF THIS DOCSTRING SAID IT WAS
+        (round 30, P2 — a false "measured" claim, which is the class this PR exists to
+        close). It read "deleting the guard left every pin in this file GREEN", and that
+        was true only before `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`
+        landed: at this head, deleting the guard reds BOTH this test and that neighbour,
+        so the neighbour already killed the mutant (measured: 2 failed, 35 passed).
+        Nor does a whole-step run "re-open fd 2": `2>"$errf"` binds only the
+        `auto-file-issue.sh` CHILD, the shell's own fd 2 stays broken, which is exactly
+        why the neighbour's whole-step `/dev/full` arm reaches the loop at all.
+
+        What this test still adds is the narrower harness — the extracted function alone,
+        fd 2 closed immediately before the call, no step scaffolding — so a future change
+        that breaks only the standalone function is still caught. It does NOT add a
+        second discriminating shape; the neighbour is the broader pin.
         """
         script = _script()
         start = script.index("resolve_ledger() {")

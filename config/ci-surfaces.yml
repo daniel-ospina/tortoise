@@ -101,11 +101,10 @@ version: 1
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
-# With `main`'s entries AND this lane's registration plus its `tier1` membership on the tree —
-# `main`'s `#14858` triple
-# ⛔ ONE OPENER, NOT TWO (#14969 review round 27, P2 — the `merge=union` fold inserted a
-# second `With …` beside the first and left the older one's object dangling): `With` below
-# is the only opener, and the `#14858` list it introduces follows it directly.
+# ⛔ ONE OPENER, NOT TWO (#14969 review rounds 27 and 30, P2 — the `merge=union` fold inserted a
+# second `With …` beside the first and left the older one's object dangling; the fold at
+# `e537f2a651` then restored BOTH, so the opener below is now the only one and its `#14858` list
+# follows it directly).
 # With `main`'s rows AND this PR's registrations on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
