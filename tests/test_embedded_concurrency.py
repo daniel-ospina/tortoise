@@ -236,30 +236,21 @@ class _WriterProgress:
     unchanged for every read after it.
     """
 
-    def __init__(self, proc, label, bound_s=None, startup_s=None,
-                 _trip_allowance=None):
+    def __init__(self, proc, label, bound_s=None, startup_s=None):
         self.proc = proc
         self.label = label
-        # ⛔ READ-ONLY STATE (properties below, no setters). A bound that can be
-        # reassigned after construction is a way to re-arm #10045 with the pin
-        # green: round-11 review did it with one attribute write. The only
-        # sub-floor allowance is `_trip_allowance`, a COUNTED constructor keyword
-        # used by exactly one call (the start-up trip arm), so a sub-floor value
-        # cannot be produced by mutating an object at all.
+        # ⛔ READ-ONLY STATE (properties below, no setters) AND NO RUNTIME
+        # EXEMPTION — both were escapes: round-11 re-armed #10045 with one
+        # attribute write, round-12 with one write to the exemption keyword that
+        # had replaced the flag. There is now nothing to write and nothing to
+        # exempt: the floor below is the only rule, and the start-up trip is
+        # exercised with a QUEUE STUB rather than a sub-floor allowance.
         self._bound_s = _WRITER_PROGRESS_BOUND_S if bound_s is None else bound_s
         # `None` keeps the historical behaviour (first line bounded by
         # `bound_s`), so every caller AT THE 40 s DEFAULT is byte-identical —
         # which is why the fake-writer sites in this file were migrated rather
         # than left alone.
         self._startup_s = self._bound_s if startup_s is None else startup_s
-        # The counted trip keyword is REMEMBERED (never merely used), so the
-        # first-read guard can recognise the one legitimate sub-floor object. A
-        # later write to it is refused statically (it is in the read-only set
-        # below), which is what keeps this from being the writable flag round-10
-        # removed.
-        self._trip_allowance = _trip_allowance
-        if _trip_allowance is not None:
-            self._startup_s = _trip_allowance
         # ⛔ ONE INVARIANT, KEYED ON THE FLOOR: how long the FIRST read gets
         # (`startup_s` when named, else `bound_s`). An earlier version asserted
         # "strictly looser than bound_s" and "not omitted at a tight bound" as
@@ -274,7 +265,7 @@ class _WriterProgress:
         # attribute and can be lowered after construction (#10045 round-9).
         given = ("the default (`None`)" if startup_s is None
                  else f"{startup_s:g}s")
-        if _trip_allowance is None and self._startup_s < _MIN_STARTUP_ALLOWANCE_S:
+        if self._startup_s < _MIN_STARTUP_ALLOWANCE_S:
             raise ValueError(
                 f"the FIRST read would get {self._startup_s:g}s "
                 f"(startup_s={given}, bound_s={self.bound_s:g}s) — under the "
@@ -327,14 +318,14 @@ class _WriterProgress:
 
         `__init__` cannot be the whole guarantee on its own: the check is repeated
         here so an object that never ran `__init__` (`__new__`) is still refused by
-        name. There is no opt-out to patch — the trip arm names its sub-floor value
-        at construction (`_trip_allowance`), so no run-time state can exempt
-        anything (round-11 review showed an instance-level method patch was a
-        two-line escape when this check had a flag).
+        name. There is NO opt-out: round-11 showed a method patch was a two-line
+        escape, round-12 showed the construction keyword that replaced it was the
+        same flag under a new name (one `object.__setattr__` and the floor was
+        gone). So nothing run-time can exempt an object — the start-up trip is
+        exercised with a queue stub instead of a sub-floor allowance.
         """
-        if (getattr(self, "_lines", None)
-                or getattr(self, "_trip_allowance", None) is not None):
-            return  # not the first read — or the ONE counted trip object
+        if getattr(self, "_lines", None):
+            return  # not the first read
         allow = self.startup_s
         if (isinstance(allow, (int, float))
                 and allow >= _MIN_STARTUP_ALLOWANCE_S):
@@ -646,7 +637,6 @@ _WP_NAME = "_Writer" + "Progress"
 #: The trip subclass's name, assembled for the same reason as `_WP_NAME`: the pin
 #: below forbids this name appearing as anything but the callee of a call, and a
 #: literal would make the pin flag its own scanner.
-_TRIP_NAME = "_Trip" + "WriterProgress"
 
 
 #: The fake writer's START-UP allowance (#10045's remedy, fixed here). A fresh
@@ -990,8 +980,8 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         # first read, so the defect cannot reach a child through this site.
         sites.append(call.lineno)
     # EXACT, not a floor: 9 graded sites (8 real call sites + the trip arm, which
-    # names its sub-floor allowance through the counted `_trip_allowance=`
-    # keyword; the 2 deliberate `pytest.raises` negatives are exempt). A `>= 6`
+    # now runs on a queue stub rather than a sub-floor allowance; the 2 deliberate
+    # `pytest.raises` negatives are exempt). A `>= 6`
     # threshold let the walk lose a QUARTER of its
     # sites silently — the alias mutant proved it (7 left, pin still green). If a
     # site is legitimately added or removed, change this number ON PURPOSE.
@@ -1013,8 +1003,7 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # every other rule green. The bounds are read-only properties now, so the
     # remaining escapes are assignments and `setattr` — refused here BY LINE,
     # outside `__init__`, where initialising state is the one legitimate write.
-    readonly = {"startup_s", "bound_s", "_startup_s", "_bound_s", "_lines",
-                "_trip_allowance"}
+    readonly = {"startup_s", "bound_s", "_startup_s", "_bound_s", "_lines"}
     init_body = set()
     for node in ast.walk(tree):
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1033,32 +1022,54 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
             if (isinstance(target, ast.Attribute) and target.attr in readonly
                     and node.lineno not in init_body):
                 writes.append(node.lineno)
-        if (isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in {"setattr", "__setattr__"}):
-            writes.append(node.lineno)
+        if isinstance(node, ast.Call):
+            # `setattr(x, "startup_s", v)`, `object.__setattr__(x, "_startup_s",
+            # v)` and `x.setattr(...)` are all the same write; the bare-Name rule
+            # was blind to `object.__setattr__` (round-12 review). Scoped to THIS
+            # helper's state: the file has other `object.__setattr__` uses that
+            # have nothing to do with these bounds.
+            callee = ast.unparse(node.func)
+            if (callee.split(".")[-1]
+                    in {"setattr", "__setattr__", "__delattr__"}
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in readonly):
+                writes.append(node.lineno)
+        # `prog.__dict__["_startup_s"] = ...` / `vars(prog)["..."] = ...` reach the
+        # same state without any `setattr` spelling at all.
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (isinstance(target, ast.Subscript)
+                        and isinstance(target.slice, ast.Constant)
+                        and target.slice.value in readonly
+                        and "__dict__" in ast.unparse(target.value)):
+                    writes.append(node.lineno)
     assert not writes, (
         f"lines {sorted(set(writes))}: a bound (or `_lines`) is assigned outside "
         "`__init__`, or `setattr` is used — the bounds are READ-ONLY so that a "
         "post-construction write cannot re-arm #10045 with this pin green "
         "(#10045 round-11); name an allowance at construction instead")
-    trip_kw = [n.lineno for n in ast.walk(tree)
-               if isinstance(n, ast.Call) and getattr(n.func, "id", None) == _WP_NAME
-               and any(k.arg == "_trip_allowance" for k in n.keywords)]
-    assert len(trip_kw) == 1, (
-        f"the pin found {len(trip_kw)} `_trip_allowance=` construction(s) "
-        f"({trip_kw}), expected exactly 1 (the start-up trip arm) — that keyword "
-        "is the ONLY way to build a sub-floor first read, so a second one is an "
-        "escape hatch nobody has reviewed")
-    subclasses = [n.lineno for n in ast.walk(tree)
-                  if isinstance(n, ast.ClassDef)
-                  and any(isinstance(b, ast.Name)
-                          and b.id in (_WP_NAME, _TRIP_NAME)
-                          for b in n.bases)]
-    assert not subclasses, (
-        f"lines {subclasses}: no subclass of `_WriterProgress` may exist — an "
-        "overridden check is how round-11 re-armed #10045 with the pin green; the "
-        "one trip arm names `_trip_allowance=` at construction instead")
+    # ⛔ THE `drain()` REAP FLOOR IS PINNED, because nothing else guards it: the
+    # child's exit is waited on at `max(bound_s, floor)` so a sub-second per-line
+    # cadence cannot turn post-EOF scheduling into an `TimeoutExpired` under load
+    # (round-11 raised it, round-12 showed ALL FIVE writer tests stay green when
+    # the `max(...)` is reverted). Source-pinned next to the other source pins,
+    # because the failure it prevents needs contention to appear — exactly the
+    # thing a deterministic test cannot produce on demand.
+    # Read from the file TEXT, not `inspect.getsource(_WriterProgress.drain)`:
+    # naming the helper outside a call is what the alias rule above forbids, and
+    # the pin should not be the one thing that bends its own rule.
+    source_text = Path(__file__).read_text()
+    drain_src = source_text.split("def drain(self):", 1)[-1].split("\n    def ", 1)[0]
+    assert "max(self.bound_s, _MIN_STARTUP_ALLOWANCE_S)" in drain_src, (
+        "`drain()` must wait for the child's exit at "
+        "`max(bound_s, _MIN_STARTUP_ALLOWANCE_S)`, not at the per-LINE cadence: "
+        "after EOF the parent may simply not be scheduled yet, and a sub-second "
+        "cadence bound there reports host load as an unattributed TimeoutExpired "
+        "(#10045)")
+    assert "wait(timeout=self.bound_s)" not in drain_src, (
+        "`drain()` waits for the child's exit at the bare per-line cadence again — "
+        "see the assertion above (#10045)")
 
     slow_start = _fake_writer(lines=2, gap=0.0, start_sleep=1.5)
     seen = _WriterProgress(slow_start, "slow starter", bound_s=0.6,
@@ -1082,14 +1093,26 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # and must be reaped on the way out.
     never_starts = _fake_writer(lines=1, gap=0.0, start_sleep=1.2)
     prog = _WriterProgress(never_starts, "never starts", bound_s=0.2,
-                           startup_s=_MIN_STARTUP_ALLOWANCE_S,
-                           _trip_allowance=_TRIP_ALLOWANCE_S)
-    # The ONE legitimate sub-floor allowance, named AT CONSTRUCTION: this arm
-    # exists to exercise the start-up TRIP. It cannot be a plain call-site value
-    # (`__init__` refuses a sub-floor one on every other path) and it cannot be an
-    # after-the-fact attribute write — `startup_s` is read-only (round-11 review
-    # re-armed #10045 with one such write). `_trip_allowance` is COUNTED by the pin,
-    # so a second user of it is a visible edit, not an invisible escape.
+                           startup_s=_MIN_STARTUP_ALLOWANCE_S)
+    # ⛔ THE START-UP TRIP IS EXERCISED WITH A QUEUE STUB, NOT A SUB-FLOOR
+    # ALLOWANCE. Both former routes were escapes: an after-the-fact attribute write
+    # (round-11) and a "counted" construction keyword (round-12 — it was the same
+    # writable flag under a new name: one `object.__setattr__` and the only run-time
+    # floor was gone). A stub queue that always reports Empty makes the arm
+    # DETERMINISTIC and instant, and leaves nothing in the object that can exempt
+    # anything.
+    class _SilentQueue:
+        """Always Empty, and swallows the pump's writes (the thread is still
+        running: a stub without `put` raises in it and pytest reports an
+        unhandled-thread-exception warning)."""
+
+        def get(self, timeout=None):
+            raise queue.Empty
+
+        def put(self, item):
+            return None
+
+    prog._q = _SilentQueue()
     with pytest.raises(AssertionError) as exc:
         prog.next_line()
     assert "start-up allowance" in str(exc.value), str(exc.value)
@@ -1190,10 +1213,13 @@ def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_constructi
 
     # `__new__` skips `__init__` entirely, so the construction-time refusal never
     # runs. The first read must still refuse the object by name.
+    # The pin REFUSES every direct write to these names (`object.__setattr__`,
+    # `__dict__[...]`), so this arm builds the object through the dict itself:
+    # that is the point — the guard must hold for an object assembled without
+    # `__init__`, by whatever route the assembly took.
     stub = legal.__new__(type(legal))
-    object.__setattr__(stub, "_bound_s", 0.6)
-    object.__setattr__(stub, "_startup_s", 0.6)
-    object.__setattr__(stub, "label", "built with __new__")
+    vars(stub).update({"_bound_s": 0.6, "_startup_s": 0.6,
+                       "label": "built with __new__"})
     with pytest.raises(AssertionError) as exc:
         stub._read()
     assert "#10045" in str(exc.value), str(exc.value)
