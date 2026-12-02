@@ -628,7 +628,7 @@ reset_case() {
         GH_ISSUE_POOL_STALE \
         GH_ISSUE_PURGE_FAILED GH_ISSUE_RECONCILE_FAILED \
         STUB_COMMENTS_JSON STUB_COMMENT_FAIL STUB_COMMENT_CODE \
-        BACKUP_POOL_RESOLVE_STREAK || true
+        BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN || true
   export R2_FLAT_LIST="[]"
 }
 
@@ -4450,6 +4450,37 @@ assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably liv
   "129. … and the scope leg agrees with it instead of trusting the frozen labels"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "129. … so BOTH tenants stay asserted"
+
+# 129 (e). The VALUE of the shared bound, from both sides (#14981 round-6 review F1).
+# 129(d) pins that the two legs read ONE variable; case 132 pins that a malformed
+# value is coerced. Neither constrains the NUMBER: every other watcher fixture in
+# this file uses `age_minutes:1`, so `:-30` -> `:-90` left the suite green while
+# tripling the window in which a frozen `not_eligible` may un-assert a paying org —
+# the very 8x overstatement round 4 filed as a P2. 30/31 is that boundary, probed
+# from both sides so a WIDENING and a NARROWING mutant each redden:
+#   `:-90`  -> 813 passed, 2 failed (both 31m rows)   [measured at this head]
+#   `:-29`  -> 813 passed, 2 failed (both 30m rows)   [measured at this head]
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":30}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129e. an age AT the bound is still inside it"
+assert_not_match "$(cat "$LOG")" '\[DR\] WATCHER_DOWN' \
+  "129e. … so 30m is not a dead watcher"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
+  "129e. … and the classification is trusted at exactly the bound"
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":31}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129e. … and one minute past it the watcher is dead"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129e. … so the classification stops being trusted there too"
 
 # ── 130. #14981 review P3: the scope disclosure SURVIVES a partial listing ──
 # Two sequential assignments to one note would drop the scope disclosure on
