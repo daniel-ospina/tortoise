@@ -74,13 +74,15 @@ rather than left to be inferred from the code: a caller who needs a verified num
 must treat a single-orientation answer as a different grade of evidence. It is
 reachable and measured — the coupled form on ``(0.7,1.0)`` against ``(0.5,3.0)``
 returns ``0.7694053861`` where a 2-D ``dblquad`` of the same joint reads
-``0.7694032325`` — ``2.2e-6`` apart, which is UNDER ``COUPLED_AGREEMENT_TOL`` (``1e-5``),
-so even the both-orientations test would not have flagged it — and the independent form on
-``(0.5,1.5)`` against ``(1.0,900.0)`` takes the same path and reads ``0.9624134545``
-against an independent ``0.9624134545`` (``4.7e-12``). So the path is NOT systematically
-wrong — it is simply unchecked, which is why the grade matters: ``2.2e-6`` of drift went
-unseen on one pair and ``4.7e-12`` on another, and nothing in the return value
-distinguishes them.
+``0.7694032325`` — ``2.2e-6`` of error against TRUTH (not orientation drift: on this path the
+agreement test is not even reached, because the other orientation produced no value), and the
+independent form on ``(0.5,1.5)`` against ``(1.0,900.0)`` takes the same path and reads
+``0.9624134545`` against an independent ``0.9624134545`` (``4.7e-12``). So the path is NOT
+systematically wrong — it is simply unchecked, which is why the grade matters: ``2.2e-6`` of
+error went unseen on one pair and ``4.7e-12`` on another, and nothing in the return value
+distinguishes them. ⛔ ``COUPLED_AGREEMENT_TOL`` is a bound on drift BETWEEN the two
+orientations, NOT on error against truth: nothing in this module bounds the latter, and a
+reader must not infer that it does.
 
 That is deliberate: the failure this lane was opened for was a number that looked
 like a probability and was not. A refusal is visible; a deflation is not.
@@ -97,12 +99,22 @@ refuses in both orientations, and every one of its four parameters is ≥ 0.5.
 ``Beta(1,1e5)`` against ``Beta(1,1)`` is refused because its ``a+b`` is ``1e5``,
 so the raw weights are ``inf`` at EVERY order and that orientation is unusable
 outright (trap 4) — the surviving orientation then plateaus at exactly ``1.0``,
-so the answer would have been ``0.0`` against a truth of ``1e-5``. And
+so the answer would have been ``0.0`` against a truth of ``1e-5``, and the refusal
+says the candidate-weighted orientation was UNUSABLE rather than passing that off as
+a plain resolution limit. And
 ``Beta(1,1000)`` against ``Beta(300,1)`` — every parameter ≥ 1, BOTH grids finite,
 truth ``1000*B(301,1000) = 3.9e-304`` — is refused on the resolution rule alone,
 because no figure at that scale can be certified above ``tol``. (``Beta(1,1e3)``
 against ``Beta(1,1)`` is answered ``9.99000999e-4``: small is not the same as
 unresolvable.)
+
+⛔ **An UNUSABLE GRID is its own cause on this path too, not a spent budget.**
+``Beta(1500,1)`` against ``Beta(2000,1)`` has truth exactly ``1500/3500``, no
+singularity, and every parameter ≫ 1 — but no order yields a finite weight grid, so
+the refusal names the grid rather than claiming the integrand failed to resolve or
+suggesting an ``alpha``/``beta`` below 1, which is the inverse of the truth and a
+pointer at a cap that cannot help. A caller must not read a refusal as “the belief
+is badly shaped”.
 
 ⛔ A FOURTH cause, and it is the only one whose remedy is a LOOSER ``tol``: every grid
 finite, every estimate agreeing with its neighbours, and ``tol`` still tighter than the
@@ -114,7 +126,10 @@ that cannot help. Measured over a 968-pair grid — candidate ``alpha``, ``beta`
 {0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1, 2, 3, 5} x baseline ``Beta(A,1)``, ``A`` ∈
 {1, 2, 3, 4, 6, 8, 10, 20}, truth by the closed-form Beta moment — **18** pairs are
 refused at ``DEFAULT_TOL`` (17 of them with the noise-floor cause), all 18 answer at
-``tol=1e-10``, and **none** of the 968 is answered wrongly at either tolerance.
+``tol=1e-10``, and **none** of the 968 is answered wrongly at either tolerance. The grid's
+parameter lists are published in ``eval/confidence-comparison/run.py``
+(``NOISE_FLOOR_GRID_*``) and re-measured by its ``noise-floor-census-is-reproducible``
+row, so the figure cannot drift from its operand again.
 
 The coupled (NAND) form
 -----------------------
@@ -308,12 +323,15 @@ def _refine(
     """Double ``n`` until the value stops moving. Returns ``(value, n, cause)``.
 
     ``cause`` is ``""`` on success, and otherwise names WHY there is no answer:
+    ``"grid"`` (no FINITE Gauss-Jacobi grid was ever built — the raw weights leave the
+    double range, so this is an unusable operand and not an unresolved integrand),
     ``"resolution"`` (converged, but at or below ``tol``), ``"noise-floor"`` (every grid
     finite, estimates mutually consistent inside :data:`NOISE_FLOOR_BAND`, but ``tol`` is
     tighter than the rule's own noise), or ``"cap"`` (the budget ran out and the estimates
     do not agree). The causes are not interchangeable: they send a caller to different
     remedies, and naming the wrong one is the defect
-    ``coupled-refusal-cause-is-the-grid-not-convergence`` exists for.
+    ``coupled-refusal-cause-is-the-grid-not-convergence`` exists for — on THIS path too, which
+    is why ``"grid"`` is enumerated separately rather than folded into ``"cap"``.
     """
     previous = None
     history: list[float] = []
@@ -349,6 +367,17 @@ def _refine(
         if current is not None:
             previous = current
         if n >= max_nodes:
+            # ⛔ NO GRID WAS EVER USABLE. `_at` returns None for a non-finite grid, so an
+            # empty `history` means every order this loop tried produced inf/nan weights —
+            # the raw Gauss-Jacobi sum `2**(a+b-2)*B(a,b)` leaving the double range. That is
+            # an UNUSABLE OPERAND, not an unresolved integrand and not a budget: the remedy
+            # is a belief shape the rule can build a grid for, and no cap or tolerance
+            # helps. Measured witnesses: `(1500,1)` against `(2000,1)` (truth exactly
+            # 1500/3500) and `(1,1e5)` against `(1,1)` — both were told "the integrand is
+            # not resolved at this order (typically a belief with alpha or beta below 1)",
+            # which is the INVERSE of the truth for a pair whose every parameter is >> 1.
+            if not history:
+                return None, n, "grid"
             # A cap exit is NOT an answer (trap 3, and both review passes on this
             # module measured a cap exit returning a plausible wrong probability).
             # ⛔ WHICH cap exit it is decides the message, and the two are NOT
@@ -419,8 +448,33 @@ def _estimate(
         # at its own answer.
         value = 1.0 - complement
         if abs(value) <= tol:
-            return None, f"baseline-weighted only, at the resolution limit (n={n_complement})"
+            unusable = (
+                ". ⚠️ The candidate-weighted orientation is UNUSABLE (its grid is not finite at "
+                f"any n up to {max_nodes}), so this answer rests on ONE orientation only and "
+                "its resolution is that path's"
+                if why_direct == "grid"
+                else ""
+            )
+            return None, (
+                f"baseline-weighted only, at the resolution limit (n={n_complement}){unusable}"
+            )
         return value, f"baseline-weighted only (n={n_complement})"
+    if "grid" in (why_direct, why_complement):
+        # ⛔ Prefer the GRID cause over every other: an unusable operand is more
+        # fundamental than an unresolved integrand or a spent budget, and reporting it as
+        # either sends the caller to a knob that cannot help.
+        sides = []
+        if why_direct == "grid":
+            sides.append(f"the candidate's weights Beta({candidate[0]:g}, {candidate[1]:g})")
+        if why_complement == "grid":
+            sides.append(f"the baseline's weights Beta({baseline[0]:g}, {baseline[1]:g})")
+        return None, (
+            "no usable Gauss-Jacobi grid was built for "
+            + " and ".join(sides)
+            + f" at any n up to {max_nodes} — the raw weight sum leaves the double range "
+            "(alpha+beta over ~1035), so this is an UNUSABLE GRID, not an unresolved "
+            "integrand and not the belief's shape"
+        )
     if "noise-floor" in (why_direct, why_complement):
         # \u26d4 This is NOT an unresolved integrand: every grid was finite and the estimates
         # AGREE with each other inside NOISE_FLOOR_BAND while `tol` stayed tighter than
@@ -658,11 +712,12 @@ def coupled_probability_of_superiority(
         return float(min(1.0, max(0.0, value)))
     if strict:
         # ⛔ The CAUSE is stated, never assumed. `_coupled_one` returns why it produced no
-        # value, so this form's distinct causes are never interchanged: "no grid exists at
-        # this order" (a non-finite Gauss-Jacobi rule, above alpha+beta ~1035) is a
-        # different fact from "the grid was fine and the refinement budget ran out", and
-        # only the second is a convergence failure. Reporting the first as the second sends
-        # a caller to tune a cap that cannot help.
+        # value, so this form's four causes are never interchanged: "no grid exists at
+        # this order" (a non-finite Gauss-Jacobi rule, order-dependent) is a different
+        # fact from "the grid was fine and the refinement budget ran out", and only the
+        # second is a convergence failure; the other two are the resolution limit and an
+        # orientation disagreement, each with its own raise above. Reporting the grid cause
+        # as the budget cause sends a caller to tune a cap that cannot help.
         raise SuperiorityUnverifiable(
             f"coupled P({cand} > {base}) could not be established by n={max_nodes}, "
             f"m={max_inner}: forward: {forward_why}; backward: {backward_why}"

@@ -386,6 +386,123 @@ def _ident_complement(candidate, baseline, tol=1e-9):
     return forward + reverse, 1.0, tol
 
 
+# ⛔ THE NOISE-FLOOR CENSUS IS PUBLISHED WITH ITS OPERAND, because a census quoted in
+# three artifacts (the module docstring, SUPPORT-DRIFT.md §4.2 and the row below) had
+# drifted into two different and unreproducible counts. The grid is spelled out here so
+# anyone can re-run it, and `noise-floor-census-is-reproducible` RE-MEASURES it against
+# these published counts, so the figure cannot drift again without reddening a row.
+NOISE_FLOOR_GRID_ALPHAS = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1.0, 2.0, 3.0, 5.0)
+NOISE_FLOOR_GRID_BETAS = NOISE_FLOOR_GRID_ALPHAS
+NOISE_FLOOR_GRID_BASELINE_A = (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 20.0)
+NOISE_FLOOR_PUBLISHED = {
+    "cells": 968,
+    "refused": 18,
+    "noise_floor": 17,
+    "answered_looser": 18,
+    "wrong": 0,
+}
+
+
+def noise_floor_census() -> dict[str, int]:
+    """Re-measure the displayed noise-floor census over the published grid.
+
+    For each ``(alpha, beta, A)``: the truth is the closed-form Beta moment
+    ``B(alpha+A, beta)/B(alpha, beta)`` (a ``Beta(A,1)`` baseline has ``F(x)=x**A``), so
+    the census needs no reference quadrature and no code under test for its truth.
+
+    The ``noise_floor`` count reads the CAUSE the refusal carries, which is the figure the
+    prose quotes ("17 of them with the noise-floor cause") and the one a caller acts on —
+    a refusal whose cause is not the noise floor must not be fixed by loosening ``tol``.
+    """
+    from tortoise.confidence_comparison import DEFAULT_TOL, MAX_NODES, _refine
+
+    cells = refused = noise_floor = answered_looser = wrong = 0
+    for baseline_a in NOISE_FLOOR_GRID_BASELINE_A:
+        for alpha in NOISE_FLOOR_GRID_ALPHAS:
+            for beta in NOISE_FLOOR_GRID_BETAS:
+                truth = beta_moment_reference((alpha, beta), (baseline_a, 1.0))
+                if not 0.0 < truth < 1.0:
+                    continue
+                cells += 1
+                value = probability_of_superiority((alpha, beta), (baseline_a, 1.0))
+                if value is not None:
+                    if abs(value - truth) > 1e-7:
+                        wrong += 1
+                    continue
+                refused += 1
+                _, _, cause_direct = _refine(
+                    (alpha, beta),
+                    (baseline_a, 1.0),
+                    tol=DEFAULT_TOL,
+                    max_nodes=MAX_NODES,
+                )
+                _, _, cause_complement = _refine(
+                    (baseline_a, 1.0),
+                    (alpha, beta),
+                    tol=DEFAULT_TOL,
+                    max_nodes=MAX_NODES,
+                )
+                if "noise-floor" in (cause_direct, cause_complement):
+                    noise_floor += 1
+                looser = probability_of_superiority(
+                    (alpha, beta), (baseline_a, 1.0), tol=1e-10
+                )
+                if looser is not None:
+                    answered_looser += 1
+                    if abs(looser - truth) > 1e-7:
+                        wrong += 1
+    return {
+        "cells": cells,
+        "refused": refused,
+        "noise_floor": noise_floor,
+        "answered_looser": answered_looser,
+        "wrong": wrong,
+    }
+
+
+def _ident_noise_floor_census() -> tuple[float, float, float]:
+    """The published census must be what the published grid actually measures.
+
+    Returns 1.0 only when the re-measured census EQUALS `NOISE_FLOOR_PUBLISHED` on all four
+    counts — so a change to the arithmetic that moves a count reddens this row, and the
+    three artifacts that quote the figure cannot drift apart again.
+    """
+    return float(noise_floor_census() == NOISE_FLOOR_PUBLISHED), 1.0, 0.0
+
+
+def _ident_independent_grid_cause() -> tuple[float, float, float]:
+    """The INDEPENDENT refusal must name an unusable grid, not an unresolved integrand.
+
+    ⛔ Both witnesses here have every parameter >> 1, a CLOSED-FORM truth, and no singularity
+    — yet both used to be refused as "the integrand is not resolved at this order (typically a
+    belief with alpha or beta below 1)", which is the inverse of the truth and points at a
+    node cap that cannot help. The assertion is checked against the CAUSE the code carries,
+    not only against a phrase, so a relabelled-but-still-wrong message reddens it.
+    """
+    checks = []
+    for candidate, baseline in (((1500.0, 1.0), (2000.0, 1.0)), ((1.0, 1e5), (1.0, 1.0))):
+        try:
+            probability_of_superiority(candidate, baseline, strict=True)
+        except SuperiorityUnverifiable as exc:
+            reason = str(exc)
+            # The both-unusable case says "no usable Gauss-Jacobi grid ..."; the
+            # single-orientation case qualifies its answer with "UNUSABLE". Either way the
+            # UNUSABLE-OPERAND class must be named, and none of the old misdirections may
+            # appear.
+            names_the_grid = (
+                "no usable Gauss-Jacobi grid" in reason or "UNUSABLE" in reason
+            )
+            checks.append(
+                names_the_grid
+                and ("did not converge" not in reason)
+                and ("integrand is not resolved" not in reason)
+                and ("alpha or beta below 1" not in reason)
+            )
+        else:
+            checks.append(False)
+    return float(all(checks)), 1.0, 0.0
+
+
 def _ident_rejects_bad_coupling() -> tuple[float, float, float]:
     """``coupling`` must be finite and ``>= 0`` on the coupled path.
 
@@ -788,6 +905,12 @@ SCENARIOS: list[Scenario] = [
             "LOWERS the ceiling. Asserted by IDENTITY so that a plausible-looking number reddens "
             "the row rather than passing a tolerance."
         ),
+        # ⚠️ SCOPE OF THIS ROW — read it before crediting it with more: it pins the REFUSAL for a
+        # pair whose grid is degenerate at EVERY order. It does NOT discriminate the fix's message
+        # (the answer was already None before it); the message discrimination belongs entirely to
+        # `coupled-refusal-cause-is-the-grid-not-convergence`, whose witness is the PARTIAL case
+        # (finite at m <= 256, non-finite from m = 512). The two rows cover different sub-cases on
+        # purpose: total degeneracy here, order-dependent onset there.
         identity=lambda: (
             float(coupled_probability_of_superiority((1200.0, 1140.0), (1176.0, 1200.0)) is None),
             1.0,
@@ -1244,6 +1367,56 @@ SCENARIOS: list[Scenario] = [
             "the lists are stated rather than described."
         ),
         identity=_ident_noise_floor_cause,
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="noise-floor-census-is-reproducible",
+        candidate=(0.05, 0.5),
+        baseline=(1.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ A CENSUS QUOTED IN THREE ARTIFACTS HAD TWO INCOMPATIBLE COUNTS AND NO OPERAND. "
+            "The module docstring and SUPPORT-DRIFT.md §4.2 said `18` refusals with ALL 18 "
+            "answering at a looser `tol`; this file's own note said `54 of 317`. Both described "
+            "the same '968-pair grid' whose 11 alphas, 11 betas and 8 baselines were never "
+            "published, so NEITHER could be re-derived. The grid is now published as "
+            "`NOISE_FLOOR_GRID_*` and this row re-measures all five counts against "
+            "`NOISE_FLOOR_PUBLISHED` (968 cells, 18 refused, 17 with the noise-floor cause, 18 "
+            "answered at `tol=1e-10`, 0 wrong), so a drift reddens it rather than silently "
+            "re-breaking the prose. Its truth is the closed-form Beta moment, so the census "
+            "uses nothing under test; only the CAUSE count reads the module. The `18`/`17` "
+            "figures were re-verified independently before being adopted — the earlier `18` "
+            "was attached to an unpublished grid and could not be trusted on its own."
+        ),
+        identity=_ident_noise_floor_census,
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="independent-refusal-names-the-unusable-grid",
+        candidate=(1500.0, 1.0),
+        baseline=(2000.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE COUPLED PATH GOT THE GRID-CAUSE FIX AND THE INDEPENDENT PATH DID NOT. "
+            "`_refine` folded an unusable grid into cause `cap`, so both witnesses were refused "
+            "as \"the integrand is not resolved at this order (typically a belief with alpha "
+            "or beta below 1)\" — the INVERSE of the truth for pairs whose every parameter is "
+            ">> 1, and a pointer at a node cap that cannot help. Meanwhile §4.2 says a caller "
+            "must not read a `None` as 'the belief is badly shaped', so the message contradicted "
+            "the document it implements. `(1500,1)` against `(2000,1)` has truth exactly "
+            "1500/3500 (a closed form) and every grid is non-finite: `sum(w) = 2**1499/1500 = "
+            "inf`. `(1,1e5)` against `(1,1)` has truth 9.9999e-6 and an unusable CANDIDATE "
+            "grid, so its single-orientation answer is now labelled as such rather than passed "
+            "off as a plain resolution limit. Both are asserted, and the assertion rejects the "
+            "old wording as well as requiring the new cause."
+        ),
+        identity=_ident_independent_grid_cause,
         tol=0.0,
         label_check=False,
         bug_class_catcher=True,
