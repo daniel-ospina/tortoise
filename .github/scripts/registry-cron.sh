@@ -1265,21 +1265,31 @@ else
     # are one test at every value the SHELL can compare — including the
     # fractional band on the NEGATIVE side, where truncation toward zero used to
     # make §2 silent while this gate refused (#14981 review round 14, F2).
-    # NOT a universal over every possible number (#14981 review rounds 15-16):
+    # NOT a universal over every possible number (#14981 review rounds 15-17):
     # the legs agree until the value stops fitting what `[` can COMPARE, and past
     # that §2 errors behind its `2>/dev/null` and goes silent while this gate's
-    # jq comparison still refuses. TWO renderings reach that point — jq's
-    # EXPONENTIAL form from `1e16` on (`1e+16`), and a 19-20 digit integer above
-    # 2^63, which jq renders plainly but `[` still cannot parse. Measured on this
-    # tree, one value per row (`jq -r '.watcher.age_minutes|floor|tostring'` then
-    # `[ "$v" -gt 30 ]` vs this gate's jq compare):
-    #   9007199254740994 (2^53+2)  -> plain  -> §2 FILES  §1 refuses  (AGREE)
-    #   1e15                       -> plain  -> §2 FILES  §1 refuses  (AGREE)
-    #   1e16                       -> 1e+16  -> §2 SILENT §1 refuses  (DIVERGE)
-    #   9.999e18 (> 2^63)          -> plain  -> §2 SILENT §1 refuses  (DIVERGE)
+    # jq comparison still refuses. What decides it is the RENDERED FORM, not a
+    # magnitude: `[` can compare the string iff it is plain decimal and fits an
+    # int64. jq switches to exponential for values where it chooses to — it never
+    # does so below `1e16`, but ABOVE that it is value-dependent (`1e16` renders
+    # `1e+16` while `1.2e16` renders `12000000000000000`), and a plain 19-20 digit
+    # rendering above 2^63 is unparseable too. So do not predict the boundary from
+    # the exponent, or from a digit count — read what jq printed.
+    # Measured rows on this tree, one value each, this driver's own expressions
+    # (`jq -r '.watcher.age_minutes|floor|tostring'`, then `[ "$v" -gt 30 ]` vs
+    # this gate's jq compare):
+    #   9007199254740994 (2^53+2) -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1e15                     -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1.2e16                   -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1e16                     -> 1e+16  -> §2 SILENT §1 refuses  (DIVERGE)
+    #   9.999e18 (plain, > 2^63) -> plain  -> §2 SILENT §1 refuses  (DIVERGE)
+    #   1e19                     -> 1e+19  -> §2 SILENT §1 refuses  (DIVERGE)
     # ⛔ 2^53 is NOT this boundary — it is the float-precision limit, and both
-    # legs still agree clear across it. An earlier version of this note said 2^53
-    # and was wrong (measured, round 16 R1); so was "one magnitude further out".
+    # legs still agree clear across it (2^53, 2^54, 2^56, 2^60 all agree). Three
+    # earlier versions of this note said `2^53`, then "from `1e16` on", then "a
+    # 19-20 digit integer, which jq renders plainly"; each was falsified by
+    # measurement in the next cycle (rounds 16-17, R1), because each tried to NAME
+    # the boundary instead of naming the TEST. This version names the test.
     # The band is unreachable from a real clock (the age is `now - last_poll_at`),
     # it is PRE-EXISTING (the truncation mutant diverges inside the same band),
     # and it fails OPEN — the direction this gate is allowed to fail inside.
