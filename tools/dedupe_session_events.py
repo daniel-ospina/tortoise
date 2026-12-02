@@ -929,6 +929,14 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
             "day": entry.path.name,
             "kept": len(entry.keep),
             "dropped": len(entry.drop),
+            # ⛔ FORENSIC BREADCRUMB, DELIBERATELY UNREAD (review cycle 12, P3).
+            # An offline inspection can hash a day file against the kept set this
+            # row describes. It must NOT become a `verify` verdict: a legitimate
+            # append after the purge makes the hash differ, so a mismatch proves
+            # nothing — only a MATCH would, and a check that can only ever answer
+            # "fine" is a no-op gate. `grep -rn kept_sha256` finding only this
+            # line is the intended state; do not delete it to make the grep
+            # cleaner, and do not build a gate on it.
             "kept_sha256": _sha256(kept_bytes),
             "dropped_sha256": _sha256(dropped_bytes),
             "quarantine": str(quarantine_file.relative_to(root)),
@@ -2030,8 +2038,13 @@ def main(argv: list[str] | None = None) -> int:
                   "  • a `.dropped.gz` beside a missing or rowless manifest is "
                   "NOT restorable (nothing names its day): re-run `--check`, "
                   "inspect that stamp dir, and keep it until you have.\n"
-                  "`--verify --stamp <stamp>` tells you which of the three you "
-                  "are looking at.",
+                  "`--verify --stamp <stamp>` settles the third: it names a "
+                  "missing or rowless manifest, or a member no row indexes. It "
+                  "CANNOT tell (1) from (2) — both read ok, because `verify` maps "
+                  "fingerprints against the substrate and never compares a day "
+                  "file to the row's `kept_sha256` — so re-run `--check`, which "
+                  "settles them: a day file whose publish never happened still "
+                  "holds its duplicates, and `--check` reports them again.",
                   file=sys.stderr)
         else:
             print(f"refused: {exc}", file=sys.stderr)

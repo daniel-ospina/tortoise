@@ -2695,3 +2695,57 @@ def test_restore_refuses_an_unindexed_member_beside_a_valid_manifest(
     assert problem is not None, (
         "restore reported success over quarantine bytes no row indexes")
     assert "not named by any row" in problem, problem
+
+
+def test_the_abort_message_names_a_discriminator_that_works(
+        tmp_path, monkeypatch, capsys):
+    """Review cycle 12, P3 — the abort advice promised a discrimination
+    `--verify --stamp` does not perform.
+
+    The message lists three states and asserted `--verify --stamp` "tells you
+    which of the three you are looking at". It separates only the third (a
+    missing/rowless manifest, or a member no row indexes): (1) "row published,
+    day file rewritten" and (2) "row published, publish never happened" BOTH read
+    `ok`, because `verify` maps fingerprints against the substrate and never
+    compares a day file to `kept_sha256`. That field is a deliberately unread
+    forensic breadcrumb — a legitimate later append makes the hash differ, so a
+    mismatch proves nothing and only a match would, which is a no-op gate (a
+    `grep -rn kept_sha256` finding only the writer is the intended state).
+
+    The discrimination that DOES exist is `--check`: a day file whose publish
+    never happened still holds the copy the purge would have dropped, so
+    `--check` reports the redundancy again. This row pins BOTH halves — the
+    message no longer claims the impossible one, and the one it now names really
+    answers.
+
+    Mutations: restore "`--verify --stamp` tells you which of the three" and the
+    first assertion reds; make `--check` stop re-reporting the survivors and the
+    last one does.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    def boom(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dedupe, "_publish", boom)
+    code = dedupe.main(["--root", str(root), "--apply", "--stamp", "nos",
+                        "--today", TODAY.isoformat()])
+    err = capsys.readouterr().err
+    assert code == dedupe.EXIT_ERROR, err
+    assert "CANNOT tell (1) from (2)" in err, (
+        f"the abort advice still claims `--verify` separates the two publish "
+        f"states: {err}")
+    assert "tells you which of the three" not in err, err
+
+    monkeypatch.undo()
+    # The claim the message now makes, EXECUTED rather than matched: the publish
+    # never happened, so the day file the row names still holds its copy and
+    # `--check` reports the redundancy again.
+    assert dedupe.main(["--root", str(root), "--check",
+                        "--today", TODAY.isoformat()]) == dedupe.EXIT_REDUNDANT
+    untouched_day = root / "2026-11-30.jsonl"
+    assert len(untouched_day.read_text(encoding="utf-8").splitlines()) == 1, (
+        "fixture must still hold the copy the aborted purge would have dropped "
+        "(a published row leaves that file with zero records)")
