@@ -555,7 +555,7 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // and no spelling of a prop value can move it.
   const mounts = jsxElementsNamed(mainAst(), 'HarnessStatusCard')
   assert.equal(mounts.length, 1,
-    'exactly one mount — a second one would render a second, unpinned card')
+    'exactly one mount — ZERO mounts and a SECOND mount both fail here, and a second one would render a second, unpinned card')
   const mount = mounts[0].node
   assert.equal(attributeIdentifier(mount, 'surface'), 'surface',
     'the row must be told its surface, or the recipe gate cannot fire')
@@ -663,26 +663,29 @@ test('#14918: the ARCHIVED rollback mount keeps its recording controls — it mu
   // block-4 switch (that is the live harness page), so "recording is decided on
   // the harness step" is not true for it: it is a full page, not the guided
   // data-sources step, and must declare the full (Settings) presentation.
-  // Anchored on the ELEMENT, not on an indentation-sensitive spelling: the mount
-  // must be a `<MemorySources …>` whose OWN attribute list carries
-  // `state={onboarding}`. The lookahead refuses to cross a `/>`, so this can
-  // never match from an adjacent mount and over-reach; and an added spread or a
+  // Anchored on the ELEMENT — its OWN attribute list (#14960 cycle 7 P1). The
+  // text window that did this until cycle 7 could be walked OUT of: with the
+  // mount made NON-self-closing the leading `/>`-lookahead crossed the opening
+  // tag, and the trailing `[\s\S]*?\/>` then stopped on a SIBLING's `/>`, so
+  // moving `surface={DEMAND_SURFACE_SETTINGS}` and `onToggleSessions` onto a
+  // neighbour left 16/16 green while the archived rollback lost both (measured;
+  // the archived block's line count was preserved so the `overview.test.js`
+  // canary could not be the thing that caught it). An attribute list answers
+  // "does THIS element carry it", and it is spelling-proof: an added spread or a
   // prettier reflow before `state` is a benign rewrite, not a corpse (#14960
   // cycle 5 — the old newline+24-spaces literal reddened with the wiring intact).
   // ⛔ `mainCode`, not `src`: a commented-out copy of this mount satisfied a raw
   // index (`{/* <MemorySources state={onboarding} … /> */}` left this row GREEN —
   // #14960 cycle 2), which is the same corpse one pin down.
-  const archived = /<MemorySources(?:(?!\/>)[\s\S])*?\bstate=\{onboarding\}[\s\S]*?\/>/.exec(mainCode)
-  assert.ok(archived,
-    'the archived rollback MemorySources mount moved — re-derive this slice (it is the ONE '
-    + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`)')
-  const mount = archived[0]
-  assert.match(mount, /onToggleSessions=\{toggleSessionRecording\}/,
+  const archivedMounts = jsxElementsNamed(mainAst(), 'MemorySources')
+    .filter(({ node }) => attributeIdentifier(node, 'state') === 'onboarding')
+  assert.equal(archivedMounts.length, 1,
+    'the archived rollback MemorySources mount moved — this row needs the ONE '
+    + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`')
+  const archivedMount = archivedMounts[0].node
+  assert.equal(attributeIdentifier(archivedMount, 'onToggleSessions'), 'toggleSessionRecording',
     'precondition: this is the mount that exposes a sessions toggle')
-  assert.match(mount, /surface=\{DEMAND_SURFACE_SETTINGS\}/,
-    'the archived mount must declare SETTINGS — inheriting the WIZARD default costs it the '
-    + 'recording tile, the sessions panel and the extract switch (#14918 review cycle 6)')
-  assert.doesNotMatch(mount, /surface=\{DEMAND_SURFACE_WIZARD\}/,
-    'declaring WIZARD here re-applies both #14907 exclusions to a tree that has no block-4 '
-    + 'recording switch, leaving it with no recording control at all')
+  assert.equal(attributeIdentifier(archivedMount, 'surface'), 'DEMAND_SURFACE_SETTINGS',
+    'the archived mount must declare SETTINGS — inheriting the WIZARD default, or declaring it '
+    + 'here, costs it the recording tile, the sessions panel and the extract switch (#14918 review cycle 6)')
 })
