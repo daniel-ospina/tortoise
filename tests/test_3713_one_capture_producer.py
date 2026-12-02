@@ -2869,6 +2869,12 @@ def test_the_stranded_refusal_names_the_verified_remedy(tmp_path, monkeypatch):
     assert "not named by any row" in problem, problem
     assert "mv " in problem, (
         f"the refusal names no remedy, so the operator is wedged: {problem}")
+    # ⛔ The destination must be PER-STAMP. A shared directory makes the printed
+    # `mv` overwrite the member a previous incident was told to preserve, because
+    # member names are date-derived and therefore repeat (review cycle 18).
+    assert "session-events-stranded/wedge" in problem, (
+        f"the remedy steers two incidents at one directory, so the second "
+        f"silently overwrites the first: {problem}")
 
 
 def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(
