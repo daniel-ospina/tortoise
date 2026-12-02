@@ -1557,6 +1557,43 @@ def test_sweep_stamps_label_counts_provenance(shared_proj):
             state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"]
 
 
+def test_sweep_non_dict_provenance_reads_as_legacy(shared_proj):
+    """#12136 (review P3): a stamp that is not a dict must read as LEGACY, not
+    raise out of the sweep.
+
+    `state.json` is an operator-writable artifact, so a hand-repaired or corrupt
+    `label_counts_provenance` (a string, a list) is a real input shape. Calling
+    `.get` on it would raise BEFORE the dump, so every sweep of that graph would
+    return `status: error` and it would never back up again — and the correct
+    reading is the conservative one the absence of a stamp already has: unknown
+    definition, no migration licensed, compare normally. Whence the breach below
+    is migrated on the STRUCTURAL path (the unstamped route), and
+    `label_drift_provenance_changed` — which needs a stamp to compare — is
+    absent.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1, "EpMeta": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: "not-a-dict",
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert set(org_res["label_drift_structural_migrated"]) == {"EpMeta"}
+        assert "label_drift_provenance_changed" not in org_res, org_res
+
+
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
     """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
     must not be read as data loss — and the reprieve is exactly ONE sweep.

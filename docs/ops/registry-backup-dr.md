@@ -1030,6 +1030,23 @@ per-label trigger** — that sweep keeps the archive, reports
 overall `>50%` / `>0 → 0` triggers are deliberately NOT covered by the stamp
 (#14951): they are the total-wipe line and keep firing across a definition
 change.
+⚠️ **Two limits of that reprieve, both of which an operator must know:**
+
+- It is granted only when a per-label **breach** exists — the check sits inside
+  the breach branch — so a definition change that moves no label past its
+  threshold re-stamps the baseline silently, reporting nothing. That is the
+  intended outcome (there was nothing to accuse); the stamp is what makes the
+  NEXT change detectable, and a subsequent sweep compares normally.
+- A drop that lands **in the re-establishment sweep itself** is neither accused
+  nor kept for later: the baseline is rewritten from the post-drop census, so
+  the drop is baked into it. Cross-definition counts cannot separate such a drop
+  from the definition change, and a fire returns before the state write, so
+  firing there would re-fire and archive-delete forever. The **only** record is
+  the `label_drift_provenance_changed.label_breaches` field of THAT sweep's
+  response — `/status` does not carry per-graph results — so a definition change
+  must be reviewed from the sweep response, not from the incident list. A
+  narrowing (suppress only what the change itself explains, advance the baseline
+  AND raise the rest) is tracked in #14956.
 `SIZE_GUARD_ABORT` closes through
 **re-baseline** (`POST /v1/internal/backups/re-baseline` resolves it together with
 `DATA_LOSS_CANDIDATE`). Any kind added here must name the verification the

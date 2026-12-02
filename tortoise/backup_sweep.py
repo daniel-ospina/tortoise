@@ -44,7 +44,13 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   skip sets + digest), so a FUTURE definition change reads as a definition
   change — the sweep keeps the archive, reports
   `label_drift_provenance_changed`, and re-establishes the baseline — instead of
-  as an unprovable per-label loss.
+  as an unprovable per-label loss. Two limits: the check sits INSIDE the breach
+  branch (a definition change that breaches nothing reports nothing, which is
+  correct — nothing was accused), and a drop landing in the re-establishment
+  sweep is baked into the new baseline, so it survives only in THAT sweep's
+  response (`label_drift_provenance_changed.label_breaches`), never in
+  `/status`; firing there would re-fire and archive-delete forever. Narrowing
+  that is #14956.
   Triage and disposition for the kind: the
   ``DATA_LOSS_CANDIDATE`` row of docs/ops/registry-backup-dr.md. Which field
   to read there follows the TRIGGER: this per-label path emits both
@@ -1230,7 +1236,16 @@ def _backup_graph(
     # deploy time, and any written by a host that predates this field) yields
     # `definition_changed = False`: the stamp must never license a RETROACTIVE
     # migration, only make forward changes detectable. ──
-    baseline_provenance = prior.get(_LABEL_COUNTS_PROVENANCE_KEY) or {}
+    baseline_provenance = prior.get(_LABEL_COUNTS_PROVENANCE_KEY)
+    if not isinstance(baseline_provenance, dict):
+        # A stamp that is not a dict (corrupt or hand-repaired state) reads as
+        # LEGACY — absent provenance — which is the conservative meaning: it
+        # licenses no migration. Without this guard `.get` below would raise out
+        # of the sweep and turn EVERY sweep of that graph into `status: error`
+        # (fail-closed, per-graph isolated, but a graph that never backs up
+        # again). Review P3; the sibling `prev_label_counts` uses the same
+        # defensive shape.
+        baseline_provenance = {}
     provenance = _label_counts_provenance()
     definition_changed = (
         bool(baseline_provenance)
