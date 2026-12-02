@@ -1444,8 +1444,8 @@ def _scope_tree(tree: ast.AST, source: str,
           own "What's New" entry; MEASURED here: `decide.get_children()` is
           empty), so the walker mints a SYNTHETIC scope for it, whose `block` is
           the ENCLOSING one. This climb is LOAD-BEARING and only the inlined
-          list/set comprehension fixtures exercise it: MEASURED, reducing this
-          function to `return scope` loses their row (1 → 0);
+          list/set/dict comprehension fixtures exercise it: MEASURED, reducing
+          this function to `return scope` loses each of their rows (3 × 1 → 0);
         * a GENERATOR expression DOES have a block and reports the walrus target
           `free`/`nonlocal` — and `_record` already climbs on exactly that
           predicate, immediately after this function returns for every
@@ -2165,9 +2165,10 @@ class TestNoModuleSpellsAVocabularyMembership:
             # free/nonlocal climb resolves the genexpr target, while an inlined
             # list/set/dict comprehension has no block at all and only the
             # synthetic climb puts the binding where the later read looks.
-            # MEASURED: `_binding_scope -> return scope` loses BOTH rows (1 → 0)
-            # and changes nothing else; before these two entries it changed no
-            # fixture, so the guard was deletable with the suite green.
+            # MEASURED: `_binding_scope -> return scope` loses ALL THREE rows
+            # (each 1 → 0) and changes nothing else; before these three entries
+            # it changed no fixture, so the guard was deletable with the suite
+            # green.
             ("walrus in an inlined list comprehension",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
              "\n"
