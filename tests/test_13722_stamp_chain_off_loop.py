@@ -458,11 +458,22 @@ def _unresolved_submissions(
       it is friction on a pin, never a silent pass;
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, an import, an assignment), or by a
-      `def` in the SAME lexical scope. ⛔ "Bound somewhere in the file" is not a
-      resolver (review finding 1, P2, measured): a `def` nested inside ANOTHER
-      method is inside a class body, and a `def` in a CLASS body binds only in that
-      class's namespace — neither resolves a bare name used elsewhere, so both are
-      `NameError` at the submission site and both RED here.
+      `def` in the SAME lexical scope that appears BEFORE the submission. ⛔ "Bound
+      somewhere in the file" is not a resolver (review finding 1, P2, measured): a
+      `def` nested inside ANOTHER method is inside a class body, and a `def` in a
+      CLASS body binds only in that class's namespace — neither resolves a bare name
+      used elsewhere, so both are `NameError` at the submission site and both RED
+      here. ⛔ AND NEITHER IS "SOMEWHERE IN THE SAME SCOPE" (review finding 3, P3,
+      measured): a `def` textually AFTER the submission in the same scope is a
+      local the compiler has already claimed, so the earlier reference raises
+      `UnboundLocalError` inside the worker — the same silent loss one control-flow
+      step over. The same-scope leg therefore requires `def_lineno < submitted_lineno`.
+
+    ⛔ DECLARED OUT OF SCOPE, so the boundary is not re-derived: a `def` under a
+    CONDITIONAL in the same scope (`if flag: def _stamp_chain…` before the
+    submission) can still be unbound when the branch is not taken, and deciding it
+    needs the dataflow this file deliberately avoids. The line rule does not claim
+    to cover it.
 
     ⛔ THE POPULATION IS THE OWNERS, NOT EVERY CAPTURE-POOL SUBMISSION IN THE
     MODULE (measured on `hosted_api.py` when this arm was first written): the
@@ -495,7 +506,8 @@ def _unresolved_submissions(
     # ── the bare-name namespace, resolved LEXICALLY (review finding 1, P2) ────────────────
     # ONE pass, because the rule needs every def's SCOPE PATH and a per-def walk would be
     # O(nodes x defs) on `hosted_api.py`. `submission_scopes` is filled for the submission
-    # nodes we are about to grade; `def_scopes` holds each def's PARENT scope, which is what
+    # nodes we are about to grade; `def_scopes` holds each def's PARENT scope WITH ITS LINE,
+    # because execution order inside one scope decides whether the reference can run at all.
     # "is this name visible at the submission site" asks.
     module_level: set[str] = set()
     for stmt in tree.body:
@@ -513,7 +525,9 @@ def _unresolved_submissions(
 
     wanted = {id(node) for node in _submitted_names(tree)}
     submission_scopes: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
-    def_scopes: dict[str, set[tuple[tuple[str, ...], tuple[str, ...]]]] = {}
+    def_scopes: dict[
+        str, set[tuple[tuple[str, ...], tuple[str, ...], int]]
+    ] = {}
 
     def walk(node: ast.AST, funcs: tuple[str, ...],
              classes: tuple[str, ...]) -> None:
@@ -521,7 +535,8 @@ def _unresolved_submissions(
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if id(child) in wanted:
                     submission_scopes[id(child)] = (funcs, classes)
-                def_scopes.setdefault(child.name, set()).add((funcs, classes))
+                def_scopes.setdefault(child.name, set()).add(
+                    (funcs, classes, child.lineno))
                 walk(child, (*funcs, child.name), classes)
             elif isinstance(child, ast.ClassDef):
                 if id(child) in wanted:
@@ -547,8 +562,10 @@ def _unresolved_submissions(
         if isinstance(node, ast.Attribute):
             resolves = name in class_attrs
         else:
-            resolves = name in module_level or submission_scopes.get(
-                id(node)) in def_scopes.get(name, set())
+            resolves = name in module_level or any(
+                (scope, classes_) == submission_scopes.get(id(node))
+                and line < node.lineno
+                for (scope, classes_, line) in def_scopes.get(name, set()))
         if not resolves:
             unresolved[node.lineno] = ast.unparse(node)
     return unresolved
@@ -2147,6 +2164,25 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     _check_stamp_chain_off_loop(
         nested_in_the_submitter, ast.unparse(nested_in_the_submitter),
         "bare-nested-in-the-submitter")
+
+    # (6) SAME SCOPE, WRONG ORDER (review finding 3, P3 — GREEN before the line rule). A `def`
+    #     textually AFTER the submission is a local the compiler has already claimed, so the
+    #     earlier reference raises `UnboundLocalError` inside the worker and the chain runs
+    #     nowhere. "Same scope" is not "reaches it"; only the ORDER is missing, and it is
+    #     strictly more accurate to grade it — a def after its use in one scope is never
+    #     executable, so this cannot false-RED a correct tree.
+    def_after_use = _tree([
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+    ])
+    assert _unresolved_submissions(def_after_use, {"_stamp_chain"}) == {
+        2: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            def_after_use, ast.unparse(def_after_use), "def-after-use")
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
