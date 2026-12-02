@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-3713-capture-1796219492-p3274787-79cf6e7e",
+  "_sha": "1f17069289377f76476c85c3559019ab48e1c4fc",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/3713-capture.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/3713-one-capture-producer"
+    },
+    {
+      "kind": "sha",
+      "value": "534ec2e15f236e22e78ad5c0e1da459a1d23997b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/3713-capture"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3436,
+  "ended_at": 1796222928,
+  "exit_code": 0,
+  "heartbeat_at": 1796222928,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-3713-capture-1796219492-p3274787-79cf6e7e",
+  "lease_until": 1796259528,
+  "pid": 3274787,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796219492,
+  "state": "DONE",
+  "tag": "3713-capture",
+  "worktree": "/home/cmux/tortoise/.worktrees/3713-capture"
+}
