@@ -661,23 +661,21 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #     open`, `the state remains open`, `still OPEN` were all absent from it and
         #     passed (measured). A spelling list is never the claim.
         # ⛔ ONE NEGATOR VOCABULARY, read by BOTH sides of this pin (#14969 review round
-        # 7). The gate below and `_is_true_sub_case` used to carry DIFFERENT sets — the
-        # gate `not|never|no`, the check `not|never|no|nobody|neither|nor|without` — and
-        # the consequence family additionally accepts `nobody ever writes the record`. So
-        # a TRUE sub-case `(if the PATCH landed it is CLOSED and nobody ever writes the
-        # record)` was refused at the gate, its `CLOSED` graded as an unguarded claim,
-        # and a CORRECT reword false-RED (measured). `55e1ae68df`'s whole point is that
-        # this predicate is written down ONCE; a second vocabulary is the defect it
-        # closed, one arm over.
-        _NEG_ALTERNATION = "not|never|no|nobody|neither|nor|without"
+        # 7, CORRECTED at round 9). Round 7 unified the two sides onto a NEW seven-token
+        # list — and that was still a SECOND vocabulary: `_NEGATOR` (used by
+        # `unnegated_state_terms`) carries eleven tokens, so `cannot`, `can't`, `nothing`,
+        # `rather` and `no` reached one side and not the other. Measured consequence: a
+        # true sub-case negated with `cannot` (`(if the PATCH cannot land because the
+        # token lacks the scope, the issue stays OPEN …)`) had its OPEN graded and
+        # FALSE-RED, while the same `cannot` is a perfectly good denial to the other side.
+        # There is now no second list: both sides read `_NEGATOR` itself.
         # ⛔ THE PATTERN ONLY LOCATES A CONDITIONAL — it must NOT demand a negator.
         # Requiring one refused a conditional that states only CLOSED
         # (`(if the PATCH landed it is CLOSED)`) and one whose negator sat in the form
         # `nobody ever writes the record` before this vocabulary was unified: both are
         # CORRECT artifacts and both false-RED (measured, three phrasings).
         # `_is_true_sub_case` is the SOLE gate — no OPEN, or OPEN preceded by a negator —
-        # and it reads the ONE `_NEG_ALTERNATION` vocabulary, so this pin cannot drift
-        # back into two.
+        # and it reads `_NEGATOR` itself, so this pin cannot drift back into two.
         _true_sub_case = re.compile(
             r"\([^()]*\b(?:if|unless|otherwise|where|when)\b[^()]*\)")
         # ⛔ A NEGATOR ANYWHERE IN THE PAREN IS NOT ENOUGH — an OPEN claim can be the
@@ -694,7 +692,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # artifacts were refused (measured). `_is_true_sub_case` is the SOLE gate; the
         # pattern only has to find a conditional, wherever in the paren it starts.
         _OPEN_WORD = re.compile(r"\bopen\b")
-        _NEG_WORD = re.compile(rf"\b(?:{_NEG_ALTERNATION})\b")
+        _NEG_WORD = _NEGATOR
 
         def _is_true_sub_case(paren: str) -> bool:
             low = _plain(paren)
@@ -718,6 +716,23 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # down the middle) grades the guard's own tail.
         _COND_WORD = re.compile(r"(?i)\b(?:if|unless|when|where|otherwise)\b")
 
+        # ⛔ AND THE GUARD ENDS WHERE THE NEXT ASSERTION BEGINS (#14969 review round 9,
+        # P0). Round 8's slice ran from the conditional to the END of the strong-boundary
+        # segment, so a claim separated from the guard by one of `_CLAUSE_BREAK`'s own
+        # connectives was deleted with it: `… UNVERIFIED, if the PATCH did not land it is
+        # CLOSED, so the issue stays OPEN` measured GREEN (three of those shapes RED at the
+        # parent) — a real bypass, and the guard most likely to survive a reword is
+        # precisely the one carrying the negator (`did not land`). The guard therefore ends
+        # at the first boundary that STARTS an assertion — the strong punctuation and the
+        # connectives — and what follows is still graded. ⛔ `and` IS a boundary here and
+        # `,` is NOT: the legal guard uses `and` internally (`if the PATCH landed, it is
+        # CLOSED and no later tick writes the record`) and what follows it states no state
+        # term, while its `,` is INSIDE the guard — splitting there cut the guard in half
+        # and graded its own tail (measured, both directions).
+        _ASSERT_START = re.compile(
+            r"[.;:]|\s*—\s*|\b(?:and|but|so|which|while|yet|whereas|then|instead|"
+            r"however|though|although|since|because)\b")
+
         def _drop_conditional_clauses(text: str) -> str:
             out = []
             for i, seg in enumerate(re.split(r"([.;:]|\s*—\s*)", text)):
@@ -725,8 +740,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                     out.append(seg)
                     continue
                 m = _COND_WORD.search(seg)
-                out.append(seg[:m.start()]
-                           if m and _is_true_sub_case(seg[m.start():]) else seg)
+                if not m:
+                    out.append(seg)
+                    continue
+                rest = seg[m.start():]
+                end = _ASSERT_START.search(rest)
+                guard, tail = (rest[:end.start()], rest[end.start():]) if end else (rest, "")
+                out.append(seg[:m.start()] + ("" if _is_true_sub_case(guard) else guard) + tail)
             return "".join(out)
 
         unguarded = _drop_conditional_clauses(unguarded)
@@ -771,9 +791,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         _COUNTER_NEGATED_WRITE = re.compile(r"\b(avoid\w*|fail\w*\s+to|neglect\w*)\b")
         consequence = re.search(
             r"(?:no later|no subsequent)\s+\S+(?:\s+\S+)?[^.;]{0,24}?\bwrit\w*\b[^.;]{0,24}?\brecord\b"
-            r"|never\s+be\s+written"
-            r"|nobody\s+(?:ever\s+)?writ\w*"
-            r"|no one\s+writ\w*", at)
+            r"|never\s+be\s+written\s+by\s+a\s+(?:later|subsequent)\s+tick"
+            r"|(?:nobody|no one)\s+(?:ever\s+)?writ\w*[^.;]{0,24}?\brecord\b", at)
         assert consequence and not _COUNTER_NEGATED_WRITE.search(
             at[consequence.start():consequence.end()]), (
             "the AT-the-close clause stopped saying the record is never written by a "
