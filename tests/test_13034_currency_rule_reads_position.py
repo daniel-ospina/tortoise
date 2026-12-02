@@ -1498,6 +1498,18 @@ def _scope_tree(tree: ast.AST, source: str,
                              ctx=ast.Store()), scope)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             _record_shadow(ast.Name(id=node.name, ctx=ast.Store()), scope)
+        elif isinstance(node, ast.TypeAlias):
+            # PEP 695 `type TERMS = ...` binds a name the way `def` does.
+            _record_shadow(node.name, scope)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            # A CAPTURE pattern binds its name; unmodelled here at module scope the
+            # earlier alias survived, which is a FALSE BLOCK — MEASURED (review
+            # round 4, P2): `case TERMS:` then `status in TERMS` was reported.
+            if node.name:
+                _record_shadow(
+                    ast.Name(id=node.name, ctx=ast.Store()), scope)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            _record_shadow(ast.Name(id=node.rest, ctx=ast.Store()), scope)
         for child in ast.iter_child_nodes(node):
             _visit(child, scope)
 
@@ -1527,11 +1539,15 @@ def _resolves_to_vocabulary(node: ast.AST, scope: _Scope,
     METHOD-CALL derivation (`dict.fromkeys(VOCAB)`, `VOCAB.union({'x'})`) —
     whose receiver and arguments are both checked, so `mod.foo(VOCAB)`
     over-reports rather than failing open. ⛔ A `Call` through a BARE NAME
-    (`T = _norm(VOCAB)`) is NOT followed: it is `_scope_tree`'s stated
-    "unmodelled value" residual and reads as not the vocabulary. An earlier cut
-    of this sentence claimed the over-report held for EVERY call, which was
-    measurably false for the bare-name spelling (review round 3, P2). `seen`
-    bounds a self-referential binding.
+    (`T = _norm(VOCAB)`) is NOT followed UNLESS it is one of the CONTAINER
+    WRAPPERS the `Call` arm below whitelists (`set`/`frozenset`/`sorted`/
+    `list`/`tuple`), whose first argument IS followed — otherwise it is
+    `_scope_tree`'s stated "unmodelled value" residual and reads as not the
+    vocabulary. ⛔ Both halves are load-bearing: an earlier cut claimed the
+    over-report held for EVERY call (false for bare names), and the cut that
+    replaced it claimed bare names are NEVER followed (false for the five
+    wrappers) — review rounds 3 and 4, P2. `seen` bounds a self-referential
+    binding.
     """
     if isinstance(node, ast.Name):
         return _name_is_vocabulary(node.id, scope, scopes, seen)
@@ -1692,7 +1708,8 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     family: the keyword census' `_PREDICATE_NAMES` holds that ONE predicate in
     both spellings (`is_terminal_status`, `_is_terminal_status`), so
     `_is_lifecycle_word` and `ending_axes` itself are unwatched. Its live
-    instances include `sdk.py:6770` (inside `_status_restated_by_an_echo`) and
+    instances include `sdk.py:6770` (inside `_refuse_inconsistent_goal_ending`,
+    after the nested `_status_restated_by_an_echo` helper) and
     `indexer/github_indexer.py:372`, left unconverted deliberately (#13450
     residual); an earlier cut of this docstring routed them to the keyword
     census, which was FALSE.
@@ -2304,8 +2321,10 @@ class TestNoModuleSpellsAVocabularyMembership:
         `_is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)` is a call whose
         SECOND ARGUMENT is the vocabulary; it is not a membership. Counting it
         here would flood the register with rows this issue does not own. ⛔ It is
-        NOT graded elsewhere either — the keyword census' `_PREDICATE_NAMES` holds
-        `is_terminal_status` only — so this boundary is a STATED GAP, not a
+        NOT graded elsewhere either — the keyword census' `_PREDICATE_NAMES`
+        holds that ONE predicate in BOTH spellings (`is_terminal_status`,
+        `_is_terminal_status`) and neither is in this family — so this
+        boundary is a STATED GAP, not a
         hand-off (review round 4).
         """
         scratch = tmp_path / "scratch_lifecycle_call.py"
