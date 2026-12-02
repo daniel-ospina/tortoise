@@ -367,11 +367,15 @@ That is MEASURED, not restated, because the line counts move with every rebase. 
 TREE-LEVEL FIGURE HERE, and typing one is the rot the D5 rule in
 `docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md` forbids (a citation set must name the head
 it was read at): this branch is a
-SHARED VESSEL and now also carries another PR's product work — `#8694`'s rotate/revoke cascade in
-`tortoise/hosted_api.py`, `tortoise/sdk.py`, `tortoise/supabase_control.py` and `tortoise/auth.py` —
-so the count over `tortoise/*.py` is that PR's behavioural work, not a drift in this record, and it
-is whatever the command prints at the head you merge. `#13094`'s OWN claim is scoped to its own
-paths and is read the same way, at the head you merge:
+SHARED VESSEL: `git diff origin/main -- 'tortoise/*.py'` MIXES this record's four files with `main`'s own
+later commits — `backup_sweep.py` (`#14950`) and `hosted_api.py` by 875/22 lines, `activation_scorecard.py`
+(`#14962`), `sdk.py` (`#14964`) — because this branch's base predates them. So a raw `tortoise/*.py` count
+is neither this PR's delta nor a drift in this record; read this PR's own change with the three-dot form,
+`git diff origin/main...HEAD`, which is the one that excludes the base's later work. ⛔ `#8694`'s
+rotate/revoke cascade is in the MERGE BASE now (`87e0f4fa4e`, an ancestor of both this head and `main`),
+so it contributes NOTHING to either diff — an earlier cut of this paragraph blamed it for that count
+(round-2 review of head `919a666c6d`, P2). `#13094`'s OWN claim is scoped to its own paths and is read the
+same way, at the head you merge:
 `git diff origin/main -- 'tools/graphevent_home.py' 'tests/test_13094_graphevent_home.py' 'docs/evidence/13094-graphevent/'`
 no longer carries a typed count or a typed file list, which is why the earlier revision's figure
 (a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves

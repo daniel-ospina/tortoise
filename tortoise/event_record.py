@@ -792,9 +792,11 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         total = _seq({"seq": graph_total})
         if total is None:
             verdict["reason"] = (
-                f"graph_total {graph_total!r} is not a whole number — a converted "
-                f"total describes a walk nobody measured, so it cannot stand as the "
-                f"proof that this {len(graph_rows)}-row walk reached the end of the feed")
+                f"graph_total {graph_total!r} is not an integer COUNT — a `bool` is refused "
+                f"by name here (it is an `int` subclass, so `True` would order as 1), and a "
+                f"fractional or infinite total describes a walk nobody measured; either way "
+                f"it cannot stand as the proof that this {len(graph_rows)}-row walk reached "
+                f"the end of the feed")
             return verdict
         if total != len(graph_rows):
             verdict["reason"] = (

@@ -1692,7 +1692,13 @@ def test_a_floorable_graph_total_is_refused_rather_than_converted():
         verdict = er.compare(graph, [dict(row) for row in graph], graph_total=floored)
         assert verdict["verdict"] == er.NO_VERDICT, (
             f"graph_total {floored!r} was CONVERTED into the walk's proof: {verdict}")
-        assert "not a whole number" in verdict["reason"], verdict
+        assert "is not an integer COUNT" in verdict["reason"], verdict
+    # ⛔ THE MESSAGE MUST NAME THE RIGHT CAUSE (round-2 review of this head, P3). `True`
+    # IS a whole number; it is refused because `_seq` refuses a `bool` BY NAME. The
+    # phrase asserted is therefore the one the message now uses for both arms, and the
+    # bool arm is asserted on its own so the wording cannot drift back to the false one.
+    assert "a `bool` is refused" in er.compare(
+        graph, [dict(row) for row in graph], graph_total=True)["reason"]
     # …and a total that IS a whole number still has to agree with the walk, or the
     # walk cannot claim it reached the end (the leg above).
     assert er.compare(graph, [dict(row) for row in graph],
@@ -1809,7 +1815,16 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     # `test_a_block_comment_is_whitespace_so_the_tokens_around_it_do_not_merge` pins,
     # and NOT a filter that only drops lines beginning with `--` — an INLINE comment
     # walks straight past that one.
-    ddl = _strip_sql_comments(sql).lower()
+    # ⛔ A LITERAL IS NOT DDL EITHER (round-2 review of this head, P2). `_strip_sql_comments`
+    # keeps literal BODIES on purpose — several pins READ them (`EXECUTE 'GRANT …'`, the
+    # notice strings) — so a DDL scan built on it alone still accepts PROSE: this
+    # migration's own `COMMENT ON TABLE … IS '… PK is the STORE''s identity …'` contains
+    # the words a key declaration is spelled with, so deleting the real PK, FK, RLS
+    # enablement AND `idx_graph_event_seq` and pasting those four phrases into that one
+    # comment left the whole file green (measured: 48 passed, 4 skipped). `ddl` therefore
+    # drops literals as well, which can only make the five assertions below STRONGER — a
+    # literal containing `unique` can no longer false-red the prohibition either.
+    ddl = _strip_sql_literals(_strip_sql_comments(sql)).lower()
     assert "primary key (org_id, graph_id, event_id)" in ddl, (
         "the record home's identity is `(org_id, graph_id, event_id)` — the STORE's key, "
         f"and it must be declared as DDL, not merely named in a comment: {ddl!r}")
@@ -1942,6 +1957,94 @@ def _strip_sql_comments(source: str) -> str:
     return "".join(out)
 
 
+def _strip_sql_literals(source: str) -> str:
+    """`source` with every STRING LITERAL body removed and replaced by one space.
+
+    ⛔ A LITERAL IS NOT DDL, AND THE COMMENT STRIP IS NOT ENOUGH (round-2 review of
+    this head, P2). `_strip_sql_comments` keeps literal bodies on purpose — other pins
+    READ them (the `EXECUTE 'GRANT …'` bodies, the notice strings) — so a DDL scan
+    built on it alone is still satisfiable by PROSE. Measured: this migration's own
+    `COMMENT ON TABLE … IS '… PK is the STORE''s identity (event_id …) …'` names the key,
+    so DELETING the real PK, the FK, the RLS enablement and `idx_graph_event_seq` and
+    pasting those four phrases into that one comment left the file GREEN (48 passed,
+    4 skipped). The DDL scans take this strip as well, which can only strengthen them.
+
+    The separator is a SPACE, not nothing, for the reason `test_a_block_comment_is_
+    whitespace_so_the_tokens_around_it_do_not_merge` pins for comments: removing a token
+    outright merges its neighbours (`EXECUTE'GRANT'` -> `EXECUTEGRANT`). The four
+    PostgreSQL quoting forms are tracked exactly as the comment strip tracks them, so a
+    `$$` body cannot be closed early by a `$` inside it and an `E'…'` backslash escape
+    cannot end its literal on the wrong quote.
+    """
+    out: list[str] = []
+    index, quote, escaped = 0, None, False
+    while index < len(source):
+        char = source[index]
+        if quote is None:
+            tag = re.match(r"\$[A-Za-z_0-9]*\$", source[index:])
+            if tag:
+                quote = tag.group(0)
+                index += len(quote)
+                out.append(" ")
+                continue
+            if (char in "eE" and source[index + 1:index + 2] == "'"
+                    and (index == 0
+                         or not (source[index - 1].isalnum() or source[index - 1] in "_$"))):
+                quote, escaped = "'", True
+                index += 2
+                out.append(" ")
+                continue
+            if char in "'\"":
+                quote = char
+                index += 1
+                out.append(" ")
+                continue
+            out.append(char)
+            index += 1
+            continue
+        if quote in {"'", '"'}:
+            if escaped and char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                if source[index + 1:index + 2] == quote:
+                    index += 2
+                    continue
+                quote, escaped = None, False
+                index += 1
+                continue
+            index += 1
+            continue
+        if source.startswith(quote, index):
+            index += len(quote)
+            quote = None
+            continue
+        index += 1
+    return "".join(out)
+
+
+def test_the_literal_strip_removes_bodies_and_keeps_the_tokens_apart():
+    """The literal strip is what makes the DDL scans unsatisfiable by prose.
+
+    Pinned so a later "simplification" cannot turn it back into a scan of the raw text,
+    and so the separator rule holds for the two shapes that matter here.
+    """
+    # The harm this exists to close: prose inside a literal satisfying a DDL scan.
+    assert "primary key" not in _strip_sql_literals(
+        "COMMENT ON TABLE t IS 'primary key (a, b)';").lower()
+    # A body is GONE even when it is real SQL text — the DDL scans read the OUTSIDE only
+    # (the pins that need `EXECUTE 'GRANT …'` bodies use the comment strip, not this one).
+    assert "grant" not in _strip_sql_literals("EXECUTE 'GRANT SELECT ON t';").lower()
+    # …and the tokens LEFT BEHIND do not merge — a removed literal separates, exactly as a
+    # removed comment does.
+    assert "execute ::text" in " ".join(
+        _strip_sql_literals("EXECUTE'x'::text;").lower().split())
+    # `$$` bodies and `E'…'` backslash escapes close on their OWN terminator, not on a `$`
+    # or a backslash that appears inside them.
+    assert "begin null" not in _strip_sql_literals("DO $$ BEGIN NULL; END $$;").lower()
+    assert "x" not in _strip_sql_literals(r"SELECT E'a\'x';").lower()
+
+
 def test_a_block_comment_is_whitespace_so_the_tokens_around_it_do_not_merge():
     """The strip REPLACES a comment, it does not DELETE it.
 
@@ -2026,9 +2129,12 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # review, P2): `USING /* tenancy */ (ts::date > '2026-06-01')` contributed no body at
     # all, and a policy with NO predicate clause (`FOR SELECT TO public`) contributed
     # none either — so the count stayed 5 while the table gained an allow-all policy.
-    # Block comments are stripped before the scan, and POLICIES are counted
+    # Block comments are stripped before the scan (by `_strip_sql_comments`, above — the
+    # `re.sub(r"/\*.*?\*/")` that used to run HERE was dead: it ran on text the lexer had
+    # already stripped, and its non-greedy body could cut ACROSS a literal that merely
+    # contained `/*`, which is the one thing that lexer's docstring promises cannot
+    # happen; round-2 review of this head, P3). POLICIES are counted
     # independently of their predicates.
-    sql = re.sub(r"/\*.*?\*/", " ", sql)
     assert len(re.findall(r"\bcreate\s+policy\b", sql)) == 3, (
         "this migration declares a number of policies other than three — re-read every "
         f"one of them as policy: {sql!r}")
