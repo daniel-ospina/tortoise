@@ -168,7 +168,7 @@ PRIVATE_DIR_MODE = 0o700
 #: spelling of this suffix would silently make that check look at nothing.
 QUARANTINE_SUFFIX = ".dropped.gz"
 
-_DAY_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\.jsonl$")
+_DAY_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\.jsonl\Z")
 
 EXIT_OK = 0
 #: Redundancy a run can RECLAIM — `--apply` has work to do.
@@ -1312,6 +1312,27 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
     if len(rows) != len(raw):
         problems.append(f"{manifest_path}: {len(raw) - len(rows)} of {len(raw)} "
                         f"row(s) are not objects")
+    # ⛔ A `dropped_fingerprints` that is PRESENT and not a list is a shape problem,
+    # checked HERE because this is the one loader `verify`, `restore` and
+    # `quarantine_problems` share — and the split between them about one on-disk
+    # state is the drift this function exists to end (review P1).
+    #
+    # Reachable and misreported before this: `{"dropped_fingerprints": 5}` made
+    # `for item in row.get(...) or []` raise `TypeError`, which is NOT in `main`'s
+    # handler, so `--verify --stamp` exited **1** — the documented
+    # `EXIT_REDUNDANT`, i.e. "a session was written twice", for a damaged index.
+    # The no-stamp `--verify` never reads the field and passed the same shape, so
+    # the two branches also disagreed about it.
+    #
+    # `None`/absent is NOT a problem here: the row is read with `or []` by both
+    # consumers, and a row legitimately carries an empty list. Only a value that
+    # cannot be iterated as a list of strings is.
+    for row in rows:
+        dropped = row.get("dropped_fingerprints")
+        if dropped is not None and not isinstance(dropped, list):
+            problems.append(
+                f"{manifest_path}: a row's dropped_fingerprints is not a list "
+                f"(got {type(dropped).__name__})")
     problems.extend(_unindexed_members(stamp_dir, rows))
     return rows, problems
 

@@ -1599,6 +1599,75 @@ def test_a_malformed_manifest_shape_is_a_verdict_not_a_traceback(tmp_path):
                         "--stamp", "T"]) == dedupe.EXIT_VERIFY_FAILED
 
 
+def test_a_non_list_dropped_fingerprints_is_a_verdict_not_a_traceback(tmp_path):
+    """Review P1, cycle 10.  The non-iterable-index `TypeError` this PR closed for
+    `files` was still reachable ONE FIELD OVER: `_manifest_rows` shape-checked
+    `files` and each row, but not `dropped_fingerprints`, so
+    `for item in row.get("dropped_fingerprints") or []` raised
+    `TypeError: 'int' object is not iterable` — not in `main`'s handler, so
+    `--verify --stamp` exited **1**, the documented `EXIT_REDUNDANT`
+    ("a session was written twice"), for a damaged index.  The no-stamp
+    `--verify` never reads the field and passed the same shape, so the two
+    branches also disagreed about one on-disk state.
+
+    Mutation: remove the `dropped_fingerprints` shape check from `_manifest_rows`
+    and this row gets a TypeError / rc 1 instead of a verdict.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["files"], "fixture manifest has no rows to damage"
+    manifest["files"][0]["dropped_fingerprints"] = 5
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert not ok, f"verify passed an index it could not read: {message}"
+    assert "dropped_fingerprints" in message, message
+
+    rc = dedupe.main(["--root", str(root), "--verify", "--stamp", "tf",
+                      "--today", TODAY.isoformat()])
+    assert rc == dedupe.EXIT_VERIFY_FAILED, (
+        f"expected EXIT_VERIFY_FAILED (3), got {rc} — 1 is EXIT_REDUNDANT, so a "
+        f"crash would read as 'a session was written twice'")
+    # The no-stamp sweep must agree with the stamp branch about this shape.
+    problems = dedupe.quarantine_problems(root)
+    assert any("dropped_fingerprints" in p for p in problems), problems
+
+
+def test_a_day_name_with_a_trailing_newline_is_refused(tmp_path):
+    """Review P2, cycle 10.  `_DAY_FILE_RE` was anchored with `$`, which in Python
+    also matches BEFORE a trailing newline, so the `restore` day-name guard
+    accepted `"2026-11-30.jsonl\\n"` — `restore` then reported
+    `restored 1 record(s)` and exit 0 while the real day file was left EMPTY and
+    the record landed in a name the drain never globs.  `day_of()` uses the same
+    regex, so `--verify` agreed, and both recovery paths reported a reversible
+    purge over a restore that missed its target.
+
+    Mutation: anchor with `$` again and this row restores into the oddly-named
+    file and passes.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="nl")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["files"], "fixture manifest has no rows to damage"
+    manifest["files"][0]["day"] = manifest["files"][0]["day"] + "\n"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    problem = dedupe.restore(root, "nl")
+    assert problem, (
+        "restore accepted a day name with a trailing newline and reported "
+        "success while writing into a file the drain never reads")
+    assert "not a day file name" in problem, problem
+
+
 def test_the_rewrite_refuses_a_line_that_reached_neither_list(tmp_path, monkeypatch):
     """Review P2 — the old "prove it before publishing" check was a TAUTOLOGY.
 
