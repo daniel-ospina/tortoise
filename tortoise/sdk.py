@@ -15622,7 +15622,7 @@ class TortoiseSDK:
             # every path that reaches the projection THROUGH `_get_proj`,
             # without naming any of them. It does NOT reach a caller that
             # assigns `_proj` directly and never calls this method: the
-            # docker-URI MCP lane at `mcp_server.py:985`
+            # docker-URI MCP lane at `mcp_server.py:3493`
             # (`_sdk._proj = _proj`) is journal-less by construction, so a bind
             # there is a provable no-op (its own comment records this), and the
             # `_projection_for(target)` assignments in `__main__.py` hand the
@@ -31251,9 +31251,9 @@ class TortoiseSDK:
         # `entity_type` is taken by neither exact accessor; `filters=` is forwarded only
         # on `full_text`; and the door's `text=`/`page=` spellings land in `**filters` as
         # property filters that match nothing — an authoritative empty page (#6146).
-        # Served, each answers as if it applied: `entity_type="operator"` returned the
-        # POINTS population with a real `total` (#12372), `status=` the whole tag
-        # (#12455). The "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
+        # Served, each answers as if it applied (`entity_type="operator"` → the POINTS
+        # population with a real `total`, #12372; `status=` → the whole tag, #12455). The
+        # "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
         if mode in ("full_text", "tag"):
             dropped = []
             if min_confidence:
@@ -31268,9 +31268,9 @@ class TortoiseSDK:
             if dropped:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on "
-                    f"mode={mode!r} — that arm reads the exact accessor (query=/offset= are its "
-                    f"spellings), so the value would be DROPPED and the rows served as if it "
-                    f"applied (#12500, #12372, #12455). Use mode='hybrid' or omit them.")
+                    f"mode={mode!r}; that arm reads the exact accessor (query=/offset=), so the "
+                    f"value would be DROPPED and the rows served as if it applied (#12500, "
+                    f"#12372, #12455). hybrid applies entity_type/min_confidence/order_by only.")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
@@ -64396,7 +64396,7 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 #: review F4). The guard was first wired for `create_entity` alone while the
 #: comment above enumerates THREE declaring doors; the second cut enumerated
 #: three units and still MISSED `_create_point` — the callee of the
-#: `tortoise_create_point` #3883 shim (`mcp_server.py:4538`, still answering,
+#: `tortoise_create_point` #3883 shim (`mcp_server.py:4545`, still answering,
 #: still declaring). `_create_point` validates before its fold too
 #: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
 #: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the
