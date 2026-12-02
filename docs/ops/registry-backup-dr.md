@@ -172,8 +172,8 @@ cannot produce two opposite verdicts for the same watcher; they take separate
 `/status` reads on purpose, so it is the BOUND that is shared, not the payload;
 240 is not used here: that window answers "has a sweep landed", not "is this
 classification live"). `watcher.eligible_degraded` must be ABSENT/`null` or exactly
-`false` — every other value, including the string `"true"` and the number `1`, is a
-third clause: a
+`false`; any other value — including the string `"true"` and the number `1` — fails a
+third clause and is refused as UNKNOWN, so the whole pool is asserted (fail open): a
 DEGRADED eligibility poll classifies from the producer's last-known-good set
 rather than this poll's census, while `running` and `age_minutes` stay healthy,
 so liveness alone cannot see it. An ABSENT field is a producer that predates

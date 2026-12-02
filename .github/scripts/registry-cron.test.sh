@@ -4458,8 +4458,8 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' 
 # tripling the window in which a frozen `not_eligible` may un-assert a paying org —
 # the very 8x overstatement round 4 filed as a P2. 30/31 is that boundary, probed
 # from both sides so a WIDENING and a NARROWING mutant each redden:
-#   `:-90`  -> 820 passed, 2 failed (both 31m rows)   [measured at this head]
-#   `:-29`  -> 820 passed, 2 failed (both 30m rows)   [measured at this head]
+#   `:-90`  -> 826 passed, 2 failed (both 31m rows)   [measured at this head]
+#   `:-29`  -> 826 passed, 2 failed (both 30m rows)   [measured at this head]
 reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
 export R2_DEFAULT_LIST="$TS_STALE"
@@ -4500,7 +4500,7 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*pool listing did NOT complete'
   "130. … beside the partial-measurement warning (append, never overwrite)"
 # Round-2 review F3: the `pool: PARTIAL` summary branch's whole point is that a
 # partial listing never reports the full-measurement shape, and nothing pinned
-# it — mutating :1562 back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
+# it — mutating :1563 back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
 # left the suite green. This run IS a partial listing (STUB_FLAT_FAIL=1).
 assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0)" \
   "130. … and the summary itself names the partial measurement (never the full shape)"

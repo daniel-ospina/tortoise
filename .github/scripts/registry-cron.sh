@@ -108,7 +108,7 @@ log() { echo "[backup-driver] $*"; }
 fail() { echo "[backup-driver] ERROR: $*" >&2; }
 # #14981 review P2: `WATCHER_STALE_MIN` is a numeric BOUND consumed by two very
 # different tests — a jq comparison in the scope gate (:1174) and a `[` test in
-# the §2 `WATCHER_DOWN` age arm (:1888). A non-numeric value is not symmetric:
+# the §2 `WATCHER_DOWN` age arm (:1889). A non-numeric value is not symmetric:
 # jq exits 2 (⇒ scope gate UNKNOWN, over-alerting, harmless) while `[ -gt ]`
 # simply ERRORS behind `2>/dev/null` (⇒ the age arm NEVER FIRES, silently
 # disabling the supervision leg). Coerce once, here, so both readers get a
