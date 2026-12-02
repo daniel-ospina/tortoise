@@ -1099,7 +1099,13 @@ that is PRESENT and unreadable — a bad field or a bad object — is a possible
 loss. "Unreadable" is a property of the VALUE, not of the key: a census the
 coercer certifies as complete and empty (`label_counts: {}`) records nothing,
 so it reads as absent and stays silent, while `null` / `[]` / `0` / `""` /
-`false` drop entries and therefore make the prior total genuinely unknown. ⚠️ The corrupt `state.json` stays in place until an operator re-baselines
+`false` drop entries and therefore make the prior total genuinely unknown. A
+**readable `node_count: 0` beside a census that names CONTENT labels** is
+self-inconsistent (the count and the census are two independent round trips, so
+a re-baseline racing an import can write it), so its total is unknown too and a
+0-node sweep reports `previous_unreadable` — but a census holding **only**
+`EpMeta` / `GraphEventMeta` / `TeamMeta` is the chronic-empty legacy shape this
+PR rescues and stays silent; that exclusion is load-bearing. ⚠️ The corrupt `state.json` stays in place until an operator re-baselines
 (a fire never writes state), so the incident repeats by design.
 The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is

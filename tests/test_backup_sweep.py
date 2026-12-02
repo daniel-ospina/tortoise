@@ -2013,6 +2013,44 @@ def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj
         assert read_graph_state(store, "team_x", "default")["node_count"] == 0
 
 
+@pytest.mark.parametrize("census,expected", [
+    ({"Point": 10}, "data_loss_candidate"),
+    # ⛔ the exclusion is load-bearing: a chronic-empty legacy graph whose
+    # baseline carries ONLY bookkeeping labels must stay silent, or the fix
+    # re-mints the hourly false incident this PR exists to end.
+    ({"EpMeta": 1}, "empty_skipped"),
+])
+def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census,
+                                                             expected):
+    """#12136 (review round 10, P3): `node_count: 0` beside content is corrupt.
+
+    `count_data_nodes` and `query_label_counts` are independent round trips, so
+    a re-baseline racing an import persists `node_count: 0` with a non-empty
+    census. The count is USABLE, so no other arm sees it: an empty sweep read
+    the baseline as `steady-0`, returned before the state write, and the miss
+    was permanent — a possible total wipe reported forever as nothing.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"node_count": 0, "label_counts": census}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == expected, (
+            res["results"]["team_x"], res["incidents"])
+        if expected == "data_loss_candidate":
+            inc = next(i for i in res["incidents"]
+                       if i["kind"] == "DATA_LOSS_CANDIDATE")
+            assert inc["detail"]["previous"] is None, inc["detail"]
+            assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+
+
 def test_sweep_parsed_empty_graph_key_does_not_mask_a_corrupt_mirror(shared_proj):
     """#12136 (review P2 on `e3c8e5f9ee`): the probe must walk the READ's chain.
 

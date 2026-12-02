@@ -1601,9 +1601,29 @@ def _backup_graph(
     state_object_unparsable = bool(
         not unusable_fields and not prior
         and _state_object_present_but_unparsable(storage, org_id, graph_id))
-    # The prior TOTAL is unknown if either unreadable shape applies. Report it as
+    # ⛔ A READABLE `node_count: 0` BESIDE A CONTENT CENSUS IS SELF-
+    # INCONSISTENT, so its total is unknown too (#12136 review round 10, P3).
+    # `count_data_nodes` and `query_label_counts` are two independent round
+    # trips (the re-baseline endpoint reads them separately), so a re-baseline
+    # racing an import writes `node_count: 0` with a non-empty census. Every
+    # other arm misses that shape — the count is USABLE, so
+    # `node_count_unreadable` is False — and an empty sweep then reads a
+    # recorded-content baseline as `steady-0` and returns BEFORE the state
+    # write, so the miss is permanent. ⛔ THE SKIP-LABEL EXCLUSION IS
+    # LOAD-BEARING: without it every chronic-empty legacy graph whose baseline
+    # carries only `EpMeta`/`GraphEventMeta`/`TeamMeta` — exactly the population
+    # this PR rescues — would file a false `DATA_LOSS_CANDIDATE` hourly.
+    from tortoise.hosted_api import _EXPORT_SKIP_LABELS as _structural_labels
+
+    content_census_without_a_total = (
+        prev_node_count == 0
+        and any(label not in _structural_labels for label in prev_label_counts))
+    # The prior TOTAL is unknown if any unreadable shape applies. Report it as
     # unknown (never a fabricated `0`) wherever the total is used.
-    prior_total_unknown = node_count_unreadable or state_object_unparsable
+    prior_total_unknown = (
+        node_count_unreadable
+        or state_object_unparsable
+        or content_census_without_a_total)
     if state_object_unparsable:
         # ⛔ PRESENT BUT UNPARSABLE is the OTHER corruption shape, and the
         # field-level gate above cannot see it: `_read_json` returns `{}` for a
@@ -1752,10 +1772,16 @@ def _backup_graph(
         # exactly the finding this guard exists for: report it, and say plainly
         # that the prior total is UNKNOWN rather than fabricating a `0`/`100%`.
         if prev_node_count > 0 or prior_total_unknown:
+            # ⛔ ONE gate for all three fields: `previous_unreadable` means the
+            # prior total is UNKNOWN, so a `previous: 0` (or a `drop_pct: 100`
+            # derived from it) beside it would read as a measured wipe from
+            # empty — the same fabrication the readable-count arm avoids
+            # (#12136 review round 10).
+            total_known = node_count_usable and not prior_total_unknown
             transition: dict[str, Any] = {
-                "previous": prev_node_count if node_count_usable else None,
+                "previous": prev_node_count if total_known else None,
                 "now": 0,
-                "drop_pct": 100 if node_count_usable else None,
+                "drop_pct": 100 if total_known else None,
             }
             if prior_total_unknown:
                 transition["previous_unreadable"] = True
