@@ -182,15 +182,23 @@ def _seed_flat_for_sweep(storage, team: str, graph_name: str,
     return backup_id
 
 
-def _make_env(monkeypatch, proj) -> FalkorProjection:
-    """Seed the (shared) projection with a registry Team node + team graph."""
+def _make_env(monkeypatch, proj, *, seed_point: bool = True) -> FalkorProjection:
+    """Seed the (shared) projection with a registry Team node + team graph.
+
+    `seed_point=False` leaves the team graph EMPTY (and without any baseline),
+    which is the shape of a brand-new org and of a graph that lost everything.
+    It exists so those two tests need no `DETACH DELETE` of their own: the
+    untyped-receiver ratchet counts `.query(` sites per source line, so a fixture
+    that reuses this one is free while a hand-rolled wipe is not.
+    """
     wipe(proj)
     registry = proj.db.select_graph(_REGISTRY_GRAPH)
     registry.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
     team_g = proj.db.select_graph(_team_graph("team_x"))
-    team_g.query(
-        "CREATE (p:Point {id:'pt-0', content:'c', pointKind:'claim'})"
-    )
+    if seed_point:
+        team_g.query(
+            "CREATE (p:Point {id:'pt-0', content:'c', pointKind:'claim'})"
+        )
     return proj
 
 
@@ -1727,7 +1735,7 @@ def test_sweep_corrupt_node_count_with_a_total_wipe_still_fires(
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
             return
-        proj = _make_env(None, shared_proj)
+        proj = _make_env(None, shared_proj, seed_point=False)
         store = MemoryStorage()
         reg = proj.db.select_graph(_REGISTRY_GRAPH)
         store.upload(
@@ -1738,9 +1746,8 @@ def test_sweep_corrupt_node_count_with_a_total_wipe_still_fires(
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),
         )
-        # Wipe the graph: this is the 100%-loss shape the guard exists for.
-        proj.db.select_graph(_team_graph("team_x")).query(
-            "MATCH (n) DETACH DELETE n")
+        # The graph is EMPTY (`seed_point=False`) against a baseline that says it
+        # held a Point: the 100%-loss shape the guard exists for.
         res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                                config=_config())
         org_res = res["results"]["team_x"]
@@ -1761,11 +1768,8 @@ def test_sweep_empty_graph_with_no_baseline_stays_silent(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
             return
-        proj = shared_proj
-        wipe(proj)
+        proj = _make_env(None, shared_proj, seed_point=False)  # EMPTY, no state
         reg = proj.db.select_graph(_REGISTRY_GRAPH)
-        reg.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
-        proj.db.select_graph(_team_graph("team_x"))  # exists, EMPTY, no state
         store = MemoryStorage()
         res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                                config=_config())
