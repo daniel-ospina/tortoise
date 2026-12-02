@@ -31246,13 +31246,14 @@ class TortoiseSDK:
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
         # ⛔ #12500 / #12372 / #12455 CARRIED FROM THE ARCHIVED `tortoise_query` (#11609
-        # lane P12): FOUR arguments that door REFUSED are accepted-and-dropped here.
-        # `min_confidence` / `order_by` are hybrid-only; `entity_type` / `filters=` are
-        # taken by neither `_paginated_query` nor `_query_points_by_tag`. Served, each
-        # answers as if it applied (the #6146 class): `entity_type="operator"` returned
-        # the POINTS population with an authoritative `total` (#12372), `status=` the
-        # whole tag (#12455). "Not set" spellings stay served; `filters=` IS forwarded on
-        # `full_text`, so only `tag` refuses it.
+        # lane P12): an argument that door REFUSED, or turned into a PROPERTY, must not
+        # be accepted-and-dropped here. `min_confidence`/`order_by` are hybrid-only;
+        # `entity_type` is taken by neither exact accessor; `filters=` is forwarded only
+        # on `full_text`; and the door's `text=`/`page=` spellings land in `**filters` as
+        # property filters that match nothing — an authoritative empty page (#6146).
+        # Served, each answers as if it applied: `entity_type="operator"` returned the
+        # POINTS population with a real `total` (#12372), `status=` the whole tag
+        # (#12455). The "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
         if mode in ("full_text", "tag"):
             dropped = []
             if min_confidence:
@@ -31263,14 +31264,13 @@ class TortoiseSDK:
                 dropped.append("entity_type")
             if mode == "tag" and filters:
                 dropped.append("filters")
+            dropped += [k for k in ("text", "page") if k in filters]
             if dropped:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on "
-                    f"mode={mode!r} — that arm reads the exact accessor, which applies no "
-                    f"confidence floor, no ordering and no entity type (and `filters=` only "
-                    f"on `full_text`), so the value would be DROPPED and the rows served as "
-                    f"if it applied (#12500, #12372, #12455). Use mode='hybrid' for the knobs "
-                    f"it applies, or omit {'/'.join(dropped)} to read the exact population.")
+                    f"mode={mode!r} — that arm reads the exact accessor (query=/offset= are its "
+                    f"spellings), so the value would be DROPPED and the rows served as if it "
+                    f"applied (#12500, #12372, #12455). Use mode='hybrid' or omit them.")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,

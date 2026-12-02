@@ -4,12 +4,15 @@
 `mcp_server.tortoise_query` — its `limit` on the plain structural path, the `offset=`/
 `page=` arm, the served description, the reserved-filter-key refusal, the paged shape.
 #11609 lane P12 **ARCHIVED** that door (owner ruling 2026-11-12: everything outside the
-approved 27 is removed, not forwarded). `text=` and `page=` left with the door;
-`entity_type=` and `filters=` did NOT — the destination container DECLARES both, so their
-refusals were CARRIED into `tortoise_search_knowledge` in the same change (pinned by
+approved 27 is removed, not forwarded). ⛔ None of the four spellings became
+inexpressible: the MCP handler DECLARES `entity_type` (and none of `text=`, `page=`,
+`filters=`), while the SDK method declares `entity_type` AND the property-filter
+passthrough, so `text=` and `page=` were applied as property filters that match nothing
+and a non-Point `entity_type` served the Points population. All four refusals were CARRIED
+into `tortoise_search_knowledge` in the same change (pinned by
 `TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination`) rather than dying with the
-spelling. The twelve door-bound cases therefore test a surface that no longer exists as
-written, which is why they moved to the destination pin.
+spelling. The twelve door-bound cases test a surface that no longer exists as written,
+which is why they moved to the destination pin.
 
 The door-bound half of this invariant did NOT disappear with them. It is pinned at the
 destination by `tests/test_11609_p12_query_destination.py`:
