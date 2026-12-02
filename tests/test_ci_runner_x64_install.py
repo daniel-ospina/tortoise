@@ -5636,7 +5636,11 @@ def test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses(tmp_pa
         "the `ubuntu-24.04` job count moved — re-derive the runbook's table with this pin: "
         f"{counts}"
     )
-    assert counts["ubuntu-latest"] == 80, (
+    # Re-derived 2026-12-02 (was 80) with the #14733 pin: `publish-selfhost.yml`'s
+    # `build-and-publish` + `smoke` LEFT `ubuntu-latest` for `[self-hosted, self-hosted-x64]` —
+    # arch-coupled end to end, since the image they build and run is `platforms: linux/amd64` — so
+    # the runbook's row, its `N / M` total and its pre-strip figure moved with it in the same change.
+    assert counts["ubuntu-latest"] == 78, (
         "the `ubuntu-latest` job count moved (the runbook states it as a dated measurement, and "
         "this arm is what makes 'dated' honest) — re-derive the table and this number together, do "
         f"not assume {counts['ubuntu-latest']} is right: {counts}"

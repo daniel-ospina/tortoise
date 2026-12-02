@@ -15,13 +15,13 @@ transaction boundary"*). §4.4's **I3** says the opposite of what runs:
     derived graph, unchanged. A partial run is not an observable state.
 
 `_extract_session_v2` (the capture door, `tortoise/sdk.py`) writes a run in
-PHASES — entities, then points, then events, then operators (`sdk.py:16795`
-points, `:17255` events, `:17318` operators) — and each write journals its own
+PHASES — entities, then points, then events, then operators (`sdk.py:21522`
+points, `:22181` events, `:22231` operators) — and each write journals its own
 record *at the moment it succeeds*. Nothing buffers an earlier phase and nothing
 rolls anything back.
 
 The points loop is **fail-soft**: its `except` counts the failure, appends the
-error and **continues** (`sdk.py:17116-17125`), and nothing between the phases
+error and **continues** (`sdk.py:21935-21941`), and nothing between the phases
 gates on that count. So a point-write failure does not end the run — it is
 recorded, and the run **keeps writing**: the events phase commits anyway (the
 operators phase sits behind that too, but this fixture's payload carries no
@@ -226,7 +226,7 @@ def test_a_failed_capture_still_commits_before_and_after_the_failure(tmp_path):
     empty and `errors` carries the point-write failure — and yet the journal
     holds `ObjectRegistered` (the entity phase, BEFORE the failure) **and**
     `EventRecorded` (the events phase, AFTER it: the points loop's `except`
-    continues — `sdk.py:17116-17125` — and nothing gates the phases behind it
+    continues — `sdk.py:21935-21941` — and nothing gates the phases behind it
     on the failure count). `derived = replay(journal)` therefore reproduces a
     HALF-APPLIED run, which is the state I3 says cannot exist.
 
@@ -269,7 +269,7 @@ def test_a_failed_capture_still_commits_before_and_after_the_failure(tmp_path):
     assert "ObjectRegistered" in failed["journal"], (
         f"expected the entity phase's record (the write that PRECEDED the "
         f"failure) in a failed run's journal, got {failed['journal']}")
-    # AFTER the failure: the events phase (sdk.py:17255) runs behind the points
+    # AFTER the failure: the events phase (sdk.py:22181) runs behind the points
     # loop, and the loop's `except` continues — so the run COMMITS a record
     # after it has already recorded its own failure. This is the sharper half
     # of the violation; do not relabel it as a pre-failure phase.
