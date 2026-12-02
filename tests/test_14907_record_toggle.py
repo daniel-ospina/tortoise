@@ -1129,6 +1129,13 @@ def test_openclaw_off_does_not_mistake_a_leftover_file_for_the_read_half(
         "only data files were unlinked — `index.mjs` (the recorder artifact) "
         "was never on disk, so the union is not the recorder set; got:"
         f"\n{combined}")
+    assert "only the per-turn read half was" not in combined, (
+        "OpenClaw's read half lives INSIDE the plugin entry, which was absent "
+        "— a data-file-only run removed no read half, and the arm below says "
+        f"so; got:\n{combined}")
+    assert "what went was not the recorder" in combined, (
+        "the sentence must name what actually went rather than a half this "
+        f"seam does not have; got:\n{combined}")
 
 
 def test_cursor_off_does_not_call_the_read_half_the_recorder(cli, home):
@@ -1162,12 +1169,19 @@ def test_cursor_off_does_not_call_the_read_half_the_recorder(cli, home):
         f"recorder); got:\n{combined}")
     assert "only the per-turn read half was" in combined, (
         "the sentence must name what actually went; got:\n" + combined)
-    assert "put both back" not in combined, (
-        "the recorder script was NOT on disk, so there was no 'both' and no "
-        f"'went with it'; got:\n{combined}")
+    assert "so it went with it" not in combined, (
+        "the recorder script was NOT on disk, so the read half did not 'go "
+        f"with' anything — only the cause is false; got:\n{combined}")
     assert "the recorder itself was already gone here" in combined, (
         "the accounting arm must say which half was actually absent; got:\n"
         + combined)
+    # ⛔ AND `record on` REALLY DOES PUT BOTH BACK (#14935 review round 10):
+    # the install path introduces the read seam by default, so the consequence
+    # is true even when the cause was not — the fix drops the cause, never the
+    # remedy.
+    assert "to put both back" in combined, (
+        "`record on` reinstalls the recorder AND the read half, so the advice "
+        f"is the true consequence here; got:\n{combined}")
 
     # The Pi seam has the same two-artifact shape, so it is driven here too:
     # recorder extension gone, read extension still installed.

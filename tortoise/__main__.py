@@ -9028,11 +9028,22 @@ def _cmd_record(args) -> int:
     if recorder_removed:
         print(f"{harness} recording is off — the recorder was removed.")
     elif result.changed_artifacts:
-        # ONLY A READ-HALF ARTIFACT WENT. Saying so is the honest form: the
-        # recorder was already absent, and claiming it as removed is the exact
-        # defect this branch fixes (#14935 review round 8).
-        print(f"{harness} recording is off — no recorder files were present "
-              "to remove; only the per-turn read half was.")
+        # NOTHING THE SEAM CALLS A RECORDER WENT — name what did (#14935 review
+        # round 10, P2). The read-half sentence is only true for the seams that
+        # HAVE a read-half artifact (cursor, pi). OpenClaw's read half lives
+        # inside the plugin entry, so a run that unlinked its data files reaches
+        # this branch with no read half at all, and saying one went contradicted
+        # the arm below ("there was no read half to take back") in the same
+        # report.
+        read_half_removed = [name for name in result.changed_artifacts
+                             if name in read_half_artifact_names(harness)]
+        if read_half_removed:
+            print(f"{harness} recording is off — no recorder files were "
+                  "present to remove; only the per-turn read half was.")
+        else:
+            print(f"{harness} recording is off — no recorder files were "
+                  "present to remove; what went was not the recorder ("
+                  f"{', '.join(result.changed_artifacts)}).")
     else:
         print(f"{harness} recording is off — no recorder files were present "
               "to remove; the entry that enabled it was removed.")
@@ -9123,14 +9134,11 @@ def _cmd_record(args) -> int:
             # sentence follows what the run actually removed.
             print("Also removed: the per-turn memory READ half "
                   f"({', '.join(removed)}). Cursor registers it in the same "
-                  "hooks document as the recorder, "
-                  + ("so it went with it — run `tortoise record on --harness "
-                     "cursor` to put both back."
-                     if recorder_removed
-                     else "but the recorder itself was already gone here — "
-                          "run `tortoise record on --harness cursor` to put "
-                          "the recorder back (there is no injection half to "
-                          "restore)."))
+                  "hooks document as the recorder"
+                  + (", so it went with it" if recorder_removed else
+                     " (the recorder itself was already gone here)")
+                  + " — run `tortoise record on --harness cursor` to put "
+                  "both back.")
         else:
             # ⛔ "ONLY THE RECORDER WAS REMOVED" IS A CLAIM ABOUT THE REST OF THE
             # RUN (#14935 review round 7, P2). When the recorder files were
@@ -9154,13 +9162,11 @@ def _cmd_record(args) -> int:
             # go WITH, and "put both back" would be false.
             print("Also removed: the per-turn memory READ extension "
                   f"({read_name}). Pi loads it from the same extensions "
-                  "directory as the recorder, "
-                  + ("so it went with it — run `tortoise record on --harness "
-                     "pi` to put both back."
-                     if recorder_removed
-                     else "but the recorder itself was already gone here — "
-                          "run `tortoise record on --harness pi` to put the "
-                          "recorder back (there is no read half to restore)."))
+                  "directory as the recorder"
+                  + (", so it went with it" if recorder_removed else
+                     " (the recorder itself was already gone here)")
+                  + " — run `tortoise record on --harness pi` to put both "
+                  "back.")
         else:
             # ⛔ THIS ARM KEEPS ITS LITERAL, and the asymmetry with Cursor is the
             # FACT, not an oversight (#14935 review round 7). The else-arm is
