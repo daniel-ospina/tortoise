@@ -182,7 +182,8 @@ def _seed_flat_for_sweep(storage, team: str, graph_name: str,
     return backup_id
 
 
-def _make_env(monkeypatch, proj, *, seed_point: bool = True) -> FalkorProjection:
+def _make_env(monkeypatch, proj, *, seed_point: bool = True,
+              extra_orgs: tuple[str, ...] = ()) -> FalkorProjection:
     """Seed the (shared) projection with a registry Team node + team graph.
 
     `seed_point=False` leaves the team graph EMPTY (and without any baseline),
@@ -190,10 +191,22 @@ def _make_env(monkeypatch, proj, *, seed_point: bool = True) -> FalkorProjection
     It exists so those two tests need no `DETACH DELETE` of their own: the
     untyped-receiver ratchet counts `.query(` sites per source line, so a fixture
     that reuses this one is free while a hand-rolled wipe is not.
+
+    `extra_orgs` adds further registry Team nodes for the SAME reason: the
+    ratchet counts `.query(` SOURCE LINES, so a caller's `for` loop that creates
+    24 orgs is one more site, and a test that needs N orgs at all would add one.
+    Routing every org through the single `registry.query` below is what keeps
+    such a test at ZERO net new sites. Graphs are not created here — call
+    `_seed_team_graph` for any org whose graph must exist.
     """
     wipe(proj)
     registry = proj.db.select_graph(_REGISTRY_GRAPH)
-    registry.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
+    # ONE call site for every org, batched: `team_x` alone is the historical
+    # shape, and `UNWIND` over a one-element list is the same query.
+    registry.query(
+        "UNWIND $ids AS oid CREATE (t:Team {id: oid, tier:'pro'})",
+        params={"ids": ["team_x", *extra_orgs]},
+    )
     team_g = proj.db.select_graph(_team_graph("team_x"))
     if seed_point:
         team_g.query(
@@ -3101,10 +3114,12 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
     """
     if shared_proj is None:
         pytest.skip("shared_proj unavailable — no URI and no embedded backend")
-    proj = _make_env(None, shared_proj)
+    # `team_y` is created through the fixture's ONE batched query site, not by a
+    # `reg.query` of this test's own: the untyped-receiver ratchet counts source
+    # lines, and a test that needs a second org must not add one.
+    proj = _make_env(None, shared_proj, extra_orgs=("team_y",))
     store = MemoryStorage()
     reg = proj.db.select_graph(_REGISTRY_GRAPH)
-    reg.query("CREATE (t:Team {id:'team_y', tier:'pro'})")
     _seed_team_graph(proj, "team_y")
     real = backup_sweep._sweep_org
 
@@ -3160,13 +3175,13 @@ def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
     """
     if shared_proj is None:
         pytest.skip("shared_proj unavailable — no URI and no embedded backend")
-    proj = _make_env(None, shared_proj)
+    # 24 extra orgs through the fixture's ONE batched query site — a per-org
+    # `reg.query` loop here is an untyped-receiver site the ratchet reds.
+    # `team_x` sorts last, so it is the worst case for a result-ordered cap.
+    proj = _make_env(None, shared_proj,
+                     extra_orgs=tuple(f"aaa{i:02d}" for i in range(24)))
     store = MemoryStorage()
     reg = proj.db.select_graph(_REGISTRY_GRAPH)
-    # `team_x` sorts last, so it is the worst case for a result-ordered cap.
-    for i in range(24):
-        reg.query("CREATE (t:Team {id:$id, tier:'pro'})",
-                  params={"id": f"aaa{i:02d}"})
 
     def fake_sweep_org(*args, **kwargs):
         org_id = kwargs.get("org_id")
@@ -3242,11 +3257,9 @@ def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
     """
     if shared_proj is None:
         pytest.skip("shared_proj unavailable — no URI and no embedded backend")
-    proj = _make_env(None, shared_proj)
+    proj = _make_env(None, shared_proj, extra_orgs=("team_w", "team_y"))
     store = MemoryStorage()
     reg = proj.db.select_graph(_REGISTRY_GRAPH)
-    for team in ("team_w", "team_y"):
-        reg.query("CREATE (t:Team {id:$id, tier:'pro'})", params={"id": team})
     real_sweep_graph_list = backup_sweep._sweep_graph_list
     real_sweep_org = backup_sweep._sweep_org
 
