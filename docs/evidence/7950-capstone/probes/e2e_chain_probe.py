@@ -121,6 +121,11 @@ RECORD_MIGRATIONS = [
     # here in the SAME position; omitting it would stand up a pre-vector
     # schema the shipped read names columns from.
     "20261117000001_record_object_subject_embedding.sql",
+    # #13094 — the change feed's record home. The list is pinned to
+    # `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550): omit a forward
+    # migration here and this Postgres is one migration behind the projection
+    # it drives.
+    "20261201000001_record_graph_event.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")

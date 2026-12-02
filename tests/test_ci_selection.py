@@ -15305,6 +15305,11 @@ ROWED_BY_THIS_FOLD = (
     # variant surviving a round; `test_13826_write_gate.py`'s row records the
     # sibling that was found entirely unregistered).
     "test_13094_graphevent_home.py",
+    # #13094 steps 1–2 (PR #14937) — the record home's own suite, added by that
+    # PR and registered on `core` + `durations:` above. Listed for the reason the
+    # entry above states: the ENTRY-RULE pin iterates THIS tuple, so a file nobody
+    # names is invisible to it and a dropped `durations:` row would be silent.
+    "test_13094_graphevent_record_home.py",
     # #14012 — the pin/outside-view trio. All ADDED by this PR and registered on `core`
     # + `durations:` above. Listed here because the ENTRY-RULE pin above iterates this
     # EXPLICIT tuple: a file nobody names is INVISIBLE to it, so dropping a
@@ -25569,9 +25574,22 @@ def test_the_residency_gate_runs_on_a_migration_only_diff():
     """
     migrations = sorted((REPO / "supabase" / "migrations").glob("*.sql"))
     assert migrations, "no migrations under supabase/ — this pin has lost its subject"
+    # ⛔ #13094 RE-DERIVED THE SUBJECT. This pin's premise is a migration the
+    # selector does NOT claim, and "the newest file" stopped meaning that: the
+    # `*_record_*.sql` family is claimed STRUCTURALLY by
+    # `is_record_migration_path()` → `core` (by design — the record's schema pins
+    # must run on it), and the newest migration is now one of that family. So the
+    # subject is derived as "the newest migration the family does not claim",
+    # which is the same class of file this pin was written about rather than a
+    # tolerance for a surface that appeared.
+    plain = [path for path in migrations
+             if not cs.is_record_migration_path(path.relative_to(REPO).as_posix())]
+    assert plain, (
+        "every migration is now a `*_record_*.sql` — this pin has lost its "
+        "subject and needs re-deriving, not deleting")
     # The gate's own subject, plus one that is not the object of the exercise: a
     # migration-only diff must reach the file whichever migration moves.
-    for changed in (migrations[-1].relative_to(REPO).as_posix(),
+    for changed in (plain[-1].relative_to(REPO).as_posix(),
                     "supabase/migrations/20990101000001_a_future_correction.sql"):
         r = _sel([changed])
         assert r["full"] is False, (changed, r)

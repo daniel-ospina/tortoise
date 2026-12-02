@@ -178,9 +178,10 @@ def _sweep_diagnosis(body: dict) -> str:
 
     pytest truncates a dict used as the assertion message BEFORE it reaches
     ``graph_failures`` — the one field that names why a graph was not backed
-    up, and effectively the only place that cause survives: the per-graph
-    error paths return without logging, so the failure message and the app log
-    both carry nothing. Surfacing it explicitly makes a red attributable from
+    up, and effectively the only place that cause survives: the per-graph error
+    paths that return `_graph_read_error` do not log (the mirror leg and a raised
+    per-graph sweep ARE logged), so the failure message and the app log can both
+    carry nothing. Surfacing it explicitly makes a red attributable from
     the log instead of from a re-run (#5049 — a verdict from ambient machine
     state must still say what happened).
 

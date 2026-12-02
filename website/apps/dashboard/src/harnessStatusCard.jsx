@@ -95,7 +95,31 @@ function CaptureAction({ harness, mode }) {
   // visually-hidden `role="status"` sibling (the #1841 pattern in index.css).
   const [announce, setAnnounce] = React.useState('')
   const timerRef = React.useRef(null)
+  // ⛔ OVERLAPPING PRESSES MUST NOT RESOLVE OUT OF ORDER (#14907 review round 4,
+  // measured): the clipboard write is awaited with no generation counter, so when
+  // two presses overlap and the FIRST one's promise settles LAST, it overwrote
+  // the second's outcome — a successful copy could leave the row reading and
+  // speaking "Copy failed" for 4 s, the inverse of the contract this control
+  // keeps. One monotonic counter: a stale continuation returns without touching
+  // label, announcement or timer.
+  const pressRef = React.useRef(0)
+  // ⛔ AND AN UNMOUNT IS A STALE CONTINUATION TOO (#14907 review round 5, measured):
+  // `mode` goes null when the Organization switch flips off, which UNMOUNTS this
+  // action block — the cleanup below has already run, so a write that settles
+  // afterwards armed a fresh flash timer on a dead component (vi.getTimerCount()
+  // === 1 after unmount). Benign under React, but the contract stated here is
+  // "the timer is cancelled on unmount", so it is made true.
+  const mountedRef = React.useRef(true)
   const copy = async () => {
+    const press = (pressRef.current += 1)
+    // ⛔ CLEAR BEFORE THE OUTCOME, NOT ONLY IN THE TIMER (#14907 review round 3,
+    // measured with a MutationObserver on the region): React bails out when the
+    // same string is set again, so a re-press while the region still held the
+    // previous outcome produced ZERO DOM mutations and announced NOTHING — and on
+    // the FAILURE path the window is 4 s, which is exactly the retry case (the
+    // copy just failed, the user presses again). Clearing first makes every
+    // press a change, including two presses inside one flash window.
+    setAnnounce('')
     let ok = false
     try {
       await navigator.clipboard.writeText(captureCopySentence(harness, mode))
@@ -103,6 +127,8 @@ function CaptureAction({ harness, mode }) {
     } catch {
       ok = false
     }
+    // a later press owns the row, or the row is gone: touch nothing.
+    if (!mountedRef.current || press !== pressRef.current) return
     const shown = ok ? CAPTURE_COPY_OK_LABEL : CAPTURE_COPY_FAILED_LABEL
     setLabel(shown)
     // The announcement carries only the OUTCOME: which harness and which
@@ -115,12 +141,32 @@ function CaptureAction({ harness, mode }) {
     // The timer is CANCELLED on unmount rather than merely value-guarded: this
     // row is reconciled in place across state changes, so a pending timer from
     // a previous mode would truncate the next flash (#2935 round 4).
+    // The timer restores the VISUAL label and returns the announcement to
+    // "nothing said", so the row does not hold a stale outcome indefinitely. It
+    // is NOT what makes a re-press announce — the `setAnnounce('')` at the top of
+    // this handler is (see its note); this line only keeps the resting state
+    // honest.
     if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(
-      () => setLabel(CAPTURE_COPY_LABEL), ok ? 1600 : 4000)
+    timerRef.current = setTimeout(() => {
+      setLabel(CAPTURE_COPY_LABEL)
+      setAnnounce('')
+    }, ok ? 1600 : 4000)
   }
-  React.useEffect(() => () => {
-    if (timerRef.current) clearTimeout(timerRef.current)
+  // ⛔ RE-ARM ON SETUP, not only disarm on cleanup (#14959 review P2, measured).
+  // A one-way latch is FALSE after an artificial cleanup and never comes back, so
+  // under React's StrictMode setup→cleanup→setup double-invoke the guard below
+  // suppressed EVERY outcome and the Copy control went inert: rendered inside
+  // `<React.StrictMode>`, a click left the label at `Copy` and the live region
+  // empty — while the whole static suite stayed green (main.jsx does not currently
+  // wrap `<App />` in StrictMode, which is why no gate saw it). The effect body
+  // therefore sets the flag as well as clearing it; `captureRowsDom.test.jsx` pins
+  // the StrictMode arm so a future one-way latch reds.
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
   }, [])
   return (
     <div className="harness-status-action">

@@ -718,6 +718,12 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "object.embedding_vec",
     "subject.embedding",
     "subject.embedding_vec",
+    # ── the change feed's record home (#13094) ──────────────────────
+    # A database DEFAULT (`now()`), so no Python value is ever bound: the mirror's
+    # INSERT names seven columns and this is not one of them. It is enumerated
+    # here because it is a DECLARED column of the record — the closure above
+    # requires every one to be judged, an expression, or named.
+    "graph_event.recorded_at",
     # ── event ───────────────────────────────────────────────────────
     "event.captured_at",
     "event.classification_level",
@@ -902,6 +908,54 @@ WRITTEN_BY_THE_ALLOCATOR: frozenset[str] = frozenset({
 })
 
 
+#: Columns written by a THIRD writer of record columns: the change feed's RECORD
+#: MIRROR (#13094). It is not part of the journal→record fold either — a
+#: `:GraphEvent` row is a SECOND durable store's row, not a projection of a
+#: journal record (a payload-only emit writes one with no journal row at all), so
+#: `replay_plan`'s corpus cannot judge these columns. Every one of them is bound
+#: by the mirror's ONE statement (`event_record.INSERT_SQL`), whose parameters are
+#: `(org_id, graph_id, seq, ts, type, event_id, payload)` in that order.
+#: ⛔ `graph_event.recorded_at` is NOT here: it is a database DEFAULT (`now()`),
+#: so no Python value is ever bound to it — it is named in
+#: `NOT_BOUND_BY_A_PYTHON_VALUE` instead, which is the honest classification.
+#: `test_the_mirror_columns_are_in_its_statement` is what keeps this honest: a
+#: rename in the INSERT reds instead of sliding through (the #12894 cycle-2 rule).
+WRITTEN_BY_THE_RECORD_MIRROR: frozenset[str] = frozenset({
+    "graph_event.org_id",     # the record tenant's org half
+    "graph_event.graph_id",   # the record tenant's graph half
+    "graph_event.seq",        # the store's own allocator coordinate
+    "graph_event.ts",         # the node's `ts` property, parsed by timestamptz
+    "graph_event.type",       # the node's `type` property
+    "graph_event.event_id",   # the node's identity + the PK's third column
+    "graph_event.payload",    # the node's `payload` property, JSON-encoded
+})
+
+
+def test_the_mirror_columns_are_in_its_statement():
+    """The enumeration above is checked against the MIRROR's own SQL, not the
+    table's DDL — the same rule #12894's cycle-2 finding forced on the
+    allocator half: `CREATE TABLE` names every column, so a DDL disjunct could
+    never fail."""
+    from tortoise import event_record as er
+
+    for entry in WRITTEN_BY_THE_RECORD_MIRROR:
+        table, column = entry.split(".", 1)
+        assert table == er.GRAPH_EVENT_TABLE, (
+            f"{entry} is enumerated as the mirror's, but the mirror writes "
+            f"`{er.GRAPH_EVENT_TABLE}`")
+        assert re.search(rf"\b{re.escape(column)}\b", er.INSERT_SQL), (
+            f"{entry} is named as the mirror's, but `event_record.INSERT_SQL` "
+            f"does not write that IDENTIFIER (a rename/removal must red here)")
+    # The mirror binds EXACTLY the columns enumerated: a column added to the
+    # statement without an entry here would be judged by nobody.
+    column_list = er.INSERT_SQL.split("VALUES")[0].rsplit("(", 1)[-1].rstrip(") \n")
+    declared = {name.strip() for name in column_list.split(",")}
+    named = {entry.split(".", 1)[1] for entry in WRITTEN_BY_THE_RECORD_MIRROR}
+    assert declared == named, (
+        f"`event_record.INSERT_SQL` binds {sorted(declared)} while the "
+        f"enumeration names {sorted(named)}")
+
+
 def test_the_allocator_columns_are_in_its_statement():
     """The enumeration above is not a free pass: every column it names for the
     allocator must actually be written by the allocator's own SQL — `SEED_SQL`
@@ -941,7 +995,8 @@ def test_the_enumeration_accounts_for_every_declared_column():
     expression_keys = {f"{t}.{c}" for t, c in expressions}
     accounted = (judged_keys | expression_keys
                  | set(NOT_BOUND_BY_A_PYTHON_VALUE)
-                 | set(WRITTEN_BY_THE_ALLOCATOR))
+                 | set(WRITTEN_BY_THE_ALLOCATOR)
+                 | set(WRITTEN_BY_THE_RECORD_MIRROR))
     every = {f"{table}.{column}"
              for table, columns in declared.items() for column in columns}
 
@@ -954,7 +1009,8 @@ def test_the_enumeration_accounts_for_every_declared_column():
         "NOT_BOUND_BY_A_PYTHON_VALUE with the reason."
     )
     stale = sorted((set(NOT_BOUND_BY_A_PYTHON_VALUE)
-                    | set(WRITTEN_BY_THE_ALLOCATOR)) - every)
+                    | set(WRITTEN_BY_THE_ALLOCATOR)
+                    | set(WRITTEN_BY_THE_RECORD_MIRROR)) - every)
     assert stale == [], f"named as not-bound but declared nowhere: {stale}"
     overlapping = sorted(set(NOT_BOUND_BY_A_PYTHON_VALUE)
                          & (judged_keys | expression_keys))
