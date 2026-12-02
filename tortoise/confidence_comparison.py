@@ -336,11 +336,19 @@ def _refine(
             # it: a sequence climbing from a plateau satisfies the absolute test at every
             # step (each step is smaller than `tol`), and a TEMPORARY plateau can satisfy
             # even a relative confirmation. Measured on `candidate=(3,2)` against
-            # `baseline=(N,1)`, whose truth is `12/((N+3)(N+4))` exactly:
-            #   N=30000   returned 1.4866e-16   (truth 1.333e-8,  9e7 too small)
-            #   N=60000   returned 2.0789e-12   (truth 3.3329e-9, 1600x too small)
-            #   N=300000  returned 4.76e-35     (truth 1.3333e-10)
-            # Every returned figure is an unjustified number by this module's own
+            # `baseline=(N,1)`, whose truth is `12/((N+3)(N+4))` exactly; the test first
+            # fires at `n=64` (`MIN_NODES * 2**MIN_REFINEMENTS`) and the value it STOPS ON
+            # there is:
+            #   N=30000   stopped on 1.4866e-16   (truth 1.333e-8,   9e7 too small)
+            #   N=60000   stopped on 1.5476e-27   (truth 3.3329e-9,  2.2e18 too small)
+            #   N=300000  stopped on 2.1347e-115  (truth 1.3333e-10, 6.2e104 too small)
+            # ⛔ ALL THREE COME FROM THIS ONE LOOP. An earlier implementation spent one
+            # extra, FINER confirmation grid before returning, so it stopped one doubling
+            # later, at `n=128`, on `2.0789e-12` and `4.76e-35`; the `1600x` ratio belongs
+            # to THAT pair (`3.3329e-9 / 2.0789e-12`) and not to the `n=64` value above.
+            # Those two are quoted as history by the eval's
+            # `premature-convergence-deeper-climb` note — do not graft them onto this loop.
+            # Every stopped figure is an unjustified number by this module's own
             # tolerance standard, i.e. exactly what the module exists to refuse. So the
             # answer is a REFUSAL: `tol` is the resolution of the instrument, and a
             # probability that cannot be shown to exceed it is not reported. (An exactly
@@ -421,6 +429,68 @@ def _estimate(
         if abs(value) <= tol:
             return None, f"baseline-weighted only, at the resolution limit (n={n_complement})"
         return value, f"baseline-weighted only (n={n_complement})"
+    # ⛔ NEITHER ORIENTATION ANSWERED — and WHY is not one thing. ``_refine`` names three
+    # causes (resolution / noise-floor / cap), but it cannot name the fourth, because an
+    # orientation whose raw Gauss-Jacobi weights are ``inf`` looks to the loop exactly like
+    # one that is merely still moving: ``_at`` is ``None`` at every order, its history stays
+    # empty, and the loop runs out of cap and reports ``"cap"``. So an unusable BELIEF is
+    # reported as an unresolved INTEGRAND — sending the caller to a bigger cap that cannot
+    # help, and (measured) to "typically a belief with alpha or beta below 1" when its alpha
+    # is 100000. Measured before this branch, ``P((100000,1) > (1,1))`` said exactly that,
+    # while the candidate-weighted weights were ``inf`` at n=8..512 and the survivor had
+    # already stopped at n=64 below ``tol``. Usability is therefore probed at ``MIN_NODES``:
+    # a grid that is not finite at the SMALLEST order cannot be rescued by any cap.
+    # ⛔ This test runs BEFORE the noise-floor branch, because that branch's text asserts
+    # "every grid was finite" — false when one orientation never had a finite grid at all.
+    unusable = [
+        name
+        for name, (w, c) in (
+            ("candidate-weighted", (candidate, baseline)),
+            ("baseline-weighted", (baseline, candidate)),
+        )
+        if _probability_weights(MIN_NODES, w[0], w[1]) is None
+    ]
+    if unusable:
+        if len(unusable) == 2:
+            return None, (
+                "neither orientation is USABLE at any order — each one's raw weight sum "
+                f"overflows a double at n={MIN_NODES}, which is a property of the beliefs "
+                "(`alpha+beta` past ~1035) and not of the order, so no cap can help"
+            )
+        # ⛔ The SURVIVOR is the other side. `unusable` names the orientation that failed, so a
+        # candidate-weighted failure means the baseline-weighted (complement) run is the one that
+        # answered — reading these two off the wrong branch reports the wrong orientation's n and
+        # cause, which reads plausibly and is false.
+        survivor_n = n_complement if "candidate-weighted" in unusable else n_direct
+        survivor_cause = (
+            why_complement if "candidate-weighted" in unusable else why_direct
+        )
+        # The survivor half is reported from ``_refine``'s OWN cause, never guessed — that is
+        # the whole reason the cause channel exists.
+        survivor = {
+            "resolution": (
+                f"the other orientation stopped at n={survivor_n} on a value at or below "
+                f"tol={tol:g} (the instrument's RESOLUTION), so it refuses rather than report it"
+            ),
+            "noise-floor": (
+                "the other orientation's estimates agreed with each other inside "
+                f"{NOISE_FLOOR_BAND:.0e} relative but never met tol={tol:g} by n={survivor_n} — "
+                "that class is answered by a LOOSER tol"
+            ),
+            "cap": (
+                "the other orientation was still moving when the cap ran out at "
+                f"n={survivor_n}, so the integrand is genuinely unresolved"
+            ),
+        }.get(
+            survivor_cause,
+            f"the other orientation produced no certifiable value by n={survivor_n}",
+        )
+        return None, (
+            f"the {unusable[0]} orientation is UNUSABLE at every order — its raw weight sum "
+            f"overflows a double at n={MIN_NODES}, which is a property of the belief "
+            "(`alpha+beta` past ~1035) and not of the order, so no cap can help — and "
+            f"{survivor}"
+        )
     if "noise-floor" in (why_direct, why_complement):
         # \u26d4 This is NOT an unresolved integrand: every grid was finite and the estimates
         # AGREE with each other inside NOISE_FLOOR_BAND while `tol` stayed tighter than
@@ -586,6 +656,27 @@ def coupled_probability_of_superiority(
     base = _validate(baseline, "baseline")
     if not (math.isfinite(coupling) and coupling >= 0.0):
         raise ValueError(f"coupling must be finite and >= 0, got {coupling!r}")
+    if cand == base:
+        # The joint is symmetric under swapping the two options, so the triangle
+        # boundary has exactly half the mass: one half, from the identity this
+        # function documents. Measured before this guard: identical
+        # `Beta(1500,1)` (and `(0.01,0.01)`) returned `None` here while the
+        # independent form answered `0.5` — the documented anchor says the two
+        # must agree, so a grid must not get a vote on it.
+        # ⛔ AND IT SITS BEFORE THE CAP GUARDS, exactly as in the independent
+        # form (`probability_of_superiority` states the rule: "an identity needs no
+        # grid, so no node budget can make it unanswerable"). It used to sit AFTER
+        # them, so `coupled_probability_of_superiority((1,1),(1,1), max_nodes=1)`
+        # raised `ValueError` on a certainty the independent form answers `0.5` — a
+        # FALSE BLOCK, and a divergence between two forms whose docstring says the
+        # identical-beliefs anchor is unconditional. Measured before this move:
+        # independent `0.5` / coupled `ValueError` for the same pair at the same
+        # cap; after it, both `0.5`. The caps still fire for every pair the identity
+        # does not answer — `cap-floor-rejects-and-admits` asserts both directions on
+        # a non-identical fixture, and `identity-precedes-the-cap-in-both-forms`
+        # asserts this one, so neither rule can regress silently.
+        return 0.5
+
     # Same unsatisfiable-cap guard as the independent form, on BOTH axes, and with
     # the same distinct-grid reasoning: the coupled loop doubles `n` from
     # `MIN_NODES*2` and `m` from `MIN_INNER`, so the floors are one past the third
@@ -604,14 +695,6 @@ def coupled_probability_of_superiority(
             f"max_inner must be at least {min_inner_cap} "
             f"(MIN_INNER * 2**(MIN_REFINEMENTS - 1) + 1), got {max_inner!r}"
         )
-    if cand == base:
-        # The joint is symmetric under swapping the two options, so the triangle
-        # boundary has exactly half the mass: one half, from the identity this
-        # function documents. Measured before this guard: identical
-        # `Beta(1500,1)` (and `(0.01,0.01)`) returned `None` here while the
-        # independent form answered `0.5` — the documented anchor says the two
-        # must agree, so a grid must not get a vote on it.
-        return 0.5
 
     forward, forward_why = _coupled_one(cand, base, coupling, tol, max_nodes, max_inner)
     # The joint is the same object with the two options renamed, so the two

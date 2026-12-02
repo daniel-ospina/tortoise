@@ -480,6 +480,52 @@ def _ident_cap_floor_both_ways() -> tuple[float, float, float]:
     return float(agreed), float(len(checks)), 0.0
 
 
+def _ident_identity_precedes_cap() -> tuple[float, float, float]:
+    """The symmetry identity answers BEFORE either form's cap guard — and the caps still fire.
+
+    ⛔ A certainty is not a budget question. An identical-belief pair is `0.5` by symmetry, and
+    both forms' comments state the rule: *"an identity needs no grid, so no node budget can make
+    it unanswerable"* (independent) / *"a grid must not get a vote on it"* (coupled). The
+    coupled form nevertheless guarded its caps FIRST, so `((1,1),(1,1), max_nodes=1)` raised
+    `ValueError` on a certainty the independent form answered `0.5` for at `max_nodes=0` — a
+    FALSE BLOCK, and a divergence between two forms whose docstring states the identical-beliefs
+    anchor unconditionally.
+
+    ⛔ BOTH halves are asserted. A row checking only the exemption would stay green if someone
+    deleted the cap guards outright, and a row using only the symmetric pair would pass on a
+    guard that had been moved rather than kept.
+    """
+    pair = ((1.0, 1.0), (1.0, 1.0))
+    exempt = (
+        (probability_of_superiority, {"max_nodes": 0}),
+        (probability_of_superiority, {"max_nodes": 1}),
+        (coupled_probability_of_superiority, {"max_nodes": 1}),
+        (coupled_probability_of_superiority, {"max_inner": 1}),
+    )
+    # A NON-identical pair must still hit the same caps: the exemption is about the identity,
+    # never about the budget.
+    fixture = ((8.1, 1.9), (5.4, 4.6))
+    capped = (
+        (probability_of_superiority, {"max_nodes": 32}),
+        (coupled_probability_of_superiority, {"max_nodes": 64}),
+        (coupled_probability_of_superiority, {"max_inner": 128}),
+    )
+    agreed = 0
+    for fn, kwargs in exempt:
+        try:
+            value = fn(*pair, **kwargs)
+        except Exception:  # a raise here is the defect this row exists to catch
+            continue
+        if isinstance(value, float) and value == 0.5:
+            agreed += 1
+    for fn, kwargs in capped:
+        try:
+            fn(fixture[0], fixture[1], **kwargs)
+        except ValueError:
+            agreed += 1
+    return float(agreed), float(len(exempt) + len(capped)), 0.0
+
+
 def _ident_bar_policy(candidate, baseline) -> tuple[float, float, float]:
     """``leader_credible`` must honour the CALLER's bar, not a baked-in one.
 
@@ -852,9 +898,14 @@ SCENARIOS: list[Scenario] = [
             "integer parameters -> exact rational. The candidate's RAW weight sum is "
             "2**1499/1500 = 1.17e448, past the double range, so `inf/inf` makes the naive "
             "normalised recipe return nan and a `min(1,max(0,x))` clamp turn that into 0.0 "
-            "— a certain winner reported as certainly not credible."
+            "— a certain winner reported as certainly not credible. The tolerance is "
+            "`1e-12`, not `1e-7`, for the SAME reason its baseline-side sibling gives: the "
+            "surviving orientation resolves this value to ~1.8e-17 absolute error, so "
+            "`1e-12` still admits the real module, while an UPPER clamp to exactly `1.0` "
+            "sits 7.07e-9 away (`1 - 0.9999999929313823`) and a `1e-7` tolerance exceeds "
+            "that signal, so the row could not redden it."
         ),
-        tol=1e-7,
+        tol=1e-12,
         bug_class_catcher=True,
     ),
     Scenario(
@@ -1294,6 +1345,26 @@ SCENARIOS: list[Scenario] = [
         tol=0.0,
         label_check=False,
     ),
+    Scenario(
+        name="identity-precedes-the-cap-in-both-forms",
+        candidate=(1.0, 1.0),
+        baseline=(1.0, 1.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ a symmetry identity is not a budget question, so it must be answered before "
+            "either form's cap guard — and the two forms must agree on that. The coupled form "
+            "guarded its caps first and raised `ValueError` on `((1,1),(1,1))` at "
+            "`max_nodes=1`, while the independent form answered `0.5` for the same pair at "
+            "`max_nodes=0`; the docstring states the identical-beliefs anchor unconditionally, "
+            "so the raise was the defect and both forms answer `0.5` now. The same row also "
+            "requires the caps to STILL fire on a non-identical pair, so moving the guards "
+            "cannot pass it. Derived from the identity `P(X>X) = 1/2` — no quadrature, no grid."
+        ),
+        identity=_ident_identity_precedes_cap,
+        tol=0.0,
+        label_check=False,
+    ),
     # ── the "the two orientations disagree" refusal, in BOTH forms ───────────
     Scenario(
         name="orientation-disagreement-refused-independent",
@@ -1554,7 +1625,13 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:  # a recipe that cannot produce the number at all
                     misses.append(f"{scenario.name} (raised {type(exc).__name__})")
                     continue
-                if abs(got - float(scenario.expected)) > scenario.tol:
+                # ⛔ POLARITY, not `>`. `abs(nan - expected) > tol` is FALSE, so a legacy
+                # recipe returning NaN was silently counted as a PASS and dropped from the
+                # demonstrator — the one number this section exists to show failing (the
+                # `inf/inf` -> NaN of TRAP 4, the raw weight sum overflowing: e.g.
+                # `(1500,1)` against `(2,3)` at a fixed n=8) simply vanished. `not (a <= tol)`
+                # makes NaN a miss, which is the same allow-list polarity `_evaluate` uses.
+                if not (abs(got - float(scenario.expected)) <= scenario.tol):
                     misses.append(
                         f"{scenario.name}: {got:.6g} vs {scenario.expected:.6g}"
                     )

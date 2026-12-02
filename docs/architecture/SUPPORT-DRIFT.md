@@ -573,7 +573,13 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   TIGHTEN only, floored at 33** (the coupled form: `65` for `max_nodes` and `129` for `max_inner`): the
   doubling CLAMPS at the cap, so a smaller cap makes the loop compare a grid with ITSELF and report a
   vacuous convergence — a cap below the floor raises `ValueError` rather than silently answering `None`
-  for every pair. ⛔ **And never believe that test on the
+  for every pair it can still be asked about. ⛔ **The one pair it cannot be asked about is the symmetric
+  one**: an identical-belief pair is answered `0.5` by the symmetry identity BEFORE any cap or grid is
+  consulted, in BOTH forms, so no node budget can make a certainty unanswerable and the guard never
+  turns a certainty into a `ValueError`. That exemption PINS the order of each form's checks — identity
+  first, cap guard second — and the two forms must agree on it: the coupled form once guarded its caps
+  first and raised on `((1,1),(1,1))` at `max_nodes=1`, while the independent form answered `0.5` for
+  the same pair at `max_nodes=0`. Both answer `0.5` now. ⛔ **And never believe that test on the
   first few doublings.** Two consecutive estimates can both be ≈0 whose *difference* satisfies the
   test while the answer is `1e-3`: on `(3,1)` vs `(6000,3)` the `n=8` estimate is `3e-40` and `n=16`
   is `7e-12`, so the pair "converged" at `n=16` and returned a value `2e8` times too small — a step
@@ -586,10 +592,15 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   against `baseline=Beta(N,1)`, whose truth is `12/((N+3)(N+4))` exactly, the sequence climbs
   `1.2e-151 → 7.6e-46 → 1.5e-16 → 1.4e-9 → 1.3e-8` and the floor was satisfied at `n=64` on
   `1.486618e-16` — 9e7 times too small. `tol` is the instrument's RESOLUTION: a probability that
-  cannot be shown to exceed it is not reported at all, which also refuses the deeper climbs
-  (`N=60000` returned `2.08e-12` for a truth of `3.33e-9`, `N=300000` returned `4.8e-35` for
-  `1.33e-10`). An exactly symmetric pair is still answered `0.5` by the identity, before any grid is
-  built, so the refusal never swallows a certainty.
+  cannot be shown to exceed it is not reported at all, which also refuses the deeper climbs (`N=60000`
+  stops at `n=64` on `1.5476e-27` for a truth of `3.33e-9`, `N=300000` at `n=64` on `2.1347e-115` for
+  `1.33e-10`). ⛔ Those are the values THIS loop stops on, at `MIN_NODES * 2**MIN_REFINEMENTS` —
+  `n=64`, the first order at which the `MIN_REFINEMENTS` doublings have passed. The
+  `2.08e-12` and `4.8e-35` that an earlier revision of this recipe quoted are what a version spending
+  one extra, FINER confirmation grid stopped on at `n=128` — history, and the `1600x` ratio is that
+  pair's; do not graft either onto the current accept point. An exactly symmetric pair is still
+  answered `0.5` by the identity, before any grid or cap is consulted, so the refusal never swallows a
+  certainty.
   ⛔ The steep `Beta(0.5,0.5)` pair does **not**
   converge and is not assigned a residual: it refuses in BOTH orientations (no `n ≤ 512` certifies it),
   which is why the cap is paired with a refusal rather than with a number.
