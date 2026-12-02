@@ -219,6 +219,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     ("docs/00_index.md", '`sdk.py:28907` at this head', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28907`), so any non-NULL', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29271`', _SDK, 29271, "result = apply_entity_merge("),
+    # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
+    # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
+    # `sdk.py:28635`, which is the filter at NO head measured here (`main`'s is `28870`, this head's is
+    # `28907`) — stale on `main` BEFORE this branch's own `+129`, so the two re-points above left a
+    # reader following the index chain at `# CORRECTS chain so the timeline keeps the outdated belief`.
+    # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
+    # above exist — a re-pointed cite with no row reds nothing and ships green.
+    (_EV, '`sdk.py:28907`', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
     # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
@@ -317,7 +325,10 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     documented ADDITION only, never with a deletion.
     """
     docs = {row[0] for row in _PINS}
-    assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997}
+    # `_EV` joins at the de-conflict (`#14943`): the D-1 filter's THIRD address lives in
+    # `tortoise/entity_verdict.py:46`, the bullet the `docs/00_index.md` row sends a reader to, so the
+    # document set widens by that source file rather than by a new `docs/` path.
+    assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV}
     # 119 -> 21 at the test-bureaucracy cut: 101 of the 119 rows held at `origin/main`
     # `0fbfbb5b210c` pinned the deleted
     # `CAPABILITY-PLACEMENT-AUDIT.md` (counted BY DOCUMENT, which is why the number is larger than
@@ -344,8 +355,10 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 26 -> 28 on #14737 (final review, P3): the `_M3_BRIEF` §6.2 pair cited `SEARCH-ARCHITECTURE.md`
     # `:247`/`:268` for sentences that live at `:315`/`:336` — no row existed for either, so the
     # mis-cite shipped green inside a merge commit claiming every cite re-verified.
-    assert len(_PINS) == 28, (
-        f"_PINS carries {len(_PINS)} rows, not 28 — a re-pointed cite was added or dropped without "
+    # 28 -> 29 at the `#14943` de-conflict: the D-1 filter's third address (`entity_verdict.py:46`)
+    # was stale on `main` and had NO row, so re-pointing it alone would have shipped green.
+    assert len(_PINS) == 29, (
+        f"_PINS carries {len(_PINS)} rows, not 29 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
