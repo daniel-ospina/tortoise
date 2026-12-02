@@ -4,10 +4,16 @@
 approved 27 is removed, not forwarded). FOUR suites went with it —
 `test_12500_query_args_dropped`, `test_12372_entity_type_dropped`,
 `test_12455_text_filters_dropped`, `test_12582_kind_typeerror` — because each pinned an
-ARGUMENT SURFACE of that one handler
-(`filters=`, `text=`, `page=`, `entity_type=` on a structural read) which no longer exists:
-`search_knowledge` does not accept those arguments, so the defect each one forbade is no
-longer expressible on the surface rather than fixed somewhere else and left untested.
+ARGUMENT SURFACE of that one handler (`filters=`, `text=`, `page=`, `entity_type=` on a
+structural read). ⛔ TWO of those surfaces are genuinely gone (`text=`, `page=`: the
+destination speaks `query=`/`offset=`/`limit=` and has no page spelling), but the other
+two are NOT: `search_knowledge` DECLARES `entity_type` and takes `**filters`, so the
+premise this paragraph first shipped with ("`search_knowledge` does not accept those
+arguments") was false, and the defects were expressible again — measured, #12372's
+`total` 15842 served to an `entity_type="operator"` request. Round 2 of this batch's
+review caught it: the #12372 and #12455 refusals were CARRIED into `search_knowledge` in
+the same change, and are pinned at the bottom of this file. Deleting a suite is only
+honest with that replacement in the tree.
 ⛔ `test_10602_query_limit_bound` did NOT go: it held three subjects that were never about
 the door (a census doc, the served skills, the retirement map), and those stayed in that
 file. Its twelve door-bound cases left, and the half of the invariant that outlived the
@@ -15,8 +21,8 @@ door is pinned HERE (below) — the two files are a pair, not a handoff (#11609 
 review, finding 6, corrected against the tree: this paragraph used to count five gone and
 list the file that is still on it).
 
-⛔ This file is what makes that deletion honest. It pins the three invariants that were
-NOT about the door's spelling, at the destination that now carries them:
+⛔ This file is what makes that deletion honest. It pins the invariants that were NOT
+about the door's spelling, at the destination that now carries them:
 
   1. **#10602 — the exact read is BOUNDED.** The door's binding was corrected from
      `sdk.query` (no `LIMIT` in its Cypher: the whole 15,708-row label, -32009 at the 10 s
@@ -27,6 +33,13 @@ NOT about the door's spelling, at the destination that now carries them:
      wrong-empty class (#6146) stays closed on the read that replaced it.
   3. **One hop.** Both retired pointers name a LIVE tool with the discriminator that selects
      the arm, and the two still-served aliases answer through it.
+  4. **#12372 — a non-Point `entity_type` is REFUSED on the arms that cannot serve it.**
+     `full_text` and `tag` read the Point population through accessors that take no entity
+     type, so a non-Point request must be refused rather than served as Points.
+  5. **#12455 — `filters=` on the `tag` arm is REFUSED.** `_query_points_by_tag` takes the
+     tag alone; the `full_text` arm forwards `**filters` to `list_knowledge`, so only the
+     tag arm can drop them. Both halves are pinned, so the refusal cannot widen into a read
+     that works.
 
 Each test is written to fail if the property is removed, not to restate the implementation:
 `1` reads the call the arm actually makes, `2` reads the refusal AND the empty call log,
@@ -174,6 +187,94 @@ class TestANonStringKindIsRefused:
             f"kind={absent!r} is the shipped spelling of 'absent' and must be served: "
             f"{result!r}")
         assert calls, "the read never happened, so 'served' was not measured"
+
+
+class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
+    """#12372 / #12455 carried here from the archived `tortoise_query`.
+
+    The batch that archived the door deleted `test_12372_entity_type_dropped.py` and
+    `test_12455_text_filters_dropped.py` on the premise that `search_knowledge` "does
+    not accept those arguments". It DOES accept both — `entity_type` is a declared
+    parameter and `**filters` takes the rest — so without these cases each defect is
+    expressible again, on the surface every migrated caller was pointed at. Measured
+    where this class was written: `mode="full_text"`/`"tag"` with
+    `entity_type="operator"` served the Points population (`total` 15842 — the #12372
+    signature), and `mode="tag"` with `status="live"` returned every tagged row.
+
+    Test doctrine (Class B): each case states the value whose presence makes it fail,
+    and the fixture is reached (the read stub records that it ran or did not).
+    """
+
+    @staticmethod
+    def _probe(monkeypatch):
+        """A read-free SDK: the refusal arms must fire before any accessor runs."""
+        from tortoise import sdk as sdk_module
+
+        probe = object.__new__(sdk_module.TortoiseSDK)  # no graph: the guard is pure state
+        reads: list = []
+        probe.list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
+            reads.append(("list_knowledge", kw))
+            or {"results": [], "total": 0, "hasMore": False})
+        probe._query_points_by_tag = lambda *a, **kw: (  # type: ignore[method-assign]
+            reads.append(("_query_points_by_tag", kw)) or [])
+        monkeypatch.setattr(sdk_module, "_ledger_record", lambda *a, **kw: None)
+        return probe, reads
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("bad", ["operator", "event", "source", "document"])
+    def test_a_non_point_entity_type_is_refused(self, monkeypatch, mode, bad):
+        probe, reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError, match="cannot be applied on mode="):
+            probe.search_knowledge(mode=mode, tag="t", entity_type=bad)
+        assert reads == [], (
+            f"entity_type={bad!r} on mode={mode!r} must be REFUSED before the read — "
+            f"a non-Point request that reaches the accessor is served as Points with an "
+            f"authoritative total (#12372): {reads!r}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    def test_the_point_spelling_and_absence_stay_served(self, monkeypatch, mode):
+        """The other half: `entity_type="point"` is the default and an OMITTED value is
+        its shipped spelling, so the refusal above must not widen into either."""
+        probe, reads = self._probe(monkeypatch)
+        for spelling in ("point", "", None):
+            probe.search_knowledge(mode=mode, tag="t", entity_type=spelling)
+        probe.search_knowledge(mode=mode, tag="t")
+        assert len(reads) == 4, (
+            f"the entity_type refusal widened into a served spelling on mode={mode!r}: "
+            f"{reads!r}")
+
+    def test_filters_on_the_tag_arm_are_refused(self, monkeypatch):
+        probe, reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError, match="filters cannot be applied on mode='tag'"):
+            probe.search_knowledge(mode="tag", tag="t", status="live")
+        assert reads == [], (
+            "a filter the tag arm cannot apply must be refused, not dropped: the whole "
+            f"tag population would be served as if it had applied (#12455): {reads!r}")
+
+    def test_filters_on_the_full_text_arm_are_forwarded(self, monkeypatch):
+        """`list_knowledge` takes `**filters`, so refusing there would be a false block."""
+        probe, reads = self._probe(monkeypatch)
+        probe.search_knowledge(mode="full_text", status="live")
+        assert reads and reads[0][1].get("status") == "live", (
+            "the full_text arm forwards filters to `list_knowledge`; a refusal here "
+            f"would block a read that works: {reads!r}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("knob", [{"min_confidence": 0.5}, {"order_by": "date"}])
+    def test_the_confidence_and_order_carry_is_pinned(self, monkeypatch, mode, knob):
+        """#12500's refusal moved here in the same batch — pinned at last (round 2, P2)."""
+        probe, reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError, match="cannot be applied on"):
+            probe.search_knowledge(mode=mode, tag="t", **knob)
+        assert reads == [], f"{knob!r} was dropped instead of refused: {reads!r}"
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    def test_the_confidence_defaults_stay_served(self, monkeypatch, mode):
+        probe, reads = self._probe(monkeypatch)
+        probe.search_knowledge(mode=mode, tag="t", min_confidence=0.0,
+                               order_by="relevance")
+        assert len(reads) == 1, (
+            f"the '#12500 not set' spellings must stay served on mode={mode!r}: {reads!r}")
 
 
 # ── 3. one hop, and the aliases answer through it ────────────────────────────────────────

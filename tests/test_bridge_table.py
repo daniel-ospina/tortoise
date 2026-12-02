@@ -908,7 +908,7 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
         f"#11609 removed; got {sorted(REMOVED_IN_BATCH_1)}"
     )
 
-    # ⛔ #11609 lane P12 ARCHIVED the three doors whose destination is not an MCP
+    # ⛔ #11609 lane P12 ARCHIVED two of the batch's three doors — the ones whose destination is not an MCP
     # door at all (`tenancy:` / `sdk:` are a router and an SDK method). They are
     # `REMOVED` with no destination, so their reasons live HERE — the map that
     # survives the registry key — exactly as batch 1's do. Pinned by NAME, not by
