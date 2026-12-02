@@ -1,17 +1,19 @@
 // commentFreeSource — the comment stripper the MOUNT CENSUS in
 // `overviewSettings.test.js` reads `main.jsx` with.
 //
-// ⛔ SCOPE, MEASURED RATHER THAN ASSUMED (#14959 review P2): this module has
-// TWO call sites, both in `overviewSettings.test.js` (`:36` for the mount census,
-// `:76` for `cardsBlock()`, which strips inside the helper because the whitelist
-// test hands it scratch-mutated text). Nothing else under `src/` imports it. The
-// package's other mount-pin suite, `integrationsGridRender.test.js`, does NOT use
-// this module: PR #14960 (`22e8bd1ad4a3`, on `main`) moved those rows onto the
-// Babel AST — a comment parses to a `JSXEmptyExpression`, never a `JSXElement`, so
-// it cannot even be SELECTED as a mount — and reads its remaining text through
-// the offset-free `testSupport.js::stripComments`. #14960 did not convert the
-// POPULATION COUNTS this module serves, which read raw `src`, slice it and index
-// into it; those are what it exists for.
+// ⛔ SCOPE, MEASURED RATHER THAN ASSUMED (#14959 review P2). The consumers are two
+// call sites in `overviewSettings.test.js` — `:36` for the mount census and `:76`
+// inside `cardsBlock()`, which strips there because the whitelist test hands it
+// scratch-mutated text — plus its own test (`commentFreeSource.test.js`, 7 call
+// sites). Nothing else under `src/` consumes it. This note read "how the mount pins
+// in this package read `main.jsx`" until the rebase, and that WAS true when it was
+// written: the other mount-pin suite, `integrationsGridRender.test.js`, used to be
+// a consumer and stopped being one when #14960 (`22e8bd1ad4a3`, on `main`) moved
+// those rows onto the Babel AST — a comment parses to a `JSXEmptyExpression`, never
+// a `JSXElement`, so it cannot even be SELECTED as a mount — and reads its
+// remaining text through the offset-free `testSupport.js::stripComments`. #14960
+// did not convert the POPULATION COUNTS, which read raw `src`, slice it and index
+// into it; those are what this module exists for.
 //
 // ⛔ WHY A PIN LIKE THAT NEEDS STRIPPING AT ALL (#14907 review rounds 2-5, each
 // measured). The always-run gates in this package are SOURCE PINS: they read

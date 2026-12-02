@@ -448,16 +448,20 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
   // announcement (`the label reverted`, in the announcement test; `the flash
   // must still be up for this to be a test of the window`, in the re-press test).
-  // ⛔ NO LINE NUMBERS, AND THAT IS THE FIX (#14959 review, three times): the
-  // first version cited `:402`/`:325`, which had drifted by +49; the second cited
-  // the then-current `:451`/`:374`, which the `stays` helper this same commit
-  // added above them moved again — by the time it was written, `:451` was a
-  // comment inside the re-press test and `:374` was the `finally` brace INSIDE the
-  // unmount test (that test closes on the next line, `:375`). The third reading
-  // corrected that off-by-one, which is the point: three attempts, three
-  // corrections, all of them in a paragraph about citation accuracy. A number that
-  // rots as it is typed is not evidence, so the ASSERTION TEXT is the anchor now
-  // and there is no number left to go stale.
+  // ⛔ NO LINE NUMBERS, AND THE HISTORY IS WHY (#14959 review, FOUR rounds on this
+  // one paragraph). It cited `:402`/`:325`; a review found them +49 out. The fix
+  // renumbered to `:451`/`:374` — the true values at the PARENT commit, already
+  // wrong at the head that wrote them because the same commit inserted lines above.
+  // The next review then found the replacement's own characterisation off by one
+  // (`:374` was the `finally` brace inside the unmount test; that test closes on
+  // the following line), and the one after found that the companion clause —
+  // "`:451` was a comment inside the re-press test" — was true at NO head at all.
+  //
+  // That is the whole argument, and it needs no residual numbers: a comment that
+  // carries a line number is a SECOND COPY of a fact the file already owns, so it
+  // is stale the moment anything above it moves — including in the commit that
+  // writes it, and including in the commit that fixes it. The ASSERTION TEXT was
+  // always the anchor; it is now the only one.
   // Both are LABEL assertions inside tests whose SUBJECT is the
   // announcement: what was missing is a test whose subject is the visible
   // control (the button's `aria-label` is deliberately constant, so this label is
