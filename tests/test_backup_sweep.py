@@ -2013,6 +2013,36 @@ def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj
         assert read_graph_state(store, "team_x", "default")["node_count"] == 0
 
 
+def test_sweep_parsed_empty_graph_key_does_not_mask_a_corrupt_mirror(shared_proj):
+    """#12136 (review P2 on `e3c8e5f9ee`): the probe must walk the READ's chain.
+
+    `read_graph_state` returns the first key that parses to a TRUTHY dict and
+    only THEN falls through to the org mirror. The probe returned on the first
+    key that merely DOWNLOADED, so this shape disagreed with the read:
+    `graph = b"{}"` (parsed-empty ⇒ the read falls through), `mirror = b"{"`
+    (truncated) ⇒ the read gets `{}` from the mirror and returns it, while the
+    probe stopped at the per-graph key and reported `False`. `prior` was falsy
+    with `unusable_fields` False, so a 0-node sweep took `empty_skipped` in
+    silence on every later sweep — that branch never writes state, so the
+    corrupt mirror was never replaced.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{}")
+        store.upload(f"{backup_sweep._TEAM_STATE_PREFIX}team_x/state.json", b"{")
+        assert backup_sweep.read_graph_state(store, "team_x", "default") == {}
+        assert backup_sweep._state_object_present_but_unparsable(
+            store, "team_x", "default") is True
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", (
+            res["results"]["team_x"])
+
+
 def test_state_object_probe_does_not_claim_presence_on_a_storage_fault(
         shared_proj):
     """#12136 (review round 5): presence-UNKNOWN must not be reported as PRESENT.

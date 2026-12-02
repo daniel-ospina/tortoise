@@ -952,6 +952,7 @@ def _state_object_present_but_unparsable(storage, org_id: str, graph_id: str) ->
     keys = [_graph_state_key(org_id, graph_id)]
     if graph_id == "default":
         keys.append(f"{_TEAM_STATE_PREFIX}{org_id}/state.json")
+    unparsable = False
     for key in keys:
         try:
             raw = storage.download(key)
@@ -974,8 +975,36 @@ def _state_object_present_but_unparsable(storage, org_id: str, graph_id: str) ->
             # genuinely corrupt shapes are still caught — by the parse below,
             # which now runs on the bytes this probe already had to fetch.
             continue
-        return _object_is_unparsable(raw)
-    return False
+        # ⛔ WALK THE CHAIN AS THE READ DOES (#12136 review P2). `read_graph_state`
+        # returns the FIRST key that parses to a TRUTHY dict, and only then falls
+        # through to the next one; returning on the first key that merely
+        # DOWNLOADS disagreed about which keys form the baseline. Measured:
+        # `graph = b"{}"`, `mirror = b"{"` ⇒ the read falls through, gets `{}`
+        # from the truncated mirror and returns `{}`, while the probe stopped at
+        # the per-graph key (`{}` parses ⇒ False) — so `prior` was falsy with
+        # `unusable_fields` False and a 0-node sweep took `empty_skipped` in
+        # SILENCE, on every later sweep, because that branch never writes state.
+        # A parsed-EMPTY object therefore contributes nothing here either.
+        if _object_is_unparsable(raw):
+            unparsable = True
+            continue
+        if _object_is_truthy_object(raw):
+            return False
+    return unparsable
+
+
+def _object_is_truthy_object(raw: Any) -> bool:
+    """Whether these bytes parse to a NON-EMPTY JSON object.
+
+    The other half of :func:`_object_is_unparsable`: together they say which of
+    ``_read_json``'s two answers a key produced, so a caller can walk the read
+    chain (``state = _read_json(k); if state or …: return state``) exactly.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(parsed, dict) and bool(parsed)
 
 
 def _object_is_unparsable(raw: Any) -> bool:
