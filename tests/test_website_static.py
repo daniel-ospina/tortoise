@@ -5025,9 +5025,6 @@ class TestProductRootMarkerContract:
                  "the poll's attempt budget. A `1`/`2` budget checks one or two "
                  "instants and reds a deploy that is still propagating, while "
                  "the step comment still promises ~10 minutes"),
-                (("sleep 30",),
-                 "the poll's inter-attempt wait. A shorter sleep turns the "
-                 "documented ~10-minute budget into seconds"),
                 (("for attempt in 1 2 3", "for attempt in {1..3}"),
                  "the preflight's 3 bounded attempts. One attempt reds a correct "
                  "deploy on a single blip — the class this PR removes. "
@@ -5044,6 +5041,80 @@ class TestProductRootMarkerContract:
                 "tokens after joining continuations and stripping a trailing "
                 "`# …`, so a comment or a re-spacing of the same loop is not a "
                 "budget change, and `sleep 300` is not `sleep 30`.")
+
+        # ⛔ ANCHORED, NOT SEARCHED (measured, and reproduced here). The literals
+        # above are only as good as WHERE they are found, and a body-wide search
+        # is satisfied by a decoy: narrow the poll's loop to `for i in 1; do` AND
+        # insert `for i in $(seq 1 $MAX_ATTEMPTS); do :; done` into the preflight
+        # (or into a dead `if false` branch INSIDE the poll), and the search above
+        # stays GREEN over exactly the false PASS it exists to refuse — driven,
+        # the step exited 0 after ONE attempt with no `::error::`.
+        # So each literal is graded on the ONE line that SPENDS it, and that line
+        # must be unique in its own step: a second copy anywhere is a decoy.
+        def _spoken_line(ln: str) -> str:
+            """One canonical spelling for token comparison (`;` as a separator)."""
+            return " ".join(_spoken(ln).replace(";", " ").split())
+
+        def _only_index(lines: list[str], pattern: str, what: str) -> int:
+            hits = [i for i, ln in enumerate(lines) if re.search(pattern, ln)]
+            assert len(hits) == 1, (
+                f"the {what} is not exactly one line of its own step "
+                f"(found {len(hits)}: {[lines[i] for i in hits]}). A second "
+                "line — a decoy in this step, or the same statement copied into "
+                "the sibling step — satisfies a body-wide search while the REAL "
+                "statement is narrowed: the inert-enforcer false PASS these "
+                "pins refuse.")
+            return hits[0]
+
+        _poll_loop_at = _only_index(
+            poll_lines, r"^for\s+i\s+in\b", "poll's attempt loop")
+        assert _carries("for i in $(seq 1 $MAX_ATTEMPTS); do",
+                        [_spoken_line(poll_lines[_poll_loop_at])]), (
+            "the poll's attempt loop is not "
+            f"`for i in $(seq 1 $MAX_ATTEMPTS); do` "
+            f"(found {poll_lines[_poll_loop_at]!r}). Narrowing it (e.g. "
+            "`for i in 1; do`) leaves `MAX_ATTEMPTS=20` intact and makes `$i` "
+            "unable to REACH it, so the only fail-closed arm never fires and the "
+            "step exits 0 with no `::error::` — measured: exit 0 after one "
+            "attempt, no annotation, every other pin green.")
+        _budget_at = _only_index(
+            poll_lines, r"^MAX_ATTEMPTS=", "poll's `MAX_ATTEMPTS` budget")
+        assert _carries("MAX_ATTEMPTS=20",
+                        [_spoken_line(poll_lines[_budget_at])]), (
+            "the poll's attempt budget is not `MAX_ATTEMPTS=20` "
+            f"(found {poll_lines[_budget_at]!r}). A `1`/`2` budget checks one or "
+            "two instants and reds a deploy that is still propagating, while "
+            "the step comment still promises ~10 minutes.")
+        # The WAIT is graded by POSITION, not by the tokens appearing somewhere:
+        # `sleep 30 &` keeps both tokens and returns immediately — measured wall
+        # 1.0 s against the committed 570.7 s, with every pin green — and the
+        # body's last statement is the only place the wait does its job.
+        _done_at = _only_index(poll_lines, r"^done$", "poll's loop terminator")
+        _wait = _spoken_line(poll_lines[_done_at - 1])
+        assert _wait == "sleep 30", (
+            "the poll's inter-attempt wait is not the loop body's last statement, "
+            f"as a plain blocking `sleep 30` (found {poll_lines[_done_at - 1]!r}). "
+            "A shorter or BACKGROUNDED wait (`sleep 30 &`, `timeout 1 sleep 30`, "
+            "or the sleep moved after `done`) turns the documented ~10-minute "
+            "budget into seconds while the step comment still promises it — "
+            "measured: `sleep 30 &` spent 1.0 s where the committed step spent "
+            "570.7 s.")
+        _pre_loop_at = _only_index(
+            pre_lines, r"^for\s+attempt\s+in\b", "preflight's attempt loop")
+        _pre_loop = _spoken_line(pre_lines[_pre_loop_at])
+        assert any(_carries(lit, [_pre_loop])
+                   for lit in ("for attempt in 1 2 3",
+                               "for attempt in {1..3}")), (
+            "the preflight's attempt loop is not three attempts "
+            f"(found {pre_lines[_pre_loop_at]!r}; `{{1..3}}` is the same three "
+            "and is accepted). One attempt reds a correct deploy on a single "
+            "blip — the class this PR removes.")
+        _pre_wait_at = _only_index(
+            pre_lines, r"\bsleep\s+5\b", "preflight's inter-attempt wait")
+        assert _carries("sleep 5", [_spoken_line(pre_lines[_pre_wait_at])]), (
+            "the preflight's inter-attempt wait is not `sleep 5` "
+            f"(found {pre_lines[_pre_wait_at]!r}), which is what its comment "
+            "promises ('3 attempts, 5s').")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
