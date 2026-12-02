@@ -152,14 +152,21 @@ function staticAttributeValue(openingElement, name) {
   // `role={undefined}` to the sr-only region left this file 16/16 GREEN while
   // esbuild emitted `{ className: 'sr-only', role: 'status', role: void 0, … }`,
   // i.e. the live region had NO role and the row said `role=status`.
+  //
+  // A BOOLEAN LITERAL is rendered as its string form too, so `aria-modal={true}`
+  // (the idiomatic React spelling, which emits `aria-modal="true"`) is the same
+  // value as `aria-modal="true"`, and `autoFocus={false}` is a value a caller can
+  // refuse (#14960 cycle 9 P2: `aria-modal={true}` reddened the dialog row).
   const attr = openingElement.attributes
     .filter((a) => a.type === 'JSXAttribute' && a.name && a.name.name === name)
     .pop()
   const value = attr && attr.value
   if (!value) return null
   if (value.type === 'StringLiteral') return value.value
-  if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
-    return value.expression.value
+  if (value.type === 'JSXExpressionContainer') {
+    const expr = value.expression
+    if (expr.type === 'StringLiteral') return expr.value
+    if (expr.type === 'BooleanLiteral') return expr.value ? 'true' : 'false'
   }
   return null
 }
@@ -450,20 +457,24 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // class AND by the child it renders (`main.jsx` has another `.sr-only` span —
   // the copy-outcome region — so the class alone graded the wrong one, measured),
   // and its attributes are asserted independently off the opening tag.
+  // ⛔ AND NOT BY TAG (#14960 cycle 9 P2): this selector named `span`, so renaming
+  // the region to `<div>` with every attribute and the child untouched reddened
+  // the row — while the dialog, converted one function up, tolerated exactly that
+  // rename. `jsxElementsWhere()` is the tag-agnostic walk the dialog uses.
   // ⛔ THE COUNT IS ASSERTED, not assumed (#14960 review): `.find()` takes the FIRST
   // match, so a SECOND `.sr-only` region that also renders `{wizardStepAnnounce}`
   // — a duplicate live-region announcement — silently re-points this row and the
   // real span can lose `role`/`aria-live` with the test GREEN (measured). This is
   // the same contract `gridOpening()` states for its own selector: uniqueness is
   // the caller's to assert.
-  const announcements = jsxElementsNamed(mainAst(), 'span').filter(({ node }) =>
+  const announcements = jsxElementsWhere((node) =>
     staticClassName(node.openingElement) === 'sr-only'
       && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}'))
   assert.equal(announcements.length, 1,
     "exactly one `.sr-only` region renders `{wizardStepAnnounce}`")
   const [announce] = announcements
-  const { openingElement } = announce.node
-  const spanEl = mainCode.slice(announce.node.start, announce.node.end)
+  const { openingElement } = announce
+  const spanEl = mainCode.slice(announce.start, announce.end)
   // ⛔ The two attributes are read OFF THE ELEMENT, not matched in a slice of its
   // tag: `/\brole="status"/` is satisfied by `data-role="status"`, so the live
   // region could lose its real ARIA role with the row GREEN (#14960 cycle 8 P2,
@@ -561,9 +572,11 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
     'labelled by the heading')
   // #8670: the handler now dispatches Tab (containment) AND Escape. The
   // Escape branch is unchanged in behaviour — closeComingSoon still runs on it —
-  // and the `else if` keeps Tab from falling through to it.
+  // and #14960 cycle 9 P2: `(?:else\s+)?if` because rewriting the branch as a
+  // separate `if` red the row while the behaviour was identical (Tab and Escape
+  // are disjoint keys); the pin names the BRANCH, not its joinery.
   assert.match(dialog,
-    /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?else if \(e\.key === 'Escape'\) closeComingSoon\(\)/,
+    /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\) closeComingSoon\(\)/,
     'Escape closes')
   // #8670: and the card owes the APG containment pair — a modal that announces
   // itself as one must contain its tab sequence.
@@ -576,14 +589,25 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // `autoFocus\s*\n\s*ref={comingSoonCloseRef}` regex reddened the row when the
   // two were reflowed onto ONE line with the behaviour identical (#14960 cycle 8
   // P2, measured). Reflow cannot move an attribute off its element.
+  //
+  // ⛔ PRESENT **AND NOT STATICALLY FALSE** (#14960 cycle 9 P2): presence alone let
+  // `autoFocus={false}` — a valid JSX attribute that DISABLES the focus move —
+  // keep this row GREEN (measured 16/16), and the pre-conversion text pin red it
+  // only as collateral of its newline requirement. A statically-false value IS
+  // the behaviour reverted, so it fails the message that names the behaviour.
   const closeButtons = jsxElementsWhere(
     (node) => attributeIdentifier(node, 'ref') === 'comingSoonCloseRef', dialogNode())
   assert.equal(closeButtons.length, 1,
     `exactly one element in the dialog owns \`comingSoonCloseRef\` — found ${closeButtons.length}`)
+  const closeButton = closeButtons[0].openingElement
   assert.ok(
-    closeButtons[0].openingElement.attributes.some(
+    closeButton.attributes.some(
       (a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'autoFocus'),
     'initial focus moves into the dialog (Close autoFocuses, #3513) — `autoFocus` must be an ATTRIBUTE of the element that owns the ref')
+  assert.notEqual(
+    staticAttributeValue(closeButton, 'autoFocus'), 'false',
+    'initial focus moves into the dialog (Close autoFocuses, #3513) — a STATICALLY FALSE '
+    + '`autoFocus` is the focus move turned off, not the behaviour this row names')
   // The two transitions below (and the restore) live in `MemorySources`'
   // EFFECTS, outside the dialog ELEMENT, so they are pinned over `mainCode`.
   // #3514 review P2: the recorded/failed controls do NOT get focus from
