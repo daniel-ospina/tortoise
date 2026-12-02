@@ -3178,10 +3178,14 @@ class TestMonospaceStackRendersAsAMonoFace:
 # That preflight splits its misses: no answer, or an answer that is not the 301
 # fixture (a stale CNAME onto the legacy project), is a `::warning::` + skip —
 # the tortoise-host half of the suite turns OFF, green (#657/#540: a stale
-# subdomain never reds the job). But once the 301 IS the canonical one, a target
-# that is not 200 or does not carry this marker is THIS deploy's artifact and is
-# an `::error::` — otherwise a deploy that shipped without the product page would
-# red nothing, since no unconditional test fetches that URL. The
+# subdomain never reds the job). The product URL's OWN 200 + marker, though, is
+# asserted BEFORE either warn-and-skip arm, unconditionally: it is THIS deploy's
+# artifact, and a miss there is an `::error::` — otherwise a deploy that shipped
+# without the product page would red nothing, since no unconditional test fetches
+# that URL. (Until this finding was fixed the marker check sat AFTER the skip
+# arms, so a stale subdomain switched it off: the false-PASS shape of #8605,
+# narrowed to one arm. `test_the_preflight_asserts_the_product_page_before_any_skip_arm`
+# below pins the ordering so it cannot come back.) The
 # pre-merge `legal-e2e` job (`.github/workflows/ci.yml`) DOES run
 # `tests/e2e/test_legal_pages.py`, against a local `wrangler pages dev` with
 # `TORTISE_HOST_CHECK=1` — but it reads the e2e constant only, never the
@@ -3190,10 +3194,12 @@ class TestMonospaceStackRendersAsAMonoFace:
 # tortoise-host tests skipped there too. Post-deploy, the preflight's marker is
 # EXERCISED against a served page by no pre-merge leg at all — the pin here
 # compares the literal, never the page. The two legs' miss branches therefore
-# differ, and only the pre-merge one is fail-open: a drifted marker SKIPS the
-# tortoise-host half green in `legal-e2e` (the local canary cannot tell a stale
-# constant from a real one), while post-deploy a marker miss AFTER the canonical
-# 301 is an `::error::` — the deploy's own artifact, not propagation. That gap
+# differ: a drifted marker SKIPS the tortoise-host half green in `legal-e2e` (the
+# local canary cannot tell a stale constant from a real one), while post-deploy a
+# marker miss is an `::error::` in EVERY case — the deploy's own artifact, never
+# propagation. The one thing still fail-open after deploy is the tortoise-host
+# 301 COMPARISON, and only while that subdomain is stale: the #657/#540 decision,
+# unchanged and not widened. That gap
 # is what the pre-merge leg lets through, so the change that breaks the marker is
 # the one whose PR-time verification quietly stops running (PR #8597 named this;
 # PR #9652 hit it again by replacing the hero `<h1>`, which WAS the marker) —
@@ -3252,11 +3258,14 @@ def _company_root_marker() -> str:
 
 
 def _deploy_preflight_marker() -> str:
-    """The literal the `verify-legal` host preflight greps the 301's TARGET for.
+    """The literal the `verify-legal` host preflight greps the PRODUCT URL for.
 
-    The preflight resolves `tortoise.premiselabs.co/`'s single 301 onto
-    `premiselabs.co/tortoise` (the ONE marketing host, #11762) and greps that
-    response — not the tortoise host's own root, which is a 301 with no body.
+    The preflight asserts `https://premiselabs.co/tortoise` (the ONE marketing
+    host's product URL, #11762) answers 200 carrying this marker, and does so
+    BEFORE either warn-and-skip propagation arm; it then requires
+    `tortoise.premiselabs.co/` to 301 onto exactly that URL. It greps the product
+    URL's response — not the tortoise host's own root, which is a 301 with no
+    body (the inert probe #8605 retired).
     """
     src = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8")
     line = next(
@@ -3269,6 +3278,34 @@ def _deploy_preflight_marker() -> str:
     match = re.search(r"grep\s+-qF\s+(['\"])(.+?)\1", line)
     assert match, f"cannot extract the preflight's root marker literal from: {line.strip()}"
     return match.group(2)
+
+
+def _deploy_preflight_body() -> str:
+    """The `verify-legal` host-preflight step's source, verbatim.
+
+    Sliced out of the committed workflow text rather than parsed as YAML: no
+    YAML library is imported here, and the shape this pin needs (line ORDER
+    inside one `run:` block) survives a 6-space step boundary.
+    """
+    lines = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    start = next(
+        (i for i, ln in enumerate(lines)
+         if ln.strip().startswith("- name: Host preflight")),
+        None)
+    assert start is not None, (
+        ".github/workflows/deploy-pages.yml has no `- name: Host preflight` "
+        "step — the post-deploy gate this contract pairs with moved or was "
+        "removed")
+    depth = len(lines[start]) - len(lines[start].lstrip())
+    end = next(
+        (i for i, ln in enumerate(lines[start + 1:], start + 1)
+         if ln.startswith(" " * depth + "- ")),
+        len(lines))
+    body = "\n".join(lines[start:end])
+    assert "ROOT_MARKER_FILE" in body, (
+        "the extracted `Host preflight` step carries no ROOT_MARKER_FILE — the "
+        "marker check this pin grades moved out of the step")
+    return body
 
 
 def _root_element(html: str, where: str = "website/product.html") -> str:
@@ -3453,8 +3490,85 @@ class TestProductRootMarkerContract:
             "tests/e2e/test_legal_pages.py disagree. Moving one without the "
             "other either reds the post-deploy suite on a correct page or "
             "turns its tortoise-host half off: the preflight only exports "
-            "TORTISE_HOST_CHECK=1 when its grep matches, and — once the 301 onto "
-            "premiselabs.co/tortoise is correct — a marker miss is an ::error::.")
+            "TORTISE_HOST_CHECK=1 when its grep matches, and a marker miss is "
+            "an ::error:: — asserted before both warn-and-skip propagation "
+            "arms, so a stale subdomain cannot switch it off.")
+
+    def test_the_preflight_asserts_the_product_page_before_any_skip_arm(self):
+        """The product page is asserted BEFORE the `exit 0` propagation arms.
+
+        Two facts, and a half-revert restores the #8605 false PASS by breaking
+        either one:
+
+        1. **Ordering.** The marker grep must come before the first `exit 0`.
+           With the propagation arms first, a stale subdomain exits 0 before the
+           product page is asserted, `TORTISE_HOST_CHECK` is never written and
+           nothing else in the job fetches the product URL — so a deploy that
+           shipped a missing or marker-less product page reports green.
+        2. **Fetch source.** The body written to `$ROOT_MARKER_FILE` must come
+           from the canonical product URL. Pointing it back at
+           `https://tortoise.premiselabs.co/` (the inert probe #8605 retired)
+           leaves `test_the_deploy_preflight_greps_the_same_marker` green while
+           grepping a 301's EMPTY body — a silent re-disarm.
+        """
+        body = _deploy_preflight_body()
+
+        # (2) The marker's body comes from the canonical product URL, named once.
+        canon = re.search(
+            r'^\s*CANONICAL_PRODUCT_URL="(https://[^"]+)"\s*$', body, re.M)
+        assert canon is not None, (
+            "the `Host preflight` step no longer binds CANONICAL_PRODUCT_URL. "
+            "This pin needs ONE named URL so the marker fetch, the redirect "
+            "comparison and the error text cannot drift apart.")
+        assert canon.group(1) == "https://premiselabs.co/tortoise", (
+            f"CANONICAL_PRODUCT_URL is {canon.group(1)!r}, not the company "
+            "product URL the tortoise host 301s onto (#11762)")
+        fetch = next(
+            (ln for ln in body.splitlines() if '-o "$ROOT_MARKER_FILE"' in ln),
+            None)
+        assert fetch is not None, (
+            'the `Host preflight` step no longer writes $ROOT_MARKER_FILE, so '
+            'there is no body for the marker check to grep')
+        assert '"$CANONICAL_PRODUCT_URL"' in fetch, (
+            "the marker body is fetched from somewhere other than "
+            f"$CANONICAL_PRODUCT_URL: {fetch.strip()!r}. A half-revert to the "
+            "tortoise host's own root greps a 301's EMPTY body and warns past "
+            "the miss — the exact inert probe #8605 retired — and nothing else "
+            "in the job fetches the product URL.")
+
+        # (1) The marker grep precedes the first warn-and-skip arm. Comment
+        # lines are dropped first: this step's own rationale quotes `exit 0`
+        # and `grep -qF`, and a prose mention must not be mistaken for the arm.
+        code = "\n".join(
+            ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+        grep_at = code.find("grep -qF")
+        assert grep_at != -1, (
+            "the `Host preflight` step has no `grep -qF` marker check")
+        skip_at = code.find("exit 0")
+        assert skip_at != -1, (
+            "the `Host preflight` step has no `exit 0` propagation arm. If the "
+            "#657/#540 warn-and-skip was deliberately replaced, delete this "
+            "pin's ordering half rather than weakening it.")
+        assert grep_at < skip_at, (
+            "the product-page marker check comes AFTER the first `exit 0` "
+            "propagation arm. A stale `tortoise.premiselabs.co` therefore exits "
+            "0 before the product page is ever asserted: `TORTISE_HOST_CHECK` "
+            "is never written and every fetch of that URL in the suite is under "
+            "@TORTOISE_HOST_SKIP, so a deploy that shipped a missing or "
+            "marker-less product page reports green — the #8605 false PASS, "
+            "narrowed to one arm. Hoist the product-page assertion above both "
+            "`exit 0` arms.")
+
+        # The hop probe still exists and still names the tortoise host, and the
+        # target it is compared against is the URL whose body was fetched.
+        assert "https://tortoise.premiselabs.co/" in body, (
+            "the `Host preflight` step no longer probes "
+            "tortoise.premiselabs.co/ — the 301 comparison this pin pairs with "
+            "has no subject")
+        assert '"$HOP_LOC" != "$CANONICAL_PRODUCT_URL"' in body, (
+            "the 301's target is no longer compared against "
+            "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
+            "whose 200 + marker this step actually fetched.")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""

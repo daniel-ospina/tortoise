@@ -1516,14 +1516,22 @@ jobs:
       #     CNAME onto the legacy project) is a PROPAGATION problem — `::warning::`
       #     and skip, because #657/#540 rule that a stale subdomain must never red
       #     this job;
-      #   - the host ANSWERS 301 but onto the wrong target, the 301's target is not
-      #     200, or the target carries no product root-marker — the host is
-      #     reachable and Function-backed, so these are THIS deploy's own artifact:
-      #     `::error::` + exit 1. Skipping there was the fail-open this gate exists
-      #     to prevent: the marker-miss branch used to warn, turn the eight
-      #     tortoise.* tests OFF and report green, and NO unconditional test in the
-      #     suite fetches `premiselabs.co/tortoise` with a 200 assertion — so a
-      #     deploy that shipped without the product page reddened nothing.
+      #   - the host ANSWERS 301 but onto the wrong target — the host is reachable
+      #     and Function-backed, so this is THIS deploy's own artifact:
+      #     `::error::` + exit 1.
+      #
+      # ⛔ THE PRODUCT PAGE IS ASSERTED FIRST, BEFORE EITHER PROPAGATION ARM, and
+      # that ordering is the whole point (a review finding of this change). Both
+      # propagation arms `exit 0` — so when the target-200 / marker assertions sat
+      # AFTER them they never ran on a stale subdomain, `TORTISE_HOST_CHECK` was
+      # never written, and nothing else in the job ever fetches this URL: every
+      # fetch of it in the suite is under `@TORTOISE_HOST_SKIP`. A deploy that
+      # shipped a missing or marker-less product page therefore reported green
+      # whenever the subdomain was stale — the same false-PASS shape as #8605,
+      # narrowed to one arm. Hoisting it above both `exit 0`s fixes that: a
+      # propagation miss now skips only the tortoise-host 301 COMPARISON, never the
+      # deploy's own product page. #657/#540 protects the SUBDOMAIN, and the
+      # product URL is the company apex.
       #
       # ⛔ #8605: the retired predicate compared `dig +short … CNAME` against
       # `premise-labs.pages.dev`, a name a PROXIED custom domain never answers
@@ -1535,6 +1543,50 @@ jobs:
       # test_product_served_on_tortoise_host`), which proxying cannot hide.
       - name: Host preflight (tortoise 301 → company product URL + root-marker)
         run: |
+          # The canonical product URL — the ONE place this step names it, so the
+          # fetch below, the redirect comparison and the error text cannot drift
+          # apart. `_deploy_preflight_marker()` in tests/test_website_static.py
+          # pins that the marker is read from THIS url (see
+          # `test_the_preflight_asserts_the_product_page_before_any_skip_arm`).
+          CANONICAL_PRODUCT_URL="https://premiselabs.co/tortoise"
+          ROOT_MARKER_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-root-marker.html"
+          # ⛔ UNCONDITIONAL: runs BEFORE both propagation `exit 0` arms below, so
+          # a stale subdomain cannot switch it off. This is the assertion that
+          # makes a deploy shipping without its product page red the job.
+          # Bounded retries so a single blip does not red the job: 3 attempts, 5s.
+          TARGET_CODE=""
+          for attempt in 1 2 3; do
+            TARGET_CODE=$(curl -s --max-time 20 -o "$ROOT_MARKER_FILE" -w '%{http_code}' "$CANONICAL_PRODUCT_URL" || true)
+            if [ "$TARGET_CODE" = "200" ]; then break; fi
+            echo "product URL ($CANONICAL_PRODUCT_URL) → '${TARGET_CODE:-no answer}' (attempt $attempt/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 5; fi
+          done
+          if [ "$TARGET_CODE" != "200" ]; then
+            echo "::error::$CANONICAL_PRODUCT_URL answered '${TARGET_CODE:-no answer}' after 3 attempts — the canonical product URL is this deploy's own artifact, so it must answer 200 regardless of subdomain propagation (a 301 that does not is a burned, browser-persistent redirect)"
+            exit 1
+          fi
+          # ⛔ GREP THE FILE, NEVER A PIPE. `echo "$body" | grep -qF` makes grep
+          # exit at the first match — line 2 of the real 43,517-byte document — so
+          # `echo` takes SIGPIPE and, under `pipefail`, the PIPELINE's status is
+          # 141: the `if` takes the else branch and this gate reds a deploy that
+          # served the marker. Measured with the real 43,517-byte document as the
+          # served body, under `bash -eo pipefail`: 4/20 and 6/20 red in one lane,
+          # 3/10 and 13/20 in the review — never zero, and the fraction moves with
+          # machine load because it is a race. Under the `bash -e` this job
+          # currently records (`shell: /usr/bin/bash -e {0}`) it was 0/10, i.e.
+          # correct today by SHELL MODE alone — exactly the "assertion that cannot
+          # pass on a correct deploy" class this change removes. Reading the file
+          # removes the pipe, so the race does not exist: 0/30 after this fix.
+          if grep -qF 'data-page="product"' "$ROOT_MARKER_FILE" 2>/dev/null; then
+            echo "product root-marker present on $CANONICAL_PRODUCT_URL"
+          else
+            echo "::error::$CANONICAL_PRODUCT_URL answered 200 without the product root-marker — this is THIS deploy's product page (missing or wrong), not DNS"
+            exit 1
+          fi
+          # ----------------------------------------------------------------
+          # The tortoise-host 301. Everything below is the WARN-ONLY propagation
+          # half (#657/#540): the product page above has already been asserted, so
+          # a skip here disables only the host-map comparison, never the deploy.
           HOP=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/ || true)
           echo "tortoise.premiselabs.co/ → ${HOP:-<unreachable>}"
           HOP_CODE="${HOP%% *}"
@@ -1555,46 +1607,15 @@ jobs:
             echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, or a stale CNAME onto the legacy project) — tortoise.* tests skipped (#657/#540)"
             exit 0
           fi
-          if [ "$HOP_LOC" != "https://premiselabs.co/tortoise" ]; then
-            echo "::error::tortoise.premiselabs.co/ answers 301 but redirects to '$HOP_LOC' — the host map must land on https://premiselabs.co/tortoise in ONE hop, and this host ANSWERED, so this is the deploy's map and not stale DNS"
+          if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
+            echo "::error::tortoise.premiselabs.co/ answers 301 but redirects to '$HOP_LOC' — the host map must land on $CANONICAL_PRODUCT_URL in ONE hop, and this host ANSWERED, so this is the deploy's map and not stale DNS"
             exit 1
           fi
-          ROOT_MARKER_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-root-marker.html"
-          # ⛔ NOT fail-open, and not warn-only: the correct 301 above already
-          # proves the host is reachable and Function-backed, so a target that does
-          # not answer 200 is THIS deploy's problem, not propagation (#657/#540
-          # covers the SUBDOMAIN, and this is the company apex). Bounded retries so
-          # a single blip does not red the job: 3 attempts, 5s apart.
-          TARGET_CODE=""
-          for attempt in 1 2 3; do
-            TARGET_CODE=$(curl -s --max-time 20 -o "$ROOT_MARKER_FILE" -w '%{http_code}' "$HOP_LOC" || true)
-            if [ "$TARGET_CODE" = "200" ]; then break; fi
-            echo "the 301's target (premiselabs.co/tortoise) → '${TARGET_CODE:-no answer}' (attempt $attempt/3)"
-            if [ "$attempt" -lt 3 ]; then sleep 5; fi
-          done
-          if [ "$TARGET_CODE" != "200" ]; then
-            echo "::error::the 301's target https://premiselabs.co/tortoise answered '${TARGET_CODE:-no answer}' after 3 attempts — every redirect in the map must land on a 200 in the same deploy (a 301 that does not is a burned, browser-persistent redirect)"
-            exit 1
-          fi
-          # ⛔ GREP THE FILE, NEVER A PIPE. `echo "$body" | grep -qF` makes grep
-          # exit at the first match — line 2 of the real 43,517-byte document — so
-          # `echo` takes SIGPIPE and, under `pipefail`, the PIPELINE's status is
-          # 141: the `if` takes the else branch and this gate reds a deploy that
-          # served the marker. Measured with the real 43,517-byte document as the
-          # served body, under `bash -eo pipefail`: 4/20 and 6/20 red in one lane,
-          # 3/10 and 13/20 in the review — never zero, and the fraction moves with
-          # machine load because it is a race. Under the `bash -e` this job
-          # currently records (`shell: /usr/bin/bash -e {0}`) it was 0/10, i.e.
-          # correct today by SHELL MODE alone — exactly the "assertion that cannot
-          # pass on a correct deploy" class this change removes. Reading the file
-          # removes the pipe, so the race does not exist: 0/30 after this fix.
-          if grep -qF 'data-page="product"' "$ROOT_MARKER_FILE" 2>/dev/null; then
-            echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
-            echo "host preflight green — the tortoise.* tests are enabled"
-          else
-            echo "::error::https://premiselabs.co/tortoise answered 200 without the product root-marker — the redirect is correct, so this is THIS deploy's product page (missing or wrong), not DNS"
-            exit 1
-          fi
+          # The product page at this exact URL was fetched and marker-checked
+          # above, so there is nothing left to re-fetch: the hop named the URL
+          # whose 200 + marker was already proven in this same job.
+          echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
+          echo "host preflight green — the tortoise.* tests are enabled"
 
       # Step 3: pytest — mirroring the welcome-e2e-monitor workflow
       # conventions (checkout → setup-python 3.12 → pip install -e '.[test]' →
