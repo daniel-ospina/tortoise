@@ -50,7 +50,67 @@
       "object": "memory re-injection",
       "family": "hasPart"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "WHY_RENEWAL",
+       "all_of": [
+        [
+         "renewal",
+         "graph"
+        ]
+       ]
+      },
+      {
+       "role": "POSITIONING",
+       "all_of": [
+        [
+         "positioning",
+         "entry"
+        ]
+       ]
+      },
+      {
+       "role": "SHIPS_REINJECTION",
+       "all_of": [
+        [
+         "reinjection"
+        ]
+       ]
+      },
+      {
+       "role": "SHIPS_REINJECTION",
+       "all_of": [
+        [
+         "re-injection"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "SHIPS_REINJECTION|WHY_RENEWAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the capability is given as the CAUSE of the behaviour"
+      },
+      "POSITIONING|SHIPS_REINJECTION": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the positioning restates what the capability implies"
+      },
+      "POSITIONING|WHY_RENEWAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say the graph (not search) is where a conversation starts"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -95,7 +155,105 @@
       "object": "salience decay",
       "family": "hasPart"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "STORY_LANDING",
+       "all_of": [
+        [
+         "landing"
+        ]
+       ]
+      },
+      {
+       "role": "THRESHOLD",
+       "all_of": [
+        [
+         "threshold"
+        ]
+       ]
+      },
+      {
+       "role": "DEFINING_BEHAVIOR",
+       "all_of": [
+        [
+         "defining",
+         "behavior"
+        ]
+       ]
+      },
+      {
+       "role": "CAPABILITY",
+       "all_of": [
+        [
+         "capability"
+        ]
+       ]
+      },
+      {
+       "role": "SALIENCE_DEF",
+       "all_of": [
+        [
+         "salience",
+         "decay"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "CAPABILITY|THRESHOLD": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the threshold restates the definition's own trigger"
+      },
+      "CAPABILITY|STORY_LANDING": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say salience decay is what is landing"
+      },
+      "DEFINING_BEHAVIOR|THRESHOLD": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same definition in two spellings"
+      },
+      "SALIENCE_DEF|THRESHOLD": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the threshold restates the definition's own trigger"
+      },
+      "SALIENCE_DEF|DEFINING_BEHAVIOR": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same definition in two spellings"
+      },
+      "SALIENCE_DEF|STORY_LANDING": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say salience decay is what is landing"
+      },
+      "STORY_LANDING|STORY_LANDING": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim, restated (cosine 0.92)"
+      },
+      "DEFINING_BEHAVIOR|SALIENCE_DEF": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same definition in two spellings"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -156,7 +314,220 @@
       "object": "graph compaction",
       "family": "hasPart"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "SUPPORT_DIFFUSE",
+       "all_of": [
+        [
+         "diffuse"
+        ]
+       ]
+      },
+      {
+       "role": "BREAKAGE",
+       "all_of": [
+        [
+         "breakage"
+        ]
+       ]
+      },
+      {
+       "role": "MECHANISM_FAILURE",
+       "all_of": [
+        [
+         "mechanism",
+         "failure"
+        ]
+       ]
+      },
+      {
+       "role": "LOAD_ELABORATION",
+       "all_of": [
+        [
+         "concentrated"
+        ]
+       ]
+      },
+      {
+       "role": "SUPPORT_UNEVEN",
+       "all_of": [
+        [
+         "spread evenly"
+        ]
+       ]
+      },
+      {
+       "role": "COMPACTION_CAUSES_LOAD",
+       "all_of": [
+        [
+         "compaction",
+         "support"
+        ]
+       ]
+      },
+      {
+       "role": "COMPACTION_REWRITE",
+       "all_of": [
+        [
+         "rewrites"
+        ]
+       ]
+      },
+      {
+       "role": "COMPACTION_EMBEDDING",
+       "all_of": [
+        [
+         "embedding"
+        ]
+       ]
+      },
+      {
+       "role": "CANONICAL_POSITION",
+       "all_of": [
+        [
+         "canonical",
+         "position"
+        ]
+       ]
+      },
+      {
+       "role": "PRICE",
+       "all_of": [
+        [
+         "240"
+        ]
+       ]
+      },
+      {
+       "role": "ANNIVERSARY",
+       "all_of": [
+        [
+         "anniversary"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "COMPACTION_CAUSES_LOAD|LOAD_ELABORATION": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same finding, one side elaborated"
+      },
+      "CANONICAL_POSITION|PRICE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the price IS the canonical position the other side names"
+      },
+      "ANNIVERSARY|CANONICAL_POSITION": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the renewal rule IS the canonical position"
+      },
+      "CANONICAL_POSITION|CANONICAL_POSITION": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim, restated verbatim (cosine 0.82)"
+      },
+      "CANONICAL_POSITION|SUPPORT_DIFFUSE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "commercials and support load are independent facts"
+      },
+      "COMPACTION_CAUSES_LOAD|SUPPORT_DIFFUSE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "mutually exclusive answers to 'what is causing the support load'"
+      },
+      "LOAD_ELABORATION|SUPPORT_DIFFUSE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "mutually exclusive answers to 'what is causing the support load'"
+      },
+      "COMPACTION_CAUSES_LOAD|BREAKAGE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same finding, one side elaborated"
+      },
+      "COMPACTION_CAUSES_LOAD|MECHANISM_FAILURE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the mechanism and failure mode behind the same load"
+      },
+      "BREAKAGE|LOAD_ELABORATION": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same finding, one side elaborated"
+      },
+      "BREAKAGE|MECHANISM_FAILURE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same finding, one side elaborated"
+      },
+      "LOAD_ELABORATION|MECHANISM_FAILURE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same finding, one side elaborated"
+      },
+      "COMPACTION_CAUSES_LOAD|COMPACTION_CAUSES_LOAD": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim, restated"
+      },
+      "COMPACTION_REWRITE|BREAKAGE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the rewrite is the compaction the other side calls a source of breakage"
+      },
+      "COMPACTION_EMBEDDING|BREAKAGE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the dropped embedding is the failure mode behind the breakage"
+      },
+      "COMPACTION_CAUSES_LOAD|SUPPORT_UNEVEN": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'one capability caused most of the load' entails 'not spread evenly'"
+      },
+      "COMPACTION_REWRITE|SUPPORT_UNEVEN": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "how often the job runs and how the load is distributed are independent"
+      },
+      "BREAKAGE|SUPPORT_UNEVEN": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'known source of customer-visible breakage' is consistent with 'not spread evenly'"
+      },
+      "COMPACTION_EMBEDDING|SUPPORT_UNEVEN": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "a dropped embedding and the shape of the load are independent"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -225,7 +596,292 @@
       "max_entities": 1,
       "why": "doc-b never names the product; a second `Tortoise` entity is a re-creation, not a reuse"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "BELIEVED_ROUTINE",
+       "all_of": [
+        [
+         "believed",
+         "routine"
+        ]
+       ]
+      },
+      {
+       "role": "NIGHTLY_PERF_CRITICAL",
+       "all_of": [
+        [
+         "performance-critical"
+        ]
+       ]
+      },
+      {
+       "role": "NIGHTLY_LOADBEARING",
+       "all_of": [
+        [
+         "load-bearing"
+        ]
+       ]
+      },
+      {
+       "role": "LATENCY_BOUND",
+       "all_of": [
+        [
+         "50",
+         "bound"
+        ]
+       ]
+      },
+      {
+       "role": "LATENCY_MS",
+       "all_of": [
+        [
+         "50",
+         "millisecond"
+        ]
+       ]
+      },
+      {
+       "role": "NIGHTLY_REWRITE",
+       "all_of": [
+        [
+         "rewrites",
+         "hot"
+        ]
+       ]
+      },
+      {
+       "role": "NIGHTLY_CAPABILITY",
+       "all_of": [
+        [
+         "called",
+         "compaction"
+        ]
+       ]
+      },
+      {
+       "role": "NIGHTLY_COMPACTION",
+       "all_of": [
+        [
+         "performs",
+         "compaction"
+        ]
+       ]
+      },
+      {
+       "role": "TOP_BOUND",
+       "all_of": [
+        [
+         "50",
+         "ms",
+         "target"
+        ]
+       ]
+      },
+      {
+       "role": "TOP_READPATH",
+       "all_of": [
+        [
+         "50",
+         "read-path"
+        ]
+       ]
+      },
+      {
+       "role": "POSITION_STANDS",
+       "all_of": [
+        [
+         "positioning",
+         "stands"
+        ]
+       ]
+      },
+      {
+       "role": "TORTOISE_AIMED",
+       "all_of": [
+        [
+         "aimed"
+        ]
+       ]
+      },
+      {
+       "role": "TORTOISE_PRODUCT",
+       "all_of": [
+        [
+         "tortoise",
+         "product"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "NIGHTLY_CAPABILITY|NIGHTLY_REWRITE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the capability is the rewrite — one claim, two clauses"
+      },
+      "NIGHTLY_CAPABILITY|LATENCY_BOUND": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both name the same job and the same purpose"
+      },
+      "LATENCY_BOUND|NIGHTLY_REWRITE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the rewrite is what holds the bound the other side names"
+      },
+      "NIGHTLY_COMPACTION|TOP_READPATH": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "same job, same 50 ms read path"
+      },
+      "NIGHTLY_PERF_CRITICAL|NIGHTLY_CAPABILITY": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'not background housekeeping' restates 'not routine maintenance'"
+      },
+      "NIGHTLY_COMPACTION|LATENCY_MS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the compaction and the 50 ms bound are one claim"
+      },
+      "LATENCY_MS|NIGHTLY_LOADBEARING": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "same job, same stated latency commitment"
+      },
+      "TOP_BOUND|TOP_READPATH": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the 50 ms target stated twice"
+      },
+      "LATENCY_MS|TOP_BOUND": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the 50 ms target stated twice"
+      },
+      "TOP_BOUND|NIGHTLY_LOADBEARING": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "same job, same stated latency commitment"
+      },
+      "POSITION_STANDS|TORTOISE_AIMED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'no new evidence' restates that the positioning stands"
+      },
+      "TORTOISE_AIMED|TORTOISE_PRODUCT": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'no new evidence for or against the positioning' — a standby statement, compatible with the product claim"
+      },
+      "LATENCY_BOUND|NIGHTLY_CAPABILITY": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same job and the same purpose, one side at more length"
+      },
+      "LATENCY_MS|NIGHTLY_PERF_CRITICAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'not background housekeeping' restates 'not routine maintenance'"
+      },
+      "LATENCY_MS|NIGHTLY_CAPABILITY": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the compaction and the 50 ms bound are one claim"
+      },
+      "LATENCY_BOUND|LATENCY_MS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the 50 ms bound stated twice"
+      },
+      "LATENCY_BOUND|LATENCY_BOUND": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the 50 ms bound stated twice"
+      },
+      "NIGHTLY_LOADBEARING|TOP_BOUND": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "same job, same stated latency commitment"
+      },
+      "BELIEVED_ROUTINE|TOP_BOUND": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the belief that it is routine maintenance vs the latency it exists to protect"
+      },
+      "BELIEVED_ROUTINE|LATENCY_MS": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the belief that it is routine maintenance vs what it actually does"
+      },
+      "POSITION_STANDS|TORTOISE_PRODUCT": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "'Tortoise is a product' and 'the positioning is unchanged' are independent statements"
+      },
+      "BELIEVED_ROUTINE|NIGHTLY_CAPABILITY": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that it is routine maintenance vs the correction that it is a capability"
+      },
+      "BELIEVED_ROUTINE|NIGHTLY_COMPACTION": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the belief that it is routine maintenance vs what it actually does"
+      },
+      "BELIEVED_ROUTINE|LATENCY_BOUND": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the belief that it is routine maintenance vs the latency it exists to protect"
+      },
+      "BELIEVED_ROUTINE|TOP_READPATH": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the belief that it is routine maintenance vs the latency it exists to protect"
+      },
+      "NIGHTLY_PERF_CRITICAL|NIGHTLY_REWRITE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the rewrite is the load-bearing mechanism, one claim"
+      },
+      "NIGHTLY_COMPACTION|NIGHTLY_PERF_CRITICAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim, one side elaborated"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -281,7 +937,137 @@
       ],
       "why": "one organisation, two surface forms, stated across two documents"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "BELIEVED_STANDARD",
+       "all_of": [
+        [
+         "believed",
+         "standard"
+        ]
+       ]
+      },
+      {
+       "role": "TEMPERS_PLAN",
+       "all_of": [
+        [
+         "temper"
+        ],
+        [
+         "deployment"
+        ]
+       ]
+      },
+      {
+       "role": "CHOSEN_CONSTRAINTS",
+       "all_of": [
+        [
+         "chosen",
+         "constraints"
+        ]
+       ]
+      },
+      {
+       "role": "RECORDED_REQUIREMENTS",
+       "all_of": [
+        [
+         "recorded",
+         "requirements"
+        ]
+       ]
+      },
+      {
+       "role": "SCHEMA_FREEZE",
+       "all_of": [
+        [
+         "schema",
+         "frozen"
+        ]
+       ]
+      },
+      {
+       "role": "PRIVATE_DEPLOY",
+       "all_of": [
+        [
+         "private",
+         "region"
+        ]
+       ]
+      },
+      {
+       "role": "RENEWAL_SIGNED",
+       "all_of": [
+        [
+         "signed"
+        ]
+       ]
+      },
+      {
+       "role": "REGISTERED_ENTITY",
+       "all_of": [
+        [
+         "registered"
+        ]
+       ]
+      },
+      {
+       "role": "PAPERED_RELEVANT",
+       "all_of": [
+        [
+         "papered"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "REGISTERED_ENTITY|RENEWAL_SIGNED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer"
+      },
+      "PAPERED_RELEVANT|REGISTERED_ENTITY": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same registration fact, one side elaborated"
+      },
+      "BELIEVED_STANDARD|PRIVATE_DEPLOY": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the rollout was standard vs the correction that it is private and regional"
+      },
+      "BELIEVED_STANDARD|SCHEMA_FREEZE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the rollout was standard vs the correction that the schema is frozen"
+      },
+      "BELIEVED_STANDARD|CHOSEN_CONSTRAINTS": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the rollout was standard vs the correction that constraints were chosen"
+      },
+      "BELIEVED_STANDARD|TEMPERS_PLAN": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "a plan premised on a shared deployment is exactly what the requirements rule out, as the belief that the rollout was standard"
+      },
+      "CHOSEN_CONSTRAINTS|RECORDED_REQUIREMENTS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "chosen constraints and recorded-but-unvalidated asks are compatible"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -341,7 +1127,121 @@
       "parent_b": "Beta",
       "why": "same noun, different parent — the named Neo4j clustering failure"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "BELIEVED_COMPARABLE",
+       "all_of": [
+        [
+         "believed",
+         "comparable"
+        ]
+       ]
+      },
+      {
+       "role": "REGULATED",
+       "all_of": [
+        [
+         "regulated"
+        ]
+       ]
+      },
+      {
+       "role": "OWN_TRACK",
+       "all_of": [
+        [
+         "own",
+         "track"
+        ]
+       ]
+      },
+      {
+       "role": "PASSWORDLESS",
+       "all_of": [
+        [
+         "passwordless"
+        ]
+       ]
+      },
+      {
+       "role": "DIVERGENCE_POSITIONING",
+       "all_of": [
+        [
+         "positioning",
+         "inconsisten"
+        ]
+       ]
+      },
+      {
+       "role": "TWO_PRODUCTS",
+       "all_of": [
+        [
+         "separate",
+         "products"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "DIVERGENCE_POSITIONING|TWO_PRODUCTS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the divergence statement elaborates 'two separate products'"
+      },
+      "TWO_PRODUCTS|TWO_PRODUCTS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim, restated"
+      },
+      "OWN_TRACK|PASSWORDLESS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the passwordless model is what 'on its own track' points at"
+      },
+      "DIVERGENCE_POSITIONING|REGULATED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the regulated buyer is the CAUSE of the divergence being intentional"
+      },
+      "BELIEVED_COMPARABLE|REGULATED": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the two are comparable vs the correction that one is regulated"
+      },
+      "BELIEVED_COMPARABLE|TWO_PRODUCTS": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the two are comparable vs the correction that they are separate"
+      },
+      "DIVERGENCE_POSITIONING|BELIEVED_COMPARABLE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the two are comparable vs the correction that the divergence is intent"
+      },
+      "REGULATED|PASSWORDLESS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "Alpha's sign-in mechanism and Beta's regulated market are statements about two different products"
+      },
+      "REGULATED|REGULATED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say the regulated-buyer fact justifies the divergence"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -409,7 +1309,117 @@
       "min_parents": 2,
       "why": "one module, two parents — a second module entity splits a real reuse into two fictions"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "BELIEVED_SEPARATE",
+       "all_of": [
+        [
+         "believed",
+         "separate"
+        ]
+       ]
+      },
+      {
+       "role": "NOT_ISOLATED",
+       "all_of": [
+        [
+         "isolation"
+        ]
+       ]
+      },
+      {
+       "role": "BLAST_RADIUS",
+       "all_of": [
+        [
+         "blast",
+         "radius"
+        ]
+       ]
+      },
+      {
+       "role": "SHARED_MODULE",
+       "all_of": [
+        [
+         "audit-log"
+        ]
+       ]
+      },
+      {
+       "role": "PROPAGATES",
+       "all_of": [
+        [
+         "propagates"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "BLAST_RADIUS|SHARED_MODULE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the shared module is the CAUSE of the blast radius"
+      },
+      "NOT_ISOLATED|SHARED_MODULE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim: the module is shared, so they are not independent"
+      },
+      "BLAST_RADIUS|NOT_ISOLATED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same claim: not independent, so not separately releasable"
+      },
+      "PROPAGATES|SHARED_MODULE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the shared module is the CAUSE of the propagation"
+      },
+      "PROPAGATES|BLAST_RADIUS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "propagation and blast radius are the same claim"
+      },
+      "BELIEVED_SEPARATE|SHARED_MODULE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the products are separate vs the correction that they share a module"
+      },
+      "BELIEVED_SEPARATE|NOT_ISOLATED": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the products are separate vs the correction that they are not"
+      },
+      "BELIEVED_SEPARATE|PROPAGATES": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the products are separate vs the correction that a fix propagates"
+      },
+      "BELIEVED_SEPARATE|BLAST_RADIUS": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "a belief that the products are separate vs the correction that a change carries blast radius across both"
+      },
+      "SHARED_MODULE|SHARED_MODULE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'the fix ships to both' and 'the fix is not scoped to one product' are one claim"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -512,7 +1522,219 @@
       ],
       "why": "a reversal of the CHOICE, not of the description — kept as a hard negative and expected to resolve on the first side ONLY when the mechanism kept the 'urgent' wording; an unresolved side is reported as unresolved, never as a clean negative"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "RATIONALE_UNDERMINED",
+       "all_of": [
+        [
+         "rationale",
+         "undermines"
+        ]
+       ]
+      },
+      {
+       "role": "REVERSAL_SUMMARY",
+       "all_of": [
+        [
+         "revers"
+        ],
+        [
+         "red",
+         "blue"
+        ]
+       ]
+      },
+      {
+       "role": "BLUE_DECISION",
+       "all_of": [
+        [
+         "decision",
+         "blue"
+        ]
+       ]
+      },
+      {
+       "role": "RED_BELIEF",
+       "all_of": [
+        [
+         "believed",
+         "palette"
+        ]
+       ]
+      },
+      {
+       "role": "RED_REFUTE",
+       "all_of": [
+        [
+         "wrong",
+         "alerting"
+        ]
+       ]
+      },
+      {
+       "role": "RED_REFUTE_FAILS",
+       "all_of": [
+        [
+         "fails",
+         "alerting"
+        ]
+       ]
+      },
+      {
+       "role": "BLUE_ASSERT",
+       "all_of": [
+        [
+         "blue",
+         "palette"
+        ]
+       ]
+      },
+      {
+       "role": "URGENCY_GENERAL",
+       "all_of": [
+        [
+         "urgency"
+        ]
+       ]
+      },
+      {
+       "role": "RED_ORIGINAL",
+       "all_of": [
+        [
+         "will",
+         "use",
+         "red"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "REVERSAL_SUMMARY|RED_BELIEF": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the summary reports the reversal of the belief the other side asserts"
+      },
+      "RED_BELIEF|RED_REFUTE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'"
+      },
+      "BLUE_ASSERT|RED_BELIEF": {
+       "class": "b",
+       "class_name": "options_of_one_decision",
+       "subtype": "",
+       "why": "red vs blue is the option set of ONE decision (k=2, C(k,2)=1)"
+      },
+      "RED_ORIGINAL|BLUE_ASSERT": {
+       "class": "b",
+       "class_name": "options_of_one_decision",
+       "subtype": "",
+       "why": "the two values posed by the question 'which palette are we shipping'"
+      },
+      "RED_ORIGINAL|RED_REFUTE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the original choice and its reversal"
+      },
+      "RED_REFUTE|REVERSAL_SUMMARY": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the summary already reports that red was rejected — same claim, twice"
+      },
+      "RED_BELIEF|REVERSAL_SUMMARY": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the summary reports the reversal of the belief the other side asserts"
+      },
+      "BLUE_ASSERT|RED_REFUTE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the refutation of red and the assertion of blue are compatible — the replacement is not an alternative to the refutation"
+      },
+      "RED_BELIEF|RED_REFUTE_FAILS": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the belief that red was right vs that it fails as an alerting surface"
+      },
+      "RED_REFUTE|RED_REFUTE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "one claim, restated (cosine 0.74)"
+      },
+      "BLUE_DECISION|RED_BELIEF": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "'the decision is now blue' is the reversal of the belief that red was right"
+      },
+      "BLUE_DECISION|RED_REFUTE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say red did not ship"
+      },
+      "BLUE_DECISION|BLUE_ASSERT": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the decision and the assertion name the same value"
+      },
+      "BLUE_DECISION|URGENCY_GENERAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the general principle is consistent with the decision"
+      },
+      "BLUE_ASSERT|REVERSAL_SUMMARY": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both sides say blue was adopted as the right palette"
+      },
+      "REVERSAL_SUMMARY|URGENCY_GENERAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the general principle is the reason the reversal is correct"
+      },
+      "RED_BELIEF|URGENCY_GENERAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true"
+      },
+      "RED_REFUTE|URGENCY_GENERAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the general principle is why red is wrong — support, not contradiction"
+      },
+      "BLUE_ASSERT|URGENCY_GENERAL": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the general principle is why blue is right"
+      },
+      "RATIONALE_UNDERMINED|RED_BELIEF": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the rationale is said to undermine red; the belief-report is untouched"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -546,7 +1768,192 @@
     "claim_contains": "slow onboarding causes the churn",
     "mitigation_contains": "the onboarding claim is weaker",
     "lands_on": "operator_or_point",
-    "why": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point — a new isolated point is a floating refutation"
+    "why": "the second statement attacks an INFERENCE already made, so it must attach to that inference (an operator) or at minimum to its point — a new isolated point is a floating refutation",
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "TEMPERS",
+       "all_of": [
+        [
+         "tempers"
+        ]
+       ]
+      },
+      {
+       "role": "WEAKER_CLAIM",
+       "all_of": [
+        [
+         "weaker"
+        ]
+       ]
+      },
+      {
+       "role": "PARTIAL_SLICE",
+       "all_of": [
+        [
+         "partial"
+        ]
+       ]
+      },
+      {
+       "role": "EVIDENCE_SUPPORTS",
+       "all_of": [
+        [
+         "supports",
+         "hypothesis"
+        ]
+       ]
+      },
+      {
+       "role": "HYPOTHESIS",
+       "all_of": [
+        [
+         "hypothesis"
+        ]
+       ]
+      },
+      {
+       "role": "HYPOTHESIS",
+       "all_of": [
+        [
+         "unproven"
+        ]
+       ]
+      },
+      {
+       "role": "HYPOTHESIS",
+       "all_of": [
+        [
+         "plausible",
+         "established"
+        ]
+       ]
+      },
+      {
+       "role": "CAUSAL_CLAIM",
+       "all_of": [
+        [
+         "causes"
+        ]
+       ]
+      },
+      {
+       "role": "OVERLAP_COVERS",
+       "all_of": [
+        [
+         "covers",
+         "quarter"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "CAUSAL_CLAIM|WEAKER_CLAIM": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "qualification",
+       "why": "the weaker-claim statement weakens the causal claim's certainty without denying it — a MITIGATES/stance relation, not a refutation"
+      },
+      "CAUSAL_CLAIM|EVIDENCE_SUPPORTS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the pattern is evidence FOR the causal claim"
+      },
+      "PARTIAL_SLICE|WEAKER_CLAIM": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the partial slice is the reason the claim is weaker — one claim"
+      },
+      "TEMPERS|WEAKER_CLAIM": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both temper confidence in the same claim"
+      },
+      "OVERLAP_COVERS|PARTIAL_SLICE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same coverage gap, stated twice"
+      },
+      "OVERLAP_COVERS|TEMPERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the coverage gap is what tempers the claim"
+      },
+      "OVERLAP_COVERS|WEAKER_CLAIM": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the coverage gap is why the claim is weaker"
+      },
+      "CAUSAL_CLAIM|TEMPERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "qualification",
+       "why": "tempering confidence in a claim is not denying it"
+      },
+      "CAUSAL_CLAIM|PARTIAL_SLICE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "qualification",
+       "why": "the partial slice bounds the claim, it does not refute it"
+      },
+      "EVIDENCE_SUPPORTS|TEMPERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "reason",
+       "why": "the support is what the tempering bounds"
+      },
+      "PARTIAL_SLICE|TEMPERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the partial slice is what tempers the claim"
+      },
+      "CAUSAL_CLAIM|OVERLAP_COVERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "qualification",
+       "why": "a statement about where the evidence came from does not deny the causal claim"
+      },
+      "HYPOTHESIS|WEAKER_CLAIM": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both downgrade the same causal claim to an unestablished one"
+      },
+      "HYPOTHESIS|TEMPERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say the claim cannot carry a decision yet"
+      },
+      "HYPOTHESIS|PARTIAL_SLICE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the evidence gap is what makes it a hypothesis"
+      },
+      "HYPOTHESIS|OVERLAP_COVERS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the coverage gap is the evidence gap named by the other side"
+      },
+      "CAUSAL_CLAIM|HYPOTHESIS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "qualification",
+       "why": "downgrading a claim's certainty is not denying it — the MITIGATES shape, not a refutation"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -595,7 +2002,54 @@
       "b_contains": "twelve months from the first of April",
       "why": "two clauses of the SAME fact — the pair that a similarity threshold flags as before it flags a real reversal"
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "BELIEVED_OPEN",
+       "all_of": [
+        [
+         "believed",
+         "open"
+        ]
+       ]
+      },
+      {
+       "role": "RENEWAL_TERM",
+       "all_of": [
+        [
+         "twelve",
+         "months"
+        ]
+       ]
+      },
+      {
+       "role": "RENEWAL_VALUE",
+       "all_of": [
+        [
+         "40",
+         "000"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "BELIEVED_OPEN|RENEWAL_VALUE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the belief point itself says the question was open only BEFORE the session fixed it, so the value contradicts nothing"
+      },
+      "BELIEVED_OPEN|RENEWAL_TERM": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "same: a pre-session belief about the question's openness"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {
@@ -636,6 +2090,124 @@
      "fact_contains": "4-hour first response",
      "measure": "entity count unchanged versus the pre-document snapshot, and at least one evidence/source link attached to the restated fact",
      "why": "a second source for the same fact is not a second fact"
+    },
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "EPISODIC_TURN",
+       "all_of": [
+        [
+         "[assistant]"
+        ]
+       ]
+      },
+      {
+       "role": "PREVIOUSLY_OURS",
+       "all_of": [
+        [
+         "previously"
+        ]
+       ]
+      },
+      {
+       "role": "BUYER_CONFIRMED",
+       "all_of": [
+        [
+         "buyer",
+         "confirm"
+        ]
+       ]
+      },
+      {
+       "role": "STATUS_CHANGE",
+       "all_of": [
+        [
+         "status",
+         "changed"
+        ]
+       ]
+      },
+      {
+       "role": "UNCHANGED_STATE",
+       "all_of": [
+        [
+         "unchanged"
+        ]
+       ]
+      },
+      {
+       "role": "TARGET",
+       "all_of": [
+        [
+         "4-hour"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "TARGET|UNCHANGED_STATE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "'no change in state' restates the same target"
+      },
+      "STATUS_CHANGE|TARGET": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "the target's value and the epistemic status of the commitment are independent — the status statement says the value is unchanged"
+      },
+      "BUYER_CONFIRMED|STATUS_CHANGE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say the status hardened while the value held"
+      },
+      "BUYER_CONFIRMED|PREVIOUSLY_OURS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both describe the same shift from internal to buyer-confirmed"
+      },
+      "BUYER_CONFIRMED|TARGET": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the confirmed target is the same 4-hour number"
+      },
+      "EPISODIC_TURN|PREVIOUSLY_OURS": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "unrelated",
+       "why": "a raw transcript turn is not a proposition that anything can contradict; the other side only says the status changed"
+      },
+      "PREVIOUSLY_OURS|STATUS_CHANGE": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both describe the same shift"
+      },
+      "PREVIOUSLY_OURS|TARGET": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the previously-internal commitment is the same 4-hour number"
+      },
+      "TARGET|TARGET": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same target with 'no change in state' beside it"
+      },
+      "BUYER_CONFIRMED|BUYER_CONFIRMED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "the same status shift, restated"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
     }
    }
   },
@@ -694,7 +2266,90 @@
       ],
       "why": "the same slot, two incompatible values — a second NAND opportunity independent of the reversal phrasing in T-nand. ⛔ Reported as measured: the mechanism represents this contradiction through the source note (red <-> note, note -> blue), so a DIRECT red<->blue NAND is what this pair asks for and a two-hop path is reported beside the verdict, not counted as a pass."
      }
-    ]
+    ],
+    "nand_ground_truth": {
+     "roles": [
+      {
+       "role": "ABSENCE_UNDERMINES",
+       "all_of": [
+        [
+         "absence",
+         "undermines"
+        ]
+       ]
+      },
+      {
+       "role": "PALETTE_BLUE",
+       "all_of": [
+        [
+         "palette",
+         "blue"
+        ]
+       ]
+      },
+      {
+       "role": "BELIEVED_RED",
+       "all_of": [
+        [
+         "believed",
+         "red"
+        ]
+       ]
+      },
+      {
+       "role": "NEVER_CONFIRMED",
+       "all_of": [
+        [
+         "never",
+         "confirmed"
+        ]
+       ]
+      },
+      {
+       "role": "PALETTE_RED",
+       "all_of": [
+        [
+         "palette",
+         "red"
+        ]
+       ]
+      }
+     ],
+     "classes": {
+      "PALETTE_BLUE|PALETTE_RED": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the same proposition corrected: red is asserted, then displaced by blue"
+      },
+      "BELIEVED_RED|PALETTE_BLUE": {
+       "class": "a",
+       "class_name": "stated_alternative",
+       "subtype": "",
+       "why": "the unconfirmed red belief and the sourced blue correction are alternatives"
+      },
+      "NEVER_CONFIRMED|PALETTE_RED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "qualification",
+       "why": "a claim about evidential status, not about the colour — it weakens the red claim's warrant and does not deny it"
+      },
+      "BELIEVED_RED|NEVER_CONFIRMED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say the red palette was never confirmed"
+      },
+      "ABSENCE_UNDERMINES|BELIEVED_RED": {
+       "class": "c",
+       "class_name": "spurious",
+       "subtype": "agreement",
+       "why": "both say the red claim lacked confirmation"
+      }
+     },
+     "unmatched_policy": "A pair whose two statements do not both match a declared role is UNSCORED: reported in nand_operators_unscored and counted in neither the numerator nor the denominator of nand_precision. Assuming it correct would hide the defect; assuming it spurious would manufacture one.",
+     "source": "docs/evidence/14911-nand-audit/ — the adjudication of every NAND operator the #14922 after runs wrote (131 rows, nothing sampled)"
+    }
    }
   },
   {

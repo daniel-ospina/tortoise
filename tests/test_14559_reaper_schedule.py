@@ -614,18 +614,23 @@ class TestReviewFindings:
         comment "a clean scheduled run" about a run that never swept anything.
 
         Behaves without the network: the resolve arm sources
-        `.github/scripts/auto-file-issue.sh`, whose dedupe search uses `gh` — a
-        stub that always fails makes an ATTEMPT loud (non-zero) and a SKIP silent
-        (zero)."""
+        `.github/scripts/auto-file-issue.sh`, whose dedupe search uses `gh`.
+
+        ⛔ The event under test is the ATTEMPT, not the exit code. Since #13192 a
+        failed ledger search is a WARNING on a green run (bookkeeping never reds a
+        healthy sweep), so BOTH outcomes now exit 0 and a `gh` stub that merely
+        fails can no longer tell them apart — the discriminator would be vacuous
+        exactly where it used to be load-bearing. The stub therefore RECORDS its
+        own invocations and the assertion is on that record."""
         script = _script("Resolve the adjudication issue")
-        # A `gh` that always fails: the dedupe search in the resolve arm then
-        # REFUSES (by design, #3907), so an ATTEMPT is non-zero and a SKIP is 0.
-        stub = tmp_path / "stub"
-        stub.mkdir()
-        gh = stub / "gh"
-        gh.write_text("#!/bin/sh\nexit 1\n")
-        gh.chmod(0o755)
         for execute_ran, expect_attempt in ((False, False), (True, True)):
+            stub = tmp_path / f"stub-{execute_ran}"
+            stub.mkdir()
+            calls = tmp_path / f"gh-calls-{execute_ran}.log"
+            gh = stub / "gh"
+            # Always fails (the dedupe search refuses, #3907) AND leaves a trace.
+            gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit 1\n')
+            gh.chmod(0o755)
             work = tmp_path / f"work-{execute_ran}"
             work.mkdir()
             (work / "reaper-verdict.json").write_text(json.dumps({
@@ -635,10 +640,76 @@ class TestReviewFindings:
                    "RUN_URL": "https://example/run/1",
                    "PATH": f"{stub}:{os.environ.get('PATH', '')}"}
             done = _bash(script, env=env, cwd=ROOT)
-            assert (done.returncode != 0) is expect_attempt, (
+            assert done.returncode == 0, (
+                f"execute_ran={execute_ran}: the resolve arm must never red the "
+                f"step on a green verdict (#13192); rc={done.returncode} "
+                f"out={done.stdout} err={done.stderr}")
+            attempted = calls.is_file()
+            assert attempted is expect_attempt, (
                 f"execute_ran={execute_ran}: expected "
-                f"{'an attempt' if expect_attempt else 'a skip'}; "
-                f"rc={done.returncode} out={done.stdout} err={done.stderr}")
+                f"{'an attempt' if expect_attempt else 'a skip'} of the ledger "
+                f"resolve; gh was called={attempted} out={done.stdout}")
+
+    def test_a_failed_ledger_search_does_not_red_a_green_sweep(self, tmp_path):
+        """⛔ #13192, propagated to this driver: the resolve arm is reached ONLY on
+        a green verdict, so a bookkeeping failure must warn, never red.
+
+        MEASURED on main `f0753381ca09` (run 46778831198, 2026-12-02T00:25:59Z):
+        the sweep itself was `verdict=green total=54 band=200 deleted=0`, the file
+        arm logged `verdict is green — nothing to file`, and the job still went
+        `failure` —
+
+            ##[error]issue search failed — refusing to file a possible duplicate
+            ##[error]ledger search failed — NOT claiming 'test-graph-reaper: a run
+                     needs adjudication (#14559)' is resolved; the issue stays OPEN
+            ##[error]Process completed with exit code 1.
+
+        Same shape on runs 46763801579 and 46751333483 (3 of 25 ticks). The
+        substrate's own contract (`auto-file-issue.sh`): "a red run may fail
+        loudly, a green run must not be reddened by bookkeeping".
+
+        MUTANT that reverts this pin: the bare `bash … resolve` call under
+        `set -e` — observed red = the three runs above."""
+        script = _script("Resolve the adjudication issue")
+        stub = tmp_path / "stub"
+        stub.mkdir()
+        gh = stub / "gh"
+        gh.write_text("#!/bin/sh\nexit 1\n")   # the search cannot be read
+        gh.chmod(0o755)
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "reaper-verdict.json").write_text(json.dumps({
+            "verdict": "green", "reasons": [], "notes": [],
+            "counts": {"reapable": 0}, "execute_ran": True}))
+        env = {"REAPER_WORKDIR": str(work), "GH_TOKEN": "stub",
+               "RUN_URL": "https://example/run/1",
+               "PATH": f"{stub}:{os.environ.get('PATH', '')}"}
+        done = _bash(script, env=env, cwd=ROOT)
+        assert done.returncode == 0, (
+            "a green sweep was REDDENED by a ledger search failure — the exact "
+            f"#13192 shape; rc={done.returncode} out={done.stdout} err={done.stderr}")
+        # Silent-and-green would be the other fail-open direction: the failure must
+        # still be VISIBLE on the run page.
+        assert "::warning::" in done.stdout and "ledger" in done.stdout, (
+            f"the failed resolve was swallowed instead of warned on: {done.stdout}")
+        # …and the substrate's diagnostics must not arrive as `::error::` WORKFLOW
+        # COMMANDS on a green run: the runner then annotates it "Error: … this
+        # failing run IS the alert", which is the phantom red this fix exists to
+        # remove, moved onto the annotations surface. The text must survive as
+        # evidence; the command must not survive as a command.
+        assert "issue search failed" in done.stderr, (
+            f"the substrate's diagnostic was dropped entirely — the log must keep "
+            f"the reason: {done.stderr!r}")
+        # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
+        # `message = message.TrimStart()` BEFORE it matches `::`, so a merely
+        # INDENTED line still annotates. This assertion models `lstrip`, which is
+        # why an indentation-only "fix" fails here instead of certifying a no-op.
+        offenders = [ln for ln in done.stderr.splitlines()
+                     if ln.lstrip().startswith("::")
+                     and not ln.lstrip().startswith("::warning::")]
+        assert not offenders, (
+            f"a green run carries workflow-command annotations (a leading-whitespace "
+            f"prefix is NOT inert — the runner trims it): {offenders}")
 
 
 # ── 6. the file must actually RUN on the diffs it guards ─────────────────────
