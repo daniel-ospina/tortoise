@@ -35,6 +35,8 @@ doors' own behaviour is covered by their own suites, which this change does not 
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tortoise import mcp_server as ms
@@ -272,6 +274,20 @@ class TestArgumentForwarding:
         assert door == {}, "a refusal must not reach the door"
 
 
+def _directs_to(description: str, name: str) -> bool:
+    """Does `description` carry the ``use <name>`` DIRECTIVE for exactly `name`?
+
+    ⛔ A SUBSTRING TEST CANNOT ANSWER THIS (#14916 CI `test (c)`). `tortoise_search` is a
+    PREFIX of the live container `tortoise_search_knowledge`, so `f"use {name}" in
+    description` matched the CORRECT sentence — "for exact structural/filter queries use
+    tortoise_search_knowledge(mode='full_text', ...)" — and the guard reddened on the fix
+    for its own finding (P12 review finding 4), reading a longer live name as the retired
+    one it begins with. The directive's NAME must END at `name`: a following identifier
+    character means the sentence names a different tool.
+    """
+    return re.search(rf"\buse {re.escape(name)}(?![A-Za-z0-9_])", description) is not None
+
+
 class TestEveryPointerResolvesInOneHop:
     @pytest.mark.parametrize("name", sorted(RETIRED_INTO_CONTAINER | set(REPOINTED)))
     def test_pointer_names_the_container(self, name):
@@ -311,9 +327,34 @@ class TestEveryPointerResolvesInOneHop:
         (`tortoise_index_sources_from_directory` names all three it absorbed).
         """
         for retired_name in RETIRED_USE_INSTEAD:
-            assert f"use {retired_name}" not in entry.description, (
+            assert not _directs_to(entry.description, retired_name), (
                 f"{entry.name}'s description directs the caller to {retired_name}, "
                 "which is itself retired — the message dead-ends one hop in")
+
+    @pytest.mark.parametrize(
+        "description,dead_end",
+        [
+            # The live sentence that reddened `test (c)` when the matcher was a substring
+            # test. `tortoise_search_knowledge` is ONE hop, and it is not a dead end.
+            ("for exact structural/filter queries use "
+             "tortoise_search_knowledge(mode='full_text', kind=..., ...).", False),
+            # The directive form the guard exists to catch, in both punctuations a
+            # description uses.
+            ("DEPRECATED — use tortoise_search.", True),
+            ("DEPRECATED — use tortoise_search, which serves the same rows.", True),
+            # A longer WORD is not the directive: `\b` keeps `reuse` out.
+            ("DEPRECATED — reuse tortoise_search.", False),
+        ],
+    )
+    def test_the_directive_matcher_separates_a_name_from_a_longer_name(
+            self, description, dead_end):
+        """The matcher itself, so the prefix reading cannot come back.
+
+        Red on the pre-fix expression (`f"use {name}" in description`) for the first
+        case, which is the one a real description carries; green for the two dead ends,
+        so the narrower test is not a weaker one.
+        """
+        assert _directs_to(description, "tortoise_search") is dead_end
 
     @pytest.mark.parametrize(
         "name,section",
