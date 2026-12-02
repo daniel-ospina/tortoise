@@ -95,7 +95,16 @@ function CaptureAction({ harness, mode }) {
   // visually-hidden `role="status"` sibling (the #1841 pattern in index.css).
   const [announce, setAnnounce] = React.useState('')
   const timerRef = React.useRef(null)
+  // ⛔ OVERLAPPING PRESSES MUST NOT RESOLVE OUT OF ORDER (#14907 review round 4,
+  // measured): the clipboard write is awaited with no generation counter, so when
+  // two presses overlap and the FIRST one's promise settles LAST, it overwrote
+  // the second's outcome — a successful copy could leave the row reading and
+  // speaking "Copy failed" for 4 s, the inverse of the contract this control
+  // keeps. One monotonic counter: a stale continuation returns without touching
+  // label, announcement or timer.
+  const pressRef = React.useRef(0)
   const copy = async () => {
+    const press = (pressRef.current += 1)
     // ⛔ CLEAR BEFORE THE OUTCOME, NOT ONLY IN THE TIMER (#14907 review round 3,
     // measured with a MutationObserver on the region): React bails out when the
     // same string is set again, so a re-press while the region still held the
@@ -111,6 +120,7 @@ function CaptureAction({ harness, mode }) {
     } catch {
       ok = false
     }
+    if (press !== pressRef.current) return // a later press already owns the row
     const shown = ok ? CAPTURE_COPY_OK_LABEL : CAPTURE_COPY_FAILED_LABEL
     setLabel(shown)
     // The announcement carries only the OUTCOME: which harness and which

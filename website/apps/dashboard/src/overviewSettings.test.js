@@ -24,9 +24,16 @@ import { dirname, join } from 'node:path'
 // for the copy whose route clause the fork decides), so the copy sweep reads
 // the constant itself rather than main.jsx's prose.
 import { GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
+import { commentFreeSource } from './commentFreeSource.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(__dirname, 'main.jsx'), 'utf8')
+// ⛔ COMMENT-FREE for the MOUNT CENSUS below (#14907 review round 4): a
+// commented-out `<MemorySources … />` still supplied the text, so commenting
+// the live Settings mount out left this census at 3 and 1205/1205 green while
+// the screen rendered no rows. Length-preserving, so `indexOf` anchors computed
+// against `src` stay valid here.
+const mountCode = commentFreeSource(src)
 
 const OVERVIEW_POPULATED = "(team.point_count ?? 0) > 0 && ("
 const SETTINGS_SECTION = "{tab === 'settings' && team && ("
@@ -250,7 +257,7 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
 })
 
 test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Settings + the wizard step (archived block dead)', () => {
-  const sites = [...src.matchAll(/<MemorySources/g)].map((m) => m.index)
+  const sites = [...mountCode.matchAll(/<MemorySources/g)].map((m) => m.index)
   assert.equal(sites.length, 3,
     `expected 3 render sites (Settings + wizard data-sources step + ARCHIVED), got ${sites.length}`)
   const ovStart = src.indexOf(OVERVIEW_POPULATED)
@@ -273,15 +280,22 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // the component with a FABRICATED `surface`, so it can see the component's
   // use of the prop but never a mount site. ⛔ Nor here, which is why only the
   // two spread sites are counted below. The archived block stays dead.
-  // ⛔ ANY OTHER ATTRIBUTE IS ALLOWED (#14960 review P2): requiring the spread
-  // IMMEDIATELY after the tag name refused a benign `data-testid` with both
-  // mounts intact (measured 1 !== 2). `[^>]*?` cannot leave the opening tag, so
-  // this still counts exactly the mounts that spread the bundle.
-  // ⚠️ DECLARED RESIDUAL: an attribute whose VALUE contains a `>` BEFORE the
-  // spread (`data-on={a > b}`) still defeats `[^>]*?` and reds this row with the
-  // mounts intact. Neither live mount carries one; a brace-aware parse would fix
-  // it, and this row's job is the population, not the formatting.
-  assert.equal((src.match(/<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
+  // ⛔ TWO INDEPENDENT DEFECTS MET HERE, and both fixes are kept (#14960 ∪ #14907):
+  //   1. #14960 review P2 — ANY OTHER ATTRIBUTE IS ALLOWED: requiring the spread
+  //      IMMEDIATELY after the tag name refused a benign `data-testid` with both
+  //      mounts intact (measured 1 !== 2). `[^>]*?` cannot leave the opening tag,
+  //      so this still counts exactly the mounts that spread the bundle.
+  //      ⚠️ DECLARED RESIDUAL: an attribute whose VALUE contains a `>` BEFORE the
+  //      spread (`data-on={a > b}`) still defeats `[^>]*?` and reds this row with
+  //      the mounts intact. Neither live mount carries one; a brace-aware parse
+  //      would fix it, and this row's job is the population, not the formatting.
+  //   2. #14907 review rounds 4-5 — `mountCode`, NOT `src`: a `{/* <MemorySources
+  //      {...memorySourcesProps} /> */}` supplied this count with the Settings
+  //      mount commented out (measured 16/16 and 1205/1205 green while the screen
+  //      rendered no rows). A population count is a claim about CODE, so it reads
+  //      the comment-free source; `#14960` fixed the SPELLING this row tolerates
+  //      and left it reading raw text, which is why both halves are needed.
+  assert.equal((mountCode.match(/<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
     'exactly two live mounts, both spreading the shared prop bundle')
   for (const pos of sites) {
     // never inside the populated-Overview branch (between overview and settings)

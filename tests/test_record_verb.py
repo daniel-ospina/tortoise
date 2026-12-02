@@ -686,7 +686,13 @@ def test_cli_rejects_an_unknown_harness(cli):
     assert set(rendered.group(1).split(",")) == set(capture_install.RECORD_SEAMS), (
         "the parser's accepted set must BE the library's set; a name in neither "
         "table (e.g. `devin`) is the drift this pins")
-    assert run("record", "on", "--harness", "--not-a-harness--").returncode != 0
+    # ⛔ A REAL TOKEN, AND THE REASON PINNED (#14907 review round 4): a leading `--`
+    # is parsed as an OPTION, so `--not-a-harness--` failed with "expected one
+    # argument" — it stayed green even with `choices` widened to every string, a
+    # barrier of exactly the class this test exists to remove.
+    outside = run("record", "on", "--harness", "not-a-harness")
+    assert outside.returncode != 0
+    assert "invalid choice" in outside.stderr, outside.stderr
     # Every seam the library can act on is accepted by the parser, on BOTH
     # directions of the toggle (`--dry-run` keeps it from touching disk).
     for harness in sorted(capture_install.RECORD_SEAMS):

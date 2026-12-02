@@ -331,6 +331,13 @@ test('#14907: a re-press INSIDE the flash window still announces', async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
     seen.length = 0            // forget the first press; only the second is under test
+    // ⛔ THE PRECONDITION IS ASSERTED (#14907 review round 4): the whole test is
+    // about a press INSIDE the flash window, and a stalled CI run that let the
+    // 1600 ms timer expire first would make the same assertions pass with the bug
+    // present (measured: with the guard removed and the window expired, this test
+    // still went green). Fail loudly instead of silently passing.
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'the flash must still be up for this to be a test of the window')
     button.click()             // still inside the 1600 ms flash window
     await new Promise((resolve) => setTimeout(resolve, 0))
     assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
@@ -340,6 +347,42 @@ test('#14907: a re-press INSIDE the flash window still announces', async () => {
       'and the change must carry the outcome')
   } finally {
     observer.disconnect()
+  }
+})
+
+test('#14907: overlapping presses resolve in PRESS order, not in clipboard order', async () => {
+  // ⛔ THE STALE CONTINUATION (#14907 review round 4, measured): the clipboard
+  // write is awaited with no generation counter, so when press 1 settles AFTER
+  // press 2, press 1 used to overwrite the row — a SUCCESSFUL copy could leave the
+  // label and the announcement reading "Copy failed" for four seconds, the
+  // inverse of the contract this control keeps. The guard is one ref.
+  // Mutation: drop `if (press !== pressRef.current) return` → this reds with the
+  // stale outcome on screen.
+  const deferred = []
+  const original = navigator.clipboard.writeText
+  navigator.clipboard.writeText = (text) => new Promise((resolve, reject) => {
+    deferred.push({ text, resolve, reject })
+  })
+  try {
+    const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    button.click()                       // press 1 — will be made to FAIL, last
+    button.click()                       // press 2 — resolves first, succeeds
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(deferred.length, 2, 'both presses reached the clipboard')
+    deferred[1].resolve()                // the LATER press succeeds first
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL)
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    deferred[0].reject(new Error('clipboard refused')) // the EARLIER press lands late
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'a stale press must not overwrite the outcome the user is looking at')
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
+      'nor what the user is told')
+  } finally {
+    navigator.clipboard.writeText = original
   }
 })
 

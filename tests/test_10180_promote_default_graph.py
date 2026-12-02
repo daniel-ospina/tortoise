@@ -2761,9 +2761,11 @@ def _seed_onboarding(namespace: str, *, steps=_COMPLETE_STEPS,
             # or the seed would silently be a no-op. (#14907 stage 6 retired the
             # word "set-once" — this writer is `CHANGEABLE_WHILE_OPEN` now; the
             # seed relies on a narrower fact — the node carried into this chain has
-            # `fork = NULL`, so the writer's `set` arm always writes. Its CONFLICT
-            # arm deliberately writes nothing, so "the writer always writes" would
-            # be the over-broad claim this correction replaced.)
+            # `fork = NULL`, so the writer's `set` arm always stores the value. Its
+            # CONFLICT arm persists no NEW value (the SET is still issued —
+            # `SET n.fork = CASE … ELSE n.fork END`, with the code's own note on why
+            # both non-null arms are spelled out), so "the writer always writes what
+            # you asked" would be the over-broad claim this correction replaced.)
             _os.write_fork(proj, TEAM, fork)
         for step in steps:
             _os.write_completed_step(proj, TEAM, step)
