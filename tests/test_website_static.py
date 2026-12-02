@@ -4488,10 +4488,28 @@ class TestProductRootMarkerContract:
         # So: drop quoted spans and a trailing comment the shell never passes to
         # curl, then count BOTH spellings and require exactly one, in range.
         # `--max-time` REQUIRES its separator (curl rejects `--max-time20`);
-        # `-m0` is valid, so the short form's is optional.
-        argv = re.sub(r"'[^']*'|\"[^\"]*\"", " ", fetch[0])
+        # `-m0` is valid, so the short form's is optional. The separator class is
+        # `[=\s]+`/`[=\s]*`, NOT `[= ]`: `-m  0` and `-m<TAB>0` are the same
+        # duplicate as `-m 0` to curl (measured: `--max-time 1 -m  0` ran 4005 ms
+        # against a blackholed socket where `--max-time 1` returned in 1021 ms),
+        # and a one-space class was also false-REDDING a cosmetic `-m  20`.
+        #
+        # A quoted span is CONCATENATED, not dropped, when it abuts a word: the
+        # shell turns `-m"0"` into `-m0`, so the span's CONTENT is what curl
+        # reads (measured: pin GREEN while `--max-time 1 -m"0"` ran 4006 ms).
+        # A whitespace-delimited span is its own argument and is blanked, which
+        # is what keeps the quoted `grep -oP '…'` pattern out of the count.
+        def _unwrap(match: re.Match[str]) -> str:
+            start, end = match.start(), match.end()
+            prev = fetch[0][start - 1] if start else " "
+            nxt = fetch[0][end] if end < len(fetch[0]) else " "
+            if prev.isspace() and nxt.isspace():
+                return " "
+            return match.group(0)[1:-1]
+
+        argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, fetch[0])
         argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
-        bounds = re.findall(r"(?:--max-time[= ]|-m[= ]?)(\d+)", argv)
+        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)(\d+)", argv)
         assert len(bounds) == 1 and 0 < int(bounds[0]) <= 60, (
             "the served-date `curl` has no usable time bound: "
             f"{fetch[0]!r} (found {len(bounds)}: {bounds}). It needs exactly one "
