@@ -207,11 +207,19 @@ box carries exactly that key.
 
 ### 4b · `tortoise onboard --harness pi`, plain-pi box
 
+`render()` prints exactly four things — the diffs, the `  · ` actions, the `  ⛔ ` refusals, and the
+verdict line (`tortoise/harness_onboard.py::render`). It does NOT print `wrote:` or `entry:`, so this
+block is the OUTPUT plus a description of the written entry, and the two are marked as such:
+
 ```text
   · loader: pi-builtin (pi's built-in MCP support is enabled (the default)) is the mechanism that reads /tmp/h-e2e/.pi/agent/mcp.json
-wrote: /tmp/h-e2e/.pi/agent/mcp.json
-entry: type/command/args/env + "exposure": "direct", "timeout": 60
 ```
+
+…preceded by the `+` diff of `/tmp/h-e2e/.pi/agent/mcp.json`, which is where the written entry is
+visible: `type`/`command`/`args`/`env` plus `"exposure": "direct"` and `"timeout": 60`. ⛔ An earlier
+cut of this block presented those two facts as TRANSCRIPT LINES the command never emits — the same
+"reproducer that does not reproduce" class §1b records, so it is corrected here rather than tidied
+away.
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
