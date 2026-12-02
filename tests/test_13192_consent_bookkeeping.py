@@ -651,18 +651,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # INVERTED claim: "those never clear until the next green tick retries them"
         # states the retry promise this pin exists to refuse, and passed (measured, 10
         # passed) where the family without it reds. A member that only ever widens is a
-        # bypass, not a synonym. ⛔ AND THE EVIDENCE IS ASSERTED BY CONTENT, NOT BY A LINE
+        # bypass, not a synonym. ⛔ AND ITS EVIDENCE IS THE ASSERTION BELOW, NOT A LINE
         # NUMBER (#14969 review round 14, P1): this used to cite
-        # `consent-key-drift.yml:310`, which was correct when written and stale one
-        # commit later — the round-9 diff added ten comment lines above it — and a stale
-        # pointer is a broken pin wherever it is offered as evidence. The claim is "the
-        # LIVE warning carries `every tick fails`", so that is what is asserted.
+        # `consent-key-drift.yml:310`, which was correct when written and went stale in
+        # the round-11 diff (`4215b4f8fb`), which added ten comment lines above it — and a
+        # stale pointer is a broken pin wherever it is offered as evidence. The claim is
+        # "the LIVE warning carries `every tick fails`", and `text` below is that warning
+        # after `_plain()`, so the family is graded on the operator-visible prose, without
+        # a number to drift. ⛔ NOT on `_script()`: that was tried and measured WRONG in
+        # both directions (#14969 review round 15, P2) — it reds the all-caps emphasis this
+        # warning's own voice uses (`… fail identically on EVERY tick`), which `_plain`
+        # exists to tolerate, and it PASSES when the phrase survives only in a shell
+        # comment, which is not the warning at all.
         not_retried = ("every tick fails", "on every tick", "identically on every tick",
                        "fails the same way")
-        assert any(n in _script() for n in not_retried), (
-            "no member of the non-retried family appears in the step SCRIPT — the claim "
-            "this comment makes is about the script, so it is asserted HERE, against any "
-            "accepted spelling, rather than cited by a line number that moves")
         assert any(n in text for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
