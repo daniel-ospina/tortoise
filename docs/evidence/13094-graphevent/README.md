@@ -359,7 +359,10 @@ Both suites are re-run after this PR's last push; counts are in `WORKTREE-REPORT
 | `docs/evidence/13094-graphevent/measure_graphevent_residency.py` + 2 JSON outputs | the residency measurement above, reproducible; it refuses any graph name outside the `probe_13094` prefix with **exit 2**, and exits **2** again when a run's schema statement did not install (`schema_complete: false` — a population measured without the schema it claims must not be quoted as one); `1` is reserved for a produced verdict, so a refusal never shares it |
 | `docs/evidence/13094-graphevent/readers.json` | the census table, as the verb emits it |
 
-**#13094 changed no product code. No graph write changed. No record read changed. Nothing deleted.**
+**PR #14164 changed no product code for `#13094`. No graph write changed. No record read changed.
+Nothing deleted.** ⛔ SCOPE IT, IT IS NO LONGER AN ABSOLUTE: this sentence is about `#14164`, and §9 records
+that steps 1–2 of `#13094` have since LANDED on this branch — a new module, a new migration, and a mirror
+call on `append_event`'s success path. Read §9 before quoting this line about the issue.
 That is MEASURED, not restated, because the line counts move with every rebase. ⛔ THERE IS NO
 TREE-LEVEL FIGURE HERE, and typing one is the rot the D5 rule in
 `docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md` forbids (a citation set must name the head

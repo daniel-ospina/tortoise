@@ -1674,14 +1674,18 @@ def test_a_walk_that_contradicts_the_graphs_own_count_is_no_verdict():
 
 
 def test_a_floorable_graph_total_is_refused_rather_than_converted():
-    """⛔ `int(graph_total)` FLOORED THE WALK'S OWN PROOF (round-34 review, P3).
+    """⛔ `int(graph_total)` CONVERTED THE WALK'S OWN PROOF (round-34 review, P3).
 
     The caller's independently-measured total is the ONLY evidence that a walk reached
     the end of the feed, so a total the caller never actually stated cannot stand as
-    that evidence: `2.5` floored to 2 and `"2"` parsed to 2, and both then certified
-    `covered` over a walk whose length was never asserted. The module already refuses
-    exactly these inputs by name on its other doors (`record_rows(limit=2.9)`,
-    `_seq`/`#8447`), so this door is held to the same rule instead of converting.
+    that evidence: `2.5` — and `2.9` — converted to 2 and certified `covered` over a
+    walk whose length was never asserted, `True` became 1, and `float("inf")` escaped
+    as an uncaught `OverflowError`. The module already refuses exactly these inputs by
+    name on its other doors (`record_rows(limit=2.9)`, `_seq`/`#8447`), so this door is
+    held to the same rule instead of converting. ⛔ The rule is decided by VALUE, never
+    by spelling: `2.0` and `"2"` DO name the same count as `2` and still certify
+    `covered` (asserted at the bottom, so this test cannot be misread as "a string
+    total is refused").
     """
     graph = [_row(1, "a"), _row(2, "b")]
     for floored in (2.5, 2.9, True, float("inf"), "two"):
@@ -1795,16 +1799,27 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     and not a constraint) — inventing a coverage hole for tidiness.
     """
     sql = MIGRATION.read_text(encoding="utf-8")
-    assert "PRIMARY KEY (org_id, graph_id, event_id)" in sql
+    # ⛔ A COMMENT IS NOT DDL, AND THIS FILE'S OWN HEADER PROVES IT (round-2 review of
+    # this head, P2). The key pin read the RAW text, and the migration's header comment
+    # at line 37 spells `PRIMARY KEY (org_id, graph_id, event_id)` verbatim — so
+    # DELETING the key from the `CREATE TABLE` left this pin GREEN (measured: the eight
+    # directly relevant hermetic files, ~430 tests, zero new failures against a
+    # baseline of 28 pre-docs / 3 full-docs archive failures). Every scan below
+    # therefore reads the comment-stripped text, through the SAME lexer
+    # `test_a_block_comment_is_whitespace_so_the_tokens_around_it_do_not_merge` pins,
+    # and NOT a filter that only drops lines beginning with `--` — an INLINE comment
+    # walks straight past that one.
+    ddl = _strip_sql_comments(sql).lower()
+    assert "primary key (org_id, graph_id, event_id)" in ddl, (
+        "the record home's identity is `(org_id, graph_id, event_id)` — the STORE's key, "
+        f"and it must be declared as DDL, not merely named in a comment: {ddl!r}")
     # ⛔ SQL KEYWORDS ARE CASE-INSENSITIVE, AND COMMENTS ARE NOT DDL (round-30 review,
     # P2). This pin scanned the raw file for the UPPERCASE keyword, so a lowercase
     # `create unique index … (org_id, graph_id, seq)` — the same constraint — kept the
     # whole file green while the mirror began refusing rows the graph accepted.
     # Lowercasing the RAW text instead FALSE-REDS on this file's own header prose
-    # (“A unique `seq` here would make the mirror refuse…”), so the comment lines are
-    # dropped FIRST and the scan reads what would actually execute.
-    ddl = "\n".join(line for line in sql.splitlines()
-                    if not line.lstrip().startswith("--")).lower()
+    # (“A unique `seq` here would make the mirror refuse…”), so the comments are
+    # stripped FIRST (by the lexer, above) and the scan reads what would execute.
     # ⛔ PROHIBIT THE MECHANISM, NOT AN ORDERING (round-31 review, P2). Round 30 made
     # this case-insensitive but kept `unique` … `seq` in that ORDER, so the ordinary
     # column-level spelling — `seq bigint NOT NULL CHECK (seq >= 0) UNIQUE`, whose only
@@ -1817,9 +1832,9 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
         "`seq` must not be unique (the graph does not enforce that, and the mirror must "
         f"not refuse a row its authority holds): {ddl!r}")
     for index in ("idx_graph_event_seq", "idx_graph_event_type_seq", "idx_graph_event_ts"):
-        assert index in sql, f"{index} is the ordered scan the census found"
-    assert "ENABLE ROW LEVEL SECURITY" in sql, "a record table without RLS is a hole"
-    assert "FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id)" in sql
+        assert index in ddl, f"{index} is the ordered scan the census found"
+    assert "enable row level security" in ddl, "a record table without RLS is a hole"
+    assert "foreign key (org_id, graph_id) references public.graphs (org_id, id)" in ddl
 
 
 def _strip_sql_comments(source: str) -> str:

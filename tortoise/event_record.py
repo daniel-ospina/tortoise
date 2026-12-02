@@ -779,11 +779,15 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             "shortfall; check the org_id/graph_id and whether the mirror is armed")
         return verdict
     # ⛔ THE CALLER'S OWN TOTAL IS HELD TO THIS MODULE'S ONE NUMBER RULE (round-34
-    # review, P3). `int(graph_total)` FLOORED it: `graph_total=2.5` became 2 and
-    # `"2"` parsed to 2, so a total the walk never actually stated certified
-    # `covered` — while `record_rows(limit=2.9)` and a fractional `seq` are refused
-    # by name through `_seq`/`#8447`. A converted total describes a walk nobody
-    # measured, so it is a named `no_verdict` here too rather than a silent floor.
+    # review, P3). `int(graph_total)` CONVERTED it: `2.5` (and `2.9`) became 2 and
+    # certified `covered` over a walk whose length it never proved it reached, `True`
+    # became 1, and `float("inf")` escaped as an uncaught `OverflowError` — while
+    # `record_rows(limit=2.9)` and a fractional `seq` are refused by name through
+    # `_seq`/`#8447`. So a total the caller did not state is a named `no_verdict` here
+    # too. ⛔ NOT everything is converted-or-refused by SPELLING: `_seq` decides by the
+    # VALUE, so `2.0` and `"2"` name the same count as `2` and still certify `covered`.
+    # That is the rule, not a leftover of the floor, and
+    # `test_a_floorable_graph_total_is_refused_rather_than_converted` pins both halves.
     if graph_total is not None:
         total = _seq({"seq": graph_total})
         if total is None:
