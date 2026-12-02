@@ -636,11 +636,8 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   0.5)` against a uniform baseline is exactly `E[candidate] = 0.0909090909090909`, its `n = 8` estimate is
   already exact to `2e-15`, and `DEFAULT_TOL = 1e-11` refuses it while `tol=1e-10` answers
   `0.09090909092`. ⛔ **This is the one cause whose remedy is a LOOSER `tol`**, and the opposite of
-  cause (c)'s — so it must not be reported as a convergence failure: measured over a 968-pair grid
-  (11 candidate `alpha` × 11 candidate `beta` × 8 `Beta(A,1)` baselines, truth by the closed-form Beta
-  moment), **18** pairs are refused at `DEFAULT_TOL`; all 18 answer at `tol=1e-10`, none of the 968 is
-  answered wrongly at either tolerance, and the refusal names the noise floor rather than blaming the
-  integrand. That refusal is
+  cause (c)'s — so it must not be reported as a convergence failure: measured over a 968-pair grid — candidate `alpha`, `beta` ∈ {0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1, 2, 3, 5} x baseline `Beta(A,1)`, `A` ∈ {1, 2, 3, 4, 6, 8, 10, 20}, truth by the closed-form Beta moment, **18** pairs are refused at `DEFAULT_TOL` (17 of them with the noise-floor cause); all 18 answer at `tol=1e-10`, and **none** of the 968 is answered wrongly at either tolerance; and
+  the refusal names the noise floor rather than blaming the integrand. That refusal is
   the **point**: the defect
   this section was opened for is a number that looked like a probability and was not, and a refusal is
   visible where an attenuation is not.

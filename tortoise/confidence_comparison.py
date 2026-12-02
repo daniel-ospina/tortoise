@@ -110,10 +110,11 @@ rule's own floating-point noise. ``candidate=(0.05,0.5)`` against ``Beta(1,1)`` 
 witness — truth ``0.0909090909090909``, the ``n=8`` estimate already exact to ``2e-15``,
 and ``DEFAULT_TOL`` refuses it while ``tol=1e-10`` answers ``0.09090909092``. The refusal
 says so, because a caller sent to "raise the node cap" for this class is sent to a knob
-that cannot help: measured over a 968-pair grid (11 candidate ``alpha`` x 11 candidate
-``beta`` x 8 ``Beta(A,1)`` baselines, truth by the closed-form Beta moment), 18 pairs are
-refused at ``DEFAULT_TOL``; ALL 18 answer at ``tol=1e-10``, and none of the 968 is answered
-wrongly at either tolerance.
+that cannot help. Measured over a 968-pair grid — candidate ``alpha``, ``beta`` ∈
+{0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1, 2, 3, 5} x baseline ``Beta(A,1)``, ``A`` ∈
+{1, 2, 3, 4, 6, 8, 10, 20}, truth by the closed-form Beta moment — **18** pairs are
+refused at ``DEFAULT_TOL`` (17 of them with the noise-floor cause), all 18 answer at
+``tol=1e-10``, and **none** of the 968 is answered wrongly at either tolerance.
 
 The coupled (NAND) form
 -----------------------
@@ -354,13 +355,24 @@ def _refine(
             # interchangeable: estimates that AGREE with each other while `tol` cannot
             # fire mean the tolerance is under the rule's own noise floor (a LOOSER tol
             # answers it), whereas estimates that disagree mean the integrand is
-            # genuinely unresolved (no tolerance helps). Measured: `(0.05,0.5)` against
-            # `Beta(1,1)` is refused at `DEFAULT_TOL` on a value its first grid already
-            # had, and answers at `tol=1e-10`; the endpoint-singular pairs converge at
-            # no tolerance they were tried at.
+            # genuinely unresolved. Measured: `(0.05,0.5)` against `Beta(1,1)` is refused
+            # at `DEFAULT_TOL` on a value its first grid already had, and answers at
+            # `tol=1e-10`. ⛔ The branch is a HEURISTIC and it is not complete: some
+            # small-parameter pairs ALSO answer at a looser `tol` — measured on
+            # `candidate=(0.2,0.2)` against `baseline=(1.5,1)`, which is refused at
+            # `DEFAULT_TOL`, answers `0.456480440645` at `tol=1e-10`, and is answered by NO
+            # node cap (1024/4096/16384 all refused) — which is why the cap message offers
+            # `tol` as the second remedy instead of implying the cap is the lever.
             if len(history) >= 2:
                 spread = max(history) - min(history)
-                scale = max(1.0, abs(history[-1]))
+                # ⛔ RELATIVE, with a floor only against a division by zero — `max(1.0, |v|)`
+                # made this test ABSOLUTE for every probability (`v <= 1`), so a pair whose
+                # estimates disagreed by 1e-2 RELATIVE was certified as "agreeing". Measured on
+                # `candidate=(0.05, 600)` against `(1.5, 1)` (truth `3.1039675055e-06`): the
+                # estimates span `3.070409e-06 .. 3.103882e-06`, an ABSOLUTE spread of
+                # `3.35e-08` — under the old test that passed the band and the refusal told the
+                # caller the estimates "agree to 1e-07 relative" while they disagreed by 1.1e-2.
+                scale = max(abs(history[-1]), 1e-12)
                 if spread > tol and spread <= NOISE_FLOOR_BAND * scale:
                     return None, n, "noise-floor"
             return None, n, "cap"
@@ -426,7 +438,9 @@ def _estimate(
         )
     return None, (
         f"neither orientation converged by n={max_nodes} — the integrand is not resolved "
-        "at this order (typically a belief with alpha or beta below 1)"
+        "at this order (typically a belief with alpha or beta below 1). A LARGER node cap "
+        "cannot help; a LOOSER `tol` sometimes does — measured on candidate=(0.2,0.2) "
+        "against baseline=(1.5,1), refused here and answered at tol=1e-10"
     )
 
 

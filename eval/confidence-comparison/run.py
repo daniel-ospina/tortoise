@@ -292,6 +292,11 @@ class Scenario:
     #: ON the bar (`0.9 >= 0.90`) is decided by the last bit of the computed probability,
     #: and no arithmetic can promise which way it falls — or where the pair is not a
     #: belief at all.
+    #: ⛔ It applies to VALUE-BEARING rows ONLY, and that is enforced rather than assumed:
+    #: an ``identity`` row has no derived value, so the gate below skips it whatever this
+    #: flag says. Before that check existed the flag was silently inert on seven identity
+    #: rows (`complement-identity`, `reference-calibration*`, `coupled-complement-identity`,
+    #: …) which read as coverage and asserted nothing.
     label_check: bool = True
 
 
@@ -366,8 +371,18 @@ def _ident_noise_floor_cause() -> tuple[float, float, float]:
 
 
 def _ident_complement(candidate, baseline, tol=1e-9):
+    """Complementarity on the ANSWERED path, REFUSAL SYMMETRY on the refused one.
+
+    ⛔ The refusal half is not decoration: `forward + reverse` raised a `TypeError` when BOTH
+    orientations refused, so the row aborted the whole eval without naming a scenario — and
+    the note claimed a symmetry the code could not report at all. A pair must be answered in
+    BOTH orientations or in NEITHER; a one-sided answer is the mixed path, which the module's
+    own rows pin separately.
+    """
     forward = probability_of_superiority(candidate, baseline)
     reverse = probability_of_superiority(baseline, candidate)
+    if forward is None or reverse is None:
+        return float(forward is None and reverse is None), 1.0, 0.0
     return forward + reverse, 1.0, tol
 
 
@@ -1222,9 +1237,11 @@ SCENARIOS: list[Scenario] = [
             "false, and it points at a bigger node cap that cannot help. The row pins BOTH "
             "halves: the refusal must NAME the noise floor (and must NOT blame the integrand), "
             "and the same pair must ANSWER at a looser `tol` — which is the opposite remedy to "
-            "the resolution class, so the two causes can never share a message. Measured over a "
-            "968-pair grid: 54 of 317 refusals with truth inside `(0, 1)` are answered at "
-            "`tol=1e-10` and refused at `DEFAULT_TOL`, and 0 are answered WRONGLY at either."
+            "the resolution class, so the two causes can never share a message. Measured over "
+            "a 968-pair grid — candidate `alpha`, `beta` ∈ {0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1, 2, 3, 5} x baseline `Beta(A,1)`, `A` ∈ {1, 2, 3, 4, 6, 8, 10, 20}, truth by the closed-form Beta moment: "
+            "**18** pairs are refused at `DEFAULT_TOL` (17 of them with the noise-floor cause); all 18 answer at `tol=1e-10`, and **none** of the 968 is answered wrongly at either tolerance. An earlier draft of this note carried a DIFFERENT grid’s 54-of-317 "
+            "figure for what it called the same grid — the count is entirely grid-dependent, so "
+            "the lists are stated rather than described."
         ),
         identity=_ident_noise_floor_cause,
         tol=0.0,
@@ -1458,7 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
         # the label agrees with the value on every value-bearing scenario.
         label_ok = True
         label_detail = ""
-        if expected is not None and scenario.label_check:
+        if scenario.identity is None and expected is not None and scenario.label_check:
             want = expected >= 0.90
             got = leader_credible(
                 scenario.candidate,
