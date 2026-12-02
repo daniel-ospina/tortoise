@@ -227,6 +227,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
     (_EV, '`sdk.py:28907`', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
+    # survivor-rejection sentence cited `sdk.py:28759`, which at this head is a line of
+    # `_dedup_content_candidates`'s docstring about `fold_allowed` (and on `main` was `# Tier 1: hash vs
+    # existing decisions`). The statement that HONOURS a named survivor is
+    # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
+    # is graded here by content so the pair of cites in this file cannot rot apart again.
+    (_EV, '`sdk.py:29266`', _SDK, 29266, 'if not rejected or str(pair["survivor_id"]) in rejected:'),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
     # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
@@ -355,10 +362,11 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 26 -> 28 on #14737 (final review, P3): the `_M3_BRIEF` §6.2 pair cited `SEARCH-ARCHITECTURE.md`
     # `:247`/`:268` for sentences that live at `:315`/`:336` — no row existed for either, so the
     # mis-cite shipped green inside a merge commit claiming every cite re-verified.
-    # 28 -> 29 at the `#14943` de-conflict: the D-1 filter's third address (`entity_verdict.py:46`)
-    # was stale on `main` and had NO row, so re-pointing it alone would have shipped green.
-    assert len(_PINS) == 29, (
-        f"_PINS carries {len(_PINS)} rows, not 29 — a re-pointed cite was added or dropped without "
+    # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
+    # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
+    # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
+    assert len(_PINS) == 30, (
+        f"_PINS carries {len(_PINS)} rows, not 30 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 

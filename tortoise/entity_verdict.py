@@ -106,7 +106,7 @@ evaluable at this layer: the verdict defers to it by leaving `target_suppressed`
 here (the target-less form, which suppresses regardless of pair) and by never
 re-offering a reviewed pair (the queue's own universe). Stated rather than
 approximated: a rejection that names a survivor is honoured by the merge verb
-(`sdk.py:28759`), not by this module.
+(`sdk.py:29266`), not by this module.
 
 Closure re-verification (M-4)
 -----------------------------
