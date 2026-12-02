@@ -117,11 +117,85 @@ def _plain(s: str) -> str:
     return s.replace("*", "").lower()
 
 
-#: The workflow commands that do NOT redden a run: `::warning::` (an annotation) and
-#: `::notice::` (what `af_note` writes to stdout on the happy path, "nothing to
-#: resolve"). Every OTHER `::`-command — `::error::` above all — reddens, and the
-#: runner matches them after `TrimStart()`, which is why the predicate is `lstrip`.
-_benign_headings = ("::warning::", "::notice::")
+#: The workflow commands that do NOT redden a run. `::warning::` is an annotation,
+#: `::notice::` is what `af_note` writes on the happy path, and the rest (`::debug::`,
+#: `::group::`, `::endgroup::`, `::add-mask::`, `::stop-commands::`/`::resume-commands::`)
+#: are log/masking directives that annotate nothing. Any command NOT in this list is
+#: treated as reddening — the safe polarity, including for a command this list has
+#: never heard of. (An earlier version of this comment said "every OTHER `::`-command
+#: reddens", which is FALSE — `::group::` does not — and the pin it justified refused
+#: a legitimate log-group edit on four tests. Measured.)
+_benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::endgroup::",
+                    "::add-mask::", "::stop-commands::", "::resume-commands::")
+
+
+#: ⛔ ONE IMPLEMENTATION OF "DOES THIS TEXT CLAIM THE ISSUE IS IN A STATE". Three
+#: different ad-hoc graders of this same claim produced three different defects across
+#: five review rounds — an enumerated spelling list (ordinary phrasings missing), a naive
+#: `"open" not in text` (false-red `UNVERIFIED, not OPEN`), and a line-wide negation scan
+#: (a negator in an earlier clause excused a claim in a later one). The class only
+#: converged once the *predicate* was written down once, with a decision table.
+#:
+#: WHAT IS GRADED — a state TERM is a CLAIM unless a negator governs it in its own
+#: clause (`;`, `,`, ` — `, `and` — the boundaries of the assertion it belongs to):
+#:
+#:   text                                         | graded as
+#:   ---------------------------------------------|---------------------------
+#:   `the issue stays OPEN`                       | CLAIM  (red)
+#:   `it leaves the issue open`                    | CLAIM  (red)
+#:   `the state remains open`                      | CLAIM  (red)
+#:   `still CLOSED`                                | CLAIM  (red)
+#:   `the issue is UNVERIFIED, not OPEN`           | denial (green)
+#:   `UNVERIFIED rather than OPEN`                 | denial (green)
+#:   `UNVERIFIED and cannot be called OPEN`        | denial (green)
+#:   `it does not claim the issue is closed`       | denial (green)
+#:   `nothing is closed by it`                     | denial (green)
+#:   `no ledger state is unverified`               | denial (green)
+#:   `nothing was claimed; the issue is still open`| CLAIM  (red — negator is in another clause)
+#:
+#: ⛔ WHAT IS **NOT** GRADED, stated so the residual is bounded rather than implied: this
+#: predicate adjudicates a state TERM and its governing negation. It does not parse
+#: arbitrary English, so a fold-back expressed WITHOUT a state term (`the close is
+#: disputed`, `we are still waiting on it`) passes. That is the deliberate scope: five
+#: review rounds proved that chasing every phrasing with a regex admits a new bypass for
+#: each one it closes, and a pin that is exact on a narrow claim is worth more than one
+#: that is approximate on a broad one.
+#: ⛔ WHAT IS **NOT** GRADED, stated so the residual is bounded rather than implied: this
+#: predicate adjudicates a state TERM and a negator in its own clause. It does not parse
+#: English, so two classes pass and two are refused:
+#:   · NOT GRADED (passes): a fold-back expressed with NO state term — `the close is
+#:     disputed`, `we are still waiting on it` — and a negator directly on the copula,
+#:     `the issue was never closed`, which reads as a denial of the verb.
+#:   · NOT GRADED (refused): `the issue is not open`, a TRUE denial that the same rule
+#:     reads as a claim.
+#: These two are the SAME shape (`copula + negator + state term`) and pull in OPPOSITE
+#: directions, so no syntactic rule separates them — which is why five rounds of regex
+#: refinements each closed a bypass and opened a false block. The scope is therefore
+#: DELIBERATELY narrow, and the honest claim is "the graded phrasings in the table above",
+#: not "every way of saying it". Re-opening this needs a structured state the code emits,
+#: not a better regex.
+_STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
+_NEGATOR = re.compile(
+    r"\b(no|not|nothing|nobody|never|neither|nor|without|rather|cannot|can't|instead)\b")
+#: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
+#: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
+#: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
+#: the guard's OPEN and went GREEN (measured). The assertion a state word belongs to does
+#: not cross a bracket.
+_CLAUSE_BREAK = re.compile(r";|,|\s+—\s+|\band\b|[()]")
+
+
+def unnegated_state_terms(text: str, terms: str = _STATE_TERMS) -> list[str]:
+    """Every state TERM in <text> NOT governed by a negator in its own clause."""
+    flat = _plain(text)
+    out = []
+    for m in re.finditer(rf"\b(?:{terms})\b", flat):
+        start = max((b.end() for b in _CLAUSE_BREAK.finditer(flat, 0, m.start())),
+                    default=0)
+        if _NEGATOR.search(flat[start:m.start()]):
+            continue                      # a denial, not a claim
+        out.append(m.group(0))
+    return out
 
 
 def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
@@ -586,11 +660,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(n in unguarded for n in named), (
             "the AT-the-close response no longer STATES unverified/unconfirmed in its "
             f"own clause (only inside a conditional paren, or not at all): {at!r}")
-        # ⛔ THE STATE WORD, not a list of fold-back spellings. After the true sub-case is
-        # removed, ANY `open`/`closed` left in the main clause IS the clause asserting a
-        # state it did not observe — whatever the subject, adverb or verb around it. The
-        # true sub-case's own `CLOSED` sits inside the removed guard, so it stays green.
-        assert "open" not in unguarded and "closed" not in unguarded, (
+        # ⛔ THE STATE WORD, via the shared predicate. After the true sub-case is
+        # removed, ANY un-negated state term left in the main clause IS the clause
+        # asserting a state it did not observe — whatever the subject, adverb or verb
+        # around it. `UNVERIFIED, not OPEN` is a DENIAL of OPEN and stays green; the true
+        # sub-case's own `CLOSED` sits inside the removed guard and stays green.
+        # (This was `assert "open" not in unguarded and "closed" not in unguarded`, which
+        # refused the natural repair `UNVERIFIED, not OPEN` — the false-block-on-a-
+        # correct-artifact class this file records twice — and missed every inflection:
+        # `has yet to close`, `awaits closure`. Both directions are measured.)
+        assert not unnegated_state_terms(unguarded), (
             "the AT-the-close state is described as OPEN/CLOSED again outside the TRUE "
             f"conditional sub-case: {at!r}")
         # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
@@ -604,12 +683,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # token test — including a warning that said a later tick DOES write the record
         # and "never bother checking it" (measured GREEN). The negation must bind the
         # write, and the write must be the record's.
+        # ⛔ AND THE WRITE IS NOT ITSELF NEGATED. A negator bound to a verb that negates
+        # the write says the OPPOSITE: `no later tick can avoid writing the record` and
+        # `no later tick fails to write the record` both assert the record IS written, and
+        # both passed the shape above (measured GREEN, at two heads).
+        _COUNTER_NEGATED_WRITE = re.compile(r"\b(avoid\w*|fail\w*\s+to|neglect\w*)\b")
         consequence = re.search(
             r"(?:no later|no subsequent)\s+\S+(?:\s+\S+)?[^.;]{0,24}?\bwrit\w*\b[^.;]{0,24}?\brecord\b"
             r"|never\s+be\s+written"
             r"|nobody\s+(?:ever\s+)?writ\w*"
             r"|no one\s+writ\w*", at)
-        assert consequence, (
+        assert consequence and not _COUNTER_NEGATED_WRITE.search(
+            at[consequence.start():consequence.end()]), (
             "the AT-the-close clause stopped saying the record is never written by a "
             f"later tick — the reason an operator must check the issue itself: {at!r}")
 
@@ -695,39 +780,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"substrate ran and named a cause': {text!r}")
         skip_warns = [ln for ln in text.splitlines()
                       if ln.lstrip().startswith("::warning::")]
-        # ⛔ A NEGATION-AWARE SUBJECT/PRE DICATE GRAMMAR, because a bare regex cannot tell
-        # the arm's REFUSED claim from a DENIAL, and a spelling list cannot tell either.
-        # Measured evasions of the previous anchored form, and of the anchor-before-it:
-        #   `… claims the issue is resolved; and it is still open`          — pronoun subject
-        #   `… the issue was in fact eventually never closed`               — three modifiers
-        #   `… no ledger state is unverified by it`                        — a true DENIAL,
-        #     which the anchored form FALSE-RED — the over-block direction.
-        # So: a state CLAIM is a state word governed by the issue/ledger/state subject (or
-        # the pronoun standing for it), reached through any number of modifiers, with NO
-        # negator governing that subject. Denials (`nothing is closed by it`,
-        # `no ledger state is unverified`, `never opened a ledger`) therefore stay green
-        # while every phrasing of the refused claim reds.
-        _STATE_CLAIM = re.compile(
-            r"\b(issue|ledger|state|it|they)\b(?:\s+\w+){0,6}\s+"
-            r"(?:is|stays|remains|was|were|be|being)\b(?:\s+\w+){0,6}\s+"
-            r"(open|closed|unverified)\b")
-        _NEGATOR = re.compile(r"\b(no|not|nothing|nobody|never|neither|nor|without)\b")
-        _CLAUSE_BREAK = re.compile(r";|,|\s+—\s+|\band\b")
-
-        def claims_state(line: str) -> bool:
-            flat = _plain(line)
-            for m in _STATE_CLAIM.finditer(flat):
-                # ⛔ THE NEGATION MUST GOVERN THIS CLAUSE, not merely precede the match
-                # somewhere in the line: scoped to the whole line, `nothing was claimed;
-                # the issue is still open` was read as a DENIAL and its claim passed.
-                start = max((b.end() for b in _CLAUSE_BREAK.finditer(flat, 0, m.start())),
-                            default=0)
-                if _NEGATOR.search(flat[start:m.start()]):
-                    continue          # a negated subject in THIS clause is a DENIAL
-                return True
-            return False
-
-        assert not [ln for ln in skip_warns if claims_state(ln)], (
+        # ⛔ THE SHARED PREDICATE, not a third bespoke regex (see its decision table at
+        # the top of this file). `unverified` is EXCLUDED from the terms here: the skip arm
+        # genuinely verified nothing, so stating that is accurate — it is a claim about
+        # OPEN/CLOSED/CLOSED-ness that this arm must never make.
+        _SKIP_FORBIDDEN_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
+        assert not [ln for ln in skip_warns
+                    if unnegated_state_terms(ln, _SKIP_FORBIDDEN_TERMS)], (
             "the skip warning claims a ledger STATE (OPEN/CLOSED/UNVERIFIED) for an arm "
             f"that never reached the substrate: {skip_warns}")
 
