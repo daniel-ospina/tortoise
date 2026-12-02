@@ -3951,6 +3951,56 @@ class TestProductRootMarkerContract:
             "GitHub annotates the error and the step continues, so this leg "
             "certifies a deploy it never confirmed.")
 
+        # (8b) The loops must still REACH their own conditions. Every pin above
+        # reads text: the arms, the messages, the two condition literals. A
+        # `break` inserted as the FIRST statement of the poll's attempt loop
+        # satisfies all of them — measured: `pytest -k "ProductRootMarker or
+        # preflight"` was **7 passed**, and driving the mutated body certified a
+        # RETIRED-direction deploy (the pre-#12031 target) and a TOTAL network
+        # failure, both `exit 0`. That is `if true; then` under another spelling,
+        # and it is the shape this block's own comment lists as closed.
+        #
+        # So: the three probes must be issued BEFORE the condition that reads
+        # them, and the loop's only `break` must sit inside the success branch —
+        # after that condition, before its `fi`. A poll that exits on attempt 1
+        # without having looked at the host contract is not a poll.
+        cond_at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if ln.strip().startswith('if [ "$C" = "301')), None)
+        assert cond_at is not None, (
+            "the `Poll deploy completion` step no longer starts a condition "
+            "with `if [ \"$C\" = \"301…`. The loop's success test moved, so "
+            "this pin can no longer tell which statement decides the deploy.")
+        loop_at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if ln.strip().startswith("for i in")), None)
+        assert loop_at is not None, (
+            "the `Poll deploy completion` step no longer loops over attempts "
+            "(`for i in $(seq 1 $MAX_ATTEMPTS)`). Without the loop the poll "
+            "answers about ONE instant and calls a mid-migration deploy "
+            "incomplete.")
+        breaks = [i for i, ln in enumerate(poll_lines) if ln.strip() == "break"]
+        assert len(breaks) == 1, (
+            f"the `Poll deploy completion` loop carries {len(breaks)} bare "
+            "`break` statements; it needs exactly one — the success branch's. "
+            "Each extra `break` is a way to leave the loop without the host "
+            "contract having been confirmed (measured: one inserted as the "
+            "loop's first statement certified a retired-direction deploy and a "
+            "total network failure, `exit 0`, with every other pin green).")
+        assert breaks[0] > cond_at, (
+            "the `Poll deploy completion` loop `break`s BEFORE its success "
+            f"condition (break at line {breaks[0]}, condition at {cond_at}). "
+            "That exits on attempt 1 whatever the hosts answered, so the poll "
+            "certifies every deploy — including a retired-direction one and a "
+            "total network failure — while printing 'deploy complete'.")
+        probes = [i for i, ln in enumerate(poll_lines) if ln.strip().startswith("C=")]
+        assert probes and probes[0] > loop_at and probes[0] < cond_at, (
+            "the `Poll deploy completion` step reads `$C` in its success "
+            "condition without issuing the `/docs` probe first (a probe "
+            "statement must sit between the `for` and the `if`). A condition "
+            "reading an unset variable can never match, and the poll then reds "
+            "a correct deploy.")
+
         # (8) The poll's SUBSTANTIVE condition, not just its failure arm. Pinning
         # the `::error::`/`exit 1` shape alone certifies that an exhausted poll
         # reds; it says nothing about WHAT the poll accepts, and the acceptance is
@@ -3967,7 +4017,13 @@ class TestProductRootMarkerContract:
         # So the two exact comparisons ARE the contract; assert them literally, on
         # the whitespace-normalized body so a reindent is free but a different
         # status, host or path is not.
-        poll_flat = re.sub(r"[ \t]+", " ", poll_code)
+        #
+        # ⛔ A LINE WRAP IS FORMATTING, not a semantic change: the backslash-newline
+        # continuation is joined FIRST, so the same condition written over two
+        # source lines still satisfies the pin. (Without this join, a wrap reds
+        # with a message that accuses the contract of a change it did not make —
+        # a false RED on a correct edit, measured.)
+        poll_flat = re.sub(r"[ \t]+", " ", re.sub(r"\\\n[ \t]*", " ", poll_code))
         for needle, why in (
             ('if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && '
              '[ "$P" = "200" ]; then',
