@@ -1619,9 +1619,15 @@ jobs:
           # produced by a stale CNAME, it is the DEPLOYED MAP, so it fails closed on
           # the same rule as a wrong target. (A 5xx is an edge/gateway failure rather
           # than the map's answer, so it keeps #677's warn+skip.) ⛔ The shape
-          # set (no answer, or a 200 from an older deploy) is THIS GATE'S
-          # judgement, not the decision's text: #677 names no HTTP status at
-          # all. It is measured, not assumed: sampled `Deploy Landing Pages`
+          # set (no answer, a 200 from an older deploy, or a 5xx edge failure) is
+          # THIS GATE'S judgement, not the decision's text. #677 names no status
+          # for THIS host — its tortoise preflight is a `dig` CNAME check plus a
+          # root-marker curl on the host's own root, which post-inversion is a 301
+          # with an empty body; the one status that issue does name is `200`, for
+          # the apex `/privacy` deploy-completion poll, which is a different
+          # question. (Stated precisely because the unscoped version of this
+          # sentence was itself false — a review finding.) It is measured, not
+          # assumed: sampled `Deploy Landing Pages`
           # runs on BOTH sides of the #12031 inversion log `tortoise:301`
           # after it (12 sampled) and `tortoise:200` before it (4 sampled),
           # and no sampled run logs any other shape — never a 3xx-non-301,
@@ -1636,7 +1642,7 @@ jobs:
               exit 0 ;;
             301) ;;  # the fixture this step certifies — checked below
             *)
-              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — a redirect or error answer is not a DNS-propagation symptom, so this is the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, or a 200 from an older deploy — is this gate's own measured judgement, not the decision's text)"
+              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — a redirect or error answer is not a DNS-propagation symptom, so this is the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, a 200 from an older deploy, or a 5xx edge failure — is this gate's own measured judgement, not the decision's text)"
               exit 1 ;;
           esac
           if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
