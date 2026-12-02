@@ -270,6 +270,32 @@ def test_a_half_configured_tenant_pair_is_not_a_tenant(monkeypatch):
     assert outcome.status == er.REFUSED and outcome.refusal == "no_tenant"
 
 
+def test_a_mirror_missing_both_a_tenant_and_a_dsn_names_the_tenant_first(monkeypatch):
+    """P3 (round 14, finding 2): the deficit names have a FIXED precedence.
+
+    `.env.example` maps each missing half to its own deficit name, and that map is
+    only precise if a box missing TWO things reports one of them predictably.
+    `mirror_event` resolves the tenant before it reads the DSN
+    (`event_record.py:290-306`), so an armed mirror with neither reports
+    `no_tenant` — NOT `unarmed`.
+
+    This is pinned because the operator surface can say otherwise and stay green:
+    that is exactly how finding 2's reversed mapping survived a review round (no
+    assertion read the mapping). Reversing the two reads in `mirror_event` reddens
+    this row, which is what makes the prose a statement about the code.
+    """
+    with _arm(monkeypatch, dsn=None, tenant=None):
+        outcome = er.mirror_event(1, "PointAdded", "ev-precedence", {"a": 1},
+                                  ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.REFUSED
+    assert outcome.refusal == "no_tenant", (
+        "the tenant is resolved BEFORE the DSN, so a box missing both is "
+        "`no_tenant`; naming `unarmed` here would send the operator to the wrong "
+        "variable, which is finding 2's defect one precedence step over")
+    recorded = er.deficits()
+    assert len(recorded) == 1 and recorded[0]["stage"] == "no_tenant"
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 2. The mirror's row: five node properties, in the store's own identity order
 # ════════════════════════════════════════════════════════════════════════════
