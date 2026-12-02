@@ -431,3 +431,69 @@ def test_a_sealed_first_copy_still_reclaims_the_plain_one(tmp_path):
     assert after.redundant_in_plain == 0
     ok, message = dedupe.verify(root, today=TODAY)
     assert ok, message
+
+
+def test_the_drain_re_files_the_day_a_dedupe_rewrote(tmp_path):
+    """The end-to-end form of the skip-safety claim, driven through the DRAIN's own
+    binding rather than asserted from this tool's docstring.
+
+    A drain pass that consumed 2 records of a day has its position bound to that
+    file's `(device, inode)`.  After a dedupe rewrite the day is SHORTER, and
+    applying the old position to it would skip the records behind the dropped one
+    — records that were never filed, reported green (#3870's lost capture).  The
+    drain must therefore RESET that day's index space, which is what the new inode
+    buys.
+
+    ⛔ And the inode is load-bearing on its own, not merely a second opinion on
+    the length: a rewrite that drops a record from a day which ALSO received a new
+    capture can land on the same record COUNT, and then the length arm
+    (`recorded_total > total`) sees nothing.  The second half below pins that case
+    by re-binding with the OLD total, which only the identity arm can catch.
+    """
+    from tortoise import session_events_drain as drain
+
+    root = tmp_path / "session-events"
+    path = _write_day(root, date(2026, 11, 30), [
+        _record("keep", _turns(2)),
+        _record("dup", _turns(4)),    # dropped: kept on 11-29 below
+        _record("dup", _turns(4)),
+        _record("keep-2", _turns(3)),
+    ])
+    _write_day(root, date(2026, 11, 29), [_record("dup", _turns(4))])
+
+    cursor = drain._Cursor(str(root), {})
+    key = drain._queue_key(path)
+    total_before = len(dedupe.read_lines(path))
+    assert total_before == 4
+    assert drain._bind_day(cursor, key, path, total_before) is None
+    cursor.day(key)["consumed"] = 2          # a pass crossed 2 of the 4 records
+
+    dedupe.apply(root, today=TODAY)
+
+    total_after = len(dedupe.read_lines(path))
+    assert total_after == 2, "the fixture must actually shrink the day"
+    detail = drain._bind_day(cursor, key, path, total_after)
+    assert detail and "re-filing" in detail, (
+        "the drain did not notice the file changed — it will skip records")
+    assert cursor.consumed(key) == 0, (
+        "the stale consumed position survived the rewrite: records behind the "
+        "dropped one would never be filed")
+
+    # The length arm alone is not enough: same count, new inode.
+    other = drain._Cursor(str(root), {})
+    identity_before_rewrite = drain._identity_of(path)
+    assert identity_before_rewrite is not None
+    other.day(key)["consumed"] = 2
+    other.note_identity(key, identity_before_rewrite, total_after)
+    # A second rewrite of the same file changes the inode while the COUNT lands
+    # back where it was — so rebind with the SAME total and isolate the identity
+    # arm, which is the only one that can see this shape.
+    with open(path, "ab") as fh:
+        fh.write(path.read_bytes().splitlines(keepends=True)[0])   # a new duplicate
+    os.utime(path, (AGED, AGED))
+    dedupe.apply(root, today=TODAY, stamp="again")
+    assert len(dedupe.read_lines(path)) == total_after
+    detail = other.note_identity(key, drain._identity_of(path), total_after)
+    assert detail is not None, (
+        "a same-length rewrite went unnoticed — the identity arm is not armed")
+    assert other.consumed(key) == 0
