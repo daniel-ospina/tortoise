@@ -39,9 +39,10 @@ which is the over-block direction. So the harness below runs `bash -e -c`.
 `-e` is the part that is real, and it is what the runner sets — but it is NOT
 what kills the bare-call mutant, and saying so would be a false claim in the
 docstring of the test that exists to stop exactly that. MEASURED: under a plain
-`bash -c` harness (no `-e`) the pre-fix body still REDS all but ONE of the pins, because
+`bash -c` harness (no `-e`) the pre-fix body still REDS 7 of the 11 pins, because
 the visibility and warning-count pins grade what reached the log, not the exit
-status; only `assert done.returncode == 0` is defeated, and that pin reds
+status; only the `returncode` assertion is defeated, and the one pin that flips is
+`test_every_title_is_still_attempted_after_one_fails`, which reds
 anyway at its visibility assertion. So the harness models `-e` because the
 runner does, and the mutant is killed by the pins either way — a weaker claim
 than the one this sentence used to make.
@@ -526,6 +527,22 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"expected one AFTER-a-close warning per title ({len(TITLES)}), got "
             f"{len(after)}: {after}")
         text = after[0].split("AFTER a close", 1)[1]
+        # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
+        # Every other arm was graded for this — the AT segment, its bracket forms, the
+        # skip arm — and the AFTER arm was graded only on its record/remedy families, so
+        # `… a failure AFTER a close leaves the issue OPEN until the record is written —
+        # either the resolution note was never POSTED … or it exists and only its AUTHOR
+        # is unverified` passed all eleven pins (measured). The workflow states the
+        # contract it breaks, in its own postmortem: "The STATE is correct in both, so the
+        # line must not claim the issue is still open … an earlier wording … folded the
+        # refused/unconfirmed close into 'still OPEN' — both mis-describe at least one
+        # real exit". The cost is exactly the lost-record path the AT pin exists to stop,
+        # one clause over: the operator waits for a close that has already landed, and no
+        # later tick ever writes the note.
+        assert not unnegated_state_terms(text, "open|opened"), (
+            "the AFTER-close clause claims a ledger STATE (OPEN) — the close LANDED here, "
+            "so the state is correct and only the RECORD is defective; 'still OPEN' sends "
+            f"the operator to wait for what cannot happen: {text!r}")
         # The class conflation, verbatim as it was: the note that EXISTS is called a
         # missing record in the same breath as the one that does not.
         assert ("record missing (no resolution note, or a note whose author could "
@@ -964,8 +981,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                     # (`… was not confirmed while the issue stays OPEN`) was MISSED by the
                     # coordinator-only version, for the same reason.
                     # ⛔ THE TEST IS THE PIN'S OWN, AND ONLY THE SEGMENT'S (#14969 review
-                    # round 17). ⛔ THE PRE-CHECK THIS REPLACED WAS REDUNDANT, AND ITS
-                    # REMOVAL IS PINNED BY THE ROW BELOW — the first version of this
+                    # round 17). ⛔ THE PRE-CHECK THIS REPLACED WAS REDUNDANT FOR THE FIVE
+                    # LANDED-CASE SHAPES IT WAS CREDITED WITH, AND ITS REMOVAL IS PINNED
+                    # BY THE ROW BELOW — the first version of this
                     # comment claimed the deletion closed five landed-case false blocks,
                     # and that was FALSIFIED: those were the SEGMENT test scanning raw
                     # `_STATE_TERMS`, already fixed before this commit (measured across six
