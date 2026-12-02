@@ -171,8 +171,32 @@ function staticAttributeValue(openingElement, name) {
   return null
 }
 
-// The element's attribute VALUE node, with the `{…}` container unwrapped, or
-// `null` when the attribute is absent — so a pin can assert the SHAPE of the
+// Is the element's attribute `name` STATICALLY FALSY, as React itself will read it?
+// `autoFocus` is a boolean DOM prop committed as `newProps.autoFocus && el.focus()`,
+// so the runtime tests TRUTHINESS — not the string the attribute renders — and
+// grading the rendered string is both too narrow (`{0}`, `{null}`, `""` are
+// statically falsy and no focus moves) and too wide (`autoFocus="false"` is a
+// truthy STRING and focus DOES move) (#14960 cycle 10 P2, measured four ways).
+// `undefined` means "not statically decidable" (absent, or a dynamic value): the
+// pin asserts presence separately, and a dynamic value is not this row's to grade.
+function staticBooleanish(openingElement, name) {
+  const attr = openingElement.attributes
+    .filter((a) => a.type === 'JSXAttribute' && a.name && a.name.name === name)
+    .pop()
+  if (!attr) return undefined
+  if (!attr.value) return true // a bare `autoFocus` is `true`
+  const { value } = attr
+  if (value.type === 'StringLiteral') return value.value !== ''
+  if (value.type !== 'JSXExpressionContainer') return undefined
+  const e = value.expression
+  if (e.type === 'BooleanLiteral') return e.value
+  if (e.type === 'NullLiteral') return false
+  if (e.type === 'NumericLiteral') return e.value !== 0
+  if (e.type === 'StringLiteral') return e.value !== ''
+  return undefined
+}
+
+// The element's attribute VALUE node, with the `{…}` container unwrapped, or// `null` when the attribute is absent — so a pin can assert the SHAPE of the
 // value it requires (`harnessPickEstablished ? wizardHarness : null`). Reads the
 // LAST occurrence, for the reason `attributeIdentifier()` states.
 function attributeExpression(element, name) {
@@ -572,11 +596,13 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
     'labelled by the heading')
   // #8670: the handler now dispatches Tab (containment) AND Escape. The
   // Escape branch is unchanged in behaviour — closeComingSoon still runs on it —
-  // and #14960 cycle 9 P2: `(?:else\s+)?if` because rewriting the branch as a
-  // separate `if` red the row while the behaviour was identical (Tab and Escape
-  // are disjoint keys); the pin names the BRANCH, not its joinery.
+  // and #14960 cycle 9 P2: `(?:else\s+)?if` and optional braces, because a
+  // separate `if` and a braced body both reddened the row while the behaviour was
+  // identical (Tab and Escape are disjoint keys); the pin names the BRANCH, not
+  // its joinery. Tolerating a brace cannot create a false PASS: the call is still
+  // required.
   assert.match(dialog,
-    /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\) closeComingSoon\(\)/,
+    /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\)\s*\{?\s*closeComingSoon\(\)/,
     'Escape closes')
   // #8670: and the card owes the APG containment pair — a modal that announces
   // itself as one must contain its tab sequence.
@@ -590,11 +616,15 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // two were reflowed onto ONE line with the behaviour identical (#14960 cycle 8
   // P2, measured). Reflow cannot move an attribute off its element.
   //
-  // ⛔ PRESENT **AND NOT STATICALLY FALSE** (#14960 cycle 9 P2): presence alone let
-  // `autoFocus={false}` — a valid JSX attribute that DISABLES the focus move —
-  // keep this row GREEN (measured 16/16), and the pre-conversion text pin red it
-  // only as collateral of its newline requirement. A statically-false value IS
-  // the behaviour reverted, so it fails the message that names the behaviour.
+  // ⛔ PRESENT **AND NOT STATICALLY FALSY** (#14960 cycle 9 P2, then cycle 10 P2):
+  // presence alone let `autoFocus={false}` — a valid JSX attribute that DISABLES
+  // the focus move — keep this row GREEN (measured 16/16). `autoFocus` is a BOOLEAN
+  // DOM prop: react-dom commits it as `newProps.autoFocus && domElement.focus()`,
+  // so React tests TRUTHINESS, not the string the attribute renders. Grading the
+  // rendered string against `'false'` was therefore both too narrow
+  // (`autoFocus={null}`, `{0}` and `""` are statically falsy and stayed 16/16
+  // GREEN) and too wide (`autoFocus="false"` is a truthy STRING and reddened a
+  // focusing row) — `staticBooleanish()` answers the question the runtime asks.
   const closeButtons = jsxElementsWhere(
     (node) => attributeIdentifier(node, 'ref') === 'comingSoonCloseRef', dialogNode())
   assert.equal(closeButtons.length, 1,
@@ -605,8 +635,8 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
       (a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'autoFocus'),
     'initial focus moves into the dialog (Close autoFocuses, #3513) — `autoFocus` must be an ATTRIBUTE of the element that owns the ref')
   assert.notEqual(
-    staticAttributeValue(closeButton, 'autoFocus'), 'false',
-    'initial focus moves into the dialog (Close autoFocuses, #3513) — a STATICALLY FALSE '
+    staticBooleanish(closeButton, 'autoFocus'), false,
+    'initial focus moves into the dialog (Close autoFocuses, #3513) — a STATICALLY FALSY '
     + '`autoFocus` is the focus move turned off, not the behaviour this row names')
   // The two transitions below (and the restore) live in `MemorySources`'
   // EFFECTS, outside the dialog ELEMENT, so they are pinned over `mainCode`.
