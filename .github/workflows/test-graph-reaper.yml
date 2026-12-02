@@ -607,6 +607,27 @@ jobs:
         # the condition persisted, and comment "a clean scheduled run" about a run
         # that neither ran on a schedule nor swept anything. Closing an incident is
         # a claim about reality; only a run that actually reaped may make it.
+        #
+        # ⛔ BOOKKEEPING NEVER REDS A HEALTHY SWEEP (#13192). This step is reached
+        # ONLY on a green verdict, which is exactly the case the shared substrate's
+        # own contract protects: `auto-file-issue.sh` says the CALLER decides
+        # severity — "a red run may fail loudly, a green run must not be reddened by
+        # bookkeeping". `af_resolve` returns 1 when the dedupe search answers
+        # `__ERR__`, and this call used to be BARE under `set -e`, so a transient
+        # `gh api search/issues` failure (`2>/dev/null` in `af_open_issue`, so it
+        # surfaces as nothing but "issue search failed") turned a green sweep into a
+        # red required check. MEASURED 2026-12-01/02: reap failed with
+        # `verdict=green total=54 band=200 deleted=0` on runs 46778831198,
+        # 46763801579, 46751333483 — 3 of 25 ticks — and the identical search
+        # failure reddened consent-key-drift four more times (#13192's own shape).
+        # A failed search CLOSES NOTHING (fail-closed: the incident stays OPEN and
+        # the next green run retries), so the red carried no information the
+        # warning below does not — it only put a phantom row on main's check
+        # surface. Same shape as `prod-csp-monitor.yml`'s `continue-on-error` and
+        # `published-artifact-alert.sh`'s `|| rc=$?` (#12363 round 7).
+        # ⛔ The FILE arm above stays loud on purpose: on a red reading the failing
+        # run IS the alert, and a `file` that cannot search must refuse rather than
+        # risk a duplicate.
         if: always()
         run: |
           set -euo pipefail
@@ -615,6 +636,20 @@ jobs:
             echo "verdict=${verdict} execute_ran=${ran} — leaving the issue open"
             exit 0
           fi
+          rc=0
           bash .github/scripts/auto-file-issue.sh resolve \
             --title 'test-graph-reaper: a run needs adjudication (#14559)' \
-            --why "A clean scheduled run (#14559) after an actual reap: reapable=0 after the sweep, resident total inside the band, no failed deletions. ${RUN_URL}"
+            --why "A clean scheduled run (#14559) after an actual reap: reapable=0 after the sweep, resident total inside the band, no failed deletions. ${RUN_URL}" \
+            || rc=$?
+          # A non-zero here is the ledger being UNREADABLE, never the sweep
+          # disagreeing: a failed search closes nothing (the incident stays OPEN
+          # and the next green run retries), so this is a warning on a green run
+          # (#13192). The paths that return 1 AFTER a close are the resolution
+          # COMMENT failing and the WRITE-AUTHOR assertion on it (`af_actor_ok`,
+          # the #2706 PAT case) — the state is then correct, so the line names that
+          # class separately instead of claiming the issue is still open, and does
+          # not assert a missing record the author check may not have cost.
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::the adjudication ledger could not be resolved (exit ${rc}) — the sweep itself is GREEN; a failed search closes nothing (the issue stays OPEN), and a failure AFTER a close leaves it CLOSED (no resolution note, or a note whose author could not be verified) (#13192)"
+          fi
+          exit 0
