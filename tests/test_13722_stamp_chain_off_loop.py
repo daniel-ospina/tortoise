@@ -518,7 +518,8 @@ def _unresolved_submissions(
       ⛔ EACH CLAUSE NAMES THE ROW THAT REDS IT (so a deletion is never silent):
       `@staticmethod` → (27); a rebinding in a nested function → (28); `self = …` /
       `for self in …` in the METHOD body, order-aware → (29) and (39); a `match` capture →
-      (30); `global self` → (31); the parameter must be POSITIONAL and FIRST → (35)/(36);
+      (30); `global self` → (31); the parameter must be POSITIONAL → (43) and
+      FIRST → (35)/(36);
       annotation-only `self: T` binds nothing → (34); and the collector's other forms
       (`import … as`, `except … as`, `del`, walrus, `match {**rest}`, a nested `def`
       named `self`) → (38). ⛔ `nonlocal self` is NOT a rebinding of the instance — it
@@ -642,7 +643,14 @@ def _unresolved_submissions(
       PREFIX, NOT AN EQUALITY (finding 5, P2, measured):
       an enclosing-scope `def` is a closure cell the submission genuinely reaches,
       so refusing it reported "resolves to NO definition" about a real definition —
-      a false RED on a legal hoist.
+      a false RED on a legal hoist. ⛔ AND A DECORATED `def` IS NOT ONE OF THE
+      DEFINITIONS EITHER SIDE RESOLVES (round-12 finding 1, P2, fail-open, measured
+      GREEN before this gate): a decorator replaces the bound VALUE, so `@_kill def
+      _stamp_chain(…)` returning `None` (or `@contextlib.contextmanager`) left the
+      pool a non-chain callable while the name resolved — at MODULE level (`module_level`)
+      and in a NESTED `def` (`def_scopes`) alike. Only `classmethod`/`staticmethod`
+      keep the def a plain callable, the same rule the class sets apply; the
+      free-function sites are reddened by row (44) and the method one by row (42).
 
     ⛔ DECLARED OUT OF SCOPE, so the boundary is not re-derived: a `def` under a
     CONDITIONAL in the same scope (`if flag: def _stamp_chain…` before the
@@ -686,7 +694,7 @@ def _unresolved_submissions(
     metric; here, dropping would leave `submitted` populated by a name no
     definition backs, which is the state this function exists to refuse.
     """
-    # ⛔ A DECORATED METHOD IS NOT A KNOWN CALLABLE (round-20 finding, P2, measured): the
+    # ⛔ A DECORATED `def` IS NOT A KNOWN CALLABLE (round-20 finding, P2, measured): the
     # sets below carry NAMES, and a DECORATOR replaces the name's VALUE. `@property` makes
     # `self._stamp_chain` the property's RESULT — not callable at all, and its body runs on
     # the caller's thread during argument evaluation, i.e. the #13722 wedge — while an
@@ -697,10 +705,25 @@ def _unresolved_submissions(
     # so only they are admitted; everything else is REFUSED — the direction this file takes
     # wherever it cannot see the value, and the same rule the module-level conditional-`def`
     # boundary states.
+    # ⛔ AND THE RULE IS ABOUT THE `def` KEYWORD, NOT ABOUT METHODS (round-12 finding 1, P2,
+    # FAIL-OPEN — measured GREEN here before this gate covered free functions): the check
+    # used to be consulted only in the TWO CLASS SETS, so a decorated MODULE-LEVEL `def` and
+    # a decorated `def` NESTED in the submitting function both kept resolving — `@_kill`
+    # returning `None`, or `@contextlib.contextmanager`, left the submission GREEN while the
+    # pool received `None` / a non-chain callable. Same harm as the method leg, one binding
+    # form over, so the SAME gate is applied to `module_level` and to `def_scopes` below.
+    # ⛔ THE DECLARED RESIDUAL: a decorated `ClassDef` is still admitted to `module_level`
+    # (a class binding is not a callable handed to the pool; method resolution goes through
+    # `methods_of_class`, which reads the CLASS BODY), recorded here so it is not re-derived.
     _CALLABLE_PRESERVING_DECORATORS = {"classmethod", "staticmethod"}
 
-    def _is_plain_callable_method(node: ast.AST) -> bool:
-        """True when `node`'s decorators leave the bound name a plain callable."""
+    def _is_plain_callable(node: ast.AST) -> bool:
+        """True when `node`'s decorators leave the bound name a plain callable.
+
+        Applied to every `def`/`async def` the walk can RESOLVE — class-body methods
+        (round 20) and free/nested functions (round 12 finding 1) — because a decorator
+        replaces the value in all three places.
+        """
         return all(
             isinstance(decorator, ast.Name)
             and decorator.id in _CALLABLE_PRESERVING_DECORATORS
@@ -712,7 +735,7 @@ def _unresolved_submissions(
         if isinstance(node, ast.ClassDef)
         for child in node.body
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and _is_plain_callable_method(child)
+        and _is_plain_callable(child)
     }
     class_attrs = {
         node.name for node in ast.walk(tree) if id(node) in class_methods
@@ -725,7 +748,7 @@ def _unresolved_submissions(
         id(node): {
             child.name for child in node.body
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and _is_plain_callable_method(child)
+            and _is_plain_callable(child)
         }
         for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
@@ -739,7 +762,15 @@ def _unresolved_submissions(
     # "is this name visible at the submission site" asks.
     module_level: set[str] = set()
     for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # ⛔ A DECORATED MODULE-LEVEL `def` IS NOT A RESOLUTION (round-12 finding 1, P2,
+            # measured GREEN before this gate): the decorator replaces the module binding
+            # with its RESULT, so `@_kill def _stamp_chain(…)` leaves the pool a `None`
+            # while the name still resolves here. Refused — the same rule the class sets
+            # apply, and the same direction as every other value this walk cannot see.
+            if _is_plain_callable(stmt):
+                module_level.add(stmt.name)
+        elif isinstance(stmt, ast.ClassDef):
             # ⛔ `ClassDef` IS HERE DELIBERATELY (round-10 P3-1, corrected in round 11): the
             # leg's contract is "is this name BOUND at module level", not "is it a
             # function", and a module-level `class` is a binding — so a bare-name
@@ -972,8 +1003,14 @@ def _unresolved_submissions(
                     _own_bindings(child),
                     _is_static(child),
                 )
-                def_scopes.setdefault(child.name, set()).add(
-                    (path, child.lineno, in_class_body))
+                # ⛔ AND A DECORATED `def` IS NOT ONE OF THE DEFINITIONS THIS LEG
+                # RESOLVES (round-12 finding 1, P2, measured GREEN for a decorated
+                # module-level def and for one nested in the submitting function). The
+                # name is still RECORDED elsewhere (`fn_info`, `submission_path`) so the
+                # receiver leg grades it; what is withheld is the resolution claim.
+                if _is_plain_callable(child):
+                    def_scopes.setdefault(child.name, set()).add(
+                        (path, child.lineno, in_class_body))
                 walk(child, (*path, id(child)), cls_id, False)
             elif isinstance(child, ast.ClassDef):
                 if id(child) in wanted:
@@ -3245,7 +3282,7 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     assert _unresolved_submissions(
         legal_loop_over_points, {"_stamp_chain"}) == {}
 
-    # (34) A DECORATED METHOD IS NOT A KNOWN CALLABLE (round-20 finding, P2, fail-open —
+    # (42) A DECORATED METHOD IS NOT A KNOWN CALLABLE (round-20 finding, P2, fail-open —
     #      measured GREEN at this head before the decorator check existed). The sets carry
     #      NAMES and a decorator replaces the name's VALUE: `@property` makes
     #      `self._stamp_chain` the property's RESULT — not callable, and its body runs during
@@ -3254,8 +3291,12 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      were GREEN while the run raised `TypeError` / never ran the chain. The decorator is
     #      STATICALLY VISIBLE, so this is refused rather than declared: only `classmethod` and
     #      `staticmethod` keep the bound name a plain callable, and row (26) still pins the
-    #      `classmethod` spelling GREEN. Deleting `_is_plain_callable_method` from either set
-    #      turns the two RED fixtures below back to `{}`.
+    #      `classmethod` spelling GREEN. ⛔ THE GATE FEEDS TWO SETS AND EACH HAS ITS OWN
+    #      MUTANT: dropping it from `methods_of_class` greens the two `self` fixtures just
+    #      below (row 42); dropping it from `class_methods` — which `class_attrs`, the
+    #      MODULE-WIDE attribute leg, is derived from — greens only the `holder` fixture, so
+    #      that one is asserted here too or the wider leg would re-open silently. Its two
+    #      FREE-FUNCTION call sites (`module_level`, `def_scopes`) are row (44)'s.
     for decorated, label in (
         ("@property", "property"),
         ("@make_sync", "custom-decorator"),
@@ -3290,6 +3331,22 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         assert _unresolved_submissions(
             preserved_method, {"_stamp_chain"}) == {}, preserving
 
+    # …and the MODULE-WIDE attribute leg reads the same gate through `class_attrs` (derived
+    # from `class_methods`), so a decorated method behind a NON-`self` receiver is refused
+    # there as well. Measured: deleting the gate from `class_methods` alone leaves every
+    # other decorator row GREEN, so without this fixture that arm is unpinned.
+    decorated_module_wide = _tree([
+        "class Holder:",
+        "    @make_sync",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(holder, point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        decorated_module_wide, {"_stamp_chain"}) == {7: "holder._stamp_chain"}
+
     # (30) …INCLUDING A `match` CAPTURE, WHICH IS NOT A `Store` NAME (round-21 finding, P2,
     #      measured GREEN before this row). `case _ as self:` re-binds the receiver in the
     #      enclosing FUNCTION scope, so the submission reads that object while the pin said
@@ -3316,8 +3373,13 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
 
     # (31) …AND A `global self` MOVES THE NAME OFF THE INSTANCE WITHOUT BINDING IT (round-21
     #      finding, P3, measured GREEN). Nothing is `Store`d, so the collector missed it;
-    #      the submission then reads the MODULE binding at run time. Deleting the
-    #      `Global`/`Nonlocal` arm reds this row.
+    #      the submission then reads the MODULE binding at run time. ⛔ ONLY THE `Global`
+    #      ARM IS NAMED: there is no `ast.Nonlocal` in the collector, deliberately —
+    #      `nonlocal self` re-binds to the ENCLOSING function's `self`, which IS the
+    #      instance, so collecting it refused legal code (row (37) pins that GREEN).
+    #      Deleting the `Global` arm reds this row, and re-adding a `Nonlocal` arm reds
+    #      (37) — the two directions have a row each, and this sentence named only one of
+    #      them before (round-12 finding 4, P2).
     global_rebinds_self = _tree([
         "class Holder:",
         "    def _stamp_chain(self, point):",
@@ -3397,7 +3459,7 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     assert _unresolved_submissions(
         _tree(annotated_only_receiver), {"_stamp_chain"}) == {}
 
-    # (35) THE RECEIVER MUST BE A POSITIONAL PARAMETER (round-22 finding, P2, measured GREEN
+    # (43) THE RECEIVER MUST BE A POSITIONAL PARAMETER (round-22 finding, P2, measured GREEN
     #      before this row): `*, self` and `**self` make `self` a keyword/`dict`, not the
     #      instance, so the submission fails at run time while a full parameter list read the
     #      name as "first". Narrowing the test to the POSITIONAL parameters reds both rows;
@@ -3443,7 +3505,8 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     # (37) …WHILE `nonlocal self` RE-BINDS TO THE ENCLOSING FUNCTION'S `self`, WHICH IS THE
     #      INSTANCE (round-22 finding, P3, measured RED before this row): treating `nonlocal`
     #      like `global` refused a legal shape. Collecting `Global` only reds nothing else —
-    #      row (31) still pins the `global` arm.
+    #      row (31) still pins the `global` arm, which is the ONLY arm the collector carries
+    #      (`grep -c 'ast\.Nonlocal'` on this file is 0, deliberately: see `_own_bindings`).
     nonlocal_receiver = [
         "class Holder:",
         "    def _stamp_chain(self, point):",
@@ -3574,6 +3637,103 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
     ]
     assert _unresolved_submissions(_tree(lambda_scope_walrus), {"_stamp_chain"}) == {}
+
+    # (44) A DECORATED FREE FUNCTION IS NOT A KNOWN CALLABLE EITHER (round-12 finding 1,
+    #      P2, FAIL-OPEN — measured GREEN at this head before the gate was widened).
+    #      `_is_plain_callable` was consulted only in the TWO CLASS SETS, so a
+    #      decorated MODULE-LEVEL `def` (the `module_level.add(stmt.name)` arm) and a
+    #      decorated `def` NESTED in the submitting function (`def_scopes`) both kept
+    #      resolving — the decorator replaces the name's VALUE, so `@_kill` returning
+    #      `None` (or `@contextlib.contextmanager`) left the pool a non-chain callable
+    #      while the pin stayed GREEN. Same harm as row (42), one binding form over.
+    #      Deleting the gate from `module_level` reds the module-level fixtures below;
+    #      deleting it from `def_scopes` reds the nested one.
+    for decorator in ("@_kill", "@contextlib.contextmanager"):
+        decorated_free_def = [
+            "def _kill(fn):",
+            "    return None",
+            decorator,
+            "def _stamp_chain(point):",
+            f"    {_STAMP_DOOR}(point)",
+            "",
+            "async def handler(point):",
+            f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        ]
+        assert _unresolved_submissions(
+            _tree(decorated_free_def), {"_stamp_chain"}) == {
+                _sub_line(decorated_free_def): "_stamp_chain"}, decorator
+        with pytest.raises(AssertionError, match="resolves to NO definition"):
+            _check_stamp_chain_off_loop(
+                _tree(decorated_free_def), ast.unparse(_tree(decorated_free_def)),
+                f"decorated-free-def-{decorator.lstrip('@')}")
+
+    decorated_nested_def = [
+        "def _kill(fn):",
+        "    return None",
+        "async def handler(point):",
+        "    @_kill",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(decorated_nested_def), {"_stamp_chain"}) == {
+            _sub_line(decorated_nested_def): "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            _tree(decorated_nested_def), ast.unparse(_tree(decorated_nested_def)),
+            "decorated-nested-def")
+
+    # …and the SAME fixtures WITHOUT the decorator stay GREEN, so the row is about the
+    # decorator and not about the shape (row (19) already pins the module-level `def`;
+    # this is the nested half, so a widened gate cannot pass itself by refusing all defs).
+    undecorated_nested_def = [
+        "async def handler(point):",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(undecorated_nested_def), {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        _tree(undecorated_nested_def), ast.unparse(_tree(undecorated_nested_def)),
+        "undecorated-nested-def")
+
+    # (45) …AND THE RECEIVER MAY BE POSITIONAL-ONLY (round-12 finding 2, P2, measured: the
+    #      `posonlyargs` half of `_positional_names` had NO row that reds its deletion —
+    #      replacing the return with `[p.arg for p in a.args]` left the suite at 128
+    #      passed). `async def handler(self, /, point)` is ordinary legal code, and on the
+    #      mutant `positional[0]` becomes `point`, so the receiver clause refuses it — a
+    #      false RED, the direction this file treats as a bug. Both fixtures below red on
+    #      that mutation; neither depends on any other arm.
+    positional_only_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, /, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(positional_only_receiver), {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        _tree(positional_only_receiver), ast.unparse(_tree(positional_only_receiver)),
+        "positional-only-receiver")
+
+    positional_only_receiver_among_posonly = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, extra, /, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(positional_only_receiver_among_posonly), {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        _tree(positional_only_receiver_among_posonly),
+        ast.unparse(_tree(positional_only_receiver_among_posonly)),
+        "positional-only-receiver-among-posonly")
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
