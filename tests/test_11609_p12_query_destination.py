@@ -133,6 +133,37 @@ class TestTheExactReadIsBounded:
         assert kw.get("limit") == 3, (
             f"the caller's limit did not reach the accessor: {kw}")
 
+    def test_the_REAL_arm_reaches_the_limited_accessor(self, monkeypatch):
+        """⛔ THE REAL SDK, not a double — the assertion above grades the HANDLER half.
+
+        Measured by the gate review: with this class's `_SDK` double in place, reverting
+        the SDK's own binding (`TortoiseSDK.search_knowledge`'s `full_text` arm to
+        `self._query(...)`, or `list_knowledge`'s claim arm to `_query`) left the tree
+        GREEN — the double implements the arm itself, so the accessor choice was decided
+        inside the double and reported back by the double's own log. Here a real
+        `TortoiseSDK` instance runs the shipped arm with only the two ACCESSORS replaced
+        by recorders, so the binding under test is the code's.
+        """
+        from tortoise.sdk import TortoiseSDK
+
+        reached: list[tuple[str, dict]] = []
+        sdk = TortoiseSDK.__new__(TortoiseSDK)
+        sdk._query = lambda **kw: (reached.append(("query", kw)), [{"id": "unbounded"}])[1]
+        sdk._paginated_query = lambda **kw: (
+            reached.append(("paginated_query", kw)),
+            {"results": [], "total": 0, "hasMore": False})[1]
+        sdk.search_knowledge(mode="full_text", kind="statement", limit=3)
+        names = [n for n, _ in reached]
+        assert "paginated_query" in names, (
+            "the shipped `full_text` arm did not reach `_paginated_query` — the accessor "
+            f"that applies the LIMIT (#10602); it reached {names}. `_query` has no LIMIT "
+            "in its Cypher, so this is the -32009 shape at the transport bound.")
+        assert "query" not in names, f"the arm reached the UNBOUNDED accessor: {reached}"
+        _name, kw = next((n, k) for n, k in reached if n == "paginated_query")
+        assert kw.get("limit") == 3, f"the caller's limit did not reach the accessor: {kw}"
+        assert kw.get("kind") == "statement", (
+            f"the caller's kind did not reach the accessor: {kw}")
+
     def test_the_bounded_read_is_what_the_retired_pointer_names(self, monkeypatch):
         """The pointer and the arm must agree — a pointer to an unbounded read would
         re-open #10602 for every migrating caller at once."""
@@ -242,7 +273,12 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         (`n.`text` = $text`), so a migrated caller is served an authoritative empty
         page instead of the text search / page walk they asked for (#6146)."""
         probe, reads = self._probe(monkeypatch)
-        with pytest.raises(ValueError, match="cannot be applied on mode="):
+        # ⛔ The refusal must NAME the argument. Matching only the mode clause let the
+        # `tag` halves pass on the sibling `filters`-on-tag condition: with the
+        # `dropped += [k for k in ("text","page") …]` line deleted, all four `-tag`
+        # cases stayed GREEN while the axis was ungraded (measured by the gate review).
+        arg = next(iter(stale))
+        with pytest.raises(ValueError, match=rf"\b{arg}\b"):
             probe.search_knowledge(mode=mode, tag="t", **stale)
         assert reads == [], (
             f"{stale!r} on mode={mode!r} must be REFUSED before the read — it is a "
@@ -632,26 +668,33 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
         import json
         import re
 
+        # ⛔ THE FIRST BRACKET AFTER THE NAME, not the first CHARACTER: the client's own
+        # spelling is `call_tool("tortoise_search_knowledge", {"mode": …})`, whose tail
+        # begins `", {` — the first cut tested only for a LEADING `(`/`{`, so that
+        # spelling returned "not an example" and an undeclared kwarg there shipped green
+        # (measured by the gate review).
         tail = excerpt.lstrip(" `'\"")
+        opens = [i for i in (tail.find("("), tail.find("{")) if i != -1]
+        if not opens:
+            return [], False
+        tail = tail[min(opens):]
         if tail.startswith("("):
             body = tail[1:].split(")", 1)[0]
             return re.findall(r"([a-z_][a-z0-9_]*)\s*=", body), "=" in body
-        if tail.startswith("{"):
-            depth, end = 0, len(tail)
-            for i, ch in enumerate(tail):
-                if ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = i + 1
-                        break
-            try:
-                keys = [k for k in json.loads(tail[:end])]
-            except json.JSONDecodeError:
-                return [], True  # a brace that will not parse IS an example we cannot read
-            return keys, bool(keys)
-        return [], False
+        depth, end = 0, len(tail)
+        for i, ch in enumerate(tail):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        try:
+            keys = [k for k in json.loads(tail[:end])]
+        except json.JSONDecodeError:
+            return [], True  # a brace that will not parse IS an example we cannot read
+        return keys, bool(keys)
 
     def test_the_doc_examples_use_only_kwargs_the_door_declares(self):
         import inspect
