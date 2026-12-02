@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -669,6 +670,22 @@ def test_cli_rejects_an_unknown_harness(cli):
         assert res.returncode != 0, (
             f"{harness} has a capture seam but no recorder — the verb must refuse it, "
             f"not accept it and then fail (or worse, install it)")
+    # ⛔ THE ACCEPTED SET IS THE LIBRARY'S SET, BY INTROSPECTION — the derived loop
+    # above cannot see a name that is in NEITHER table. `CAPTURE_SEAM -
+    # RECORD_SEAMS` is `{openclaw}` today, and `devin` — which the `install`
+    # parser 60 lines above accepts — is in neither, so adding `devin` to
+    # `record --harness` left all 40 tests green while `record on` then failed at
+    # RUNTIME ("no capture seam for harness 'devin'"), i.e. exactly the defect this
+    # test's docstring names. argparse renders its choice set in `--help`, so the
+    # parser's REAL set is readable without reaching into its private structure,
+    # and it is pinned EQUAL to the library's set — both directions at once.
+    help_out = run("record", "--help")
+    assert help_out.returncode == 0, help_out.stderr
+    rendered = re.search(r"--harness \{([^}]+)\}", help_out.stdout)
+    assert rendered, f"the help must render the accepted set: {help_out.stdout!r}"
+    assert set(rendered.group(1).split(",")) == set(capture_install.RECORD_SEAMS), (
+        "the parser's accepted set must BE the library's set; a name in neither "
+        "table (e.g. `devin`) is the drift this pins")
     assert run("record", "on", "--harness", "--not-a-harness--").returncode != 0
     # Every seam the library can act on is accepted by the parser, on BOTH
     # directions of the toggle (`--dry-run` keeps it from touching disk).

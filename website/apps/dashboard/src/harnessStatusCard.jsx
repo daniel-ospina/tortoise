@@ -96,6 +96,14 @@ function CaptureAction({ harness, mode }) {
   const [announce, setAnnounce] = React.useState('')
   const timerRef = React.useRef(null)
   const copy = async () => {
+    // ⛔ CLEAR BEFORE THE OUTCOME, NOT ONLY IN THE TIMER (#14907 review round 3,
+    // measured with a MutationObserver on the region): React bails out when the
+    // same string is set again, so a re-press while the region still held the
+    // previous outcome produced ZERO DOM mutations and announced NOTHING — and on
+    // the FAILURE path the window is 4 s, which is exactly the retry case (the
+    // copy just failed, the user presses again). Clearing first makes every
+    // press a change, including two presses inside one flash window.
+    setAnnounce('')
     let ok = false
     try {
       await navigator.clipboard.writeText(captureCopySentence(harness, mode))
@@ -115,13 +123,11 @@ function CaptureAction({ harness, mode }) {
     // The timer is CANCELLED on unmount rather than merely value-guarded: this
     // row is reconciled in place across state changes, so a pending timer from
     // a previous mode would truncate the next flash (#2935 round 4).
-    // The timer restores the VISUAL label AND clears the announcement. Clearing
-    // it is not cosmetic: `setAnnounce(shown)` is the only assignment, and React
-    // bails out when the same string is set again, so a region left holding
-    // "Copied" would stay silent on the next press that copies — the announcement
-    // would fire once per row and never again (#14907 review round 2, measured).
-    // Emptying it here means the region is back to "nothing said" before the
-    // user's next press, so every press announces.
+    // The timer restores the VISUAL label and returns the announcement to
+    // "nothing said", so the row does not hold a stale outcome indefinitely. It
+    // is NOT what makes a re-press announce — the `setAnnounce('')` at the top of
+    // this handler is (see its note); this line only keeps the resting state
+    // honest.
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => {
       setLabel(CAPTURE_COPY_LABEL)

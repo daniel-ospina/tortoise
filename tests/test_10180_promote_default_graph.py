@@ -2760,7 +2760,10 @@ def _seed_onboarding(namespace: str, *, steps=_COMPLETE_STEPS,
             # second promotion of a chain) must go through the real fork WRITER
             # or the seed would silently be a no-op. (#14907 stage 6 retired the
             # word "set-once" — this writer is `CHANGEABLE_WHILE_OPEN` now; the
-            # seed only relies on "it writes the value", which is still true.)
+            # seed relies on a narrower fact — the node carried into this chain has
+            # `fork = NULL`, so the writer's `set` arm always writes. Its CONFLICT
+            # arm deliberately writes nothing, so "the writer always writes" would
+            # be the over-broad claim this correction replaced.)
             _os.write_fork(proj, TEAM, fork)
         for step in steps:
             _os.write_completed_step(proj, TEAM, step)

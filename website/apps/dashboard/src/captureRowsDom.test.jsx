@@ -256,6 +256,12 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const hidden = getComputedStyle(region)
   assert.equal(hidden.position, 'absolute', 'sr-only takes the node out of flow')
   assert.equal(hidden.overflow, 'hidden')
+  // ⛔ `display` IS THE ONE THAT SILENCES IT (#14907 review round 3): measured,
+  // appending `.sr-only { display: none }` left 1205/1205 and 99/99 green while the
+  // live region was removed from the accessibility tree — a region nobody can
+  // hear is the same defect as no region, and every other assertion here passes.
+  assert.notEqual(hidden.display, 'none',
+    'display:none removes the live region from the accessibility tree')
   assert.equal(norm(region.textContent), '', 'it must say nothing until it has something to say')
   const button = rowOf(container, SUPPORTED).querySelector('button')
   const nameBefore = button.getAttribute('aria-label')
@@ -300,6 +306,40 @@ test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label',
       'a second identical copy announces again')
   } finally {
     vi.useRealTimers()
+  }
+})
+
+test('#14907: a re-press INSIDE the flash window still announces', async () => {
+  // ⛔ THE WINDOW IS THE CASE THAT MATTERS (#14907 review round 3, measured with a
+  // MutationObserver): React bails out when the same string is re-set, so with
+  // `setAnnounce(shown)` alone a press while the region still held "Copied"
+  // produced ZERO mutations — silence. On the FAILURE path the window is 4 s,
+  // which is exactly the retry (the copy just failed, the user presses again).
+  // `setAnnounce('')` at the top of the handler is what makes every press a
+  // change; this observes the region rather than reading its final text, because
+  // the final text is identical either way.
+  // Mutation: delete that leading `setAnnounce('')` → no mutation for the second
+  // press and this reds.
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+  const button = rowOf(container, SUPPORTED).querySelector('button')
+  const seen = []
+  const observer = new MutationObserver(() => seen.push(norm(region.textContent)))
+  observer.observe(region, { childList: true, characterData: true, subtree: true })
+  try {
+    button.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    seen.length = 0            // forget the first press; only the second is under test
+    button.click()             // still inside the 1600 ms flash window
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    assert.ok(seen.length > 0,
+      'a second press inside the flash window must change the live region')
+    assert.ok(seen.includes(CAPTURE_COPY_OK_LABEL),
+      'and the change must carry the outcome')
+  } finally {
+    observer.disconnect()
   }
 })
 
@@ -405,20 +445,25 @@ test('#14907: the rendered rows are VISIBLE — no stylesheet rule hides them', 
     assert.equal(rows.length, HARNESS_ORDER.length,
       'every harness must render a row before any row\'s visibility means anything')
     for (const row of rows) {
-      const leaves = [row.querySelector('.capture-state'), row.querySelector('button')]
-      for (const el of leaves) {
-        if (!el) continue // an unsupported row renders a reason, not a control
+      // ⛔ THE WALK STARTS AT THE ROW ITSELF, NOT AT ITS LEAVES (#14907 review
+      // round 3): an unsupported row renders a REASON and no `.capture-state` and
+      // no button, so a leaves-only walk skipped three of seven rows entirely —
+      // measured: `.harness-status:nth-of-type(2), :nth-of-type(3), :nth-of-type(7)
+      // { display: none }` left 99/99 green with three rows gone from the screen.
+      // The row div always exists, so it is the only reliable anchor.
+      const nodes = [row, ...row.querySelectorAll('*')]
+      for (const node of nodes) {
         // The whole ANCESTOR CHAIN, not only the leaf: a rule hiding
         // `.harness-status` or `.harness-statuses` leaves the leaf's own computed
         // style intact and would pass a leaf-only check while the user sees nothing.
-        for (let node = el; node && node !== container; node = node.parentElement) {
-          const style = getComputedStyle(node)
+        for (let el = node; el && el !== container; el = el.parentElement) {
+          const style = getComputedStyle(el)
           assert.notEqual(style.display, 'none',
-            `a CSS rule must not hide the row (${node.className || node.tagName})`)
+            `a CSS rule must not hide the row (${el.className || el.tagName})`)
           assert.notEqual(style.visibility, 'hidden',
-            `a CSS rule must not hide the row (${node.className || node.tagName})`)
+            `a CSS rule must not hide the row (${el.className || el.tagName})`)
           assert.notEqual(style.opacity, '0',
-            `a CSS rule must not hide the row (${node.className || node.tagName})`)
+            `a CSS rule must not hide the row (${el.className || el.tagName})`)
         }
       }
     }
