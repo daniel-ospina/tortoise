@@ -2207,7 +2207,7 @@ def _sweep_org(
         # most, because NOTHING of the org was even attempted. Classified HERE
         # rather than at the consumer: `run_backup_sweep`'s org arm carries
         # `error_kind` through, and a consumer-side branch that no producer
-        # ever feeds is dead code that reads as coverage (#14981, round-3).
+        # ever feeds is dead code that reads as coverage (#12136, round-3).
         failure: dict[str, Any] = {"status": "error", "org_id": org_id,
                                    "error": str(e), "resolution": True}
         if is_instance_unavailable(e):
@@ -2613,7 +2613,7 @@ def run_backup_sweep(
                 res = {"status": "error", "org_id": org_id, "error": str(e)}
                 # #6977, the same rule as `_sweep_org`'s graph-list arm: a
                 # raised teardown IS the transport class, and the org arm's
-                # `error_kind` pass-through exists to publish it (#14981).
+                # `error_kind` pass-through exists to publish it (#12136).
                 if is_instance_unavailable(e):
                     res["error_kind"] = "transport"
             results[org_id] = res
@@ -2673,7 +2673,7 @@ def run_backup_sweep(
             # so none of them ever reached the roll-up, and the published
             # `graph_totals.errors` / `graph_failures` described only the orgs
             # whose graphs had resolved. MEASURED (drive run 46300489223, sweep
-            # of 2026-11-29T19:25:31Z): the driver logged `error=68` beside
+            # of 2026-11-29T19:25:29Z): the driver logged `error=68` beside
             # `(graph_totals: attempted 47, backed up 10)` while the `last_sweep`
             # every later run reads back carried `"errors": 0` and
             # `"graph_failures": []` — 68 of the 112 orgs THAT RUN enumerated
@@ -2703,9 +2703,12 @@ def run_backup_sweep(
                 # NO `streak`, deliberately (#12136 review P3): streaks are
                 # keyed `org:graph` and an org-level failure never reached a
                 # graph. Minting a synthetic graph id to give it one would put
-                # a unit that cannot fail that way into the per-graph map, so a
-                # chronic per-org failure is read from the recurrence of its
-                # `scope: "org"` entry across runs, not from a count here.
+                # a unit that cannot fail that way into the per-graph map.
+                # `org_errors` is the COMPLETE per-scope count; this entry is a
+                # capped 20-slot SAMPLE (see the ordering note below), so a
+                # per-org cause is identifiable only while the sample has room —
+                # it can never carry a recurrence count, and must not be read
+                # as one.
                 graph_failures.append(org_failure)
             continue  # resolution/error results carry no graph map
         graphs_attempted += len(org_graphs)
@@ -2770,6 +2773,12 @@ def run_backup_sweep(
     # under result order; graph causes now sort first, so a graph failure can
     # never be displaced by org failures. The clean-run shape is untouched (both
     # lists empty).
+    #
+    # ⚠️ THE BOUND THIS RANKS AGAINST (#12136 review P3): `graph_failures` is a
+    # capped 20-entry SAMPLE, not a ledger. With 20+ GRAPH causes no org entry is
+    # persisted at all; with 20+ org failures only 20 of them are. The COMPLETE
+    # counts are `graph_totals.errors` and `graph_totals.org_errors` — the list
+    # identifies a cause, it never counts recurrence.
     #
     # ONE order for both copies (#12136 review P3): the cap is a PERSISTENCE
     # bound (`[:20]` below), not part of the order, so the returned list is the

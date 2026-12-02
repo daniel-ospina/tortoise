@@ -3077,7 +3077,7 @@ def test_sweep_reports_resolved_source_in_ops_state(shared_proj):
 def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
     """#12136: an org-level failure must never persist as `"errors": 0`.
 
-    MEASURED (drive run 46300489223, sweep 2026-11-29T19:25:31Z): the driver
+    MEASURED (drive run 46300489223, sweep 2026-11-29T19:25:29Z): the driver
     logged `error=68` beside `(graph_totals: attempted 47, backed up 10)`, and
     the roll-up it published — read back by every later run as `last_sweep` —
     carried `"graph_totals": {"attempted": 47, "backed_up": 10, "errors": 0}`
@@ -3223,7 +3223,7 @@ def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):
 
 def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
                                                              monkeypatch):
-    """#14981 (round-3 review): the org arm's `error_kind` pass-through must
+    """#12136 (round-3 review): the org arm's `error_kind` pass-through must
     have a PRODUCER, or it is dead code that reads as coverage.
 
     #6977's rule is that a torn-down connection is a TRANSPORT failure, never a

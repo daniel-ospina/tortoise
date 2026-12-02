@@ -615,8 +615,10 @@ is NOT in the persisted roll-up, and the only published copy of the sweep
 from what the body does say — `graph_totals.org_errors` / `errors` (orgs failed)
 and the `scope: "org"` entry count — and the identity is read on the APP side:
 from the sweep response's `results`, or the app log for the one shape that logs
-(a raised per-org sweep; the busy-lock and resolution-failure arms log nothing).
-Never from the published `org_id`. `redact_truncate()` redacts *before*
+(a raised per-org sweep; the busy-lock and resolution-failure arms log nothing);
+the INTERNAL route that always carries it is `/status` →
+`last_sweep.graph_failures[].org_id` — that roll-up is pre-publication, so
+`redact()` never touched it. Never from the published `org_id`. `redact_truncate()` redacts *before*
 truncating so a secret is never cut into a sub-threshold fragment. Known
 residuals (regex-inherent, both bounded): a secret with no recognisable prefix
 split by raw whitespace into fragments each under 20 characters, and a value
