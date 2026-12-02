@@ -38,10 +38,14 @@ modelling `pipefail` would red a test on a future `… | head` that CI passes,
 which is the over-block direction. So the harness below runs `bash -e -c`.
 `-e` is the part that is real, and it is what the runner sets — but it is NOT
 what kills the bare-call mutant, and saying so would be a false claim in the
-docstring of the test that exists to stop exactly that. MEASURED: under a plain
-`bash -c` harness (no `-e`) the pre-fix body still REDS 7 of the 11 pins, because
-the visibility and warning-count pins grade what reached the log, not the exit
-status; only the `returncode` assertion is defeated, and the one pin that flips is
+docstring of the test that exists to stop exactly that. Under a plain
+`bash -c` harness (no `-e`) the pre-fix body still reds MOST of these pins,
+because the visibility and warning-count pins grade what reached the log, not the
+exit status — and the count is deliberately NOT restated here: it moves with every
+pin added, and a carried per-head count is the class
+`test_the_fast_shards_header_block_states_the_measured_emission` reds elsewhere.
+Where `-e` does matter, it is only the `returncode` assertion that is defeated, and
+the one pin that flips is
 `test_every_title_is_still_attempted_after_one_fails` — which then PASSES, because it has
 no visibility assertion of its own (`test_a_failed_ledger_search_does_not_red_a_green_sweep`
 is the pin whose `returncode` assertion is defeated AND which reds anyway, at
@@ -337,9 +341,20 @@ def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
         stripped = ln.lstrip()
         if stripped.startswith("::") and not stripped.startswith(_benign_headings):
             offenders.append(ln)
-        elif "##[error]" in ln:
-            # The legacy parser accepts a registered command name ANYWHERE in the line;
-            # `##[warning]`/`##[notice]` do not redden, `##[error]` does.
+        elif re.search(r"##\[\s*error\b", ln, re.I):
+            # ⛔ GRADE THE GRAMMAR, NOT A SPELLING (#14969 review round 23, P2).
+            # `"##[error]" in ln` matched ONE literal spelling, so narrowing the
+            # workflow's substitution to `##[error]` alone left every pin green while a
+            # captured `##[ERROR]` — or `##[error file=x;line=3]` — still annotated the
+            # green run. The legacy parser matches `##[` + a REGISTERED COMMAND NAME at
+            # any offset, and registration is case-insensitive:
+            # `ActionCommandManager.cs:24` `_registeredCommands =
+            # new(StringComparer.OrdinalIgnoreCase)`, and `ActionCommand.TryParse` takes
+            # the name as the raw text up to a space (so properties are allowed and the
+            # name is matched case-insensitively). The detector must move with that rule
+            # or it protects only the mutants its author happened to imagine.
+            # `\s*` covers the property form's leading space; `\b` stops `errors`/
+            # `erroring` from reddening, which the parser would not accept either.
             offenders.append(ln)
     return offenders
 
@@ -1719,10 +1734,19 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         therefore annotates the green run regardless of the marker. Verified against
         `src/Runner.Common/ActionCommand.cs`.
 
-        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing
-        `##[error]MARK legacy boom`. MUTANT: delete `line=${line//'##['/'# #['}` —
-        `_reddening_annotations` (which now models BOTH parsers) sees `##[error]` and
-        fails.
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing the
+        three spellings the runner's legacy parser ACCEPTS: the plain form, the
+        CASE-VARIED form (registration is `OrdinalIgnoreCase`), and the
+        PROPERTY-BEARING form (`##[error file=x;line=3]`).
+
+        ⛔ ALL THREE ARE LOAD-BEARING (#14969 review round 23, P2). Pinning only
+        `##[error]` let a NARROWING of the substitution — `${line//'##['/'# #['}`
+        reduced to `${line//"##[error]"/…}` — keep all 15 pins green while
+        `##[ERROR]boom` still annotated a green run. The pin must feed every spelling
+        the parser accepts, or it protects only the mutants its author imagined.
+        MUTANT: delete `line=${line//'##['/'# #['}` — `_reddening_annotations` (which
+        now grades the GRAMMAR, case-insensitively) sees the surviving legacy command
+        and fails.
         """
         script = _script()
         start = script.index("resolve_ledger() {")
@@ -1731,18 +1755,24 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
-            "#!/bin/sh\nprintf '##[error]MARK legacy boom\\n' >&2\nexit 1\n",
+            "#!/bin/sh\n"
+            "printf '##[error]MARK legacy boom\\n"
+            "##[ERROR]MARK case boom\\n"
+            "##[error file=x;line=3]MARK prop boom\\n' >&2\n"
+            "exit 1\n",
             encoding="utf-8")
         done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
                      cwd=tmp_path, env={})
         assert done.returncode == 0, done.stderr
-        assert "legacy boom" in _streams(done), (
-            f"the substrate's legacy-prefixed diagnostic was dropped rather than "
-            f"marked inert: {_streams(done)!r}")
+        for mark in ("legacy boom", "case boom", "prop boom"):
+            assert mark in _streams(done), (
+                f"the substrate's legacy-prefixed diagnostic {mark!r} was dropped "
+                f"rather than marked inert: {_streams(done)!r}")
         assert not _reddening_annotations(done), (
-            "a legacy `##[error]` survived to annotate the GREEN run it was meant to "
-            "explain — the marker only defeats the `::` syntax, and the runner's "
-            "second parser matches `##[` at ANY offset: "
+            "a legacy `##[…]` command survived to annotate the GREEN run it was meant "
+            "to explain — the marker only defeats the `::` syntax, and the runner's "
+            "second parser matches `##[` + a REGISTERED COMMAND NAME at ANY offset, "
+            "case-insensitively and with properties allowed: "
             f"{_reddening_annotations(done)!r}")
 
 
