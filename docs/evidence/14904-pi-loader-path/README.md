@@ -91,11 +91,33 @@ $ grep -n 'function resolveMcpJsonPath' ~/.pi/agent/extensions/mcp-client/index.
 1218:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
 ```
 
-So the deployed build DOES carry both `resolveMcpConfigPaths` (`:1247`) and `mergeMcpLayers`
+So THAT box's deployed build carries both `resolveMcpConfigPaths` (`:1247`) and `mergeMcpLayers`
 (`:806`, used at `:1499`) — the two-layer, per-field merge — which is exactly what
-`Loader(… merge_mode="field-delta")` models. The model therefore describes THIS box, not only the
-canonical source: the earlier paragraph under-stated the fit and would have sent the next lane to
-build a single-path model that is wrong here.
+`Loader(… merge_mode="field-delta")` models.
+
+⛔ **BUT "THE DEPLOYED BUILD" IS NOT ONE THING, AND BOTH SIDES OF THIS PARAGRAPH HAVE NOW BEEN
+WRITTEN FROM A SINGLE BOX.** The greps above were taken on one cell (`mtime Nov 17`, the newer
+build); on the `cmux` cell the same path is an OLDER build and the same four commands return the
+opposite, verbatim:
+
+```text
+$ ls -la ~/.pi/agent/extensions/mcp-client/index.ts
+-rw-r--r-- 1 cmux cmux 54537 Nov  5 13:45 …/index.ts      # 1376 lines, sha256 9e21edd0fc915fbd…
+$ grep -c 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts
+0
+$ grep -c mergeMcpLayers ~/.pi/agent/extensions/mcp-client/index.ts
+0
+$ grep -n 'export function resolveMcpJsonPath' ~/.pi/agent/extensions/mcp-client/index.ts
+580:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
+```
+
+`agent-infra/extensions/mcp-client/index.ts` — the source agent-infra ships — is 2192 lines with
+`mergeMcpLayers` ×16, matching the newer build. So the fleet carries BOTH shapes at once: a cell
+whose extension predates `mergeMcpLayers` (`.mcp.json` first-match-wins, no per-field merge) and one
+that has it. The `Loader(… merge_mode="field-delta")` model describes the newer one, and on a box
+running the older one a `url`-only repo entry does NOT inherit a base-layer credential even though
+`mcp-status --offline` credits it — which is §5's residual, and it is a state of the BOX, not a
+mistake in either measurement.
 
 ### 1c · both run at once
 
@@ -248,8 +270,10 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
   but nothing checks the build it is running against. An OLDER `mcp-client` that resolved
   `.mcp.json` single-path would make `--offline` report a base-layer credential the running
   extension does not forward. ⚠️ This bullet previously asserted that this box WAS such a build —
-  falsified by re-running §1b's own greps, see there. Named rather than fixed: reading a build's
-  version is its own change, and no box measured so far needs it.
+  falsified by re-running §1b's own greps on THAT cell, see there. ⛔ THAT FALSIFICATION DID NOT MAKE
+  THE CLASS VACUOUS: `cmux` runs exactly such a build (`mergeMcpLayers` ×0, 1376 lines, §1b), so the
+  hypothesis became a MEASURED CASE on another cell in the same fleet. Named rather than fixed:
+  reading a build's version is its own change.
 * **`_other_active_declaration` walks only CREDITED loaders.** An "is it installed" answer this
   module genuinely cannot decide (an ignore rule that could hide the extension, a settings spelling
   it does not model) leaves that loader uncredited, and the duplicate warning then cannot see a live
