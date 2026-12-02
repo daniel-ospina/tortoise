@@ -588,7 +588,14 @@ def test_prune_flags_stale_superseded_repoint(sdk_factory, tmp_path):
     assert len(hits) == 1, f"expected 1 stale entry to superseded point, got {stale}"
     assert hits[0]["suggested_action"] == "re-point"
     assert hits[0]["detail"]["successor"] == replacement["id"]
-    assert hits[0]["detail"]["status"] == "superseded"
+    assert hits[0]["detail"]["status"] == "superseded(outdated)", (
+        # #13450: the diagnostic NAMES EVERY AXIS that ended the record, from
+        # ONE spelling (`ep._input_status_label`) shared with the EP
+        # `skipped_factors` report. `supersede_point` leaves the legacy
+        # `outdated` flag set beside the new word, so BOTH markers are reported;
+        # the pre-#13450 spelling printed the status word alone and could not
+        # express the position axis at all (`live` for a closed endpoint).
+        hits[0]["detail"]["status"])
 
 
 def test_prune_flags_contested_high_variance(sdk_factory, tmp_path):
@@ -672,7 +679,8 @@ def test_prune_nand_on_draft_not_contested(sdk_factory, tmp_path):
 
 def test_prune_flags_stale_outdated_flag(sdk_factory, tmp_path):
     """Legacy invalidate (outdated=true, status stays 'live') is reported
-    stale with status 'outdated' (the signal that made it stale)."""
+    stale
+    with the status word AND the axis that made it stale — `live(outdated)`"""
     sdk = sdk_factory(tmp_path)
     src = sdk._create_point("statement", "live source claim")
     victim = sdk._create_point("statement", "old claim")
@@ -685,7 +693,12 @@ def test_prune_flags_stale_outdated_flag(sdk_factory, tmp_path):
     assert len(stale) == 1
     e = stale[0]
     assert e["to"] == victim["id"]
-    assert e["detail"]["status"] == "outdated"
+    assert e["detail"]["status"] == "live(outdated)", (
+        # #13450: the same axis-named display as the superseded pin above —
+        # the record's own status word with the ending markers in parentheses,
+        # so `live(outdated)` / `live(isClosed)` / `live(pipelineSlot)` all read
+        # as one family instead of a bare token per axis.
+        e["detail"]["status"])
     assert e["suggested_action"] == "re-point"
     assert e["detail"]["successor"] == replacement["id"]
 

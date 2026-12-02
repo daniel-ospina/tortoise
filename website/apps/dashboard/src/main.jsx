@@ -10638,16 +10638,22 @@ function claimIntentInFlight() {
                           {/* #14907: the live connection line. `serverHarnessConnected`
                               is the SERVER-observed edge (never a click), and it can
                               land while the user is still on this page — the
-                              harness page polls for it below. The advance button is
-                              unchanged.
+                              step-2 effect ABOVE polls for it (5 s, stopped on
+                              unmount or once the edge lands). The advance button
+                              is unchanged.
                               ⛔ #14918 review cycle 6: a `role="status"` region
                               mounted WITH its content is committed in ONE paint
                               frame and is NOT announced — the a11y reason the
                               done step mounts its region empty up front (see the
                               #3428/#2937 note above). The REGION is therefore
-                              always mounted and empty; only its CHILD arrives when
-                              the edge lands, which is what makes the announcement
-                              fire.
+                              never gated on the pick, so on the path this rule
+                              protects (the edge landing while the user is on this
+                              page) it is already in the tree and only its CHILD
+                              arrives when the edge lands — which is what makes the
+                              announcement fire. The region does not survive the
+                              step, though — it is scoped to it — so a re-entry
+                              path remounts it rather than transitioning it; see
+                              below.
                               ⛔ #14907 open P1, applied at #14918 cycle 16 — TWO
                               corrections, both measured:
                               (a) "just called" asserted RECENCY this input cannot
@@ -10657,14 +10663,37 @@ function claimIntentInFlight() {
                                   (reachable: resume → done → Back → Back renders
                                   this line with nothing having called). The
                                   recency word is gone.
-                              (b) the region sat AFTER the picker gate's `</>)}`,
-                                  so on that same Back path — where `wizardHarness`
-                                  is null — the page printed the sentence with NO
-                                  harness picked, against "nothing below the picker
-                                  until a harness is picked". It is INSIDE the gate
-                                  now, at the end of it. */}
+                              (b) the sentence printed with NO harness picked on
+                                  that same Back path — `wizardHarness` is null
+                                  there and the region sat AFTER the picker gate.
+                              ⛔ #14918 cycle 22 (post-merge review): (b) is fixed
+                              on the CHILD, not the region. Cycle 16 moved the
+                              region itself inside the picker gate, which silently
+                              broke the cycle-6 rule stated above: a gated region
+                              mounts in the SAME frame as its child when the edge
+                              is already known (an already-connected org → user
+                              picks a leaf), so the announcement never fires — the
+                              exact case the empty region exists for. The REGION
+                              is outside the gate again — never gated on the pick,
+                              so on the path this fixes (the edge landing while
+                              the user is on this page) it is already mounted and
+                              only its CHILD arrives. The picker requirement moved
+                              onto the CHILD condition below, so no sentence prints
+                              without a harness picked. On a RE-ENTRY path the
+                              whole connect subtree remounts (it is scoped to
+                              `wizardStep === 2`), so what happens there is the
+                              same test as on first arrival, not a special case:
+                              edge not landed yet → the remounted region is EMPTY
+                              and the child arrives later, so it is announced
+                              (the case this fix exists for); edge landed while
+                              the user was away → region and child commit in one
+                              frame, not announced, and nothing was waiting to
+                              be; no harness picked (resume, or a Back that lands
+                              with an unpicked fork — note (b) above records that
+                              same Back path) → no child renders at all. */}
+                          </>)}
                           <div role="status">
-                            {serverHarnessConnected && (
+                            {wizardHarness && serverHarnessConnected && (
                               <p className="wizard-caption">
                                 {/* cycles 9-10: the subject is the ORGANIZATION's
                                     observation, so it is the neutral one — see the
@@ -10674,7 +10703,6 @@ function claimIntentInFlight() {
                               </p>
                             )}
                           </div>
-                          </>)}
 
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
@@ -13918,9 +13946,9 @@ function MemorySources(props) {
                 aria-controls={isComingSoon ? undefined : `integration-panel-${t.source}`}
                 onClick={(e) => (isComingSoon ? openComingSoon(t.key, e.currentTarget) : setOpenTile(t.source))}
               >
-                {/* the fixed-size logo slot: a REAL logo when a brand kit
-                    lands (tileMark returns the descriptor only when the tile
-                    declares one), the monogram otherwise — never a broken
+                {/* the fixed-size logo slot: a REAL logo when the tile
+                    declares one (a vendored mark under `public/marks/`, per
+                    `integrationsGrid.js`), the monogram otherwise — never a broken
                     <img>, and never the literal '?' the logo branch used to
                     print while discarding the descriptor (review P2). */}
                 {mark.kind === 'logo'

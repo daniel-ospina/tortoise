@@ -1,15 +1,30 @@
 ---
-title: "The decision-reversal model — what moves when the logic moves"
+title: "Support drift — what moves when the evidence moves under a commitment, and what we say about it"
 type: engineering
 domain: platform
 doc_status: draft
 created: 2026-11-30
 subjects.team: epistemic-team
 aboutSubjects: Tortoise memory graph
-aboutObjects: DECISION-REVERSAL.md, decision reversal, decision stance, EP ranking, threshold-changes log
+aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence chain, EP propagation, threshold-changes log
 ---
 
-# The decision-reversal model — what moves when the logic moves, and what we say about it
+# Support drift — what moves when the evidence moves under a commitment
+
+> **This document was merged as `DECISION-REVERSAL.md` on 2026-12-01, and its subject was stated wrongly.**
+> It called the phenomenon a *decision reversal*, which asserts that **the decision changed**. A decision is an
+> act by a person or an agent, taken on a date, and it never changes. What changes is **the evidence behind it**.
+> The two are not two decisions disagreeing; they are **an act** and **a reading of its support**.
+>
+> The correction matters beyond wording. People and agents routinely decide *against* what the evidence favours —
+> they weigh timing, relationships, appetite and things this graph does not hold. So *"your decision disagrees
+> with your evidence"* is the **normal** state, not an anomaly, and a product built on that sentence would be
+> wrong most of the time and would read as the tool scolding you. The only honest claim is the narrow one:
+> **the support for this has moved since you committed.**
+>
+> The file was renamed to match its real subject. The old path is recorded here, and the rename is relayed on
+> `#14404` — so a lane or a reader holding the old path finds the right document. ⚠️ No stub file exists at the old
+> path, so an inbound **link** to it still 404s; the record here is a pointer for a reader, not a redirect.
 
 **Status:** design record. **No code in this change.** It answers `#14404`'s design question and the
 owner's framing of it (the connection between *decisions → options → confidence-threshold changes*),
@@ -47,37 +62,42 @@ used it. §8 names the interrupt path as deliberately unbuilt.
 
 ---
 
-## §0 — The answer in nine lines
+## §0 — The answer in ten lines
 
-1. **A decision has no state to change, and it must never get one.** An `:Event` in this model is a dated
-   fact with **no lifecycle** (§1(g)). Nothing on the decision node moves when the logic moves.
-2. **What moves is EP, on the option set** — the option nodes' `posterior_alpha`/`posterior_beta` and the
-   `IMPL`/`NAND` edge messages among them. Nothing else.
-3. Therefore a reversal **is not a stored fact**. It is a **computed comparison** — *the ranking now*
-   against *the ranking at the last observation* — and it must stay computed.
-4. **Q2: ADOPT the computed decision-state. Do NOT adapt the ontology.** This is an **adoption**, not a
-   reopen: §3.3 runs the contradiction test row by row and crosses none of the six governing rulings.
-5. The reversal is emitted as **a new event type on the existing `:GraphEvent` stream**, carrying decision
-   id, old→new leader, both posteriors, the superiority probability, the delta, and the evidence that moved
-   it — which is also what makes the **on-demand log** a read of the stream rather than a second store.
-6. **The attach point is the event**, never the decision node — and §4's rule is a **classification with
-   numbers** on each log line (`P(new > old) ≥ 0.90`, `Δmean ≥ 0.05`, `ep_state`+`effective_n` per option),
-   not a filter that decides what a customer is told.
-7. **Reversal ≠ annulment ≠ supersession** (§5). Annulment **as a state** is unrepresentable, by ruling —
-   the property this document calls *"not annulling the decision"* (⚠️ its own name for it, not an owner
-   phrase: nothing in the tracker uses the word "annul"; the recorded basis is `#13100`). ⚠️ The record can still be
-   **destroyed** (`delete_knowledge` resolves an `:Event` by `eventId` and `_delete_entity` runs
-   `DETACH DELETE`), and deletion is not annulment — §5 states the difference rather than claiming the
-   decision is undeletable.
-8. The design needs **no new kind, no new semantics word, no new predicate, no MCP tool, no SDK method**.
-   It needs one reader, two event types, and two entries in `sdk._GRAPH_EVENT_TYPES` — which is a
-   **tenant-visible surface widening needing the owner's approval** (§3.3(f), §8.11), not housekeeping.
-9. **The honest limit, measured:** the corpus reversal exists in the graph **as Points, not as decision
-   Events** (`pt_f0a2b965…` mean 0.5, `pt_9a75c361…` mean 0.4622), and part of the reasoning layer sits at
-   exactly `Beta(1,1)` — 0.5, variance 0.083333 — **over zero evidence, reported as `ep_state: "measured"`**.
-   Both facts shape §2 and §4. ⚠️ Whether the 13 Events in that graph include a `decision` eventKind is
-   **NOT established** here — §3.1 records why the committed artifacts cannot answer it, and §7 step 2 is
-   the measurement that does.
+1. **A commitment has no support state in this model, and it must never get one.** A commitment is an act that
+   already happened — a decision (`:Event`, no lifecycle, §1(g)), a planned feature, a goal, an architecture
+   choice. Nothing on it moves when the evidence moves.
+2. **What moves is EP, along the chain that supports it** — the beliefs at the far end, and through them the
+   `posterior_alpha`/`posterior_beta` of everything they support. **Propagation is already the engine's job**;
+   this design adds no mechanism.
+3. Therefore support drift **is not a stored fact**. It is a **computed comparison** — *what the commitment
+   rests on now* against *what it rested on when it was committed* — and it must stay computed.
+4. **The general shape is a chain, not a pair of options.** *segment loses confidence → the painpoint it
+   explained loses confidence → the feature that addressed it loses confidence → the architecture choice that
+   served it loses confidence.* Choosing between A and B is one case of that; it is not the definition (§2.5).
+5. **Q2: ADOPT the computed support reading. Do NOT adapt the ontology.** An **adoption**, not a reopen:
+   §3.3 runs the contradiction test row by row and crosses none of the six governing rulings.
+6. **The primary surface is the read, not a notification** (§4.5): any read of a commitment carries its current
+   support and what moved (as §4.5.1 proposes — whether it arrives automatically on every read or only on
+   request is **open**, §4.5.6 items 2–3). That reaches the agent at the moment it acts, which is where the value is. A log and
+   an alert are secondary views over the same reading.
+7. Support movement is also emitted as **a new event type on the existing `:GraphEvent` stream**, carrying the
+   commitment, the chain link that moved, both readings, and the evidence — which is what makes the on-demand
+   log a read of the stream rather than a second store.
+8. **The attach point is the event and the read**, never the commitment node — and §4's rule is a
+   **classification with numbers** on each line (`P(new > old) ≥ 0.90`, `Δmean ≥ 0.05`, `ep_state` +
+   `effective_n` per link), not a filter that decides what a customer is told.
+9. **Annulment, supersession and support drift are three different things** (§5). Annulment **as a state** is
+   unrepresentable, by ruling (`#13100`). ⚠️ The record can still be **destroyed** (`delete_knowledge` resolves
+   an `:Event` by `eventId` and `_delete_entity` runs `DETACH DELETE`) — deletion is not annulment, and §5 states
+   the difference rather than claiming the record is undeletable.
+10. The design needs **no new kind, no new semantics word, no new predicate, no MCP tool, no SDK method**.
+    It needs one reader, two event types, and two entries in `sdk._GRAPH_EVENT_TYPES` — a **tenant-visible
+    surface widening needing the owner's approval** (§3.3(f), §8.11), not housekeeping. ⚠️ **And its honest
+    limit, measured:** on the one real corpus we have, the commitments exist **as Points, not as Events**, part
+    of the reasoning layer sits at exactly `Beta(1,1)` **over zero evidence** while reporting `ep_state:
+    "measured"`, and **whether the chain is even written** — a customer segment linked to a painpoint linked to
+    a feature — is **unmeasured** (§2.6). That last one decides whether this design can work at all.
 
 ---
 
@@ -98,10 +118,10 @@ row.
 > (events), but decisions are NOT first-class Points."* — §2
 
 **(b) `option`, `criterion`, `evidence` are not kinds.** The point-kind vocabulary is `statement` plus legacy
-write kinds; the object-kind and event-kind vocabularies are closed lists (§5). There is no `option` kind in
+write kinds; the object-kind and event-kind vocabularies are closed lists (`docs/ONTOLOGY.md` §5). There is no `option` kind in
 any of them, and *"extraction emits `statement` only"*.
 
-**(c) `IMPL`/`NAND` are how competition is expressed, not how a selection is recorded.** §3.1: `IMPL` —
+**(c) `IMPL`/`NAND` are how competition is expressed, not how a selection is recorded.** `docs/ONTOLOGY.md` §3.1: `IMPL` —
 *"A supports/implies B"*; `NAND` —
 *"A contradicts B (logically mutual …)"*; `mutuallyExclusive` records `<->`, `refutes` records `->` (the
 directed attack, #753). ⚠️ **Neither operator encodes a selection** — that is the gap §3.4 names, and the
@@ -122,7 +142,7 @@ the principle is **two-sided**, and this design only claims one side: Rule 1 req
 (*"re-spelling the same value"*, e.g. `2024-3-1` → `2024-03-01`) to be **silent**, and requires
 *meaning-supplying* changes to be echoed. So AX does not say "never silent" — it says do not report an
 **unknown as a known**. That is the half the design leans on: a first sighting must not read as a change
-(§6's `baseline: true`), and an observation must be declared as one (§4.2). ⚠️ The **silent** class is
+(§6's `baseline: true`), and an observation must be declared as one (§6). ⚠️ The **silent** class is
 thereby a constraint on the design too, not just context: a detector that emitted a line because an option was
 re-spelled would put a receipt on something Rule 1 says to absorb silently — which is why §4.2's trigger is a
 changed **value**, not a changed write.
@@ -160,11 +180,11 @@ name.
 
 ---
 
-## §2 — Q1: what a decision reversal *is* in this ontology
+## §2 — Q1: what support drift *is* in this ontology
 
 ### 2.1 The three-layer decomposition, spelled out
 
-A decision in this model is **three things stored in three different places**, and only one can move:
+A decision-shaped commitment in this model is **three things stored in three different places**, and only one can move:
 
 | # | What | Where it lives | Mutable? |
 |---|---|---|---|
@@ -178,7 +198,7 @@ is overwritten on every run. `ep_state` says which *kind* of number it is: `meas
 
 ### 2.2 So what exactly moved? — the corpus, read back
 
-`#14592`'s graph is the only measured reversal we have, and its numbers are the argument. Every figure
+`#14592`'s graph is the only measured case we have, and its numbers are the argument. Every figure
 below is from `docs/evidence/14592-operating-model-validation/out/census.json`, quoted by node id:
 
 | node | content | mean | variance | `evidence` | `contention` |
@@ -219,7 +239,7 @@ Three things this table establishes, and they are load-bearing:
    on the fence. `pt_29d962a168e…`/`pt_69fc4a12cc2…` sit at 0.5000 with variance **0.083333 = exactly
    `Beta(1,1)`** and `evidence 0/0/0` — no evidence at all. **A rule keyed on the mean cannot tell those apart**,
    which is why §4 reads `ep_state` and `effective_n` beside every mean and never ranks on the mean alone.
-3. **The reversal is visible in the belief, not in a status.** The belief the choice rested on
+3. **The movement is visible in the belief, not in a status.** The belief the choice rested on
    (`pt_dffe3b5e729…`) carries contention **1.0** with **two** `NAND` partners; the refuting claim
    (`pt_9af28546…`) sits at 0.3294 with contention 1.0 — the lowest mean **in this six-row set**; the
    revert's own Point lands at 0.4622. ⚠️ **That superlative is scoped to the table on purpose**: the
@@ -247,7 +267,7 @@ This is the shape the ontology already prescribes for state confidence:
 > *"State confidence is derived at read time from the attached Points' EP confidence (§11) — never stored
 > independently on the Object."* — §2
 
-**A reversal is `stance(D, now) ≠ stance(D, last observation)`** — and *not*
+**Support drift is `stance(D, now) ≠ stance(D, last observation)`** — and *not*
 `stance ≠ the resolution`. §2.4 is where the owner's actual question lives.
 
 ### 2.4 **Resolution** vs **stance** — the distinction the design must never merge
@@ -255,7 +275,7 @@ This is the shape the ontology already prescribes for state confidence:
 * **The resolution** — *what was decided, at time T.* A historical act. Immutable.
 * **The stance** — *what the belief currently favours.* Derived. Moves with evidence.
 
-> **A reversal is `stance_now` differing from the stance at the last observation. The decision's resolution
+> **Support drift is `stance_now` differing from the stance at the last observation. The decision's resolution
 > is untouched, so the decision is not annulled — it is simply no longer what the logic supports.**
 
 That the decision is not annulled **falls out of §1(g)** rather than being imposed: an Event cannot be annulled,
@@ -268,10 +288,10 @@ fact, never by a status flip.
 **⚠️ Which role does `aboutObject` play? Resolved here, because the ontology says two things.** ONTOLOGY §2
 glosses the decision Event's `aboutObject` as *"the object(s) it resolved"*; §3.2's authoritative edge table
 says `aboutObject` means *"What Object this describes"*. They are not the same claim, and §3.4's `R1` is
-only non-duplicative under one of them. **This document takes §3.2's reading** (`about*` = what the decision
+only non-duplicative under one of them. **This document takes `docs/ONTOLOGY.md` §3.2's reading** (`about*` = what the decision
 *describes*, i.e. the alternatives it ranged over), and gives three reasons:
 
-1. §3.2 is the **edge table**; §2's parenthetical is a gloss inside a narrative paragraph.
+1. `docs/ONTOLOGY.md` §3.2 is the **edge table**; its §2 parenthetical is a gloss inside a narrative paragraph.
 2. The family is explicitly **content-only** where it has been tested: *"`aboutEvent` is content-only
    (#1417): the edge means 'this Point describes this Event' — never 'this Point was produced by this
    Event'."* A "resolved" reading of `aboutObject` would be the same defect one label over.
@@ -284,6 +304,56 @@ only non-duplicative under one of them. **This document takes §3.2's reading** 
 later lane prefers §2's gloss, then the **option set** becomes the thing with no home and `R1`'s cost must
 be re-derived for that role instead. Either way one of the two roles is unrepresented, and this document
 picks the one the delta computation needs.
+
+---
+
+### 2.5 The general shape: a **chain**, not a pair of options
+
+§2.1–§2.4 were written around *"we chose A over B"*. **That is one case of the pattern, not the pattern.** The
+general statement, and the one that carries the product's value:
+
+> A **commitment** is something the business has already acted on. It rests on a **chain of beliefs**. The beliefs
+> move. The commitment does not. Nobody looks.
+
+The owner's own example (`#14404`, comment 7320432203), and it is a better statement of what Tortoise is for than "option A vs option B":
+
+```text
+customer segment loses confidence      (new interviews: the segment is smaller than we thought)
+        ↓ supports
+painpoint for that segment loses confidence   (if the segment shrank, so does the problem's size)
+        ↓ supports
+feature addressing that painpoint loses confidence   (its whole justification was the painpoint)
+        ↓ supports
+architecture decision weakens        (we chose the architecture BECAUSE that feature was coming)
+```
+
+**Every arrow is already an `IMPL`, and confidence already propagates along it** — that is what the belief engine
+does (`#7813`: confidence crosses `:Point`, `:Subject`, `:Object`, `:Event`). So when the far end of the chain
+weakens, the confidence of everything downstream falls **automatically**. There is no mechanism to invent.
+
+What is missing is exactly two things, and neither is a new mechanism:
+
+1. **The chain has to be written.** If a customer segment is not linked to the painpoint, and the painpoint to the
+   feature, the fall cannot travel — the feature's confidence stays where it was and nothing looks wrong.
+2. **Nobody compares "what it rests on now" against "what it rested on when we committed".** That comparison is
+   the whole product.
+
+The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
+leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
+requirements, not only to choices between named alternatives.
+
+### 2.6 The two unmeasured facts that decide whether this can work at all
+
+Stated here rather than discovered in the middle of a build:
+
+| # | question | why it decides the design | state |
+|---|---|---|---|
+| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** |
+| **2** | Is the **chain** actually written — segment → painpoint → feature? | If extraction does not emit those `IMPL` links, the fall cannot propagate and the feature case is unbuildable **regardless of this design**. §7 **cannot** measure it on the corpus we have — see the right-hand column; a chain corpus is the follow-up | **unmeasured** — and the `#14592` corpus has no segment or painpoint at all, so a **new corpus** is required |
+
+⚠️ **Both are measurements, not design choices, and neither is expensive to take.** If either comes back *no*,
+this document is still correct and still blocked: the next issue is an **extraction** issue, not this one. Writing
+the design as though both were true is how a lane spends a month building a reader over a chain nobody wrote.
 
 ---
 
@@ -312,7 +382,11 @@ Three measured absences that shape the design:
    that type can exist"*. So **the causal history of a belief is journal-only**, and a hosted graph without
    a journal has no per-point history at all. ⇒ the delta's baseline must be **the detector's own previous
    event payload**, not a journal replay.
-2. **No decision-level event exists**, and `GET /v1/entities/{id}/belief` discloses it: *"The delta, and a
+2. **No decision-level event exists**, and `GET /v1/entities/{id}/belief` discloses it — the quote below is
+   **verbatim**, and it names the phasing type by its own name, not this document's: ⚠️ `hosted_api`'s docstring
+   says ``PreferenceFlipped``; **this document proposes `CommitmentSupportMoved`**, so the docstring must be
+   updated in the same change that lands the type (otherwise a verifier greps the new name, finds only the old,
+   and reads this evidence as fabricated). *"The delta, and a
    decision-level ``PreferenceFlipped`` event, are Phase C and are NOT claimed here."* This document is that
    Phase C's design, narrowed by the owner's scope ruling.
 3. **The `#14592` tool surface could not read the Events**, so `eventKind` is unestablished. `list_knowledge`'s
@@ -334,7 +408,7 @@ Why derived rather than stored:
 
 * A stored stance would be a **second belief mechanism** beside EP, wrong the moment a sweep ran without
   updating it — the failure the model already refuses for `Object.status` (*"status is a fold cache over
-  the events — never the truth itself"*, §2).
+  the events — never the truth itself"*, `docs/ONTOLOGY.md` §2).
 * A stored stance on the **decision Event** is forbidden outright by §1(g): *"a later Event does not rewrite
   an earlier one."*
 * A stored stance on a **new node** is a new kind — crosses ruling (b) — and buys nothing a read does not.
@@ -350,7 +424,7 @@ Why derived rather than stored:
 | **(c)** `IMPL`/`NAND` are how competition is expressed, not a recorded selection | **No — and one tempting shortcut is declined (§3.5)** | Competition among options stays on `IMPL`/`NAND`. The ranking is an `argmax` **read** of EP's output, not a new mechanism. |
 | **(d)** `dream.py` is EP recompute, not dedup | **No** | The detector is a **reader that runs after** the write-back. It writes no belief, no dedup, no consolidation. `#14691` T1/T2 untouched. |
 | **(e)** AX — a change is declared, a re-spelling is silent (`docs/ax/ax-principles.md` Rule 1) | **No — and it binds the design three times: twice in its *declared* half, once in its *silent* half** | (1) the first sighting of a decision carries `baseline: true` and must **never** read as a change; (2) every line carries the classification inputs it was judged under, so a reader sees *why* it is labelled — never a bare "your decision changed"; (3) the **silent** half is a constraint too: §4.2's trigger is a changed **value**, not a changed write, so a re-spelled option cannot produce a receipt Rule 1 says to absorb silently. |
-| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174)). The doc's own standard for a REST addition (§4.4) applies to this too. |
+| **(f)** no MCP/SDK surface change without approval | ⚠️ **Bites — and this is the one row that needs the owner, stated plainly** | No tool, no SDK method. **But the two types must be added to `sdk._GRAPH_EVENT_TYPES`**: `_emit_event` appends a `:GraphEvent` row only when `type_ in _GRAPH_EVENT_TYPES`, while `shared_state.events.register_event_type` alone feeds only the **read** catalog — so a type registered but absent from the frozenset emits **nothing** and the detector is silently dead, indistinguishable from "nothing moved". ⛔ **And that frozenset is not private in effect.** It is mirrored to tenants: `hosted_api._graph_event_types()` publishes it as **`recordedEventTypes`** on `GET /v1/entities/{id}/belief`, and `webhook_delivery._validated_types` validates subscription types against `shared_state.events.event_types()`, so the two types also become **admissible subscription filters and `poll_events(types=…)` filters**. `hosted_api` already records the rule this engages: *"emitting a new type into the change feed every tenant reads is a decision with its own owner, not something a Phase-A read may do on its own."* ⇒ **this design requires Daniel's approval as an additive, tenant-visible widening (two new `recordedEventTypes` entries, two new admissible filter values) — recorded on `#14404`, not assumed here** ([relay comment](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174); ⚠️ that comment names the types by their **pre-rename** names — the correction is in [the type-rename relay](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7320516985), and the names this design lands are `CommitmentSupportMoved` and `CommitmentSupportObserved`). The doc's own standard for a REST addition (§4.4) applies to this too. |
 
 ⛔ **One recorded line this row departs from, named rather than left to a reader to notice.**
 `#14404`'s own `CONTRADICTION TEST` row (a) reads: *"⛔ **no MCP/SDK surface change** without Daniel's
@@ -423,7 +497,7 @@ be a structural edge outside every belief path — `R1`, not `IMPL`.**
 
 ### 4.1 The attach point — and what the log is
 
-**The event, and only the event.** Not the decision node (immutable, §1(g)); not the option edge (it carries
+**The event, and only the event — for what gets written.** (The read surface is §4.5.) Not the decision node (immutable, §1(g)); not the option edge (it carries
 EP message state, which is machinery, not a statement); not a new node (a kind, ruling (b)). It is also the
 only attach point the rails can see: `webhook_delivery._validated_types` filters by event **type**, and
 `event_store.read_after(types=…)` pages by type.
@@ -436,11 +510,12 @@ the judgement has not been made at write time; the reader makes it, or a later d
 
 Designing a *filter* here would be designing the notification product by the back door. So the split is:
 
-**Recording rule — inclusive, no relevance judgement.** A decision produces a log line whenever the sweep
-produced a **change** in at least one of its options' stored posterior pair. (A change means *the value
+**Recording rule — inclusive, no relevance judgement.** A commitment produces a log line whenever the sweep
+produced a **change** in at least one of its options' stored posterior pair — or, for a **chain**, in at least
+one link's `mean` against the baseline (§6). (A change means *the value
 differs*, not *the value is large* — a `Beta(1,1)` option produces no change and therefore no line, which is
 the only filtering, and it is arithmetic rather than judgement.) Membership changes in the option set produce
-a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
+a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
 
 **Classification rule — a label on each line, all of it mechanical.**
 
@@ -494,13 +569,13 @@ a `DecisionStanceObserved` re-baseline instead of a delta (§4.4, §6).
   not — the inversion §2.2 exists to prevent. (The moved node's own variance, if wanted, rides inside its
   `moved_by` row.)
 
-**Read as a set, those six fields give the four cases this document derives from the owner's requirement,
+**Read as a set, the three label fields (`leader_flipped`, `leader_credible`, `contention`) give the four cases this document derives from the owner's requirement,
 without anyone having
 decided who to wake up:** the leader changed credibly (`leader_flipped ∧ leader_credible`); the leader changed
 but on evidence too thin to stand behind (`leader_flipped ∧ ¬leader_credible`); an option moved without changing
 the leader (`¬leader_flipped`); and the leading option is contested (`contention > 0`). `variance`, `belief`, `delta_material`, `superiority` and `delta_mean` are carried for the reader and **never
 decide a case** — `delta_material` above all, because a `|Δmean|` threshold read as a gate is exactly the filter
-§0.6 and §4.1 forbid, and it is the constant §7 step 9 **retires or confirms**. `variance` likewise, which is reported
+§0.8 and §4.1 forbid, and it is the constant §7 step 9 **retires or confirms**. `variance` likewise, which is reported
 and never thresholded (§2.2). (`superiority` and `delta_mean` are the two payload-only fields — the numbers
 `leader_credible` and `delta_material` were derived from — not bullets of their own.)
 
@@ -530,10 +605,10 @@ must be spelled out or the log is wrong in a user-visible way:
   has learnt"* line about a state that no longer holds. The record is written either way; a suppressed line
   carries `suppressed: true` and is the new baseline.
 * **A vanished baseline is a first observation.** If the previous event cannot be read (store pruned, new
-  graph), the detector emits `DecisionStanceObserved` with `baseline: true` and **never** a flip. A missing
+  graph), the detector emits `CommitmentSupportObserved` with `baseline: true` and **never** a flip. A missing
   baseline is not "no change" and it is not a change.
 * **A vanished *leader* is the same case arrived at differently.** If `leader_prev` is no longer rankable while
-  two or more options still are, there is no `P(now > prev)` to compute — so this is a `DecisionStanceObserved`
+  two or more options still are, there is no `P(now > prev)` to compute — so this is a `CommitmentSupportObserved`
   re-baseline too (§6), **not** the `insufficient_measured_options` delta line, which is reserved for the case
   where fewer than two options are rankable **now**. Two different states, two different event types; a reader
   keying on `poll_events(types=…)` sees one or the other.
@@ -547,27 +622,123 @@ approval **before it is made** (rulings (e)/(f)), and explicitly **not** in this
 
 ---
 
-## §5 — Q4: reversal vs annulment vs supersession — three different things
+### 4.5 The surface — the read is primary, and this is the product decision
 
-| | a new decision Event? | does the ranking move? | what the decision entity's state is | representable today? |
+**This section is the part that decides whether anyone gets value.** §4.1–§4.4 answer *"where does a change
+attach"*; this answers *"where does a person or an agent meet it"*, and the three answers are not equally
+important.
+
+#### 4.5.1 Primary: the field on the read
+
+Every read of a commitment — a feature, a plan, a goal, a vendor, a decision — carries its support (as proposed
+here; whether it arrives automatically on every read or only on request is §4.5.6 item 3, the owner's choice):
+
+```jsonc
+"support": {
+  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the derivation rule is NOT yet
+                                                                        //   specified; recorded as an open finding on `#14404`
+                                                                        //   (a band or a branch chosen here would be a design
+                                                                        //   decision, not a wording fix).
+  "since":  "2026-03-14",                      // when the commitment was made (or first observed)
+  "moved":  -0.42,                             // the change in this node's confidence since "since"
+  "chain": [                                    // the link that moved, and what it moved through
+    {"id": "pt_…", "label": "Object", "kind": "product-strategy:feature", "mean_then": 0.82, "mean_now": 0.31},
+    {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
+    {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
+  ],
+  "basis":  "measured" | "partial" | "baseline-only"   // what the numbers actually rest on (§4.2's ep_state rules)
+}
+```
+
+**Why this is the primary surface and not the log.** The value at stake — this document's restatement, not a
+phrase from an owner artifact — is that agents reading Tortoise should not build on the consequences of
+assumptions that are no longer true. An agent builds on a read. A log it never
+opens, and an alert it never receives, changes nothing about what it builds on. The field is present **whether or
+not anybody subscribed to anything** — it is a property of the answer, not a message about the answer.
+
+**Cost, stated honestly.** It is a read-time computation over the commit's chain. That is **not** free, and it is
+why the numbers are carried in the read rather than recomputed per node: the chain is walked once per
+sweep, and the field is a lookup. ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
+degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
+reads as *"support is fine"*, which is the one inference this must never license.
+
+#### 4.5.2 Secondary: the log
+
+*"What has moved?"*, consulted on demand — §4.1–§4.4. This is the owner's *"low-risk half"* — it *"needs no
+relevance judgement"* — and it is where a human answers *"what changed since I last looked?"*.
+
+#### 4.5.3 Tertiary, and deliberately not built: the interrupt
+
+The owner's scope ruling on `#14404` is explicit — *do not design the notification product; do not widen what gets
+notified before a design partner has used the log.* So there is no interrupt path here (§8.1). What this section
+fixes is only the **precedence**, so that whoever builds it later starts from the right end: **field → log →
+alert**, never alert-first.
+
+#### 4.5.4 The one sentence the system is allowed to say
+
+| ✗ not this | ✓ this |
+|---|---|
+| *"your decision was wrong"* | *"the support for this has moved since you committed"* |
+| *"this decision reverses"* | *"the evidence behind it has weakened"* |
+| *"you should have done B"* | *"the link that moved is the customer segment; the feature rests on it"* |
+| silence, when support is unknown | *"support: baseline-only — we have not measured this"* |
+
+**Why the left column is forbidden.** People and agents decide against their evidence routinely, on grounds this
+graph does not hold — timing, relationships, appetite, a customer favour. A system that called that "wrong" would
+be wrong most of the time. The right column is a **measurement about the graph**, not a judgement about the
+decider, and it is the only form of the sentence that stays true when the decider had a good reason the graph
+never saw.
+
+#### 4.5.5 The agent surface — a distinct consumer, not a smaller human
+
+An agent reads a commitment because it is **about to act on it**. It needs, in one round trip and at the moment
+of use: *is this still supported, and if not, which link moved.* Two consequences for the shape:
+
+* The field rides the read the agent already makes (§4.5.1). **Do not add a tool for this** — a new tool is a new
+  MCP surface (ruling (f)) and an extra round trip for something that can be a field.
+* `basis` must be present and honest, because **an agent cannot ask a follow-up question it does not know to ask.**
+  A human reading `state: moved-against` may go and check; an agent will act. That asymmetry is why `baseline-only` is
+  spelled out rather than inferred.
+
+#### 4.5.6 What a design partner actually has to answer (open)
+
+These are **not** decided here, because they are taste and workflow, and the owner has said that needs design
+partners:
+
+1. When support has moved, is the useful sentence *"this changed"* or *"here is what to reconsider"*? The second
+   is advice, and advice needs to know what the reader can do about it.
+2. Should the field appear **next to the commitment wherever commitments are read**, or only in a separate
+   *"what changed"* view? §4.5.1 proposes the first; that is a proposal, not a decision.
+3. Does an agent get the field **automatically** on every read, or only on request? Automatic keeps agents honest;
+   on-request keeps the read cheap. This one has a real cost either way and the owner should choose it.
+
+---
+
+## §5 — Q4: what moves and what does not — support drift vs annulment vs supersession
+
+| | a new commitment? | does the **support** move? | what the commitment entity's state is | representable today? |
 |---|---|---|---|---|
 | **Annulment** — *the decision never happened / is void* | no | n/a | **voided** | ⛔ **NOT representable as a state, by ruling** (§1(g): no Event lifecycle; the write door refuses a `status` on an `:Event`). ⚠️ **The record is not undeletable, and the difference matters:** `delete_knowledge` resolves an `:Event` by `eventId` and `_delete_entity` runs `DETACH DELETE` (journaled `op="delete"`) — so the one call that reaches *"the decision never happened"* is **deletion**, not annulment. Nothing in this design guards it, and nothing should pretend to: the count of surviving records is not a state, and the constraint *"not annulling the decision"* is about not flipping the decision's meaning, not about physical permanence. Naming it here so a follow-up does not read the ⛔ as a guarantee. |
 | **Supersession** — *a later decision replaces it as the operative commitment* | **yes** | n/a | the prior Event **stands**; the **commitment Object** the decision bears on is superseded (`ObjectSuperseded`; commitment-state family `strategy`/`plan`/`goal`/`target` carry the lifecycle) | ✅ the mechanism exists |
-| **Reversal** — *same decision, same option set; the belief now favours a different option* | **no** | **yes** | **unchanged** — the Event is a dated fact and is not touched | ⚠️ only as the **computed** statement (§2.3) + the delta line (§6) |
+| **Support drift** — *same commitment, unchanged; the evidence under it has moved* | **no** | **yes** | **unchanged** — nothing on the commitment moves, and that is the point | ⚠️ only as the **computed** reading (§2.3, §2.5) + the support field (§4.5) + the delta line (§6) |
 
-**So: reversal is the row with no new decision and a moved ranking.** It is the only one of the three that is
-*"reversed by logic, without annulling the decision"* — ⚠️ **this document's phrasing**, not an owner
-quotation (no artifact in the tracker uses "annul"; the recorded basis is `#13100`'s no-lifecycle ruling) —
-and the table shows why it is not a constraint on the implementation: **annulment is the one thing the model
-cannot do**, so a reversal can only ever be the model's own shape.
+**So: support drift is the row with no new commitment and moved support.** It is the only one of the three that
+is *"the evidence changed, the decision did not"* — and the table shows why that is not a constraint on the
+implementation: **annulment is the one thing the model cannot do**, so *"the act stands, its support moved"* can
+only ever be the model's own shape.
+
+⛔ **"Support drift" is not "the decision was wrong", and the row is worded to make that unmissable.** The support
+may have been thin when the commitment was made, and the commitment may still have been the right call on grounds
+the graph does not hold (§4.5.4). The row asserts a movement in the graph, nothing about the decider.
 
 **⚠️ The `#14592` corpus does NOT exercise supersession, and an earlier draft of this document wrongly said
 it did.** doc-05's *"we revert to NordicFreight"* is **not** a new decision Event: it is a `statement` Point
 (`pt_9a75c36123b…`, mean 0.4622) plus a turn Point (`doc-05_t5`, `pointKind: "event"`) — the same Point-shape
-§2.2 establishes for doc-01's decision. So the corpus carries the **reversal** signal (a contested belief, a
+§2.2 establishes for doc-01's decision. So the corpus carries the **support-drift** signal (a contested belief, a
 refuted claim, a re-ranked option set) and carries supersession **only as prose**. The supersession row is
 therefore a *model statement*, **not a demonstration**, and §7's negative control is the only place the corpus
-is exercised end to end.
+is exercised end to end. ⚠️ **And it carries no segment / painpoint / feature chain at all**, which is why §2.6
+requires a new corpus for the case this document now claims is the general one.
 
 ---
 
@@ -586,27 +757,50 @@ leg is skipped outright when `point`, `id` and `turns` are all absent (`"nothing
 line holding an id and none of the decision fields. **`payload=` alone is graph-store-only** (the journal gate
 never sees it); **`id=` alone is thin in both arms** (a `{"id": …}` graph row and an id-bearing journal line,
 nothing more), which is a journal that cannot rebuild the line it recorded. **Emit with `id=` *and* the snapshot as
-kwargs** (`_emit_event("PreferenceFlipped", id=d, options=…, policy=…)`), so the same fields land in both arms.
+kwargs** (`_emit_event("CommitmentSupportMoved", id=d, options=…, policy=…)`), so the same fields land in both arms.
 
-**`DecisionStanceObserved`** — the **baseline**. Emitted on the *first* sighting of a decision's option set, on
-a **membership** change, when a previously-recorded baseline cannot be read (§4.4), **and when the previous
-leader is no longer rankable** — ⚠️ that fourth trigger was stated only inside §6's payload comment and is
-promoted to a rule here, because §4.2's `insufficient_measured_options` covers a *different* case: that one is
-"fewer than two options are rankable **now**", this one is "two or more are rankable now but `leader_prev` is
-no longer among them", where no `P(now > prev)` exists to compute. Both are re-baselines rather than flips,
-and the next line's baseline chain depends on saying which one fired. Carries the full option
-snapshot and **`baseline: true`**, so no reader can mistake it for a change (AX, ruling (e)).
+**`CommitmentSupportObserved`** — the **baseline**. Emitted on the *first* sighting of a commitment's support
+chain, on a **membership** change, when a previously-recorded baseline cannot be read (§4.4) — and **when the
+previous leader is no longer rankable**. ⚠️ That fourth trigger is the *ranking* case, and it is not the same
+question as the chain-shape ones: a chain-shape trigger asks whether the thing we compare against has changed
+*what it is*, while this one asks whether the comparison has a left operand at all. Both are re-baselines rather
+than flips, and the next line's baseline chain depends on saying which one fired. The leader trigger is also
+**not** `insufficient_measured_options`: that case is "fewer than two options are rankable **now**", whereas this
+one is "two or more are rankable now but `leader_prev` is no longer among them", where no `P(now > prev)` exists
+to compute (§4.4). A rule that admitted only the chain-shape triggers would leave that state emitting the wrong
+event type, and two lanes would record one state two ways.
+Carries the full chain snapshot and **`baseline: true`**, so no reader can mistake it for a change (AX, ruling (e)).
 
-**`PreferenceFlipped`** — a **delta line**: the option set was re-ranked. `leader_flipped` may be `true` *or*
-`false` (a non-leading option can move, and §4.2 records that too, because the log is inclusive); the
-classification fields say which case it is.
+**`CommitmentSupportMoved`** — a **delta line**: support under a commitment moved. **The chain case and the
+option-ranking case share this one type, because they are the same reading over a different topology:**
+
+| shape of the commitment's support | what "moved" means | classification fields used |
+|---|---|---|
+| **a chain** (segment → painpoint → feature → decision) | some link's confidence fell (or rose) since the baseline | `moved: <float>`, `chain[]`, `basis` |
+| **an option set** (we chose A over B) | the ranking changed, or an option moved without changing it | `leader_flipped`, `leader_credible`, `delta_material`, `contention` |
+
+⛔ **Do not build two mechanisms for these.** The chain case is *"one or more links moved"*; the option case is
+*"the leader among several moved"*. Both are EP propagation over `IMPL`/`NAND`, both are compared against a
+baseline, and a commitment may be **both at once** (a decision whose chosen option rests on a chain) — which a
+single type carries and two types would have to duplicate. The option-specific fields are simply **absent** on a
+pure-chain line, and `leader_flipped` may be `true` *or* `false` on an option line (a non-leading option can move,
+and §4.2 records that too, because the log is inclusive).
 
 ```jsonc
 {
-  "type": "PreferenceFlipped",
+  "type": "CommitmentSupportMoved",
   "payload": {
-    "decision_id":   "<Event.eventId of the decision :Event>",
-    "decision_node": {"label": "Event", "eventKind": "decision"},
+    // ⛔ COMMITMENT-scoped, not decision-scoped: the chain case (§2.5) is a feature / plan / goal /
+    //    vendor — an :Object — and has no eventId to put here. `label` ranges over the epistemic four.
+    "commitment_id":   "<the commitment's id — `eventId` for an :Event, `id` for :Point/:Object/:Subject>",
+    "commitment_node": {"label": "Object", "objectKind": "product-strategy:feature"},   // or {"label":"Event","eventKind":"decision"}
+    "commitment_form": "both",    // one of: chain | options | both (§6: one type, two topologies).
+                                  //   "both" here: the fixture carries a `chain[]` AND a real flip.
+    "since":           "2026-03-14",
+    "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
+    "moved":           -0.42,
+    "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
+    "basis":           "measured",   // one of: measured | partial | baseline-only (§4.5.1)
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
@@ -615,7 +809,7 @@ classification fields say which case it is.
     // ⛔ leader_prev is gate-admissible BY CONSTRUCTION: a leader that could not be
     // ranked is recorded as null + a reason, never as a Beta(1,1) snapshot. If a
     // previously-ranked leader falls below the rankability bar, that is a
-    // RE-BASELINE (DecisionStanceObserved), not a flip.
+    // RE-BASELINE (CommitmentSupportObserved), not a flip.
     // ⛔ The fixture is a REAL flip: leader_prev is a DIFFERENT option from
     // leader_now, and leader_now's mean is HIGHER — a falling leader that keeps its
     // id is not a flip, and labelling one "credible" would be the false "it has
@@ -639,9 +833,11 @@ classification fields say which case it is.
                                   //   null | "insufficient_measured_options" (§4.2)
                                   //   — when set, leader_now AND leader_prev are null.
                                   // ⚠️ §7 step 2's `decision_not_an_event` is NOT a value here: it
-                                  //    is the outcome of a measurement on the corpus, not a payload
-                                  //    (a decision that is not an :Event cannot supply this
-                                  //    payload's `decision_id`/`decision_node` — §3.1 absence 3).
+                                  //    is the outcome of a measurement on the corpus, not a payload.
+                                  //    The commitment fields are COMMITMENT-scoped and take an
+                                  //    `:Event`'s `eventId` or a `:Point`/`:Object` `id`; what a
+                                  //    non-`:Event` decision cannot supply is an OPTION SET (the
+                                  //    options are the Event's `about*` edges, §2.1 layer 2).
     "moved_by_withheld": null,    // EVIDENCE-LEVEL: why `moved_by` carries no causal word.
                                   //   TWO closed values, and neither touches the ranking —
                                   //   both leaders keep their values here:
@@ -730,23 +926,25 @@ Notes that are load-bearing rather than decorative:
 
 ---
 
-## §7 — Q5: the smallest end-to-end demonstration (the plan, not the run)
+## §7 — Q5: how is it demonstrated end to end? (the plan, not the run)
 
-**Corpus:** `docs/evidence/14592-operating-model-validation/corpus/corpus.json` — five documents containing
-exactly the shape required: doc-01 (`2026-02-03`) decides **ColdPath** over NordicFreight and own-van; doc-02
-supplies the licence constraint; doc-05 (`2026-03-05`) is the audit failure and the revert. Re-measuring it
-costs no new corpus.
+**Corpus:** `docs/evidence/14592-operating-model-validation/corpus/corpus.json` — five documents carrying
+the **option-ranking** shape: doc-01 (`2026-02-03`) decides **ColdPath** over NordicFreight and own-van; doc-02
+supplies the licence constraint; doc-05 (`2026-03-05`) is the audit failure and the revert. Re-measuring **that
+case** costs no new corpus. ⚠️ **It carries no segment / painpoint / feature chain (§5), so the chain case (§2.5)
+is not demonstrated here** — the corpus §2.6 records as required is what would demonstrate it, and cutting it is
+the owner's D4 on `#14404`, not a step of this plan.
 
 | # | step | door | the artifact it must leave |
 |---|---|---|---|
 | 1 | Isolate | `uv run python tools/test_lane.py run -- …` — the lane's own container, never `:6379` (`#10399`); assert `graph_overview` is all zeroes first | container id + the zero-census |
 | 2 | **Ingest doc-01 only, and READ THE DECISION'S SHAPE** | `mine_knowledge_from_session`; then address Events **by id** (not by enumeration — §3.1 absence 3) | **the measurement the design hangs on**: is the decision an `:Event` with `eventKind: "decision"`, and does it carry `about*` to its options? `#14592` produced Points; the extraction prompt asks for `"decisions -> events[] (eventKind decision, about_entities = options)"`. **Record either answer** — this is a finding, not a precondition |
-| 3 | Baseline | emit `DecisionStanceObserved` for the decision | every option's `(α, β, effective_n, ep_state)` **verbatim** |
+| 3 | Baseline | emit `CommitmentSupportObserved` for the decision | every option's `(α, β, effective_n, ep_state)` **verbatim** |
 | 4 | Refute | ingest doc-05, force a sweep `sdk._dream(mode="local", …)` — ⚠️ **the public name is `_dream`**: `dream` is a retired SDK name (`config/surface-manifest.yml` maps the `tortoise_dream` MCP tool to `sdk_method: _dream`), so a literal `sdk.dream(…)` is an `AttributeError` | the sweep's id + dirty-set size |
 | 5 | Show the belief moved | per option: `mean_prev → mean_now` with `ep_state` **beside every number** (`#11702`: a measured 0.5 and an absent 0.5 are never the same answer) | a table, not a sentence |
 | 6 | Show the ranking **in both forms** | `P(B>A)` independent (§4.2) **and** `NAND`-coupled (`quadrature.tilted_moments` + `phi_nand`) | both numbers. ⚠️ **The two forms run on different pairs, and the step must say which.** The ranked decision Points (`pt_f0a2b965…` / `pt_9a75c361…`) are **not** `NAND`-linked (`REPORT.md:317`, §6's element-by-element table at row 17, tagged `**G1**`: *"No `NAND`/supersede edge between doc-01's choose-ColdPath and doc-05's revert"* — ⚠️ it is **not** in §7's `G1` prose, which makes the adjacent claim in different words), so the independence form is what the ranking gate actually uses. The coupled form is a **calibration**, and it must run over **all** of the leading node's attack mass, not one edge: `pt_dffe3b5e729…` carries `nand_count 2` — `1a2103889d1…` → `pt_9af28546e85…` **and** `1a210388976…` → `pt_b44d17132b…`, both intra-doc-05 — so compute it over both, or state which is excluded and why. A one-edge number read as the coupled answer would be the modelling gap §9's independence falsifier is judged on |
 | 7 | Show one log line | read it back through a **door** — `poll_events` or a `webhook_delivery` receipt — **not** a logger | the payload, carrying decision id, old→new leader, delta, superiority, and the evidence |
-| 8 | **Negative control — the gate, not an extra**, and it is **two** controls, because they measure different silence | **(a)** re-ingest the **same** graph with its Points and operators written in a different order / spelling — the *"deliberately shuffled-but-equivalent graph"* `#14404` P3's Gate names verbatim — and re-sweep; **(b)** re-write doc-05's claims as **restatements** of doc-01's and re-ingest | **(a) zero `PreferenceFlipped` lines after the initial `DecisionStanceObserved`** — ⚠️ **and this control is passable only if the sweep is deterministic on a static graph, which step 9 measures rather than assumes.** If a re-sweep of unchanged evidence reproduces the same stored values, §4.2 sees no change and records nothing. If step 9 comes back with a **nonzero** spread, then 8(a) as written is unpassable — and ⛔ **that is a real finding about §4.2, not a reason to widen the gate**: a spread above zero means the recording rule has no tolerance, so the honest response is a change to §4.2 (a deadband at the RECORD level, which the owner's scope ruling would have to accept) or a determinism fix in the sweep — **never** a reinterpretation of this control. The two must be read together, and §7 exists precisely to produce both numbers before either is decided. ⛔ **Not "zero decision-level lines", and the difference is the whole point**: §6 emits a `DecisionStanceObserved` on the *first* sighting of a decision, so any rebuild — into a fresh graph, or into the same graph (a new decision id) — legitimately produces exactly one baseline line. Demanding zero of both types would fail a correct detector for a benign reason, and the only fixes are the two this document forbids: suppressing the baseline (§6) or adding a change-magnitude filter (§4.1). ⚠️ **(b) is NOT a zero-line test, and saying it was would be wrong**: it *adds* Points and `IMPL`/`NAND` operators to the decision's family (doc-05's `pt_9af28546e85…`/`pt_b44d17132b…`/`pt_9a75c36123b…` and their operators post-date doc-01's), so §4.2 legitimately emits a line wherever a stored posterior differs. **(b)'s assertion is `leader_flipped: false`** — restated content must not change the ranking. Demanding zero lines from (b) would force a change-**magnitude** filter, which is the notification product by the back door that §4.1 forbids |
+| 8 | **Negative control — the gate, not an extra**, and it is **two** controls, because they measure different silence | **(a)** re-ingest the **same** graph with its Points and operators written in a different order / spelling — the *"deliberately shuffled-but-equivalent graph"* `#14404` P3's Gate names verbatim — and re-sweep; **(b)** re-write doc-05's claims as **restatements** of doc-01's and re-ingest | **(a) zero `CommitmentSupportMoved` lines after the initial `CommitmentSupportObserved`** — ⚠️ **and this control is passable only if the sweep is deterministic on a static graph, which step 9 measures rather than assumes.** If a re-sweep of unchanged evidence reproduces the same stored values, §4.2 sees no change and records nothing. If step 9 comes back with a **nonzero** spread, then 8(a) as written is unpassable — and ⛔ **that is a real finding about §4.2, not a reason to widen the gate**: a spread above zero means the recording rule has no tolerance, so the honest response is a change to §4.2 (a deadband at the RECORD level, which the owner's scope ruling would have to accept) or a determinism fix in the sweep — **never** a reinterpretation of this control. The two must be read together, and §7 exists precisely to produce both numbers before either is decided. ⛔ **Not "zero decision-level lines", and the difference is the whole point**: §6 emits a `CommitmentSupportObserved` on the *first* sighting of a decision, so any rebuild — into a fresh graph, or into the same graph (a new decision id) — legitimately produces exactly one baseline line. Demanding zero of both types would fail a correct detector for a benign reason, and the only fixes are the two this document forbids: suppressing the baseline (§6) or adding a change-magnitude filter (§4.1). ⚠️ **(b) is NOT a zero-line test, and saying it was would be wrong**: it *adds* Points and `IMPL`/`NAND` operators to the decision's family (doc-05's `pt_9af28546e85…`/`pt_b44d17132b…`/`pt_9a75c36123b…` and their operators post-date doc-01's), so §4.2 legitimately emits a line wherever a stored posterior differs. **(b)'s assertion is `leader_flipped: false`** — restated content must not change the ranking. Demanding zero lines from (b) would force a change-**magnitude** filter, which is the notification product by the back door that §4.1 forbids |
 | 9 | **Noise floor** (§4.2) | re-sweep the *static* doc-01 graph N ≥ 5 times, no new evidence | the spread of each option's mean — **the number that retires or confirms the 0.05 deadband**. Without it, `delta_material` is a declared guess |
 
 **What the demonstration is expected to expose, and must then state rather than paper over:**
@@ -756,8 +954,10 @@ decision is a `statement` Point, not an `:Event` with `eventKind: "decision"` �
 `reason` value on a payload**: after §6's split, `reason` carries exactly **one** runtime value
 (`insufficient_measured_options`) and `edge_messages_invalidated` lives on `moved_by_withheld` — so
 `decision_not_an_event` is neither field's value, and reading it back into either re-creates the collision
-the split ended. (A decision that is not an `:Event` cannot supply `decision_id`/`decision_node` at all,
-§3.1 absence 3; §8.11 governs the emit path it would take.) The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
+the split ended. (A decision that is not an `:Event` cannot supply an **option set** — the options are the
+Event's `about*` edges (§2.1 layer 2) — but its `commitment_id`/`commitment_node` are commitment-scoped and
+carry the `:Point`'s `id` (§6); §3.1 absence 3 is a measurement gap, not that impossibility. §8.11 governs the
+emit path it would take.) The honest outcome is that result plus a scoped follow-up on the extraction path — **not** a heuristic that
   treats a `statement` Point with an 8-row / 6-operator `IMPL` expansion as a decision with options. It is not: those `IMPL` sources
   are **reasons** (`"ColdPath offers a 9pm cutoff"` ⇒ the decision; `"our own van needs 48k"` ⇒ the decision),
   not **alternatives** — which is exactly why the option set is not recoverable from `IMPL` and why ruling (c)
@@ -772,12 +972,20 @@ the split ended. (A decision that is not an `:Event` cannot supply `decision_id`
 
 ## §8 — What we are NOT building
 
-1. **No notification product.** ⛔ The owner's scope ruling (§ above, "Owner refinements B"): *"Do **not** design
+0. **No data pipelines, no connectors, no extractor changes.** Meeting recorders (Granola, Fireflies), the CRM
+   (Attio, HubSpot), Gmail and social (LinkedIn, X) are **epic `#14934`** — that epic builds the pipes and evals
+   that the data lands. **This document designs what Tortoise does with a chain that already exists**; it does not
+   design how the chain gets written. The handoff is one directional: `#14934` produces the beliefs and links,
+   this designs the reading over them. ⚠️ **If `#14934`'s research concludes the chain cannot be written from those
+   sources, §2.5–§2.6 are the finding that says so** — and that is a result, not a failure of this document.
+1. **No notification product.** ⛔ The owner's scope ruling (see "Owner refinements B" on `#14404`): *"Do **not** design
    the notification product here; and do not widen what gets notified before a design partner has used the
    log."* So: **no interrupt path, no per-node subscription selector, no quieting window, no precision-gated
    rollout, no customer-addressed channel, no digest renderer.** `notify.py` is billing/abuse mail to **us**
    and must not become the customer channel (same ruling, item D). The foundations this document does define
-   are the ones the ruling names: **the delta computation and the log.**
+   are the ones the ruling names: **the delta computation and the log** — plus, per §4.5, **the field on the read**,
+   which the ruling does not name because it was not in view when it was written; it is the same delta, surfaced
+   where it is met rather than where it is pushed.
 2. **No ontology change.** No new kind, no `option`/`criterion`/`evidence` kind, no new Layer-2 semantics word
    (the vocabulary is *"closed: a declaration outside it is a typo, not a new meaning"*), **no new predicate** —
    R1 is costed and deferred, not adopted (§3.4).
@@ -807,13 +1015,14 @@ the split ended. (A decision that is not an `:Event` cannot supply `decision_id`
     frozenset edit as mechanical housekeeping. ⛔ **`#14404` row (a)'s *"a new event kind on the existing
     stream is not a surface change"* does NOT authorise it** — §3.3(f) carries the `OVERRIDES` line that
     settles which of the two recorded positions governs the frozenset.
-12. **No Object-level or Subject-level delta, and no Object-level log line.** The owner's scope ruling names the
+12. **No Object-level or Subject-level *option-set* delta.** The owner's scope ruling names the
     *"decision-level/**Object-level** delta computation"* as the foundation, and his comment says objects
     *"matter more for notifications"* than Points (the owner's scope ruling, quoted verbatim at the head of
     this document). ⛔ **This document designs the
-    decision-level half only.** An `:Object` appears here in exactly one role — as an **option of a decision**
-    (§2.1 layer 2) — so an Object that no decision ranges over has **no designed line at all**. That is a
-    deliberate narrowing, stated rather than left to be inferred from the absence: the delta math (§4) is
+    decision-level half only.** An `:Object` appears here in two roles — as a **commitment** (§2.5, §4.5.1) and
+    as an **option of a decision** (§2.1 layer 2) — so an Object that no decision ranges over has **no designed
+    OPTION-SET line**. The CHAIN case needs no option set at all — it needs a chain of `IMPL` links and a
+    commitment, which is exactly what §2.5 describes — so that denial is the option-set half only. The delta math (§4) is
     shape-identical for an object's own belief, but its **option set** is the thing this design does not know
     how to derive, and inventing it here would be the relevance judgement §4.1 refuses. A follow-up that
     claims *"the foundations the ruling names"* (§8.1) must not read the absence of this item as coverage.
@@ -824,7 +1033,7 @@ the split ended. (A decision that is not an `:Event` cannot supply `decision_id`
 
 | claim | falsifier |
 |---|---|
-| A decision has no representable state, so a reversal must be computed | A stored field on a decision node that (a) survives `rebuild_all` and (b) is not a second belief mechanism — none exists today |
+| A commitment has no representable support state, so support drift must be computed | A stored field on a commitment node (a decision `:Event`, or an `:Object` such as a feature or plan) that (a) survives `rebuild_all` and (b) is not a second belief mechanism — none exists today |
 | The delta must attach to an event | A delivery path that can subscribe to a *node* — `webhook_delivery._validated_types` filters by event **type** |
 | A type registered but absent from `_GRAPH_EVENT_TYPES` still reaches the store | `sdk._emit_event`'s own gate: it appends only inside `if type_ in _GRAPH_EVENT_TYPES or (type_ == "PointRevised" and _change_feed_enabled())` |
 | `ep_state` + `effective_n` are needed to read a mean | a measured case where two options with `mean ≈ 0.5` — one at `effective_n ≈ 2` (`Beta(1,1)`) and one carrying real evidence (this corpus's `pt_f0a2b965…`: mean 0.5000, variance 0.04895, six `IMPL` inputs) — produced a ranking a human judged correct when read on the mean alone |
@@ -900,6 +1109,16 @@ crossed the owner's recorded scope ruling. (ii) is the instructive one: the ruli
 document answers**, and reading the issue body alone was not enough to see it. The correction is in the open
 (§0, §4, §8.1) rather than tidied away.
 
+**(iii) The subject itself was wrong, and the owner caught it, not a reviewer.** This document shipped as
+`DECISION-REVERSAL.md` and called the phenomenon a *decision reversal* — which asserts the decision changed. It
+did not; the evidence did. The framing was also built entirely around *choosing between options*, which is one
+case of a much larger pattern (§2.5), and it designed the notification **before** the design it would notify
+about. The correction is recorded at the top of this file rather than silently rewritten, because the wrong
+version is on `main` under the old name and a lane may still encounter it: **that name describes a subject this
+document no longer claims.** ⚠️ The lesson generalises past this file — a design lane that reports "design
+delivered" without returning to the owner for the **subject** has delivered an answer to a question nobody asked,
+and the review loop will not catch it, because every reviewer shares the premise printed at the top of the brief.
+
 **`OVERRIDES` here — two markers, two homes, and the rule that decides which.** The **authoritative** copy of
 both is on `#14404`, because that is the artifact a lane reads; this file **mirrors** them beside the sections
 they govern so an adopter meets them in context. A mirror is a pointer plus the same one line — never a second
@@ -909,12 +1128,17 @@ ruling — so deleting one here loses nothing and deleting the issue comment los
    the decision record (*accepted / superseded / withdrawn / reversed*), and we deliberately do not (`#13100`:
    an `:Event` is a dated fact). A lane holding an ADR template reads our absence of `reversed` as an omission
    to tidy, so the line is posted on the issue — [comment on
-   `#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174) — and mirrored here:
+   `#14404`](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7290401174) — and mirrored here.
+   ⚠️ **That comment's wording predates the rename** and ends *"a reversal is therefore a computed change in the
+   option ranking"*; the superseded subject is corrected in
+   [this relay](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7320516985), which restates the
+   same `OVERRIDES` line against the same default. The ruling is unchanged — what is computed is **support drift**,
+   and the ranking case is one of two topologies, not the subject:
 
-> **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
-> `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
-> a later fact corrects an earlier one by *existing*, never by flipping a status on it; a reversal is therefore a
-> computed change in the option ranking, never a state transition on the decision.
+   > **OVERRIDES:** the ADR/RFC convention of an explicit decision lifecycle (`accepted` / `superseded` /
+   > `withdrawn` / `reversed`) — a decision here is a dated `:Event` with no lifecycle at all (`#13100`), because
+   > a later fact corrects an earlier one by *existing*, never by flipping a status on it; a **support movement** is
+   > therefore a computed change in what the commitment rests on, never a state transition on the decision.
 
 1. **The departure from this issue's OWN contradiction-test row (a)** — `#14404` says *"a new event kind on the
    existing stream is not a surface change"*, and the frozenset edit **is** a tenant-visible widening. That line
@@ -924,3 +1148,11 @@ ruling — so deleting one here loses nothing and deleting the issue comment los
 
 `OVERRIDES` makes the ruling **findable at the point of adoption**; it does not decide anything, and the hard
 stop is the ruling itself.
+
+---
+
+**File history.** Merged 2026-12-01 as `docs/architecture/DECISION-REVERSAL.md` (PR #14909); renamed to
+`SUPPORT-DRIFT.md` on the owner's correction of its **subject**, not its contents — a decision is an act and does
+not change, what changes is the evidence under it. The body was revised to match; the two sections that carry the
+correction are **§2.5** (the chain generalisation) and **§4.5** (the read as the primary surface). The arithmetic
+in §4.2 is separately under repair in `#14923`.
