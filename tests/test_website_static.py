@@ -3183,9 +3183,17 @@ class TestMonospaceStackRendersAsAMonoFace:
 # #677 names no status for THIS host — its tortoise preflight is a `dig` CNAME
 # check plus a root-marker curl, and the one status that issue does name is the
 # `200` of the apex `/privacy` deploy-completion poll). Any OTHER answer — a
-# non-301 3xx, a 4xx — carries
-# the deployed map and is an `::error::`, because a stale CNAME cannot produce
-# one. The product URL's OWN 200 + marker, though, is
+# non-301 3xx, a 4xx — is an `::error::`. ⛔ The two halves do NOT share a reason,
+# and this comment asserted they did until a review cycle caught it (#14966): a
+# non-301 3xx carries the deployed map, because a redirect carries a `Location`
+# a stale CNAME cannot produce; a 4xx is a fail-closed JUDGEMENT with an accepted
+# false-red risk — a stale CNAME onto a Pages project with no root document could
+# answer 4xx, which is an UNMEASURED hypothesis (no completed run has ever logged
+# one; the one legacy target the workflow names answers `200`, i.e. the warn arm),
+# and it is kept because warn+skip on a deployed 403/404 would be the #8605 false
+# PASS. The workflow step's own comment is the full home for that rationale —
+# edit it there first, and keep this line consistent with it.
+# The product URL's OWN 200 + marker, though, is
 # asserted BEFORE either warn-and-skip arm, unconditionally: it is THIS deploy's
 # artifact, and a miss there is an `::error::` — otherwise a deploy that shipped
 # without the product page would red nothing, since no unconditional test fetches

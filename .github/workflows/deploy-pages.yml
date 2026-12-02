@@ -1539,17 +1539,20 @@ jobs:
       #     share a proof, and an earlier version of this comment said they did:
       #     a 3xx carries a `Location` that a stale CNAME cannot produce, so
       #     refusing it is deduction; a 4xx is a JUDGEMENT with an ACCEPTED
-      #     FALSE-RED RISK, because a stale CNAME onto a Pages project with no
-      #     root document CAN answer 4xx (this file's own `Sync DNS —
-      #     tortoise.premiselabs.co → premise-labs Pages project` step names that
-      #     exact stale target: the legacy `tortoise-landing-v2` project). It is
-      #     refused anyway because a deployed 403/404 at this fixture URL is a
-      #     real defect, and warn+skip there is the #8605 false-PASS shape this
-      #     step exists to retire. No sampled run has ever logged a 4xx (16
-      #     sampled: 12 `301` after the inversion, 4 `200` before it), so this
-      #     case is a fail-closed default, not a measurement — move it to the
-      #     warn arm only with a run that shows a 4xx arising from propagation,
-      #     and name the run.
+      #     FALSE-RED RISK. ⛔ The 4xx half is an UNMEASURED HYPOTHESIS, not a
+      #     citation: a stale CNAME onto a Pages project with no root document
+      #     COULD answer 4xx, and no such answer has ever been observed — the one
+      #     legacy target this file names (`tortoise-landing-v2`, the pre-#12031
+      #     CNAME target) answers `200` at `/`, measured, which is the WARN arm
+      #     above and NOT an instance of this one. An earlier version of this
+      #     comment offered that project as the supporting example, which the
+      #     measurement refutes. The 4xx stays refused because a deployed
+      #     403/404 at this fixture URL is a real defect, and warn+skip there is
+      #     the #8605 false-PASS shape this step exists to retire. No sampled run
+      #     has ever logged a 4xx (16 sampled: 12 `301` after the inversion, 4
+      #     `200` before it), so this case is a fail-closed default, not a
+      #     measurement — move it to the warn arm only with a run that shows a
+      #     4xx arising from propagation, and name the run.
       #   - the 301's target not answering `200` (after 3 attempts, 5 s apart —
       #     two retries, not three), or the product root-marker missing from it,
       #     is likewise `::error::`.
