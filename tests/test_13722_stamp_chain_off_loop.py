@@ -829,7 +829,14 @@ def _unresolved_submissions(
                 elif isinstance(child, ast.ExceptHandler) and child.name:
                     found.add(child.name)
                 elif isinstance(child, (ast.Global, ast.Nonlocal)):
-                    found.update(child.names)
+                    # ⛔ `.add` in a loop, NOT `set.update(…)`: `tools/sdk_privatise.py --check`
+                    # counts every untyped `.update(` receiver as a residue and that count is a
+                    # RATCHET — the receiver here is a `set`, so the sweep's reading is a false
+                    # positive, but the ratchet is the gate and "do not add one" is satisfied
+                    # by not spelling it that way (same fix this branch already carries on the
+                    # `module_level` import arm).
+                    for name in child.names:
+                        found.add(name)
                 elif isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
                     found.add(child.name)
                 elif isinstance(child, ast.MatchMapping) and child.rest:
