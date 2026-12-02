@@ -103,6 +103,7 @@ version: 1
 # as this PR's delta would credit this PR's pool move to a row it did not add.
 # With `main`'s entries AND this lane's registration plus its `tier1` membership on the tree —
 # `main`'s `#14858` triple
+# With `main`'s rows AND this PR's registrations on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
@@ -207,8 +208,6 @@ version: 1
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
 # `tests/test_13192_consent_bookkeeping.py`, from the two registrations this lane adds (`core` and
 # `tier1`; the pool is a SET, so the pair is one member) — and the
-# `tests/test_13094_graphevent_record_home.py`, from the single `core` registration this lane
-# adds (the pool is a SET, so a registration is one member) — and the
 # REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
 # emission sentence above, which counts "this PR's own registration". The rule
@@ -16898,6 +16897,8 @@ durations:
   # round 28, P2). It said "on this tree", and it is not: the partition this head packs is stated
   # ONCE, above, in the `fast_shards` header clause — which is the
   # authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
+  # round 28, P2). It said "on this tree", and it is not: the `fast_shards` header clause above is
+  # the authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
   # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block
   # records why this map's prose refuses to carry one (`_emission_block_claims` merges a repeat at
