@@ -941,9 +941,8 @@ def _state_object_present_but_unparsable(storage, org_id: str, graph_id: str) ->
     storage fault minted a false, never-closing ``DATA_LOSS_CANDIDATE`` on a clean
     empty org — see the comment at the except.
 
-    ⚠️ Only the presence is probed here; the parse is :func:`_read_json`'s, so
-    the two can never disagree about WHICH keys form the baseline. That includes
-    the LEGACY FALLBACK, which :func:`read_graph_state` takes only for the
+    ⚠️ The LEGACY FALLBACK is part of what the probe answers, and it must match
+    :func:`read_graph_state`'s order. That fallback is taken only for the
     ``default`` graph: probing the org mirror for a custom graph would report
     "present but unparsable" for a graph that simply has no baseline of its own
     (the mirror is on disk for essentially every org, written by the default
