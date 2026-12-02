@@ -31294,19 +31294,19 @@ class TortoiseSDK:
             # accessor would count the WHOLE tag population for a call that
             # receives one page of it, biased `f` HIGH (“the direction that must
             # not happen”); recording nothing would leave the served rows
-            # unrecorded. The MCP tag arm performs the same two steps
-            # (`mcp_server.tortoise_query`), and the two must measure one thing.
+            # unrecorded. The retired alias that still answers this question
+            # (`mcp_server.tortoise_query_points_by_tag`) takes the same two steps.
             rows = self._query_points_by_tag(tag, _record_reads=False)
             # `query_points_by_tag` has no terminal-status exclusion of its own
             # (it returns `properties(p)` for the whole tag population), so the
-            # `include_retracted=` this container DECLARES has to be applied
-            # here — the pre-existing door for the same question
-            # (`mcp_server.tortoise_query_points_by_tag`) filters
-            # `status != "retracted"` for exactly this reason (Epic #888).
-            # Unapplied, a caller who omitted the flag (every caller — the
-            # default is False) was served tombstones, and two live doors
-            # answering "the Points reachable through one Tag" would disagree
-            # about tombstones with no signal. Filtered BEFORE the slice, so
+            # `include_retracted=` this container DECLARES has to be applied here:
+            # the alias that serves this question returns the RAW population by
+            # design (no terminal-status filter, tombstones included), so the
+            # declared flag is the container's own obligation (Epic #888).
+            # Unapplied, a caller who omitted it (every caller — the default is
+            # False) was served tombstones the docstring says are filtered — a
+            # difference the alias's contract DECLARES rather than one that is
+            # silent. Filtered BEFORE the slice, so
             # `total`/`hasMore` describe the population the caller asked for.
             # ⛔ #13034 CARRIED HERE FROM THE ARCHIVED `tortoise_query` (#11609 lane P12).
             # This arm used to filter `status != "retracted"` — a hand-written SUBSET of
