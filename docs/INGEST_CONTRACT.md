@@ -522,7 +522,7 @@ sdk.query("statement")                       # all statement points
 sdk.query(kind=None, status="draft")         # everything still gated
 ```
 
-MCP: `tortoise_search_knowledge(mode="full_text", point_kind="statement")` — the door this
+MCP: `tortoise_search_knowledge(mode="full_text", kind="statement")` — the door this
 section used to name (`tortoise_query(kind="statement")`) is **ARCHIVED** under #11609 lane P12,
 so it answers nothing at the boundary. ⚠️ **bounded**: a structural read returns at most `limit`
 rows, so it is NOT "all statement points" on a graph larger than one page — walk it with
