@@ -210,10 +210,12 @@ jobs:
           #            resolved; the issue stays OPEN until a run can see the ledger
           #   ##[error]Process completed with exit code 1.
           #
-          # …and it is not a one-off: 29 of this workflow's last 100 ticks failed with
-          # EXACTLY this triple (first 2026-11-30T09:44Z, last 2026-12-02T03:51Z —
-          # counted from `gh run list`, and the triple re-read line-by-line on runs
-          # 46805587529, 46719517881, 46724969035, 46626030061, 46427103005). The
+          # …and it is not a one-off: 29 of the 100 ticks from 2026-11-30T02:43Z to
+          # 2026-12-02T05:23Z failed with EXACTLY this triple (the WINDOW is stated
+          # absolutely, not as "the last N ticks" — a rolling window re-false-ifies
+          # itself as it rolls, and the failure dates are the durable fact). Counted
+          # from `gh run list`, and the triple re-read line-by-line on runs
+          # 46805587529, 46719517881, 46724969035, 46626030061, 46427103005. The
           # reaper driver carried the same shape (#13192; its arm was fixed in
           # #14953). A failed search CLOSES NOTHING — fail-closed, the issue stays
           # OPEN and the next green run retries — so the red carried no information
