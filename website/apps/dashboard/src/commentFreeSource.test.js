@@ -30,16 +30,16 @@ test('#14907: the strip is LENGTH-PRESERVING (offsets computed on the raw text s
   // was true before the rebase and false after `#14960` replaced
   // `integrationsGridRender.test.js` (the second consumer) with main's version.
   const out = commentFreeSource(mainjsx)
-  assert.equal(out.length, mainjsx.length, 'one space per stripped byte')
+  assert.equal(out.length, mainjsx.length, 'one space per stripped code unit')
   // and the file's own last lines survive at the same offset
   assert.equal(out.slice(-200), mainjsx.slice(-200))
 })
 
 test('#14907: the strip changes NOTHING outside a comment', () => {
   // ⛔ THIS ASSERTION COULD NOT FAIL (#14907 review round 10, measured). It used
-  // to check only that every byte that DIFFERS became a space — which the
+  // to check only that every code unit that DIFFERS became a space — which the
   // implementation satisfies by construction, so an `end + 1` over-blank (one
-  // LIVE byte eaten after EVERY comment) left it green: 1212/1212 and 102/102.
+  // LIVE character eaten after EVERY comment) left it green: 1212/1212 and 102/102.
   // The property is CONTAINMENT, so the ranges are derived here from the parser
   // config, independently of the stripper, and every differing offset must fall
   // inside one of them.

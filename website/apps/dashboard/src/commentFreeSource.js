@@ -37,9 +37,19 @@
 // So this is a real lexer, and it changes NOTHING but the comment ranges. Two
 // properties are deliberate and each is pinned in `commentFreeSource.test.js`:
 //
-//   1. LENGTH-PRESERVING — each comment becomes spaces, so byte offsets in the
-//      result are identical to the input. A caller may locate an anchor in the raw
-//      text and slice the stripped text (or vice versa) without drift.
+//   1. LENGTH-PRESERVING — each comment becomes spaces, so OFFSETS in the result
+//      are identical to the input. A caller may locate an anchor in the raw text
+//      and slice the stripped text (or vice versa) without drift.
+//      ⛔ The unit is the JS STRING index — a UTF-16 code unit, NOT a byte. Byte
+//      length does NOT survive: `' '.repeat(n)` replaces n code units with n
+//      spaces, and a non-ASCII character inside a comment (an em dash, the arrows
+//      this header is full of) is 2-3 bytes raw and 1 as a space — measured on
+//      `main.jsx`, `Buffer.byteLength` drops 859545 -> 855784 while `.length` is
+//      equal to the unit. Nothing here touches bytes, and every call site passes a
+//      STRING and indexes it with `indexOf`/`slice`, so the property holds where it
+//      is used; but a future consumer reading "offsets survive" as bytes (a
+//      `Buffer` slice, a byte-keyed source map, a hand-off to a non-JS tool) would
+//      be wrong on precisely this file.
 //   2. NO CODE TRANSFORMATION — no reformatting, no transpile, so the pins see the
 //      original spelling of what they assert (the rule `securityHeaders.test.js`
 //      states: esbuild was rejected there because it rewrites comments inside
@@ -59,7 +69,7 @@
 // `jsxSourceProbe.js:26-27` as "the SHARED quote-aware comment-stripped source".
 // Do NOT swap this module for it, and do not read this file as a vote against
 // it: `stripComments` REMOVES comment text, so its output is SHORTER than its
-// input and no byte offset survives the strip. That is fatal for exactly the two
+// input and no offset survives the strip. That is fatal for exactly the two
 // call sites above, which locate an anchor in raw `src` and slice the stripped
 // text — the offset is the whole contract there, and #14960's rows, which never
 // index a position, are why it can use the cheaper helper. It also returns the
@@ -68,8 +78,8 @@
 // The NEAREST sibling is `wizardArchived.test.js::stripCommentsExact` — parser
 // ranges, blanked with `replace(/[^\n]/g, ' ')`, failing closed on a non-empty
 // `assert.ok(comments.length > 0, …)` (NOT "an empty list", which an earlier
-// revision of this note claimed). ⛔ IT IS LENGTH-PRESERVING TOO, so byte offsets
-// do NOT distinguish it from this module — an earlier revision argued from that
+// revision of this note claimed). ⛔ IT IS LENGTH-PRESERVING TOO, so offsets do
+// NOT distinguish it from this module — an earlier revision argued from that
 // and was wrong. What actually differs is (a) it keeps the newlines inside a
 // range, so its output keeps the file's LINE structure where this one's collapses,
 // and (b) its fail-closed arm is a `node:assert` INSIDE a `.test.js`, so importing
