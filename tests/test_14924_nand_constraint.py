@@ -2238,6 +2238,54 @@ class TestTheVerbMustOwnTheNumber:
                           "We need 25 people max for the new office.",
                           constraints=[CAPACITY]) is None
 
+    def test_the_guards_stay_linear_in_the_length_of_a_row(self) -> None:
+        """#14978 review (P2) — two windows were UNBOUNDED, so the walk was quadratic.
+
+        `_imprecise` sliced `text[:match.start()]` and `text[match.end():]` per quantity
+        and `_COUNT`'s unbounded digit-run pattern backtracked at every offset of a long
+        number run, so
+        `extract_quantities` cost O(quantities x row length) on capture text this module
+        does not own. Measured on the unbounded form, with a comma-joined numeric list
+        (the shape a pasted spreadsheet column has): 5.5 KB 249 ms, 11.7 KB 1.08 s,
+        24.5 KB 4.43 s — 4x the input, ~16x the time — and `check_pair` walks this once
+        per row AND once per pair, so one such row stalls a capture inside a regex.
+
+        ⛔ THE PIN IS A WALL-CLOCK BUDGET WITH A LARGE MARGIN, and it is deliberately the
+        only form that can grade this: the defect is a cost, not a value, so no assertion
+        about an ANSWER can red it. The budget is ~50x the measured post-fix time and
+        ~2x under the measured PRE-fix time, so it discriminates in the direction that
+        matters (a return to an unbounded window reds) without turning into a flaky
+        canary for a slow box. The windows themselves are also asserted bounded, so a
+        rewrite that widens one to `len(text)` is caught without needing the clock.
+        """
+        import time as _time
+
+        from tortoise import constraint_incompatibility as ci
+        assert ci._RANGE_LOOKBEHIND <= 512, (
+            "the left context is no longer a window — an unbounded prefix slice restores "
+            "the quadratic scan `test_the_guards_stay_linear_in_the_length_of_a_row` "
+            "exists to red")
+        assert ci._TAIL_LOOKAHEAD <= 1024, (
+            "the tail is no longer a window — an unbounded `text[match.end():]` per "
+            "quantity restores the quadratic scan")
+        # A dense numeric run: the pattern that backtracked at every offset.
+        row = ",".join(str(i * 1000) for i in range(8000)) + " of the budget"
+        start = _time.perf_counter()
+        extract_quantities(row)
+        elapsed = _time.perf_counter() - start
+        assert elapsed < 2.0, (
+            f"`extract_quantities` took {elapsed:.2f} s on a {len(row)}-character row — "
+            "the unbounded-window cost is back (it was 4.43 s at 24.5 KB before the fix "
+            "and is ~0.1 s now)")
+        # …and the many-quantities shape, which is where the per-quantity slices landed.
+        many = " or ".join(f"fund {i} takes {i}% of the budget" for i in range(2000))
+        start = _time.perf_counter()
+        assert ci._alternatives_joined(many) is True
+        elapsed = _time.perf_counter() - start
+        assert elapsed < 1.5, (
+            f"`_alternatives_joined` took {elapsed:.2f} s over {len(many)} characters — "
+            "the per-quantity slicing is back (it was 0.94 s at this size before the fix)")
+
     def test_a_range_that_repeats_its_unit_is_still_a_range(self) -> None:
         """Round 19, finding 3 (P1) — the connector had to touch the NUMBER.
 

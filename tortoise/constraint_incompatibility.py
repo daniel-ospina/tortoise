@@ -445,7 +445,17 @@ _COUNT_UNITS: dict[str, str] = {
     "slot": "slot", "slots": "slot",
 }
 _COUNT = re.compile(
-    r"\b(?P<num>\d[\d,]*)\s*(?P<unit>" + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")\b",
+    # ⛔ THE DIGIT RUN IS BOUNDED (#14978 review, P2). `\d[\d,]*` followed by a unit
+    # alternation backtracks at EVERY start position of a long comma-joined number run —
+    # the shape a pasted spreadsheet column has — so `extract_quantities` was QUADRATIC
+    # in the row length on text this module does not own: measured 4.24 s of a 4.28 s
+    # call at 24.5 KB (5.5 KB 249 ms, 11.7 KB 1.08 s, 24.5 KB 4.43 s — 4x the input,
+    # ~16x the time), and `_imprecise`/`check_pair` walk this per row and per pair. A
+    # count with more than 25 digit/separator characters is not a quantity this module
+    # should type anyway (the same exact-in/exact-out rule that makes money abstain), so
+    # the cap costs no recall and makes the scan linear.
+    r"\b(?P<num>\d[\d,]{0,24})\s*(?P<unit>"
+    + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")\b",
     re.IGNORECASE)
 
 #: Words that carry no information about WHICH pool a share belongs to. Stripped
@@ -688,9 +698,28 @@ def extract_quantities(text: str) -> list[Quantity]:
 #: abstain, which is why the gap survived. An optional measure word is tolerated on
 #: either side of the connector, and BOTH ends are refused.
 _RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|seats?|slots?|hours?|days?|ftes?)?"
+#: ⛔ THE LEFT CONTEXT IS BOUNDED, AND THE DIGIT RUN WITH IT (#14978 review, P2). The
+#: prefix test ran `_RANGE_BEFORE.search(text[:match.start()])` over an UNBOUNDED slice of
+#: the row, and `\d[\d.,]*` followed by an anchored `$` re-scans every start position —
+#: QUADRATIC in the length of the text, on capture text this module does not own. Measured
+#: on the unbounded form with a comma-joined numeric list (the shape a pasted spreadsheet
+#: column has): 5.5 KB 249 ms, 11.7 KB 1.08 s, 24.5 KB 4.43 s — 4x the input, ~16x the
+#: time — and `_imprecise` runs once per quantity, with `nand_candidates` -> `check_pair`
+#: calling it per row and per pair. Bounding the window makes it constant work per
+#: quantity, and the digit cap keeps the scan linear INSIDE the window. The window is far
+#: wider than any real left edge: the longest spelling the pattern admits is
+#: `between 1,234,567,890 people and ` ≈ 33 characters, so 96 leaves ~3x headroom — and
+#: the failure direction if a pathological spelling ever exceeded it is an unrefused
+#: range end (a minted sum), which is why the window is generous rather than tight.
+_RANGE_LOOKBEHIND = 96
+#: How far AFTER a quantity its own modifier phrase is looked for (#14978 review, P2).
+#: Bounded for the same reason as `_RANGE_LOOKBEHIND`: the tail was sliced and scanned in
+#: full per quantity, which made the walk quadratic in the row length.
+_TAIL_LOOKAHEAD = 256
+_RANGE_DIGITS = r"\d[\d.,]{0,40}"
 _RANGE_BEFORE = re.compile(
-    rf"(?:\d[\d.,]*\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
-    rf"\bbetween\s+\d[\d.,]*\s*{_RANGE_UNIT}\s+and\s*)$",
+    rf"(?:{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
+    rf"\bbetween\s+{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s+and\s*)$",
     re.IGNORECASE)
 _RANGE_AFTER = re.compile(
     rf"^\s*(?:-|–|—|to)\s+\d[\d.,]*\s*{_RANGE_UNIT}", re.IGNORECASE)
@@ -795,9 +824,19 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     percentage at its own point (`"60.5% …"` → `"60"`), so the postfix cap stayed
     invisible for every decimal share.
     """
-    if _RANGE_BEFORE.search(text[:match.start()]):
+    if _RANGE_BEFORE.search(
+            text[max(0, match.start() - _RANGE_LOOKBEHIND):match.start()]):
         return True
-    if _RANGE_AFTER.match(text[match.end():]):
+    # ⛔ EVERY WINDOW IS BOUNDED, AND THE TAIL IS SLICED ONCE (#14978 review, P2). The
+    # three lookaheads below each ran over `text[match.end():]` — a copy of the WHOLE
+    # remainder, per quantity, so `extract_quantities` was O(quantities x row length):
+    # measured 3.4 s on a 154 KB row carrying 4,000 shares, and `check_pair` walks this
+    # per row AND per pair. `_TAIL_LOOKAHEAD` is far longer than any modifier phrase the
+    # patterns admit (`at the very least` / `at most for the first year`), so no cap, floor
+    # or range-end spelling loses its window; a modifier further away than 256 characters
+    # is not part of this share's phrase, which is the rule the rounds above settled.
+    tail = text[match.end():match.end() + _TAIL_LOOKAHEAD].lstrip(" \t,;")
+    if _RANGE_AFTER.match(tail):
         return True
     if _is_cap_window(match.group(0)):
         return True
@@ -811,7 +850,7 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # least 130 %, certain — was SILENCE, while the comma-less spelling fired. One
     # spelling, two outcomes, and the survivor was the one the cap path's own comment
     # says must be handled.
-    tail = text[match.end():].lstrip(" \t,;")
+    tail = text[match.end():match.end() + _TAIL_LOOKAHEAD].lstrip(" \t,;")
     if _FLOOR_TRAILING.search(tail):
         return False
     if _TRUNCATED_VERY.search(match.group(0)):
@@ -838,9 +877,9 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # that a clause-wide search needed (so *"…, and the plan allows a maximum of three
     # tranches"* stays unmatched) is preserved by requiring the modifier IMMEDIATELY after
     # the share phrase, which is what "a cap is part of the phrase or right after it" means.
-    if _BOUND_TRAILING.match(text[match.end():].lstrip(" \t,;")):
+    if _BOUND_TRAILING.match(tail):
         return True
-    return _is_cap_window(text[:match.start()][-24:])
+    return _is_cap_window(text[max(0, match.start() - 24):match.start()])
 
 
 def _side_total(quantities: Sequence[Quantity], unit: str) -> Quantity:
