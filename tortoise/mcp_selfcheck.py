@@ -3319,7 +3319,19 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 status=LOADER_IGNORES_FILE,
                 detail=(f"the `{SERVER_NAME}` entry is in {path}, and no ENABLED "
                         f"loader reads that file — it belongs to `{loader.name}`, "
-                        f"which is not active here ({loader.runs_when}); the enabled "
+                        # ⛔ THE CONDITION, NOT AN ASSERTION (round 28, P2). Rendered
+                        # bare, `runs_when` reads as a FACT about this box — so the DOWN
+                        # that says "this loader is not running" was followed by
+                        # "(pi's built-in MCP support is enabled (the default))", and by
+                        # "(the `mcp-client` extension is installed in pi)" on a box with
+                        # no extension. The class only fires when the named loader is NOT
+                        # credited, so the parenthetical was false in every rendering —
+                        # the "cause statement that is false" dead end this module's
+                        # round-26 comment was fixed for. `harness_onboard` already
+                        # renders the same field correctly
+                        # ("loader: X (<runs_when>) is the mechanism that reads …").
+                        f"which is not active here (it runs when {loader.runs_when}); "
+                        f"the enabled "
                         f"loader(s) read "
                         f"{', '.join(active_layers(harness, project_dir)) or 'no layer'} "
                         f"(read: {', '.join(read) or 'none present'})"),
