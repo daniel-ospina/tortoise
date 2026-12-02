@@ -555,7 +555,26 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         _true_sub_case = re.compile(
             r"\((?:if|unless|otherwise|where|when)\b[^()]*"
             r"(?:\bnot\b|\bnever\b|\bno\b)[^()]*\)")
-        unguarded = _true_sub_case.sub(" ", at)
+        # ⛔ BUT A NEGATOR ANYWHERE IN THE PAREN IS NOT ENOUGH — an OPEN claim can be the
+        # ANTECEDENT rather than the consequent. Measured GREEN against the negator-only
+        # test: `(if the issue stays OPEN, no tick will retry …)` — it opens with `if`,
+        # carries `no`, was removed, and its OPEN claim went with it. The true sub-case
+        # states OPEN as the CONSEQUENT of a NEGATED condition (`if it did not land …
+        # stays OPEN`); an inverted one presupposes OPEN as the condition.
+        # So: a conditional paren may state CLOSED freely (the landed branch), but it may
+        # state OPEN only when a negator PRECEDES that OPEN inside the paren.
+        _OPEN_WORD = re.compile(r"\bopen\b")
+        _NEG_WORD = re.compile(r"\b(not|never|no|nobody|neither|nor|without)\b")
+
+        def _is_true_sub_case(paren: str) -> bool:
+            low = _plain(paren)
+            om = _OPEN_WORD.search(low)
+            if om is None:
+                return True
+            return bool(_NEG_WORD.search(low[:om.start()]))
+
+        unguarded = _true_sub_case.sub(
+            lambda m: " " if _is_true_sub_case(m.group(0)) else m.group(0), at)
         # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
         # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
         # whole clause in one such paren left `unguarded` a single space and every later
@@ -692,13 +711,19 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             r"\b(issue|ledger|state|it|they)\b(?:\s+\w+){0,6}\s+"
             r"(?:is|stays|remains|was|were|be|being)\b(?:\s+\w+){0,6}\s+"
             r"(open|closed|unverified)\b")
-        _NEGATOR = re.compile(r"\b(no|not|nothing|nobody|never|neither|nor|without)\b\W*$")
+        _NEGATOR = re.compile(r"\b(no|not|nothing|nobody|never|neither|nor|without)\b")
+        _CLAUSE_BREAK = re.compile(r";|,|\s+—\s+|\band\b")
 
         def claims_state(line: str) -> bool:
             flat = _plain(line)
             for m in _STATE_CLAIM.finditer(flat):
-                if _NEGATOR.search(flat[:m.start()]):
-                    continue          # a negated subject is a DENIAL, not a claim
+                # ⛔ THE NEGATION MUST GOVERN THIS CLAUSE, not merely precede the match
+                # somewhere in the line: scoped to the whole line, `nothing was claimed;
+                # the issue is still open` was read as a DENIAL and its claim passed.
+                start = max((b.end() for b in _CLAUSE_BREAK.finditer(flat, 0, m.start())),
+                            default=0)
+                if _NEGATOR.search(flat[start:m.start()]):
+                    continue          # a negated subject in THIS clause is a DENIAL
                 return True
             return False
 
