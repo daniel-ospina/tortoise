@@ -121,7 +121,7 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
 - per-run sweep roll-up (totals/failures/streaks) — `/status` → `last_sweep`. `graph_totals`
   counts FAILED UNITS in `errors`: a per-graph failure and an ORG-level failure (a graph list
   that never resolved, a busy per-org lock, a raised per-org sweep) each contribute one, and
-  `org_errors` (+ its denominator `orgs_attempted`) appears only when at least one org-level
+  `org_error_count` (+ `orgs_enumerated`, how many orgs were looked at) appears only when at least one org-level
   failure contributed (#12136 — before it, org-level failures were dropped and the roll-up could
   carry `errors: 0` beside `graph_failures: []` while 68 of the 112 orgs that run enumerated had failed (its own `last_team_count`; the concurrent census read 116));
 - driver direct-R2 DEFAULT-graph age leg (app-down case) — files ONE pooled
@@ -466,8 +466,11 @@ a coverage gap. Neither `graph_totals.errors` nor `teams_backed_up` is a rate
 resolved GRAPHS only, so `errors > attempted` is a legitimate shape — this
 PR's incident measured `attempted 47` with 68 org-level failures, which the
 fixed summation publishes as `errors: 68` (no persisted roll-up has ever
-carried it: the pre-fix one read `errors: 0`) — `orgs_attempted` is the org-side
-denominator. ⚠️ No AUTOMATED consumer reads these counts yet (#12136): the
+carried it: the pre-fix one read `errors: 0`). ⚠️ Neither published field is a
+ratio denominator: `attempted` counts resolved graphs and `errors` counts
+graph+org units, so the unit denominator is `attempted + org_error_count`;
+`orgs_enumerated` counts every enumerated org (resolved ones included) and equals
+`last_team_count`. ⚠️ No AUTOMATED consumer reads these counts yet (#12136): the
 driver's self-heal still resolves a coverage incident on `status` alone
 (`.github/scripts/registry-cron.sh`), so an org-heavy run that backed one graph
 up still logs "closed open incidents for a healthy run" — measured on the very
@@ -621,18 +624,18 @@ entirely — so the published incident may not name the org at all, and the
 identity is not recoverable from the harness-side body: `results`
 is NOT in the persisted roll-up, and the only published copy of the sweep
 *response* is a 300-character redacted truncation, far short of it. Triage starts
-from what the body does say — `graph_totals.org_errors` (failed orgs) and
-`errors` (failed UNITS, graph + org — subtract `org_errors` for the graph half);
+from what the body does say — `graph_totals.org_error_count` (failed orgs) and
+`errors` (failed UNITS, graph + org — subtract `org_error_count` for the graph half);
 the `scope: "org"` entries visible in that truncated prefix are a LOWER BOUND
 (at most one or two fit in 300 characters, and the `last_sweep` block in the
-same body is the PREVIOUS run's), never a count — `org_errors` is the count. The
+same body is the PREVIOUS run's), never a count — `org_error_count` is the count. The
 identity is read on the APP side: from the sweep response's `results`, or the app
 log for the one shape that logs (a raised per-org sweep; the busy-lock and
 resolution-failure arms log nothing). The INTERNAL route is `/status` →
 `last_sweep.graph_failures[].org_id` — that roll-up is pre-publication, so
 `redact()` never touched it — but it is the same capped 20-entry sample, with org
 entries sorted last: with 20+ graph causes it names no org at all, so read
-`org_errors` for the count and this list only for the causes that fit. Never
+`org_error_count` for the count and this list only for the causes that fit. Never
 from the published `org_id`. `redact_truncate()` redacts *before*
 truncating so a secret is never cut into a sub-threshold fragment. Known
 residuals (regex-inherent, both bounded): a secret with no recognisable prefix

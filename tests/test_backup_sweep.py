@@ -3109,7 +3109,7 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
 
     Pinned rule: a no-graph-map error result increments the total `errors`, is
     listed in `graph_failures` with `scope: "org"` (and NO invented graph id),
-    keeps its `resolution` marker, and adds `org_errors` so the two scopes stay
+    keeps its `resolution` marker, and adds `org_error_count` so the two scopes stay
     distinguishable without changing the historical meaning of `errors`.
     """
     if shared_proj is None:
@@ -3142,8 +3142,8 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
     # cannot drift quietly while `errors` says otherwise.
     assert res["status"] == "backed_up", res["status"]
     assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
-                                   "errors": 1, "org_errors": 1,
-                                   "orgs_attempted": 2}, res
+                                   "errors": 1, "org_error_count": 1,
+                                   "orgs_enumerated": 2}, res
     org_failures = [f for f in res["graph_failures"] if f.get("scope") == "org"]
     assert org_failures == [{"org_id": "team_y", "scope": "org",
                              "error": "graph-name resolution failed",
@@ -3151,8 +3151,8 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
     # The PERSISTED copy is the artifact every later run reads back.
     rolled = json.loads(store.download(OPS_STATE_KEY))
     assert rolled["graph_totals"]["errors"] == 1, rolled["graph_totals"]
-    assert rolled["graph_totals"]["org_errors"] == 1, rolled["graph_totals"]
-    assert rolled["graph_totals"]["orgs_attempted"] == 2, rolled["graph_totals"]
+    assert rolled["graph_totals"]["org_error_count"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["orgs_enumerated"] == 2, rolled["graph_totals"]
     assert rolled["graph_failures"] == org_failures, rolled["graph_failures"]
 
 
@@ -3197,7 +3197,7 @@ def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
     res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                            config=_config())
     assert res["graph_totals"]["errors"] == 25, res["graph_totals"]
-    assert res["graph_totals"]["org_errors"] == 24, res["graph_totals"]
+    assert res["graph_totals"]["org_error_count"] == 24, res["graph_totals"]
     rolled = json.loads(store.download(OPS_STATE_KEY))
     persisted = rolled["graph_failures"]
     assert len(persisted) == 20, len(persisted)
@@ -3215,7 +3215,7 @@ def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
 
 
 def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):
-    """The sibling rule: `org_errors` is carried ONLY when it is non-zero.
+    """The sibling rule: `org_error_count` is carried ONLY when it is non-zero.
 
     `graph_totals` has historical fixtures and a documented meaning for
     `errors`; a clean sweep must keep the exact shape it always had, or every
@@ -3289,8 +3289,8 @@ def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
     res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                            config=_config())
     assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
-                                   "errors": 2, "org_errors": 2,
-                                   "orgs_attempted": 3}, res
+                                   "errors": 2, "org_error_count": 2,
+                                   "orgs_enumerated": 3}, res
     org_entries = [f for f in res["graph_failures"] if f.get("scope") == "org"]
     assert [(e["org_id"], e.get("error_kind"), e.get("resolution"))
             for e in org_entries] == [("team_w", "transport", True),

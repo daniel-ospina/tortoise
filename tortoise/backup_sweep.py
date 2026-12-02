@@ -2704,7 +2704,7 @@ def run_backup_sweep(
                 # keyed `org:graph` and an org-level failure never reached a
                 # graph. Minting a synthetic graph id to give it one would put
                 # a unit that cannot fail that way into the per-graph map.
-                # `org_errors` is the COMPLETE per-scope count; this entry is a
+                # `org_error_count` is the COMPLETE per-scope count; this entry is a
                 # capped 20-slot SAMPLE (see the ordering note below), so a
                 # per-org cause is identifiable only while the sample has room —
                 # it can never carry a recurrence count, and must not be read
@@ -2746,20 +2746,37 @@ def run_backup_sweep(
                     # failure is a graph set that produced no backup, so it
                     # belongs in the field an operator reads as "did this run
                     # work". The two scopes stay separable through
-                    # `org_errors` + `graph_failures[].scope`.
+                    # `org_error_count` + `graph_failures[].scope`.
                     "errors": graph_errors + org_errors}
     # Provenance of the split, present ONLY when an org-level failure
     # contributed — every historical fixture shape (and the meaning of
     # `errors`) stays byte-identical on a clean run.
     if org_errors:
-        graph_totals["org_errors"] = org_errors
+        # ⛔ Named `org_error_count`, NOT `org_errors`: `tortoise/
+        # activation_scorecard.py` already publishes an `org_errors` and it is a
+        # LIST of `{"org_id", "reason"}` records (its docstring says so at
+        # :1541, and `docs/runbook/b7-activation-scorecard.md` documents that
+        # shape), never a count. The key paths differ, so this is a naming
+        # defect rather than a correctness one — but one word for two shapes is
+        # how a consumer picks the wrong one, which is the rule this file already
+        # states for `error_kind` vs `kind` below.
+        graph_totals["org_error_count"] = org_errors
         # `attempted` counts GRAPHS while `errors` counts graph+org UNITS, so a
         # run with an org-level failure has two denominators and
         # `errors / attempted` can read above 100% (measured shape: attempted
         # 47, errors 68). Publish the org denominator beside the count so the
         # ratio is recoverable from the object rather than from a code comment;
         # conditional, so a clean run keeps the historical shape exactly.
-        graph_totals["orgs_attempted"] = len(results)
+        # ⛔ `orgs_enumerated`, NOT a "denominator": it counts EVERY enumerated
+        # org, resolved ones included, and a resolved org's graphs are already
+        # inside `attempted`. So `attempted + orgs_enumerated` OVER-counts the
+        # units attempted (measured shape: 47 + 115 = 162 against 47 + 68 = 115).
+        # The unit denominator is `attempted + org_error_count` — the sum of the
+        # two unit classes actually attempted — and it is derivable, so nothing
+        # here is published for the ratio. This field answers a different and
+        # still useful question ("how many orgs were looked at") and is equal to
+        # the sibling `last_team_count` in this same object.
+        graph_totals["orgs_enumerated"] = len(results)
     # ⛔ SCOPE-AWARE ORDER (#12136 review P2): an org-level entry is
     # high-cardinality — one per failed org — so in result order a partial
     # control-plane failure fills all 20 persisted slots and pushes EVERY
@@ -2777,7 +2794,7 @@ def run_backup_sweep(
     # ⚠️ THE BOUND THIS RANKS AGAINST (#12136 review P3): `graph_failures` is a
     # capped 20-entry SAMPLE, not a ledger. With 20+ GRAPH causes no org entry is
     # persisted at all; with 20+ org failures only 20 of them are. The COMPLETE
-    # counts are `graph_totals.errors` and `graph_totals.org_errors` — the list
+    # counts are `graph_totals.errors` and `graph_totals.org_error_count` — the list
     # identifies a cause, it never counts recurrence.
     #
     # ONE order for both copies (#12136 review P3): the cap is a PERSISTENCE
@@ -2815,7 +2832,7 @@ def run_backup_sweep(
     # headline is a GRAPH-health signal, and it is deliberately NOT moved by an
     # ORG-level failure. Org scope is surfaced where an operator reads counts —
     # `graph_totals.errors` (failed units, graph OR org), `graph_totals.
-    # org_errors`, and `graph_failures[].scope == "org"` — not by re-labelling
+    # org_error_count`, and `graph_failures[].scope == "org"` — not by re-labelling
     # a run whose graphs backed up. Pinned by
     # tests/test_backup_sweep.py::test_org_level_errors_reach_the_persisted_rollup.
     status = "backed_up" if backed_up else "no_work"
