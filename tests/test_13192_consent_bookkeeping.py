@@ -255,6 +255,16 @@ _STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
 #: refused correct artifact is the failure class this file exists to prevent.
 _NEG_GOVERNS = r"no|not|never|nobody|neither|nor|without|cannot|can't|unless"
 _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
+#: ⛔ CONTRACTIONS ARE DENIALS TOO, AND THE BEFORE ARM'S POLARITY NOW RESTS ON THIS
+#: (#14969 review round 25, P2). `_NEG_GOVERNS` carries `can't` alone, so a plain
+#: inversion written with any other contraction passed the cause-clause scan — measured:
+#: `a transient search fault won't be retried by the next green tick` and `… isn't
+#: retried …` kept every pin green, while `never` and `does not` red. Kept SEPARATE from
+#: `_NEGATOR` on purpose: widening the STATE predicate's vocabulary is a different
+#: trade (a miss for a false block) and its decision table is not re-measured here.
+_RETRY_DENIAL = re.compile(
+    rf"\b(?:{_NEG_GOVERNS}|won't|isn't|aren't|doesn't|don't|hasn't|haven't|"
+    rf"wouldn't|shouldn't|couldn't)\b")
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
@@ -288,6 +298,17 @@ _CLAUSE_CONNECTIVES = (
 #: replacement, not a quantifier, and silently matches nothing.
 _CLAUSE_BREAK = re.compile(
     rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+#: ⛔ A SENTENCE BOUND IS NOT A CLAUSE BOUND, AND THE DIFFERENCE IS LOAD-BEARING (#14969
+#: review round 25, P1). `_CLAUSE_BREAK` ends at a COMMA and at every connective, which is
+#: right for attributing a state word to the assertion it belongs to — but it means a
+#: denial attached AFTER the promise's own comma is read by no window: measured on the
+#: live clause, `… retried by the next green tick, which will not happen`,
+#: `… , unless the search keeps failing` and `… , though that will not happen` all kept
+#: every pin green. Those are coherent single-sentence rewrites that state the retry will
+#: NOT happen, so the promise's polarity is graded to the end of its SENTENCE: `;`, `.`,
+#: any dash an autocorverter produces, and a bracket — but NOT the comma and NOT the
+#: connectives, which is exactly what lets `, which/that/though/unless` stay inside.
+_SENTENCE_BREAK = re.compile(rf"[.;]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]")
 #: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
 #: them out was the largest hole in this rule (#14969 review round 9). With only the
 #: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
@@ -301,15 +322,15 @@ _CLAUSE_BREAK = re.compile(
 #: `but`/`so` did: each introduces a new assertion.
 #: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
 #: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
-#: ⛔ ONE LABEL, ONE DEFINITION — because THREE copies with THREE semantics is how
-#: this went wrong (#14969 review round 25, P1). The literal `"a close whose"` was
-#: split in two places while a THIRD copy was a `\s+` regex, so a whitespace-only
-#: reflow of that ~1,200-char `echo` made the regex still match while both literals
-#: missed: one pin then FAILED on a correct artifact, and the other degraded its
-#: subject to `""`, turning `assert not _promises_a_retry("")` into a pin that
-#: CANNOT FAIL — an inert enforcer, not a red one. `:889-897` already records this
-#: exact lesson for `_BEFORE_LABEL` (round 23); it was never applied here.
-_AT_LABEL = re.compile(r"a\s+close\s+whose", re.I)
+#: ⛔ THE ARM LABELS — ONE DEFINITION EACH (#14969 review round 24, P1). A selector is
+#: not a pin on the ARTICLE: `a failure BEFORE a close` and `the close whose RESPONSE did
+#: not confirm it` are grammar-only edits of the live text, and pinning `the`/`a` refused
+#: them while reporting the arm as unidentifiable (`_AFTER_LABEL` already carried the
+#: tolerance; these two were left behind). Module-level because each is used by more than
+#: one pin — `_AT_LABEL` is also the segment splitter.
+_BEFORE_LABEL = re.compile(
+    r"before\s+(?:(?:the|a|any)\s+clos\w*|it\s+clos\w*)", re.I)
+_AT_LABEL = re.compile(r"(?:a|the)\s+close\s+(?:whose|that\s+the)", re.I)
 
 _RETRY_PROMISE = re.compile(
     r"(?:next|following|subsequent|later|another)\s+(?:\w+\s+){0,2}"
@@ -791,8 +812,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: graded only where its object is the note.
         absent = re.compile(
             r"\b(?:resolution\s+)?note\b[^.;]{0,60}?\b(?:never|not|no)\W+"
-            r"(?:been\s+)?(?:post|writ)\w*"
-            r"|(?:never|not|no)\W+(?:been\s+)?(?:post|writ)\w*\s+"
+            r"(?:been\s+)?(?:post|writ|sen[dt]|deliver)\w*"
+            r"|(?:never|not|no)\W+(?:been\s+)?(?:post|writ|sen[dt]|deliver)\w*\s+"
             r"(?:a\s+|the\s+)?(?:resolution\s+)?note\b"
             r"|\bno\s+(?:resolution\s+)?note\b|never\s+(?:made\s+it|posted)", re.I)
         present = re.compile(
@@ -800,7 +821,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             r"present|is\s+there|present)\b|\bnote\s+(?:exists?|present)\b|"
             r"\bthere\s+is\s+(?:a\s+)?note\b", re.I)
         no_write = re.compile(
-            r"write\s+nothing|do\s+n(?:o|')t\s+(?:post|add)|"
+            r"(?:write|post|add)\s+nothing|do\s+n(?:o|')t\s+(?:post|add|write)|"
             r"nothing\s+to\s+add|add\s+nothing", re.I)
         _by_hand = re.compile(r"by\s+hand|manual\w*|hand-?writ\w*", re.I)
         # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
@@ -924,7 +945,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # case-sensitive literal while the arm locator below is `re.I`, so a pure recase
         # of the live label refused all three warnings and reported `got 0` — the same
         # lie this file already records for the sibling arm. One pattern, both uses.
-        _BEFORE_LABEL = re.compile(r"before\s+the\s+close", re.I)
+        # (The arm labels are module-level `_BEFORE_LABEL`/`_AT_LABEL`, so this selector
+        # and the locator below cannot disagree — #14969 review round 24, P1.)
         before = [ln for ln in _streams(done).splitlines()
                   if ln.lstrip().startswith("::warning::") and _BEFORE_LABEL.search(_plain(ln))]
         assert len(before) == len(TITLES), (
@@ -966,7 +988,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"{before[0]!r}")
         # ⛔ And the CAUSES by name: "a credential or tool fault" is the abstraction that
         # hides which knob to turn, and dropping the concrete pair stayed green too.
-        assert "token" in text and "gh/jq" in text, (
+        assert "token" in text and re.search(r"gh\s*(?:/|or|and)\s*jq", text), (
             "the pre-close arm stopped naming the concrete causes no tick can clear "
             f"(no token, no `gh`/`jq`): {before[0]!r}")
         # ⛔ THE CAUSE'S OWN CLAUSE, NOT THE WHOLE ARM (#14969 review round 24, P1).
@@ -992,10 +1014,32 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _promises_a_retry(text), (
             f"the retryable half (a transient search fault) is no longer named as "
             f"retried: {text!r}")
-        assert not _NEGATOR.search(_cause), (
+        assert _RETRY_PROMISE.search(text) is not None, (
+            f"the retryable half (a transient search fault) is no longer named as "
+            f"retried: {text!r}")
+        assert not _RETRY_DENIAL.search(_cause), (
             "the retryable half (a transient search fault) is now DENIED its retry, so "
             "the arm tells an operator to wait for something it says will not happen: "
             f"{_cause!r}")
+        # ⛔ AND TO THE END OF THE PROMISE'S OWN SENTENCE (#14969 review round 25, P1).
+        # The clause above stops at a comma, so a denial attached AFTER the promise is in
+        # neither window — measured on the live clause, all of these kept every pin green:
+        #   `… retried by the next green tick, which will not happen`
+        #   `… retried by the next green tick, unless the search keeps failing`
+        #   `… retried by the next green tick, though that will not happen`
+        # Each is a coherent single sentence stating the retry will not happen, i.e. the
+        # exact false promise this arm exists to refuse. `_CLAUSE_BREAK` is deliberately
+        # NOT widened for this: it also bounds the STATE grades, whose decision table is
+        # measured against it. A sentence bound does the job without touching them.
+        _promise = _RETRY_PROMISE.search(text)
+        _sent_start = max(
+            (b.end() for b in _SENTENCE_BREAK.finditer(text, 0, _promise.start())),
+            default=0)
+        _sent_next = _SENTENCE_BREAK.search(text, _promise.end())
+        _sentence = text[_sent_start:_sent_next.start() if _sent_next else len(text)]
+        assert not _RETRY_DENIAL.search(_sentence), (
+            "the retryable half promises a retry and then DENIES it in the same "
+            f"sentence, so the arm tells an operator to wait for nothing: {_sentence!r}")
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
         # refusal repeats every tick and the substrate discards the HTTP status, so
         # "the next tick retries" would be the same false promise as the token case.
@@ -1026,9 +1070,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # warning's own voice uses (`… fail identically on EVERY tick`), which `_plain`
         # exists to tolerate, and it PASSES when the phrase survives only in a shell
         # comment, which is not the warning at all.
-        not_retried = ("every tick fails", "on every tick", "identically on every tick",
-                       "fails the same way")
-        assert any(n in text for n in not_retried), (
+        #: ⛔ A RELATION, NOT A PHRASE (#14969 review round 24, P2 — declared synonym
+        #: gap): `every tick fails those the same way` is one word order, so
+        #: `those fail identically on each tick` red. The relation is a FAILURE VERB and a
+        #: TICK, in either order.
+        not_retried = (r"fail\w*[^.;]{0,40}?(?:every|each|any)\s+tick",
+                       r"(?:every|each|any)\s+tick[^.;]{0,40}?fail\w*",
+                       r"fails?\s+the\s+same\s+way", r"identically[^.;]{0,20}fail\w*")
+        assert any(re.search(n, text) for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
         # ⛔ A REPAIR IS A FIX (#14969 review round 22, P1): `repair the credential … until
@@ -1872,13 +1921,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "#!/bin/sh\n"
             "printf '##[error]MARK legacy boom\\n"
             "##[ERROR]MARK case boom\\n"
-            "##[error file=x;line=3]MARK prop boom\\n' >&2\n"
+            "##[error file=x;line=3]MARK prop boom\\n"
+            # ⛔ THE V2 PROPERTY FORM IS ITS OWN SHAPE (#14969 review round 25, P2).
+            # `::error file=x;line=3::boom` does NOT match the `'::error::'` arm (the
+            # command name is followed by a space, not `::`), so it falls to `*)` — and
+            # there the `[ledger]` marker is the ONLY thing standing between it and a
+            # green run annotated red. Measured: dropping the marker from the `*)` arm
+            # kept every pin green, because no fixture fed a captured line in this form.
+            "::error file=x;line=3::MARK v2prop boom\\n' >&2\n"
             "exit 1\n",
             encoding="utf-8")
         done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
                      cwd=tmp_path, env={})
         assert done.returncode == 0, done.stderr
-        for mark in ("legacy boom", "case boom", "prop boom"):
+        for mark in ("legacy boom", "case boom", "prop boom", "v2prop boom"):
             assert mark in _streams(done), (
                 f"the substrate's legacy-prefixed diagnostic {mark!r} was dropped "
                 f"rather than marked inert: {_streams(done)!r}")
