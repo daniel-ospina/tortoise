@@ -264,9 +264,13 @@ def test_the_mirror_event_door_itself_is_shut_when_unarmed(monkeypatch):
     re-checks the flag before it calls this door — so a pin that only walks the producer
     cannot tell a shut door from a caller that never knocked. MEASURED: delete lines
     `if not mirror_armed(env=env): return MirrorOutcome(NOT_ARMED)` from
-    `event_record.mirror_event` and every other test in this file stays green (73 passed,
-    6 skipped on the mutant) — i.e. the door could lose its gate silently, and an unarmed
-    deployment would start opening record connections.
+    `event_record.mirror_event` and every other test in this file stays green — the
+    mutant reads 51 passed, 4 skipped, 1 failed (this row) against a 52 passed, 4 skipped
+    baseline at this head — i.e. the door could lose its gate silently, and an unarmed
+    deployment would start opening record connections. (An earlier cut of this docstring
+    quoted `73 passed, 6 skipped`, which this file cannot produce: it collects 56 tests.
+    The figure was carried from another measurement and is replaced by the one above,
+    re-run at this head — the same carried-number class this commit exists to correct.)
 
     The `env=` seam exists so the door is reachable without ambient env; the second leg
     pins the seam ITSELF (an injected env that is truthy must reach the door, not just the
