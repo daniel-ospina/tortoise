@@ -327,6 +327,14 @@ function wizardMount() {
     + ' (none: the step renders no grid; two: a second, unpinned grid;'
     + ' a mount that is a SIBLING of the gate renders the grid on every step and none on step 3)')
   const mount = mounts[0].node
+  // ⛔ AN EXPLICIT `state` MUST NOT OVERRIDE THE BUNDLE (#14960 review P1):
+  // `<MemorySources {...memorySourcesProps} state={null} />` wins at the JSX fold and
+  // is the `if (!state)` error card. The other three props are value-checked; this
+  // one is too.
+  if (namedAttributes(mount, 'state').length) {
+    assert.equal(attributeIdentifier(mount, 'state'), 'onboarding',
+      'an explicit `state` on the wizard mount must be the LIVE onboarding state')
+  }
   // ⛔ Every pin below reads this element's OWN attributes, so a spread AFTER any
   // of them would make the pin a claim the test cannot check (see
   // `overriddenAfter()`).
@@ -1031,7 +1039,13 @@ test('#3513: the grid order is a prop, never the array literal', () => {
     `exactly one <MemorySources> mount spreads the bundle and carries no \`wizardHarness\` — found ${settingsMounts.length}`
     + ' (the Settings mount; the wizard mount spreads it and adds the wizard-only props)')
   const settingsNode = settingsMounts[0].node
-  for (const [name, expected] of [['order', 'DATA_SOURCES_ORDER'], ['surface', 'DEMAND_SURFACE_SETTINGS']]) {
+  // ⛔ `state` IS IN THIS LIST (#14960 review P1, REGRESSION): a named `state={undefined}`
+  // AFTER `{...memorySourcesProps}` wins at the JSX fold exactly as a spread does, so
+  // `<MemorySources {...memorySourcesProps} state={undefined} />` left this file 16/0
+  // GREEN with Settings → Memory sources rendering the `if (!state)` error card — while
+  // `origin/main`'s copy of this file RED it. The pin that exists to stop that corpse
+  // was one line away from covering it.
+  for (const [name, expected] of [['state', 'onboarding'], ['order', 'DATA_SOURCES_ORDER'], ['surface', 'DEMAND_SURFACE_SETTINGS']]) {
     const own = namedAttributes(settingsNode, name)
     assert.ok(own.length <= 1, `the Settings mount declares \`${name}\` at most once — a duplicate is last-writer-wins`)
     if (own.length === 1) {
@@ -1300,8 +1314,17 @@ test('#14918: the ARCHIVED rollback mount keeps its recording controls — it mu
   // ⛔ `mainCode`, not `src`: a commented-out copy of this mount satisfied a raw
   // index (`{/* <MemorySources state={onboarding} … /> */}` left this row GREEN —
   // #14960 cycle 2), which is the same corpse one pin down.
+  // ⛔ IDENTIFIED BY MORE THAN `state` (#14960 review P2): `attributeIdentifier(node,
+  // 'state') === 'onboarding'` also matched the LIVE Settings mount once it carried a
+  // benign, behaviour-identical `state={onboarding}` (the bundle already sets that
+  // value), so `archivedMounts` became 2 and this row reddened with a message
+  // ("the archived rollback mount moved") that was false about the tree. The archived
+  // mount is the one that passes `state` DIRECTLY and does NOT spread the bundle —
+  // every LIVE mount spreads it.
   const archivedMounts = jsxElementsNamed(mainAst(), 'MemorySources')
-    .filter(({ node }) => attributeIdentifier(node, 'state') === 'onboarding')
+    .filter(({ node }) => attributeIdentifier(node, 'state') === 'onboarding'
+      && !node.openingElement.attributes.some(
+        (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps'))
   assert.equal(archivedMounts.length, 1,
     'the archived rollback MemorySources mount moved — this row needs the ONE '
     + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`')
