@@ -820,18 +820,24 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         # time.
         coverage_deficit = (
             bool(missing) or bool(reordered) or bool(verdict["missing_types"])
-            # ⛔ `graph_max > record_max` IS IMPLIED for a page in ascending `seq`
-            # order with unique `event_id`s — but `compare()` accepts ANY
-            # `Sequence[Mapping]`, and `missing`/`reordered` are computed over
-            # `graph_by_id`, which collapses a duplicate `event_id` LAST-WINS while
-            # `graph_max` is taken over the FULL population. So a graph row at a high
-            # `seq` can be invisible to both arms (round-3 review, F1, measured:
-            # `[{seq:9,eid:a},{seq:1,eid:a}]` against `[{seq:1,eid:a},{seq:2,eid:b}]`
-            # reads missing 0 / reordered 0 with graph_max 9 > record_max 2). Removing
-            # the arm then publishes "every graph row is present at its own `seq`"
-            # over a population where a coordinate is ABSENT, so it is restated rather
-            # than reasoned away: it costs nothing on the ascending shape and it is
-            # the only guard for the degenerate one.
+            # ⛔ A COLLAPSED POPULATION CANNOT BE PAIRED ROW-FOR-ROW (round-3 F1 /
+            # round-4 R1). `missing`/`reordered` are computed over `graph_by_id`,
+            # which collapses a duplicate `event_id` LAST-WINS, so a second row for
+            # one `event_id` is invisible to BOTH arms — its `seq` is simply not
+            # represented. `compare()` accepts any `Sequence[Mapping]`, so this is
+            # the guard that catches the whole shape rather than one of its cases
+            # (measured: `[{seq:9,eid:a},{seq:1,eid:a}]` vs `[{seq:1,eid:a},
+            # {seq:2,eid:b}]` reads missing 0 / reordered 0 / extra 1, and no
+            # `event_id`-keyed arm can see the absent `a@9`). It does NOT fire on the
+            # purge shape (one id, one row there), and a collapse can never produce a
+            # false `covered` — every such population is `short` by count anyway,
+            # which is why this is an annotation guard and not a verdict change.
+            or len(graph_by_id) != len(graph_rows)
+            # ⛔ `graph_max > record_max` IS IMPLIED once the population is pairable —
+            # if every graph row is present at its own `seq`, `record_max >=
+            # graph_max` — but it is kept as the second, independent statement of the
+            # same fact, because it is what the reading's first clause leans on and
+            # the collapse arm above is what makes that clause checkable.
             or (graph_max is not None and record_max is not None
                 and graph_max > record_max)
         )
@@ -845,13 +851,15 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 "BROAD (a dropped tenant filter, a bypassing role), so it pulled in "
                 "another tenant's or another graph's rows. ⛔ The discriminator is "
                 "`seq` and it is only as sharp as the purge: `purge_overflow` "
-                "deletes ORDER BY `seq` ASC, so the oldest go first, every absent "
-                "`seq` sits BELOW this verdict's `graph_min_seq` "
-                f"({graph_min}), and NOTHING absent sits above a surviving row. "
-                "⛔ `graph_min_seq` is the lowest `seq` in the GRAPH POPULATION THIS "
-                "VERDICT WAS HANDED — the graph's surviving minimum only when the "
-                "caller passed the whole feed (the `covered` paragraph scopes the "
-                "same way, and `graph_total` is how a caller says it did). ⛔ "
+                "deletes ORDER BY `seq` ASC, so the oldest go first, and WHEN THIS "
+                "POPULATION IS THE WHOLE FEED every absent `seq` sits BELOW this "
+                f"verdict's `graph_min_seq` ({graph_min}) with NOTHING absent above "
+                "a surviving row. ⛔ ON A PAGE NEITHER STATEMENT HOLDS: "
+                "`graph_min_seq` is then the lowest `seq` in the GRAPH POPULATION "
+                "THIS VERDICT WAS HANDED, not the graph's surviving minimum, so pass "
+                "the whole feed (or `graph_total`, which is how a caller says it "
+                "did — the `covered` paragraph scopes the same way) before drawing "
+                "the purge conclusion at all. ⛔ "
                 "Compare against it — never against `record_span`'s `min_seq`, "
                 "which is the RECORD's: every extra row is IN the record, so that "
                 "comparison is false in exactly the purge case it would be asked "

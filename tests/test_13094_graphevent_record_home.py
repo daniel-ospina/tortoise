@@ -1155,6 +1155,32 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         "a graph coordinate absent above the record's maximum was annotated as "
         f"'every graph row is present': {degenerate}")
 
+    # ⛔ THE COLLAPSE ITSELF IS THE GUARD, not the maximum (round-4 review, R1): the
+    # same hidden-`event_id` shape with the hidden row BELOW the record's maximum is
+    # invisible to `missing`, to `reordered` AND to `graph_max > record_max` — measured
+    # graph `a@9, a@1` against record `a@1, b@100` — so a collapsed population must be
+    # refused the "every graph row is present" clause outright.
+    collapsed = er.compare(
+        [{"seq": 9, "event_id": "a", "type": "T"},
+         {"seq": 1, "event_id": "a", "type": "T"}],
+        [{"seq": 1, "event_id": "a", "type": "T"},
+         {"seq": 100, "event_id": "b", "type": "T"}])
+    assert collapsed["verdict"] == er.SHORT, collapsed
+    assert collapsed["graph_max_seq"] == 9 < collapsed["record_max_seq"] == 100, collapsed
+    assert "record_only_reading" not in collapsed, (
+        f"a COLLAPSED graph population was annotated as complete: {collapsed}")
+
+    # ⛔ `graph_min_seq` COMES FROM THE GRAPH, not the record (round-4 review, R2): the
+    # two minima coincide in every other case above, so this is the population that
+    # tells them apart (graph `5, 6` vs record `1..6`).
+    purged_prefix = er.compare([_row(5, "e"), _row(6, "f")],
+                               [_row(1, "a"), _row(5, "e"), _row(6, "f")])
+    assert purged_prefix["verdict"] == er.SHORT, purged_prefix
+    assert purged_prefix["record_only_reading"], purged_prefix
+    assert purged_prefix["graph_min_seq"] == 5, (
+        "`graph_min_seq` was taken from the RECORD population (its minimum is 1): "
+        f"{purged_prefix}")
+
 
 def test_an_empty_record_is_no_verdict_not_a_shortfall():
     """The mis-typed-tenant / never-armed case must not read as "backfill me"."""
