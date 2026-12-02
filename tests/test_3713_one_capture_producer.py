@@ -1,0 +1,433 @@
+"""#3713 — ONE capture producer, and a purge that only takes what is provably redundant.
+
+Two properties, and the rows below are the falsifiers for them:
+
+**ONE WRITER.** The surviving capture path cannot record one session twice, and the
+substrate the retiring producer wrote has an executable detector that FAILS when a
+session was written more than once.  The second half is the part that makes "only one
+path writes" a testable claim rather than a configuration claim: a duplicate in
+``~/.tortoise/session-events/`` IS the signature of two writes for one session, so a
+run that sees one goes red instead of quietly keeping both (the #3713 measurement —
+124,190 records, 47,209 of them repeats — is what nobody was told about for months).
+
+**NOTHING UNIQUE IS TAKEN.** The dedupe drops a record only when the SAME session with
+the SAME turns is kept elsewhere, and every row here is a way that rule could be
+quietly weakened: the issue's own "same ``session_id`` + same turn count" measure
+(which would drop a resumed session), a torn line (which has no identity at all), a
+file a live hook is still appending to, and the distinct-set invariant that has to hold
+on BOTH sides of the operation.
+"""
+from __future__ import annotations
+
+import gzip
+import importlib.util
+import json
+import os
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from tortoise.capture_spool import Snapshot, write_spool_entry
+
+_TOOL = Path(__file__).resolve().parent.parent / "tools" / "dedupe_session_events.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("dedupe_session_events", _TOOL)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["dedupe_session_events"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+dedupe = _load()
+
+TODAY = date(2026, 12, 2)
+AGED = time.time() - 2 * 86400
+
+
+def _record(session_id: str, turns: list[dict], **extra) -> dict:
+    return {"session_id": session_id, "conversation": turns, "harness": "pi", **extra}
+
+
+def _turns(n: int, text: str = "hello") -> list[dict]:
+    return [{"role": "user" if i % 2 == 0 else "assistant",
+             "content": f"{text}-{i}"} for i in range(n)]
+
+
+def _write_day(root: Path, day: date, records: list[dict], *, aged: bool = True,
+               extra_bytes: bytes = b"") -> Path:
+    """Write one day file of JSONL.  ``aged`` backdates the mtime so the file is
+    SETTLED — the tool refuses a file modified inside its grace window, so a
+    freshly-written fixture would test the wrong branch."""
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{day.isoformat()}.jsonl"
+    body = b"".join(json.dumps(r).encode() + b"\n" for r in records) + extra_bytes
+    path.write_bytes(body)
+    if aged:
+        os.utime(path, (AGED, AGED))
+    return path
+
+
+def _entries(root: Path) -> list[Path]:
+    return sorted((root / "entries").glob("*.meta.json"))
+
+
+# ── ONE WRITER ───────────────────────────────────────────────────────────
+
+
+def test_the_surviving_path_cannot_record_one_session_twice(tmp_path):
+    """The producer that survives (#14342: the extension's spool) is keyed on the
+    SESSION, not on the write — so a second snapshot of one session UPDATES its
+    single entry instead of appending a second record.  That is what makes the
+    one-writer property structural rather than a convention: there is no code
+    path that can produce two spool records for one ``session_id``.
+
+    Mutation: key the entry on anything write-scoped (a timestamp, an attempt id,
+    ``capture_key`` instead of ``session_id``) and this row goes to 2.
+    """
+    root = tmp_path / "spool"
+    first = Snapshot(session_id="01a0-session", turns=_turns(2), source="pi",
+                     machine_id="m1", harness="pi")
+    write_spool_entry(root, first)
+    # The identical snapshot a retry sends, then a genuinely EXTENDED one.
+    write_spool_entry(root, Snapshot(session_id="01a0-session", turns=_turns(2),
+                                     source="pi", machine_id="m1", harness="pi"))
+    write_spool_entry(root, Snapshot(session_id="01a0-session", turns=_turns(4),
+                                     source="pi", machine_id="m1", harness="pi"))
+
+    assert len(_entries(root)) == 1, (
+        f"one session produced {len(_entries(root))} spool entries — the "
+        "surviving producer is not session-keyed")
+    meta = json.loads(_entries(root)[0].read_text())
+    assert meta["session_id"] == "01a0-session"
+
+
+def test_the_substrate_detector_fails_when_a_session_was_written_twice(tmp_path):
+    """THE ONE-WRITER PROOF.  Two producers writing one session leaves the same
+    session in the substrate more than once, so the detector must exit RED and
+    name it.  A single write must exit green — otherwise the alarm is inert and
+    proves nothing.
+
+    Mutation: drop the ``fp in seen`` arm (every record reads as new) and the
+    duplicate case passes silently; count only ``distinct session_ids`` and the
+    duplicate case passes too, because the session id set is unchanged by a
+    duplicate.
+    """
+    root = tmp_path / "session-events"
+    twice = _record("dup-session", _turns(2))
+    _write_day(root, date(2026, 11, 30), [twice, twice])
+    _write_day(root, date(2026, 12, 1), [_record("other", _turns(2))])
+
+    report = dedupe.measure(root, today=TODAY)
+    assert report.redundant_records == 1, report.render("fixture")
+    assert report.redundant_in_plain == 1
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_REDUNDANT
+
+    clean = tmp_path / "clean"
+    _write_day(clean, date(2026, 11, 30), [twice])
+    assert dedupe.main(["--root", str(clean), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK
+
+
+def test_a_missing_substrate_is_not_reported_clean(tmp_path):
+    """An alarm that answers "nothing to purge" for a directory it could not read
+    is the inert gate this repo forbids — a mistyped ``--root`` must be an ERROR,
+    never a green."""
+    missing = tmp_path / "nope"
+    assert dedupe.main(["--root", str(missing), "--check"]) == dedupe.EXIT_ERROR
+
+
+def test_the_detector_counts_the_issues_weaker_measure_independently(tmp_path):
+    """The issue measures a repeat as "same ``session_id`` + same turn COUNT".
+    That measure is reported, and it must be counted INDEPENDENTLY of the strict
+    one — otherwise the two numbers can never disagree and the 47,209 figure
+    could never be checked against what the tool would actually take."""
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 30), [
+        _record("s", _turns(3, "a")),
+        _record("s", _turns(3, "b")),   # same session, same COUNT, other turns
+        _record("s", _turns(3, "a")),   # the actual duplicate
+    ])
+    report = dedupe.measure(root, today=TODAY)
+    assert report.same_session_same_turn_count_repeats == 2
+    assert report.redundant_records == 1, (
+        "the strict rule must see ONE duplicate — the weaker one sees two")
+
+
+# ── the purge takes nothing that is unique ───────────────────────────────
+
+
+def test_same_turn_count_with_different_turns_is_never_dropped(tmp_path):
+    """The load-bearing correction to the issue's own measure: two records can
+    agree on the turn COUNT and disagree on the turns (a resumed session, a
+    truncated retry).  Those are DIFFERENT captures and both must survive.
+
+    Mutation: key the duplicate rule on ``(session_id, len(conversation))`` and
+    the second record is dropped — a silent loss of a session's later turns.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 30), [
+        _record("resumed", _turns(3, "first")),
+        _record("resumed", _turns(3, "second")),
+    ])
+    before = dedupe.measure(root, today=TODAY)
+    assert before.distinct_keys == 2
+
+    before_r, after, target, _notes = dedupe.apply(root, today=TODAY)
+    assert target is None, "nothing was redundant, so nothing may be quarantined"
+    assert after.records == 2
+    assert after.distinct_keys == 2
+
+
+def test_purge_takes_only_later_copies_and_keeps_every_unique(tmp_path):
+    """The measured shape of the issue, at fixture scale: one session repeated 63
+    times beside uniques.  Counts on BOTH sides, and the kept copy is the FIRST.
+
+    Mutation: keep the LAST copy and the first-occurrence assertion reds; drop
+    by session id alone and the unique ``other`` session is taken too.
+    """
+    root = tmp_path / "session-events"
+    repeated = _record("noisy", _turns(2))
+    _write_day(root, date(2026, 11, 29), [repeated] * 21)
+    _write_day(root, date(2026, 11, 30),
+               [repeated] * 21 + [_record("unique-a", _turns(2))])
+    _write_day(root, date(2026, 12, 1),
+               [repeated] * 21 + [_record("unique-b", _turns(5))])
+
+    before = dedupe.measure(root, today=TODAY)
+    assert (before.records, before.redundant_records) == (65, 62)
+    assert before.distinct_sessions == 3
+
+    before_r, after, target, _notes = dedupe.apply(root, today=TODAY)
+    assert target is not None
+    after = dedupe.measure(root, today=TODAY)
+    assert (after.records, after.redundant_records) == (3, 0), after.render("after")
+    # BOTH SIDES: the distinct set is the invariant, not the arithmetic.
+    assert after.distinct_keys == before_r.distinct_keys == 3
+    assert after.distinct_sessions == before_r.distinct_sessions == 3
+
+    # The kept copy is the OLDEST one — the record the drain's cursor filed first.
+    kept = [json.loads(line) for line in
+            (root / "2026-11-29.jsonl").read_text().splitlines()]
+    assert [k["session_id"] for k in kept] == ["noisy"]
+    last = [json.loads(line) for line in
+            (root / "2026-12-01.jsonl").read_text().splitlines()]
+    assert [k["session_id"] for k in last] == ["unique-b"], (
+        "the uniques behind the repeats must survive in their own day")
+    middle = [json.loads(line) for line in
+              (root / "2026-11-30.jsonl").read_text().splitlines()]
+    assert [k["session_id"] for k in middle] == ["unique-a"], (
+        "a day that held 21 repeats beside one unique keeps the unique, "
+        "and is rewritten (never deleted)")
+
+
+def test_a_torn_line_is_preserved_byte_for_byte(tmp_path):
+    """A line that does not parse has no identity, so it can never be proven
+    redundant — and the substrate is its only copy.  It must come out of a
+    rewrite identical, not merely present.
+
+    Mutation: parse-with-skip (drop the unparsable line) reds the byte check and
+    the ``_assert_nothing_lost`` arm.
+    """
+    root = tmp_path / "session-events"
+    torn = b'{"session_id": "half-written", "conversation": [\n'
+    path = _write_day(root, date(2026, 11, 30),
+                      [_record("a", _turns(2)), _record("a", _turns(2))],
+                      extra_bytes=torn)
+    dedupe.apply(root, today=TODAY)
+    after = path.read_bytes()
+    assert torn in after, "the torn line was not preserved verbatim"
+    assert dedupe.measure(root, today=TODAY).unparsable == 1
+
+
+def test_an_unparsable_tail_does_not_block_the_reclaim(tmp_path):
+    """Preserving a torn line must not turn it into a veto: the same file's
+    duplicates are still reclaimable, because the tear is a different record."""
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 30),
+               [_record("a", _turns(2)), _record("a", _turns(2))],
+               extra_bytes=b'{"session_id": "torn"\n')
+    _before, after, target, _ = dedupe.apply(root, today=TODAY)
+    assert target is not None
+    assert after.records == 2  # one kept, one torn
+    assert after.unparsable == 1
+
+
+def test_a_record_without_a_session_id_is_never_a_candidate(tmp_path):
+    """No id ⇒ no identity ⇒ never provably redundant.  The drain dead-letters
+    these; the purge must not eat them on the way past."""
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 30),
+               [{"conversation": _turns(2)}, {"conversation": _turns(2)}])
+    before = dedupe.measure(root, today=TODAY)
+    assert before.idless == 2
+    _b, after, target, _ = dedupe.apply(root, today=TODAY)
+    assert target is None
+    assert after.records == 2
+
+
+def test_a_live_day_file_is_never_rewritten(tmp_path):
+    """``reflect-hook`` appends to today's file right now.  A rewrite of a
+    partially-written file loses the appended bytes with the replaced inode —
+    the one unrecoverable loss, and the reason the settle rule exists.
+
+    Mutation: drop the mtime gate and the fresh duplicate is reclaimed, taking
+    the live writer's tail with it.
+    """
+    root = tmp_path / "session-events"
+    fresh = _write_day(root, date(2026, 12, 1),
+                       [_record("a", _turns(2)), _record("a", _turns(2))],
+                       aged=False)
+    today_file = _write_day(root, TODAY,
+                            [_record("b", _turns(2)), _record("b", _turns(2))],
+                            aged=False)
+    before = fresh.read_bytes()
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY)
+    assert target is None, "a live file must not be rewritten"
+    assert fresh.read_bytes() == before
+    assert today_file.exists()
+
+
+def test_the_rewrite_publishes_a_new_inode(tmp_path):
+    """⛔ The skip-safety property.  The drain's cursor is a consumed-record
+    COUNT bound to ``(device, inode)``; keeping the inode of a shortened file
+    leaves the stale index in place and SKIPS every record behind a dropped one.
+    A new inode makes the drain's own ``note_identity`` reset the index space —
+    the safe direction (a re-POST the server upserts on ``session_id``).
+
+    Mutation: rewrite in place (open "r+b", truncate) and this row goes to the
+    same inode, which is how a dedupe becomes a capture loss.
+    """
+    root = tmp_path / "session-events"
+    path = _write_day(root, date(2026, 11, 30),
+                      [_record("a", _turns(2)), _record("a", _turns(2))])
+    before = path.stat().st_ino
+    dedupe.apply(root, today=TODAY)
+    assert path.stat().st_ino != before, (
+        "the file was rewritten in place — the drain's cursor index is now stale")
+
+
+def test_the_rewrite_preserves_the_settled_mtime(tmp_path):
+    """A rewritten settled day must not read as freshly written, or
+    ``tools/seal_session_events.py``'s settle gate refuses to seal it for another
+    grace window and the reclaim trades one unbounded set for another."""
+    root = tmp_path / "session-events"
+    path = _write_day(root, date(2026, 11, 30),
+                      [_record("a", _turns(2)), _record("a", _turns(2))])
+    before = path.stat().st_mtime
+    dedupe.apply(root, today=TODAY)
+    assert abs(path.stat().st_mtime - before) < 1.0
+
+
+# ── reversible, and provable ─────────────────────────────────────────────
+
+
+def test_the_quarantine_round_trips_the_dropped_bytes(tmp_path):
+    """Nothing is destroyed: the dropped lines are in a quarantine whose sha256
+    the manifest records, and ``--restore`` puts them back."""
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30),
+               [_record("a", _turns(2)), _record("b", _turns(4))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="s1")
+    assert target is not None
+    manifest = json.loads((target / "manifest.json").read_text())
+    row = manifest["files"][0]
+    with gzip.open(root / row["quarantine"], "rb") as fh:
+        dropped = fh.read()
+    assert dedupe._sha256(dropped) == row["dropped_sha256"]
+
+    assert dedupe.main(["--root", str(root), "--restore", "s1"]) == dedupe.EXIT_OK
+    # The restore APPENDS, so the day it touched is now "live" for one grace
+    # window — the tool would (correctly) skip it.  Re-age so this measures the
+    # restore's content rather than the settle gate.
+    for path in root.glob("*.jsonl"):
+        os.utime(path, (AGED, AGED))
+    restored = dedupe.measure(root, today=TODAY)
+    assert restored.records == 3, (
+        "restore skipped a record that was not already present")
+    # A restore that re-adds a copy the kept file still holds would re-create
+    # the duplication it just removed; it appends only what is missing.
+    assert restored.distinct_keys == 2
+
+
+def test_verify_proves_the_capture_set_survived(tmp_path):
+    """The "measure both sides" requirement: after a purge, every dropped
+    fingerprint must still resolve to a kept copy (or an archive)."""
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, _target, _ = dedupe.apply(root, today=TODAY, stamp="s2")
+    ok, message = dedupe.verify(root, "s2", today=TODAY)
+    assert ok, message
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert ok, message
+    assert dedupe.main(["--root", str(root), "--verify", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK
+
+
+def test_verify_refuses_when_a_dropped_capture_resolves_nowhere(tmp_path):
+    """The falsifier for the falsifier: if the kept copy is gone, verify must
+    NOT report success.  A verifier that passes on a lost capture is the
+    false-PASS this tool exists to avoid.
+
+    Mutation: compare counts instead of fingerprints and this row still passes —
+    which is exactly the arithmetic the issue offers as evidence.
+    """
+    root = tmp_path / "session-events"
+    kept = _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, _target, _ = dedupe.apply(root, today=TODAY, stamp="s3")
+    kept.unlink()  # the only copy of the unique is destroyed
+    ok, message = dedupe.verify(root, "s3", today=TODAY)
+    assert not ok, "verify reported success over a captured session that is gone"
+    assert "resolve" in message or "NEITHER" in message
+
+
+def test_apply_refuses_to_publish_when_the_distinct_set_would_change(
+        tmp_path, monkeypatch):
+    """``_assert_nothing_lost`` runs on every apply, so a bug that dropped a
+    unique cannot publish quietly — the run raises instead of reporting green."""
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    real = dedupe.measure
+    calls = {"n": 0}
+
+    def shrinking(path, **kwargs):
+        report = real(path, **kwargs)
+        calls["n"] += 1
+        if calls["n"] > 1:          # the "after" read only
+            report.distinct_keys -= 1
+        return report
+
+    monkeypatch.setattr(dedupe, "measure", shrinking)
+    with pytest.raises(RuntimeError, match="distinct capture set changed"):
+        dedupe.apply(root, today=TODAY)
+
+
+def test_a_sealed_first_copy_still_reclaims_the_plain_one(tmp_path):
+    """A day can be sealed while a later day repeats it.  The archive copy is the
+    kept one; the plain copy is still reclaimable, and the archive is NOT
+    rewritten (the seal tool owns that file's round-trip contract)."""
+    root = tmp_path / "session-events"
+    (root / "archive").mkdir(parents=True)
+    sealed = _record("a", _turns(2))
+    with gzip.open(root / "archive" / "2026-11-01.jsonl.gz", "wb") as fh:
+        fh.write(json.dumps(sealed).encode() + b"\n")
+    _write_day(root, date(2026, 11, 30), [sealed, _record("b", _turns(2))])
+
+    before = dedupe.measure(root, today=TODAY)
+    assert before.across_archive == 1
+    _b, after, target, _ = dedupe.apply(root, today=TODAY)
+    assert target is not None
+    assert after.redundant_in_plain == 0
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert ok, message

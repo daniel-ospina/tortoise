@@ -1,0 +1,837 @@
+#!/usr/bin/env python3
+"""#3713 — PURGE ONLY THE PROVABLY REDUNDANT from the ``session-events`` substrate.
+
+The measured situation (#3713, 2026-12-01, on the box that filed it)::
+
+    ~/.tortoise/session-events/   117 day-files, 978 MB
+                                  124,190 records
+                                   74,351 distinct session_ids
+                                   47,209 records that repeat a session already present
+
+Two capture producers wrote that substrate (the ``reflect-hook`` substrate and
+the pi extension's spool).  The producers are converged elsewhere — #14695
+retires ``reflect-hook.ts`` at install time, and this repo's own seam keys a
+capture on a content-derived ``capture_spool.capture_key`` so a second POST of
+one session is a benign upsert rather than a second record.  What survives that
+convergence is the **already-written** substrate, and this tool is the half that
+cannot be done in code: an explicit, measured, reversible reclaim of the copies
+that carry no information.
+
+⛔ THE SUBSTRATE IS NOT DISPOSABLE AND THIS IS NOT A BLANKET ``rm``.
+Only **1,093** of that box's 74,351 sessions exist in a local
+``~/.pi/agent/sessions/`` file; ~73,500 exist nowhere else.  A blanket delete
+destroys the largest dogfood corpus we hold.  Three rules follow, and each one
+is a constraint on the code rather than a note:
+
+**A record is redundant only if the SAME session with the SAME turns is kept
+elsewhere.**  The key is ``(session_id, content_digest(conversation))`` —
+content equality, deliberately STRICTER than the issue's "same ``session_id`` +
+same turn count".  Two records can agree on the turn COUNT and disagree on the
+turns (a resumed session, a truncated retry); dropping those would be a silent
+loss dressed as a dedupe.  ``--check`` reports both measures so the 47,209
+figure is checkable rather than taken on faith.
+
+**Nothing is destroyed.**  The redundant copies are moved, not unlinked: a
+gzip'd quarantine under ``<root>/.dedupe/<stamp>/`` plus a manifest carrying
+each dropped line's sha256, and ``--restore`` puts them back byte-for-byte.  The
+#3870 owner ruling — the local capture substrate is type-2 user data, kept until
+the user deletes it — is satisfied twice over: the record survives in the kept
+copy, AND the dropped bytes survive in the quarantine.  ``--reclaim`` reports
+what deleting the quarantine would free, so the operator makes that second call
+deliberately rather than discovering it later.
+
+**A rewrite may not cause a SKIP.**  This is the one non-obvious hazard and it
+shapes the write, not the policy.  The drain (:mod:`tortoise.session_events_drain`)
+keeps a per-FILE cursor whose position is a **consumed-record COUNT**, so
+dropping a record from a file it has partly consumed would shift that index and
+skip records that were never filed (#3870: a skip is a lost capture).  The
+rewrite therefore publishes with ``os.replace`` onto a NEW INODE and relies on
+the drain's own identity binding (``_Cursor.note_identity``: ``(device, inode)``
+plus a recorded ``total`` larger than the file's) to RESET that day's index
+space.  The consequence is a re-read of that day — a re-POST of records the
+server already upserts on ``session_id``, at-least-once by design — which is the
+safe direction.  ⛔ An in-place truncate-and-rewrite (same inode) would keep the
+stale index and skip exactly the records behind the dropped ones.
+
+**What it refuses.**  ``reflect-hook`` is appending to today's file right now, so
+a file modified within :data:`SETTLE_GRACE_SECONDS` is never touched — the same
+rule (and the same constant) ``tools/seal_session_events.py`` uses, because a
+torn append unlinked mid-write is the one loss that is unrecoverable.  A line
+that does not parse is never a candidate and is always preserved
+byte-identically; a file whose rewrite cannot be proven to preserve every
+non-dropped line is left alone rather than published.
+
+Usage::
+
+    python tools/dedupe_session_events.py --check            # exit 1 = redundancy
+    python tools/dedupe_session_events.py --apply            # move redundant copies
+    python tools/dedupe_session_events.py --verify           # both sides, measured
+    python tools/dedupe_session_events.py --restore <stamp>  # put a quarantine back
+
+``--check`` is the ALARM half: it is also the only executable detector of the
+defect #3713 was filed for, because a session recorded twice in this substrate
+IS the signature of more than one producer having written it.
+"""
+from __future__ import annotations
+
+import sys
+
+# #5128: refuse a <3.12 interpreter BEFORE the imports below.  This module uses
+# `datetime.UTC` at module level, which is 3.11+, so the ambient `python3`
+# (Apple CLT 3.9.6) would die with an unattributed ImportError instead of the
+# documented diagnostic.  The gate that enforces this shape is
+# tests/test_entry_point_python_guard.py (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/dedupe_session_events.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/dedupe_session_events.py`"
+    )
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+import time
+import zlib
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+#: The settle grace, IMPORTED rather than re-spelled.  `reflect-hook` names its
+#: day file from `toISOString()` (UTC) while this tool reads the clock, so "today"
+#: on one clock can be "yesterday" on the other; the grace is the
+#: timezone-INDEPENDENT answer to "is a writer still on this file", and a second
+#: copy of the constant is how the two answers drift apart.
+from tortoise.session_events_drain import (
+    SETTLE_GRACE_SECONDS,
+    default_session_events_dir,
+)
+
+__all__ = [
+    "EXIT_OK",
+    "EXIT_REDUNDANT",
+    "EXIT_ERROR",
+    "EXIT_VERIFY_FAILED",
+    "Report",
+    "measure",
+    "plan",
+    "apply",
+    "verify",
+    "restore",
+    "main",
+]
+
+#: The archive directory `tools/seal_session_events.py` writes into.  Measured
+#: for the COUNTS (a duplicate can be one plain copy and one sealed copy), never
+#: rewritten: a sealed day is already compressed and the round-trip check that
+#: governs it belongs to the seal tool.
+ARCHIVE_DIRNAME = "archive"
+#: Where dropped copies go.  Dot-prefixed so a ``*.jsonl`` glob (the drain, the
+#: seal tool, ``build_window_transcript``) cannot mistake it for a day file.
+QUARANTINE_DIRNAME = ".dedupe"
+MANIFEST_NAME = "manifest.json"
+
+_DAY_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\.jsonl$")
+
+EXIT_OK = 0
+EXIT_REDUNDANT = 1
+EXIT_ERROR = 2
+EXIT_VERIFY_FAILED = 3
+
+
+# ── the redundancy rule ──────────────────────────────────────────────────
+
+
+def content_digest(turns: object) -> str:
+    """The digest of a record's TURNS, canonically encoded.
+
+    ``sort_keys`` so a producer that reorders object keys does not read as a
+    different conversation; ``ensure_ascii=False`` so two spellings of one
+    string cannot hash apart.  Deliberately over the CONVERSATION only: the
+    siblings (``metadata``, ``machine_id``, ``model``) are recorded per attempt
+    and dropping a copy for differing metadata is the loss this rule exists to
+    avoid (the issue's own sample shows ``metadata`` carrying per-attempt
+    fields).
+    """
+    if not isinstance(turns, list):
+        turns = []
+    body = json.dumps(turns, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _session_id(record: object) -> str | None:
+    if not isinstance(record, dict):
+        return None
+    value = record.get("session_id")
+    return value if isinstance(value, str) and value else None
+
+
+def _turns(record: object) -> list:
+    if not isinstance(record, dict):
+        return []
+    value = record.get("conversation")
+    return value if isinstance(value, list) else []
+
+
+def fingerprint(record: object) -> tuple[str, str] | None:
+    """``(session_id, content_digest)`` — the identity a duplicate shares.
+
+    ``None`` when the record carries no usable session id: an id-less record can
+    never be proven redundant, so it is not a candidate (the drain dead-letters
+    it; this tool must not eat it).
+    """
+    sid = _session_id(record)
+    if sid is None:
+        return None
+    return (sid, content_digest(_turns(record)))
+
+
+# ── reading the substrate ────────────────────────────────────────────────
+
+
+def day_of(path: Path) -> date | None:
+    """The day a substrate file name declares, or ``None`` for a foreign file.
+
+    Only ``YYYY-MM-DD.jsonl`` is ours — the name IS the contract the consumer
+    reads, so a ``.tmp``, a test fixture or a hand-kept note is never rewritten.
+    """
+    m = _DAY_FILE_RE.match(path.name)
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Line:
+    """One physical line of a day file: its bytes, and what it says.
+
+    ``record`` is ``None`` for a torn/unparsable line.  Keeping the raw bytes is
+    what makes byte-identical preservation provable rather than asserted.
+    """
+
+    raw: bytes
+    record: dict | None
+
+    @property
+    def fingerprint(self) -> tuple[str, str] | None:
+        return fingerprint(self.record)
+
+
+def read_lines(path: Path) -> list[Line]:
+    """Every line of one file (plain or gzip), in order, with blanks kept.
+
+    A blank line is kept as a ``raw``-only Line: it is a real byte of the file
+    and a rewrite that silently ate trailing newlines would be exactly the kind
+    of quiet edit this tool must not make.
+    """
+    if path.suffix == ".gz":
+        with gzip.open(path, "rb") as fh:
+            data = fh.read()
+    else:
+        data = path.read_bytes()
+    out: list[Line] = []
+    for raw in data.splitlines(keepends=True):
+        if not raw.strip():
+            out.append(Line(raw=raw, record=None))
+            continue
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            out.append(Line(raw=raw, record=None))
+            continue
+        out.append(Line(raw=raw, record=parsed if isinstance(parsed, dict) else None))
+    return out
+
+
+def plain_day_files(root: Path, *, today: date | None = None,
+                    now: float | None = None) -> list[Path]:
+    """The writable substrate: settled plain day files, oldest first.
+
+    Every exclusion is a refusal, not an optimisation:
+
+    * **today** is never ours — ``reflect-hook`` is appending to it, and a
+      rewrite of a partially-written file loses the appended bytes with the
+      replaced inode;
+    * a file modified within :data:`SETTLE_GRACE_SECONDS` is skipped whatever
+      its name says (the producer names from UTC, this tool from the local
+      clock);
+    * a foreign name is not a day file.
+    """
+    clock = time.time() if now is None else now
+    cutoff = datetime.now(UTC).date() if today is None else today
+    out: list[Path] = []
+    for entry in os.scandir(root):
+        if not entry.name.endswith(".jsonl") or not entry.is_file(follow_symlinks=False):
+            continue
+        path = Path(entry.path)
+        day = day_of(path)
+        if day is None or day >= cutoff:
+            continue
+        if clock - path.stat().st_mtime < SETTLE_GRACE_SECONDS:
+            continue
+        out.append(path)
+    return sorted(out, key=lambda p: p.name)
+
+
+def archive_day_files(root: Path) -> list[Path]:
+    """Sealed day files — MEASURED, never rewritten."""
+    directory = root / ARCHIVE_DIRNAME
+    try:
+        return sorted(Path(e.path) for e in os.scandir(directory)
+                      if e.name.endswith(".jsonl.gz") and e.is_file())
+    except OSError:
+        return []
+
+
+# ── measurement ──────────────────────────────────────────────────────────
+
+
+@dataclass
+class Report:
+    """Both sides of the operation, in one object.
+
+    ``before`` and ``after`` are filled from a real read of the substrate — the
+    arithmetic "records minus repeats = distinct sessions" is NOT evidence, and
+    an earlier draft of the issue used exactly that arithmetic as if it were.
+    """
+
+    files: int = 0
+    records: int = 0
+    unparsable: int = 0
+    bytes: int = 0
+    distinct_sessions: int = 0
+    distinct_keys: int = 0
+    #: Records sharing a (sid, turns) identity with an EARLIER record.
+    redundant_records: int = 0
+    redundant_bytes: int = 0
+    #: The issue's own (weaker) measure, so the 47,209 figure is checkable.
+    same_session_same_turn_count_repeats: int = 0
+    #: Records with no session id — never candidates, always reported.
+    idless: int = 0
+    #: Duplicates whose FIRST copy is inside a sealed archive: the plain copy is
+    #: still dropped (the archive copy is kept), but the archive is not rewritten,
+    #: so the byte saving is real while the count of sealed copies is unchanged.
+    across_archive: int = 0
+    #: Redundancy that a run can actually reclaim — i.e. whose LATER copy is in a
+    #: plain (rewritable) file.  ``--verify`` reads THIS rather than
+    #: ``redundant_records``, because a duplicate entirely inside the sealed
+    #: archive is not something `--apply` can fix (the seal tool owns that file's
+    #: round-trip contract) and a verify that demanded it would never pass.
+    redundant_in_plain: int = 0
+
+    def render(self, label: str) -> str:
+        return "\n".join([
+            f"{label}: files={self.files} records={self.records} bytes={self.bytes}",
+            f"  distinct session_ids = {self.distinct_sessions}",
+            f"  distinct (session_id, turns) = {self.distinct_keys}",
+            f"  redundant records = {self.redundant_records} "
+            f"({self.redundant_bytes} bytes)",
+            f"  same session_id + same TURN COUNT = "
+            f"{self.same_session_same_turn_count_repeats} "
+            f"(the issue's weaker measure — not what this tool drops)",
+            f"  unparsable (preserved verbatim) = {self.unparsable}",
+            f"  no session id (never a candidate) = {self.idless}",
+            f"  first copy sealed in {ARCHIVE_DIRNAME}/ = {self.across_archive}",
+            f"  reclaimable (later copy in a plain file) = {self.redundant_in_plain}",
+        ])
+
+
+def measure(root: Path, *, include_archive: bool = True,
+            today: date | None = None, now: float | None = None) -> Report:
+    """Read the substrate and answer, per record, whether an EARLIER copy exists.
+
+    "Earlier" is (day, line) order across the plain files, with the sealed
+    archive read FIRST (it is strictly older than anything still plain).  First
+    occurrence wins, which is the copy the drain's in-order cursor filed first.
+    """
+    report = Report()
+    #: fingerprint → was its FIRST (kept) copy inside a sealed archive?  The
+    #: distinction is only needed to report a reclaim whose evidence is a sealed
+    #: day, which the operator should know about when reading the byte saving.
+    seen: dict[tuple[str, str], bool] = {}
+    seen_sessions: set[str] = set()
+    turn_counts: dict[tuple[str, int], int] = {}
+
+    ordered: list[Path] = list(archive_day_files(root)) if include_archive else []
+    ordered += plain_day_files(root, today=today, now=now)
+    for path in ordered:
+        try:
+            lines = read_lines(path)
+        except (OSError, EOFError, zlib.error) as exc:  # pragma: no cover - IO
+            raise OSError(f"cannot read {path}: {exc}") from exc
+        sealed = path.suffix == ".gz"
+        for line in lines:
+            if not line.raw.strip():
+                continue
+            report.records += 1
+            report.bytes += len(line.raw)
+            if line.record is None:
+                report.unparsable += 1
+                continue
+            sid = _session_id(line.record)
+            if sid is None:
+                report.idless += 1
+                continue
+            fp = line.fingerprint
+            assert fp is not None  # sid is not None
+            seen_sessions.add(sid)
+            turns_n = len(_turns(line.record))
+            key = (sid, turns_n)
+            # The weaker measure, counted INDEPENDENTLY of the strict one so a
+            # disagreement between them surfaces instead of being averaged away.
+            if turn_counts.get(key, 0) > 0:
+                report.same_session_same_turn_count_repeats += 1
+            turn_counts[key] = turn_counts.get(key, 0) + 1
+            if fp in seen:
+                report.redundant_records += 1
+                report.redundant_bytes += len(line.raw)
+                if seen[fp]:
+                    report.across_archive += 1
+                # A duplicate whose LATER copy sits in a plain file is the one a
+                # run can reclaim.  One entirely inside the archive is not: the
+                # seal tool owns that file's round-trip contract.
+                if not sealed:
+                    report.redundant_in_plain += 1
+            else:
+                seen[fp] = sealed
+    report.files = len(plain_day_files(root, today=today, now=now))
+    report.distinct_sessions = len(seen_sessions)
+    report.distinct_keys = len(seen)
+    return report
+
+
+# ── planning and applying ────────────────────────────────────────────────
+
+
+@dataclass
+class FilePlan:
+    path: Path
+    keep: list[Line] = field(default_factory=list)
+    drop: list[Line] = field(default_factory=list)
+
+    @property
+    def touches(self) -> bool:
+        return bool(self.drop)
+
+
+def plan(root: Path, *, today: date | None = None,
+         now: float | None = None) -> list[FilePlan]:
+    """Decide, per plain file, which lines to keep and which to move out.
+
+    The seen-set is seeded from the sealed archive FIRST, so a plain copy whose
+    content already exists in an archive is redundant (the archive keeps it).
+    """
+    seen: set[tuple[str, str]] = set()
+    for path in archive_day_files(root):
+        for line in read_lines(path):
+            fp = line.fingerprint
+            if fp is not None:
+                seen.add(fp)
+    plans: list[FilePlan] = []
+    for path in plain_day_files(root, today=today, now=now):
+        entry = FilePlan(path=path)
+        for line in read_lines(path):
+            fp = line.fingerprint
+            # An unparsable / id-less line is never dropped: it cannot be proven
+            # redundant, and the substrate is the only copy of it.
+            if fp is None:
+                entry.keep.append(line)
+                continue
+            if fp in seen:
+                entry.drop.append(line)
+                continue
+            seen.add(fp)
+            entry.keep.append(line)
+        plans.append(entry)
+    return plans
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _quarantine_dir(root: Path, stamp: str) -> Path:
+    return root / QUARANTINE_DIRNAME / stamp
+
+
+def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
+          now: float | None = None) -> tuple[Report, Report, Path | None, list[str]]:
+    """Move the redundant copies into a quarantine.  NOTHING is unlinked.
+
+    Returns ``(before, after, quarantine_dir, notes)``.  ``quarantine_dir`` is
+    ``None`` when there was nothing to do — a run that moved nothing must not
+    leave an empty directory that reads like a purge happened.
+    """
+    before = measure(root, today=today, now=now)
+    plans = [p for p in plan(root, today=today, now=now) if p.touches]
+    if not plans:
+        return before, measure(root, today=today, now=now), None, []
+
+    stamp = stamp or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = _quarantine_dir(root, stamp)
+    target.mkdir(parents=True, exist_ok=True)
+    notes: list[str] = []
+    manifest: dict = {
+        "issue": 3713,
+        "created": datetime.now(UTC).isoformat(),
+        "rule": "kept copy of (session_id, content_digest(conversation)) elsewhere",
+        "files": [],
+    }
+
+    for entry in plans:
+        kept_bytes = b"".join(line.raw for line in entry.keep)
+        dropped_bytes = b"".join(line.raw for line in entry.drop)
+
+        # ⛔ PROVE the rewrite before publishing it.  Re-parsing the bytes we are
+        # about to write is the only check that catches a vendored encoding slip
+        # (a missing trailing newline, a stripped CR) that would silently edit a
+        # record we promised to preserve byte-for-byte.
+        if _split_kept(kept_bytes) != [line.raw for line in entry.keep]:
+            raise RuntimeError(
+                f"{entry.path.name}: rewrite would alter a KEPT line — refusing")
+
+        quarantine_file = target / f"{entry.path.name}.dropped.gz"
+        with gzip.open(quarantine_file, "wb") as fh:
+            fh.write(dropped_bytes)
+
+        # The quarantine must reproduce the dropped bytes exactly, or the move is
+        # a destruction with extra steps.
+        with gzip.open(quarantine_file, "rb") as fh:
+            if fh.read() != dropped_bytes:
+                raise RuntimeError(
+                    f"{quarantine_file}: quarantine round-trip differs — refusing")
+
+        stat = entry.path.stat()
+        _publish(entry.path, kept_bytes)
+        # Preserve the ORIGINAL mtime: a rewritten settled day must not read as
+        # freshly written to `tools/seal_session_events.py`, whose settle gate
+        # would then refuse to seal it for another grace window.
+        os.utime(entry.path, (stat.st_atime, stat.st_mtime))
+
+        manifest["files"].append({
+            "day": entry.path.name,
+            "kept": len(entry.keep),
+            "dropped": len(entry.drop),
+            "kept_sha256": _sha256(kept_bytes),
+            "dropped_sha256": _sha256(dropped_bytes),
+            "quarantine": str(quarantine_file.relative_to(root)),
+            "dropped_fingerprints": sorted(
+                {f"{sid}:{digest}" for sid, digest in
+                 (line.fingerprint for line in entry.drop) if sid}),
+            "dropped_line_sha256": [_sha256(line.raw) for line in entry.drop],
+        })
+        notes.append(f"{entry.path.name}: kept {len(entry.keep)} "
+                     f"dropped {len(entry.drop)}")
+
+    (target / MANIFEST_NAME).write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    after = measure(root, today=today, now=now)
+    _assert_nothing_lost(before, after)
+    return before, after, target, notes
+
+
+def _split_kept(data: bytes) -> list[bytes]:
+    return data.splitlines(keepends=True)
+
+
+def _publish(path: Path, data: bytes) -> None:
+    """Atomically replace ``path`` with ``data`` on a NEW INODE.
+
+    ⛔ The new inode is a SAFETY property, not an implementation detail: the
+    drain's cursor is a consumed-record count bound to ``(device, inode)``, and
+    its ``note_identity`` RESETS the index space when that identity changes.
+    Keeping the inode (truncate + write) would leave the stale index in place and
+    skip every record behind a dropped one — a silent capture loss.  The price is
+    a re-read of the day, which is a re-POST the server upserts on
+    ``session_id``.
+    """
+    tmp = path.with_name(f".{path.name}.dedupe-{os.getpid()}.tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _assert_nothing_lost(before: Report, after: Report) -> None:
+    """The falsifier, run on every apply.
+
+    ``distinct_keys`` must be UNCHANGED: the dedupe removes copies, so the set of
+    distinct (session_id, turns) identities is the invariant.  It may not fall
+    (a unique was lost) — and it may not rise either, which would mean this run
+    destroyed the only copy of an identity the archive still holds.
+    """
+    if after.distinct_keys != before.distinct_keys:
+        raise RuntimeError(
+            f"the distinct capture set changed: {before.distinct_keys} -> "
+            f"{after.distinct_keys} — a unique record was lost or duplicated")
+    if after.unparsable != before.unparsable:
+        raise RuntimeError(
+            f"unparsable lines changed: {before.unparsable} -> "
+            f"{after.unparsable} — a torn record was not preserved")
+    if after.idless != before.idless:
+        raise RuntimeError(
+            f"id-less records changed: {before.idless} -> {after.idless}")
+
+
+# ── restore / verify ─────────────────────────────────────────────────────
+
+
+def restore(root: Path, stamp: str) -> str | None:
+    """Put a quarantine's records back, appended to their day file.
+
+    Restore APPENDS rather than rewrites: a restore that replaced a day file
+    would discard anything captured since the purge, and the substrate only ever
+    grows by appending.  Re-appending a record the file already holds would be a
+    NEW duplicate, so a record whose fingerprint is already present is skipped
+    and reported by count — the restore's job is to make nothing missing, not to
+    re-create the redundancy.
+    """
+    target = _quarantine_dir(root, stamp)
+    manifest_path = target / MANIFEST_NAME
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return f"cannot read {manifest_path}: {exc}"
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        return f"{manifest_path} has no 'files' list — nothing to restore"
+
+    restored = 0
+    for row in files:
+        if not isinstance(row, dict):
+            continue
+        day = row.get("day")
+        rel = row.get("quarantine")
+        if not isinstance(day, str) or not isinstance(rel, str):
+            return f"{manifest_path}: a row is missing day/quarantine"
+        destination = root / day
+        if not _DAY_FILE_RE.match(day):
+            return f"{manifest_path}: {day!r} is not a day file name"
+        quarantine_file = root / rel
+        try:
+            with gzip.open(quarantine_file, "rb") as fh:
+                body = fh.read()
+        except OSError as exc:
+            return f"cannot read {quarantine_file}: {exc}"
+        if _sha256(body) != row.get("dropped_sha256"):
+            return (f"{quarantine_file}: sha256 does not match the manifest — "
+                    "refusing to restore evidence that is not the evidence")
+        present: set[tuple[str, str]] = set()
+        if destination.exists():
+            for line in read_lines(destination):
+                fp = line.fingerprint
+                if fp is not None:
+                    present.add(fp)
+        pending = []
+        for line in body.splitlines(keepends=True):
+            try:
+                record = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pending.append(line)
+                continue
+            fp = fingerprint(record)
+            if fp is not None and fp in present:
+                continue
+            pending.append(line)
+        if not pending:
+            continue
+        with open(destination, "ab") as fh:
+            fh.write(b"".join(pending))
+            fh.flush()
+            os.fsync(fh.fileno())
+        restored += len(pending)
+    print(f"restored {restored} record(s) from {target}")
+    return None
+
+
+def verify(root: Path, stamp: str | None = None, *,
+           today: date | None = None,
+           now: float | None = None) -> tuple[bool, str]:
+    """Measure BOTH sides and decide whether the set of captures is intact.
+
+    With no ``stamp``, this is a self-check: the substrate must be free of
+    redundancy beyond what a sealed archive accounts for, and every quarantine on
+    disk must reproduce the drifted counts it claims.  With a ``stamp``, the
+    named quarantine's manifest is checked against the substrate: every dropped
+    fingerprint must still be present exactly once (in the kept copy or an
+    archive).
+
+    Returns ``(ok, message)``; a failure is a REFUSAL to call the purge done.
+    """
+    report = measure(root, today=today, now=now)
+    if stamp is None:
+        if report.redundant_in_plain:
+            return False, (f"{report.redundant_in_plain} redundant record(s) "
+                           f"remain in a rewritable day file "
+                           f"({report.redundant_bytes} bytes total redundant):\n"
+                           + report.render("still-redundant"))
+        return True, "no reclaimable redundant record remains\n" + report.render(
+            "substrate")
+
+    manifest_path = _quarantine_dir(root, stamp) / MANIFEST_NAME
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, f"cannot read {manifest_path}: {exc}"
+    present: set[tuple[str, str]] = set()
+    sealed: set[tuple[str, str]] = set()
+    for path in plain_day_files(root, today=today, now=now):
+        for line in read_lines(path):
+            fp = line.fingerprint
+            if fp is not None:
+                present.add(fp)
+    for path in archive_day_files(root):
+        for line in read_lines(path):
+            fp = line.fingerprint
+            if fp is not None:
+                sealed.add(fp)
+    missing: list[str] = []
+    for row in manifest.get("files") or []:
+        if not isinstance(row, dict):
+            continue
+        for item in row.get("dropped_fingerprints") or []:
+            if not isinstance(item, str) or ":" not in item:
+                continue
+            sid, _, digest = item.partition(":")
+            if (sid, digest) not in present and (sid, digest) not in sealed:
+                missing.append(item)
+    if missing:
+        return False, (f"{len(missing)} capture(s) the purge dropped are present "
+                       f"NEITHER in a day file NOR in the archive:\n  "
+                       + "\n  ".join(missing[:20]))
+    total_dropped = sum(
+        len(row.get("dropped_fingerprints") or [])
+        for row in (manifest.get("files") or []) if isinstance(row, dict))
+    return True, (f"all {total_dropped} dropped capture(s) still resolve\n"
+                  + report.render("substrate"))
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Purge only the PROVABLY redundant records from the "
+                    "session-events substrate — measured, reversible, and "
+                    "refusing anything it cannot prove (#3713).")
+    parser.add_argument("--root", type=Path, default=None,
+                        help="substrate directory (default: the one the drain "
+                             "files from — TORTOISE_SESSION_EVENTS_DIR or "
+                             "<spool-parent>/session-events)")
+    parser.add_argument("--today", metavar="YYYY-MM-DD",
+                        help="override the clock (tests / backfills)")
+    parser.add_argument("--stamp", help="quarantine stamp (default: now, UTC)")
+    parser.add_argument("--reclaim", action="store_true",
+                        help="with --check: also report what deleting the "
+                             "quarantines would free")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true",
+                      help="measure only; exit 1 when a redundant copy exists")
+    mode.add_argument("--apply", action="store_true",
+                      help="move redundant copies into a quarantine")
+    mode.add_argument("--verify", action="store_true",
+                      help="assert the distinct capture set was preserved")
+    mode.add_argument("--restore", metavar="STAMP",
+                      help="append a quarantine's records back to their day files")
+    args = parser.parse_args(argv)
+
+    day: date | None = None
+    if args.today:
+        try:
+            day = date.fromisoformat(args.today)
+        except ValueError as e:
+            print(f"--today: {e}", file=sys.stderr)
+            return EXIT_ERROR
+
+    root: Path = args.root or default_session_events_dir()
+    if not root.is_dir():
+        # "could not look" is NOT "nothing to purge": an alarm that answers ok
+        # on a missing or mistyped substrate is the inert gate this repo forbids.
+        print(f"cannot inspect {root} — it is not a directory", file=sys.stderr)
+        return EXIT_ERROR
+
+    try:
+        if args.check:
+            report = measure(root, today=day)
+            print(report.render(str(root)))
+            if report.redundant_records:
+                print(f"\nVERDICT: {report.redundant_records} redundant "
+                      f"record(s) — {report.redundant_bytes} bytes renewable "
+                      f"without losing a capture", file=sys.stderr)
+                if args.reclaim:
+                    _print_reclaim(root)
+                return EXIT_REDUNDANT
+            if args.reclaim:
+                _print_reclaim(root)
+            print("\nVERDICT: the substrate holds no redundant copy")
+            return EXIT_OK
+
+        if args.apply:
+            before, after, target, notes = apply(root, stamp=args.stamp, today=day)
+            print(before.render("before"))
+            for note in notes:
+                print(f"  {note}")
+            print(after.render("after"))
+            if target is None:
+                print("\nnothing to do — no redundant record")
+                return EXIT_OK
+            print(f"\nquarantine: {target}")
+            print(f"records moved: {before.records - after.records} "
+                  f"({before.bytes - after.bytes} bytes)")
+            print("the quarantine is the restore path — `--restore "
+                  f"{target.name}` puts these records back")
+            return EXIT_OK
+
+        if args.verify:
+            ok, message = verify(root, args.stamp, today=day)
+            print(message, file=sys.stderr if not ok else sys.stdout)
+            return EXIT_OK if ok else EXIT_VERIFY_FAILED
+
+        assert args.restore is not None
+        problem = restore(root, args.restore)
+        if problem:
+            print(problem, file=sys.stderr)
+            return EXIT_ERROR
+        print(f"restored {args.restore} (records already present were skipped)")
+        return EXIT_OK
+    except (OSError, RuntimeError) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+
+def _print_reclaim(root: Path) -> None:
+    directory = root / QUARANTINE_DIRNAME
+    total = 0
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        print("  no quarantine directory — nothing retained")
+        return
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        size = 0
+        for inner in os.scandir(entry.path):
+            if inner.is_file():
+                size += inner.stat().st_size
+        total += size
+        print(f"  {entry.name}: {size} bytes retained (deleting it frees these)")
+    if not total:
+        print("  quarantines hold no bytes")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

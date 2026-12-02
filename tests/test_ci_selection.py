@@ -25790,6 +25790,22 @@ def test_seal_session_events_tool_change_selects_core_not_tier1():
     assert r["full"] is False, r
 
 
+def test_dedupe_session_events_tool_change_selects_core_not_tier1():
+    # tools/dedupe_session_events.py (#3713) owns
+    # tests/test_3713_one_capture_producer.py, which is `core`-registered. Without
+    # its CORE_ALSO entry this is the #6388/#3261 silent-drop class: `tools/` is
+    # swallowed by NON_PYTHON_PREFIXES before the `core` fallback, so a tool-only
+    # diff selects NO surface — and this is the tool that decides what may be
+    # DELETED from the capture substrate, so an unguarded edit is the expensive
+    # shape of that bug rather than the cheap one.
+    #
+    # Mutation check: removing the CORE_ALSO entry empties `r["surfaces"]`.
+    r = _sel(["tools/dedupe_session_events.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_3713_one_capture_producer.py" in r["test_files"], r
+    assert r["full"] is False, r
+
+
 def test_the_write_path_cost_instrument_and_its_evidence_select_the_pin():
     # #13436 P7 (PR #13445) review P1: `tests/test_measure_13436_write_costs.py` is
     # `core`-registered, and its pins read the INSTRUMENT and BOTH committed artifacts —

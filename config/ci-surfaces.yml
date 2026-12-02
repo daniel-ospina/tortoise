@@ -7776,6 +7776,14 @@ surfaces:
   # that edits it. Registered on `core` (the fallback surface), not a named
   # one, because nothing under `tools/` maps to a named surface.
   - test_session_events_seal.py
+  # #3713: the session-events DEDUPE / one-producer policy
+  # (`tools/dedupe_session_events.py`). Same flat-NON_PYTHON_PREFIXES gap as the
+  # seal tool one block up — a change to that tool selects NO surface on its own,
+  # so its guard would never run on the diff that edits it. It is also the only
+  # executable detector of the two-producer defect, so an unguarded edit to it is
+  # how a duplicate goes back to being silent. On `core` because nothing under
+  # `tools/` maps to a named surface.
+  - test_3713_one_capture_producer.py
   # #6388: the session-events DRAIN — the consumer half of the substrate the seal
   # tool above manages. `tortoise/session_events_drain.py` matches no named
   # SOURCE_PATTERNS entry, so it falls through to `core`; that is the arm that
