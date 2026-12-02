@@ -246,9 +246,14 @@ class _WriterProgress:
         # unless it names `startup_s` (refusal 1 below) — which is why the
         # fake-writer sites in this file were migrated rather than left alone.
         self.startup_s = self.bound_s if startup_s is None else startup_s
-        # Two ways to land on the #10045 defect, both refused HERE rather than
-        # only in a source pin, so an aliased / wrapped / `getattr` call site
-        # (invisible to the static half) is caught exactly like a plain one.
+        # ⛔ THREE ways to land on the #10045 defect, all refused HERE rather than
+        # only in a source pin. This is the LOAD-BEARING half: a source pin can
+        # only see the spellings it enumerates, and a site that reaches
+        # `_WriterProgress` through `globals()["…"]`, `eval`, a wrapper or an
+        # alias is invisible to it (round-7 review proved exactly that with a
+        # `globals()` lookup — every static rule green, the defect re-armed). The
+        # invariant below holds for EVERY construction path, however obfuscated,
+        # so the static half is attribution and inventory, not the only defence.
         if startup_s is None:
             # 1. OMITTING the allowance at a tight bound. `None` is the legacy
             #    single-bound behaviour, which is safe only at the class the
@@ -274,6 +279,19 @@ class _WriterProgress:
                 f"startup_s above the measured start-up cost (>= "
                 f"{_MIN_STARTUP_ALLOWANCE_S:g}s), or raise bound_s to the "
                 f"{_WRITER_PROGRESS_BOUND_S:g}s default")
+        if startup_s is not None and self.startup_s < _MIN_STARTUP_ALLOWANCE_S:
+            # 3. A NOMINAL allowance. `startup_s > bound_s` is the sign of a
+            #    fix, not proof of one: 1.0 s clears a 0.6 s cadence bound and is
+            #    still ~5x under the start-up measured here, so the first read
+            #    trips on any loaded host — #10045 re-armed at a larger number,
+            #    and invisible to the sign check (round-6 review). Refused for
+            #    EVERY construction path, which is what closes the class.
+            raise ValueError(
+                f"startup_s={self.startup_s:g}s is under the "
+                f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor (3x the "
+                f"{_MEASURED_WORST_STARTUP_S:g}s start-up measured for this "
+                "child shape), so a loaded host trips the first read — pass at "
+                f"least {_MIN_STARTUP_ALLOWANCE_S:g}s")
         self._lines: list[str] = []
         self._q: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -787,14 +805,33 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         "`getattr`, or reached as an attribute, so its call sites drop out of "
         "this pin's walk and go bounds-unchecked. Write a direct call")
 
-    def deliberate_refusal(node):
-        """Is this call the NEGATIVE case of a `pytest.raises(ValueError)`?
+    # The only allowances a site may name. ⛔ `_TRIP_ALLOWANCE_S` is NOT in this
+    # set: it is 0.5 s, 10x below the measured start-up, and admitting it by name
+    # at ANY site made it a sanctioned way to re-arm #10045 (round-7 review: a
+    # non-trip site with `bound_s=0.4, startup_s=_TRIP_ALLOWANCE_S` stayed green).
+    # The trip arm does not need a sub-floor CALL-SITE allowance — it constructs
+    # legally and lowers `prog.startup_s` on the instance, which is the one place
+    # a sub-floor allowance is legitimate.
+    allowable = {"_FAKE_WRITER_STARTUP_S", "_MIN_STARTUP_ALLOWANCE_S"}
 
-        The two refusal arms below construct exactly the shapes the rules exist
-        to forbid, so they must be exempt from the static walk — and ONLY that
-        shape is exempt: anywhere else, an omitted or non-looser allowance is the
-        defect. Derived from the AST (not a comment marker) so it cannot be
-        forged by wording.
+    def _wp_calls(scope):
+        """Every `_WriterProgress(...)` call directly in a statement list."""
+        return [n for stmt in scope for n in ast.walk(stmt)
+                if isinstance(n, ast.Call)
+                and getattr(n.func, "id", None) == _WP_NAME]
+
+    def deliberate_refusal(node):
+        """Is this the SOLE call whose `ValueError` a `pytest.raises` expects?
+
+        The two refusal arms construct exactly the shapes the rules forbid, so
+        they must be exempt from the static walk — and ONLY the call that is
+        expected to raise, in a block where everything else would have run.
+        ⛔ "under an ancestor `with pytest.raises(ValueError)`" was TOO BROAD: a
+        working, defective site placed before the raising one inside the same
+        block was exempted and really executed, while the trailing `ValueError`
+        satisfied the `with` (round-7 review, verified green). Requiring the sole
+        call restores the meaning, and the exempt count is pinned below so an
+        extra block cannot appear unnoticed.
         """
         cur = parents.get(node)
         while cur is not None:
@@ -806,24 +843,18 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
                             and ctx.args
                             and isinstance(ctx.args[0], ast.Name)
                             and ctx.args[0].id == "ValueError"):
-                        return True
+                        return _wp_calls(cur.body) == [node]
             cur = parents.get(cur)
         return False
 
-    # The only allowances a site may name. Each is >= the floor by construction
-    # except `_TRIP_ALLOWANCE_S`, which says in its own name that the site is the
-    # deliberate trip — so a `startup_s=some_local` can never be the way a
-    # below-floor allowance arrives (round-6 review: `startup_s=1.0` at
-    # `bound_s=0.6` met every rule this pin had).
-    allowable = {"_FAKE_WRITER_STARTUP_S", "_MIN_STARTUP_ALLOWANCE_S",
-                 "_TRIP_ALLOWANCE_S"}
-
     sites = []
+    exempt = []
     for call in ast.walk(tree):
         if not (isinstance(call, ast.Call)
                 and getattr(call.func, "id", None) == _WP_NAME):
             continue
         if deliberate_refusal(call):
+            exempt.append(call.lineno)
             continue
         kw = {k.arg: k.value for k in call.keywords if k.arg}
         assert len(kw) == len(call.keywords), (
@@ -845,6 +876,16 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
             or (isinstance(cadence, ast.Constant)
                 and cadence.value == _WRITER_PROGRESS_BOUND_S))
         if isinstance(allowance, ast.Constant) and allowance.value is None:
+            if not at_default_bound and isinstance(cadence, ast.Name):
+                # A NAME this pin cannot evaluate (e.g. an alias of the default,
+                # which is legitimate but indistinguishable from a tight bound
+                # here). Say what it can actually know, rather than asserting a
+                # charge that a 40 s alias does not produce (round-7 review).
+                raise AssertionError(
+                    f"line {call.lineno}: this pin cannot evaluate "
+                    f"`{cadence.id}` to tell the 40 s default from a tight "
+                    "bound, so `startup_s=None` cannot be graded here — write "
+                    "`_WRITER_PROGRESS_BOUND_S` directly, or name `startup_s=`")
             assert at_default_bound, (
                 f"line {call.lineno}: `startup_s=None` keeps the single-bound "
                 "behaviour, which is only safe at the 40 s real-writer bound "
@@ -887,6 +928,13 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         "this is an INVENTORY, not a floor: a lower count means a site left the "
         "walk (a new alias/spread shape, or a deleted call), and a higher one "
         "means a new site was added without updating this number")
+    # ... and so is the EXEMPT side. Two constructions are the deliberate
+    # negatives; if a third `pytest.raises(ValueError)` block appears, the walk
+    # silently stops grading one more construction, so the count is pinned.
+    assert len(exempt) == 2, (
+        f"the site pin exempted {len(exempt)} call(s) as deliberate "
+        f"`pytest.raises(ValueError)` negatives ({exempt}), expected 2 — each "
+        "exemption is a construction this pin does NOT grade, so it is counted")
 
     slow_start = _fake_writer(lines=2, gap=0.0, start_sleep=1.5)
     seen = _WriterProgress(slow_start, "slow starter", bound_s=0.6,
@@ -910,7 +958,12 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # and must be reaped on the way out.
     never_starts = _fake_writer(lines=1, gap=0.0, start_sleep=1.2)
     prog = _WriterProgress(never_starts, "never starts", bound_s=0.2,
-                           startup_s=_TRIP_ALLOWANCE_S)
+                           startup_s=_MIN_STARTUP_ALLOWANCE_S)
+    # The ONE legitimate sub-floor allowance: this arm exists to exercise the
+    # start-up TRIP, so it lowers the instance's allowance after a legal
+    # construction. It cannot be a call-site value — `__init__` refuses a
+    # sub-floor allowance on every construction path (round-7 review).
+    prog.startup_s = _TRIP_ALLOWANCE_S
     with pytest.raises(AssertionError) as exc:
         prog.next_line()
     assert "start-up allowance" in str(exc.value), str(exc.value)
@@ -999,7 +1052,7 @@ def test_the_writer_progress_bound_stays_under_the_suite_per_test_timeout():
     # Comment-stripped: the workflow header narrates the HISTORY ("--timeout=300
     # (was 90)"), and a remembered/retired value is not a declaration.
     declared = "\n".join(line.split("#", 1)[0] for line in workflow.read_text().splitlines())
-    per_test = {int(n) for n in re.findall(r"--timeout=(\d+)", declared)}
+    per_test = {int(n) for n in re.findall(r"--timeout[= ](\d+)", declared)}
     assert per_test, "the workflow declares no per-test --timeout= at all"
     assert min(per_test) > _WRITER_PROGRESS_BOUND_S, (
         f"_WRITER_PROGRESS_BOUND_S={_WRITER_PROGRESS_BOUND_S:g}s is not below "
