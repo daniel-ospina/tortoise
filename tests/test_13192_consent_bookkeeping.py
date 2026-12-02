@@ -822,7 +822,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                     return whole                    # a real claim: graded, never deleted
                 kept = inner[:cm.start()] + tail
                 # Keep the tail — it is the part of the bracket the guard did not cover.
-                return " " if not kept.strip() else kept
+                # ⛔ AND KEEP ITS BRACKETS (#14969 review round 12, P1 — a BYPASS).
+                # Returning `kept` bare drops the `(` that bounded it, so the PARENT
+                # clause's denial governs it again and the claim is excused. MEASURED at
+                # `28d172e623be` by rewriting the real AT clause and running this file
+                # (control: 11 passed):
+                #   `… UNVERIFIED (the ledger may still be OPEN if the response was
+                #    truncated and no later tick writes the record)`  — 11 PASSED (missed)
+                # The `did not confirm` OUTSIDE the bracket negated the `OPEN` INSIDE it,
+                # because `(` is a `_CLAUSE_BREAK` and re-joining the text removed the
+                # boundary. Bracketing the remainder restores it without changing which
+                # part of the bracket is graded — the guard is still the only text cut.
+                return " " if not kept.strip() else f"({kept})"
             return _true_sub_case.sub(repl, text)
         # ⛔ THE SAME GUARD OUTSIDE PARENTHESES (#14969 review round 8). The mechanism
         # above is a PAREN pattern, so the other spellings of the SAME true sub-case were
