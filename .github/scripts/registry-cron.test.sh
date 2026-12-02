@@ -2350,7 +2350,13 @@ assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'timeout-m
 # enumerates (#3146, #10234: the same lesson the two bindings above record). Without
 # that line an operator sets the documented knob during an incident and the driver
 # silently reads the default, which is the failure #3146 was filed about.
-assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'BACKUP_WATCHER_STALE_MIN: \$\{\{ vars\.BACKUP_WATCHER_STALE_MIN \}\}' "78d. the workflow BINDS the watcher-staleness knob (#14981)"
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" '^[[:space:]]+BACKUP_WATCHER_STALE_MIN: \$\{\{ vars\.BACKUP_WATCHER_STALE_MIN \}\}' "78d. the workflow BINDS the watcher-staleness knob (#14981)"
+# round-5 review P3: the pin above was a bare `grep -qE`, which a COMMENTED-OUT
+# binding satisfies — measured: commenting the line out left the pin green while
+# YAML env no longer carried it, i.e. the exact defect the pin exists to catch.
+# The `^[[:space:]]+` anchor requires a real indented env key, and this second
+# assertion names the comment shape so the hole cannot reopen silently.
+assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*BACKUP_WATCHER_STALE_MIN:' "78d. … and that binding is NOT merely commented out (a '#' line satisfies a bare grep)"
 
 # ── 78d-ii. #10234 review P2: a non-numeric knob must not go green ─────────
 # A bad value reaches `curl -m` and curl rejects the option (rc=2) with NO

@@ -1078,8 +1078,8 @@ reconcile leg only on a **completed** 2xx exchange (curl exit 0 with a body — 
 **SKIPPED** ride-along (sweep `already_running`, or a timed-out/empty/transport-failed sweep — `driver_timeout`, `empty_response`, `transport_error`)
 clears neither — no evidence was gathered, and the driver logs that it is leaving
 them unchanged. `POOL_STALE` (#4994) clears on a measured-fresh reading over the
-whole DR-covered pool (#14981)
-reading held for `BACKUP_POOL_RESOLVE_STREAK` consecutive runs (default 2, now
+whole DR-covered pool (#14981), held for `BACKUP_POOL_RESOLVE_STREAK` consecutive
+runs (default 2, now
 the generic per-kind recovery window — #3146): the
 recovery count is carried as a `healthy_streak` field on the incident's **own** R2
 dedup object, so it is created with the incident and deleted with it by

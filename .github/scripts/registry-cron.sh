@@ -1570,7 +1570,7 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
   # leg silently stopped measuring.
   if [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
     POOL_LIST_NOTE="
-ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL: it is excluded whether or not its listing answered, and neither its age nor its emptiness is a DR failure (#14981). Excluded prefixes are logged when their listing answered"
+ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL: it is excluded whether or not its listing answered, and neither its age nor its emptiness is a DR failure (#14981). An excluded prefix is logged when it is stale, unparseable or archive-less — a FRESH one is counted here and appears nowhere else, which is not a gap in the evidence but the reason it is not asserted."
   fi
   if [ "$R2_LIST_OK" != "1" ]; then
     # The tenants below WERE measured; the pool as a whole was not. Say so in
