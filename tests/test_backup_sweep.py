@@ -1898,6 +1898,41 @@ def test_sweep_corrupt_census_entry_does_not_hide_a_healthy_labels_drop(
         assert not list_backups(store, "team_x", "default")
 
 
+def test_sweep_non_object_census_is_named_in_the_warning(shared_proj, caplog):
+    """#12136 (review round 3): a non-object census must SAY the whole census went.
+
+    `label_counts` shaped as a list (or string/number) is handled — the coercion
+    drops it — but the call site re-derived the dropped names by set difference
+    over the raw value, which a non-object has none of, so the one line the
+    runbook tells operators to grep printed `dropped: none` beside `0 usable
+    label counts`. The helper now reports what it refused, sentinel included.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": ["Point"],
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        corruption = [r.getMessage() for r in caplog.records
+                      if "is not readable" in r.getMessage()]
+        assert corruption, "a non-object census must be reported"
+        assert "0 usable label counts" in corruption[0], corruption[0]
+        assert "dropped: <entire census: not an object>" in corruption[0], \
+            corruption[0]
+
+
 def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
     """#12136 (review P3): PRESENT-but-unparsable state must not look like "no
     baseline yet".
@@ -1939,16 +1974,26 @@ def test_coerce_state_fields_reject_bools_and_none():
         _coerce_state_label_counts,
     )
 
-    assert _coerce_state_label_counts({"Point": True}) == ({}, False)
-    assert _coerce_state_label_counts({"Point": False}) == ({}, False)
-    assert _coerce_state_label_counts({"Point": None}) == ({}, False)
+    assert _coerce_state_label_counts({"Point": True}) == ({}, ["Point"])
+    assert _coerce_state_label_counts({"Point": False}) == ({}, ["Point"])
+    assert _coerce_state_label_counts({"Point": None}) == ({}, ["Point"])
     assert _coerce_state_count(True) == (0, False)
     assert _coerce_state_count(False) == (0, False)
     assert _coerce_state_count(None) == (0, False)
     # …while the shapes that DO encode a count stay usable.
     assert _coerce_state_count(0) == (0, True)
     assert _coerce_state_count("42") == (42, True)
-    assert _coerce_state_label_counts({"Point": "10"}) == ({"Point": 10}, True)
+    assert _coerce_state_label_counts({"Point": "10"}) == ({"Point": 10}, [])
+    # A NON-OBJECT census drops everything and must SAY so: an empty `dropped`
+    # would print `dropped: none` beside `0 usable label counts`, the exact
+    # contradiction this contract exists to remove (#12136 review round 3).
+    assert _coerce_state_label_counts([1]) == (
+        {}, ["<entire census: not an object>"])
+    assert _coerce_state_label_counts(None) == (
+        {}, ["<entire census: not an object>"])
+    # A mixed census keeps the usable entries and names only the refused ones.
+    assert _coerce_state_label_counts({"Point": 40, "X": 0, "Y": "nope"}) == (
+        {"Point": 40}, ["X", "Y"])
 
 
 def test_state_object_exists_mirrors_the_baseline_read_order():
