@@ -612,15 +612,35 @@ def _pi_override_tokens(path: Path) -> list[str]:
 _UNDECIDED = object()
 
 
-def _expand_braces(pattern: str) -> list[str]:
-    """One level of minimatch's brace expansion, recursively for nested groups."""
+def _expand_braces(pattern: str) -> list[str] | object:
+    """minimatch's brace expansion — COMMA GROUPS ONLY, and a range is `_UNDECIDED`.
+
+    ⛔ SPLITTING EVERY GROUP ON COMMAS IS NOT BRACE EXPANSION (round 12, P1). A RANGE
+    (`{b..n}`) has no comma, so it came out as the literal alternative `b..n` and a `!`
+    pattern pi EXPANDS answered "no match" — `minimatch("builtin:mcp",
+    "builtin:{b..n}cp")` is `true` in pi, so `!builtin:{b..n}cp` excludes the builtin
+    there and left it CREDITED here. The reverse case was a false block: `{mcp}` has no
+    comma and minimatch keeps the braces LITERAL (it does not match `builtin:mcp`),
+    while expanding it to `mcp` DISABLED a builtin pi runs.
+
+    So: a body containing `..` is `_UNDECIDED` (we do not expand ranges), a body with no
+    comma is left LITERAL, and only a comma group expands.
+    """
     match = re.search(r"\{([^{}]*)\}", pattern)
     if match is None:
         return [pattern]
+    body = match.group(1)
+    if ".." in body:
+        return _UNDECIDED
+    if "," not in body:
+        return [pattern]                 # literal braces, as minimatch leaves them
     out: list[str] = []
-    for alternative in match.group(1).split(","):
-        out.extend(_expand_braces(
-            pattern[:match.start()] + alternative + pattern[match.end():]))
+    for alternative in body.split(","):
+        expanded = _expand_braces(
+            pattern[:match.start()] + alternative + pattern[match.end():])
+        if expanded is _UNDECIDED:
+            return _UNDECIDED
+        out.extend(expanded)
     return out
 
 
@@ -697,6 +717,46 @@ def _glob_matches(subject: str, pattern: str) -> bool | object:
     return re.fullmatch(body, subject) is not None
 
 
+def _normalise_override_pattern(pattern: str) -> str | object:
+    """pi's `toPosixPath(normalizePath(pattern))`, for the shapes that can matter here.
+
+    ⛔ THE `!` ARM MATCHED THE RAW TOKEN WHILE pi NORMALISES IT (round 12, P1).
+    `minimatch(rel, toPosixPath(normalizePath(pattern)))` collapses `./`, `//` and
+    `/./`, so `!./builtin:mcp` EXCLUDES `builtin:mcp` in pi — measured, while the raw
+    comparison answered "no answer" and the builtin stayed CREDITED:
+    `{"extensions": ["!./builtin:mcp"]}` wrote and greened `~/.pi/agent/mcp.json` on a
+    box with no MCP loader at all (#14904, the direction this module must never open).
+    The `+`/`-` arm a few lines below already stripped `./`, which is how the same token
+    worked for `-` and silently not for `!`.
+
+    A trailing `/` is NOT stripped — pi keeps it, and `builtin:mcp/` does not match.
+    A residual `..` segment is `_UNDECIDED`: it can only be resolved by the filesystem
+    semantics a builtin's resource string does not have.
+    """
+    absolute = pattern.startswith(("/", "\\"))
+    text = pattern.replace("\\", "/")
+    # Leading `./` (and `././`) collapse away; a leading empty segment does too when the
+    # pattern is RELATIVE — `path.normalize(".//x")` is `x`, while `"/x"` stays absolute.
+    while text.startswith("./"):
+        text = text[2:]
+    trailing_slash = text.endswith("/")
+    parts: list[str] = []
+    for segment in text.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            # Only the filesystem can resolve `..`, and a builtin's resource string has
+            # no filesystem. UNDECIDED rather than a guess.
+            return _UNDECIDED
+        parts.append(segment)
+    joined = "/".join(parts)
+    if absolute:
+        joined = "/" + joined
+    if trailing_slash and joined and not joined.endswith("/"):
+        joined += "/"               # pi KEEPS a trailing slash, and `builtin:mcp/` misses
+    return joined
+
+
 def _pi_override_matches(pattern: str, subject: str) -> bool | object:
     """Can a settings override pattern name this BUILTIN resource?
 
@@ -709,8 +769,13 @@ def _pi_override_matches(pattern: str, subject: str) -> bool | object:
     is `true`, and `isEnabledByOverrides("builtin:mcp", ["!builtin:[a-z]cp"], …)` is
     `false`.
     """
-    verdicts = [_glob_matches(subject, alternative)
-                for alternative in _expand_braces(pattern)]
+    normalised = _normalise_override_pattern(pattern)
+    if normalised is _UNDECIDED:
+        return _UNDECIDED
+    alternatives = _expand_braces(normalised)
+    if alternatives is _UNDECIDED:
+        return _UNDECIDED
+    verdicts = [_glob_matches(subject, alternative) for alternative in alternatives]
     if any(v is True for v in verdicts):
         return True
     if any(v is _UNDECIDED for v in verdicts):
@@ -882,7 +947,17 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
             if state is not None:
                 return not state
         return False
-    return any(token[1:].strip() for token in tokens)
+    # ⛔ A `builtin:`-SCOPED TOKEN CANNOT APPLY TO AN EXTENSION PATH (round 12, P1).
+    # pi matches a path-form extension's override tokens against the resolved FILE PATH
+    # / basename / baseDir-relative path, so `-builtin:codemode` (an EXACT match in
+    # `matchesAnyExactPattern`) can never equal one. Counting it as "an override, so the
+    # extension is not creditable" made an installed-and-enabled `mcp-client` invisible:
+    # the verdict printed `loader-ignores-file` claiming the extension "is not active
+    # here" about a box where pi runs it, and `write_config` then wrote the builtin's
+    # layer while `_other_active_declaration` — which only walks CREDITED loaders —
+    # could not see the live duplicate it had just created.
+    return any(token[1:].strip() and not token[1:].strip().startswith("builtin:")
+               for token in tokens)
 
 
 def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:

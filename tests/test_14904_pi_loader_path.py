@@ -1011,7 +1011,12 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
             json.dumps({"extensions": tokens}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
             f"`{tokens}` cannot be resolved here, so the extension must not be credited")
-        # ⛔ A `!` TOKEN ANSWERS FOR THE BUILTIN ONLY WHEN ITS PATTERN CAN MATCH IT
+        # …and the shapes that must NOT disable: `{mcp}` keeps its braces LITERAL in
+    # minimatch (no comma, no range), and a trailing slash is kept.
+    for literal in ("builtin:{mcp}", "builtin:mcp/"):
+        assert mcp_selfcheck._pi_override_matches(literal, "builtin:mcp") is False, literal
+
+    # ⛔ A `!` TOKEN ANSWERS FOR THE BUILTIN ONLY WHEN ITS PATTERN CAN MATCH IT
         # (round 9 — see the docstring's NARROWED note). pi resolves `!` with
         # minimatch, and `!**`, `!**/*`, `!{a,b}:mcp` and `!builtin:@(mcp)` all exclude
         # `builtin:mcp`; `!extensions/mcp-client/index.ts`, `!*/index.ts` and `!*.ts`
@@ -1119,7 +1124,15 @@ def test_ANY_exclusion_GLOB_leaves_NO_loader_and_refuses(
     for glob in ("!**", "!**/*", "!**/builtin:mcp", "!{builtin,other}:mcp",
                  "!builtin:@(mcp)", "!builtin:[a-z]cp", "!builtin:+(mcp)",
                  "!m([!x])", "!builtin:*", "!builtin:@(mc*)", "!builtin:@(*)",
-                 "!builtin:@(m*)", "!!**/*.test.ts"):
+                 "!builtin:@(m*)", "!!**/*.test.ts",
+                 # ⛔ ROUND 12: pi NORMALISES the pattern (`toPosixPath(normalizePath)`)
+                 # before matching, so the `./`-spelled exclusion applies there and used
+                 # to answer "no answer" here — crediting a builtin pi had disabled.
+                 "!./builtin:mcp", "!.//builtin:mcp", "!././builtin:mcp",
+                 "!builtin:mcp/.",
+                 # …and a brace RANGE (`{b..n}`, no comma) is expanded by minimatch and
+                 # was treated here as the literal alternative `b..n`.
+                 "!builtin:{b..n}cp"):
         (home / ".pi" / "agent" / "settings.json").write_text(
             json.dumps({"extensions": [glob]}), encoding="utf-8")
         assert mcp_selfcheck.active_loaders("pi", project) == (), glob
@@ -2199,7 +2212,8 @@ def test_a_BENIGN_extension_exclusion_does_not_disable_the_BUILTIN(
     # token is not an override there, while a stripped copy made it a disable and
     # `onboard` refused an install pi would load).
     for benign in (["!**/*.test.ts"], ["!extensions/**"], ["!old-*"],
-                   ["!builtin:mcp "], [" -builtin:mcp"], ["!builtin: mc"]):
+                   ["!builtin:mcp "], [" -builtin:mcp"], ["!builtin: mc"],
+                   ["!builtin:{mcp}"], ["/builtin:mcp"]):
         settings.write_text(json.dumps({"extensions": benign}), encoding="utf-8")
         assert mcp_selfcheck._pi_builtin_state(
             mcp_selfcheck._pi_override_tokens(settings), "builtin:mcp") is None, benign
@@ -2286,3 +2300,39 @@ def test_a_PROJECT_settings_list_is_LAST_MATCH_WINS_and_the_GLOBAL_list_is_a_SET
         global_settings.write_text(json.dumps({"extensions": tokens}),
                                    encoding="utf-8")
         assert builtin_disabled() is expected_disabled, tokens
+
+
+def test_a_BUILTIN_scoped_token_does_not_hide_an_INSTALLED_extension(
+        project, tmp_path, monkeypatch):
+    """A `builtin:` token can never match an extension PATH, so it must not delegate.
+
+    ⛔ MEASURED (round 12, P1): the path-form arm deferred on ANY override token, so
+    `{"extensions": ["-builtin:codemode"]}` on a box WITH `mcp-client` installed made
+    `pi_mcp_client_installed` answer `False` and `active_loaders` answer
+    `['pi-builtin']`. pi's `matchesAnyExactPattern` compares the token against the
+    resolved path / basename / baseDir-relative path, where an exact `builtin:` string
+    can never equal one — the extension IS enabled and IS reproducible. The verdict then
+    printed `loader-ignores-file` claiming the extension "is not active here" about a box
+    pi runs it on, and `write_config` wrote the BUILTIN's layer while
+    `_other_active_declaration` — which walks only CREDITED loaders — could not see the
+    live duplicate it had just created.
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)     # extension ON DISK
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["-builtin:codemode"]}), encoding="utf-8")
+
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "mcp-client", "pi-builtin"]
+    # …so `auto` targets the EXTENSION's layer, not the builtin's.
+    result = harness_onboard.write_config("pi", project)
+    assert any(p.endswith(".mcp.json") and "/.pi/" not in p for p in result.wrote), (
+        result.wrote)
+    assert not (home / ".pi" / "agent" / "mcp.json").exists(), (
+        "the built-in's layer must not be written while its own token is what is there")
+
+    # A PATH-form token still delegates, which is the whole point of the arm.
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["!extensions/mcp-client/index.ts"]}),
+        encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is False
