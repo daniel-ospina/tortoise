@@ -367,7 +367,19 @@ def _ident_noise_floor_cause() -> tuple[float, float, float]:
     looser = probability_of_superiority((0.05, 0.5), (1.0, 1.0), tol=1e-10)
     exact = 0.05 / 0.55
     held += 1.0 if looser is not None and abs(looser - exact) <= 1e-8 else 0.0
-    return held, 3.0, 0.0
+    # ⛔ A FOURTH half: the band must be RELATIVE, or the cause is certified for estimates that
+    # DISAGREE. This half exists because the relative-band fix shipped with NO row — mutating
+    # `scale` back to the absolute `max(1.0, |v|)` left every row GREEN while `(0.05,600)` vs
+    # `(1.5,1)` (truth `3.1039675055e-06`) was told its estimates "agree to within 1e-07
+    # relative" when they span `3.070409e-06 .. 3.103882e-06`, i.e. `1.08e-02` relative. An
+    # absolute band cannot see that, so this pair reddens the moment the band regresses.
+    try:
+        probability_of_superiority((0.05, 600.0), (1.5, 1.0), strict=True)
+    except SuperiorityUnverifiable as exc:
+        held += 1.0 if "noise floor" not in str(exc) else 0.0
+    else:
+        return 0.0, 1.0, 0.0
+    return held, 4.0, 0.0
 
 
 def _ident_complement(candidate, baseline, tol=1e-9):
@@ -999,7 +1011,8 @@ SCENARIOS: list[Scenario] = [
         note=(
             "`roots_jacobi` stops returning finite nodes for this pair well below the "
             "512-node cap, so a naive implementation silently averages NaNs. Reference: "
-            "tanh-sinh, which is stable at 1e-13 under h-halving here. Refusal is an "
+            "tanh-sinh, whose h-halving deltas measure 3.0e-13 and 6.0e-13 here (so it is stable to "
+            "~1e-12, NOT 1e-13) and which lands 1.33e-13 from the exact rational. Refusal is an "
             "allowed outcome; a WRONG number is not."
         ),
         tol=1e-7,
@@ -1077,7 +1090,12 @@ SCENARIOS: list[Scenario] = [
         note=(
             "the joint is the same object with the options renamed, so "
             "P(c_b>c_a) + P(c_a>c_b) must be 1 for the SAME coupling — the check the "
-            "upper-triangle recipe cannot pass at any node count."
+            "upper-triangle recipe cannot pass at any node count. \u26d4 STATE WHAT THIS CATCHES "
+            "AND WHAT IT CANNOT, as its independent sibling does: the coupled form also "
+            "returns `0.5 * (forward + 1 - backward)`, so the two calls sum to EXACTLY 1 by "
+            "construction whenever both orientations converge. Measured: mutating `_coupled_one` "
+            "to `return 0.5` (a fully broken estimator) reddens eight rows and leaves THIS one "
+            "green. So it pins REFUSAL and MIXED-PATH SYMMETRY, not the numeric value."
         ),
         identity=lambda: (
             coupled_probability_of_superiority((8.1, 1.9), (5.4, 4.6))
