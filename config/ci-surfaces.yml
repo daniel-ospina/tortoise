@@ -12918,6 +12918,21 @@ tier1:
 # Hermetic (one file read, no graph, no DB) — tier1 is the correct lane. Pinned by
 # tests/test_ci_selection.py::test_the_consent_key_runbook_pin_runs_on_a_runbook_only_diff.
 - test_consent_key_runbook_10488.py
+# #13192: the SECOND §4.4 reader, and it is new here. `test_13192_consent_bookkeeping.py`
+# became a runbook reader when its §4.4 pin landed (`b279573475`) — it now carries the
+# `"docs/infra-runbook.md"` literal the derivation in
+# `tests/test_ci_selection.py::test_the_record_schema_placement_pins_run_on_a_doc_only_diff`
+# scans for. It was registered on `core` alone, so the pin was ASLEEP on exactly the diff that
+# can break it: `docs/infra-runbook.md` matches no SOURCE_PATTERNS row and `docs/` is a
+# NON_PYTHON_PREFIXES entry, so a runbook-only diff filters to `changed == []`, takes the
+# docs-only early return, and runs `tier1` ONLY — where this file was absent (the #4309/
+# #11064 silent-drop class, measured: `select(['docs/infra-runbook.md'])` -> `surfaces=[]`
+# with this file not selected). tier1 is what makes the pin RUN. Dual-registered with `core`,
+# which is what classifies it for the Python surfaces. Hermetic and fast (it reads the
+# workflow + the runbook and drives the extracted step under `bash -e`; no DB, no graph, no
+# docker, no network, no model call). ⛔ No case count is quoted — it moves with every review
+# round; `tools/ci_selection.py --integrity` is the authority.
+- test_13192_consent_bookkeeping.py
 # #11064 review round 9 (P2): the two runbook readers that census left asleep. Same
 # mechanism as the entry above — `docs/infra-runbook.md` matches no SOURCE_PATTERNS
 # entry and `docs/` is in NON_PYTHON_PREFIXES, so a runbook-only diff filters to

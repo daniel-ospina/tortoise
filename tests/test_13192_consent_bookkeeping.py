@@ -208,7 +208,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # streams, so grading `stderr` alone false-reds an equivalent fix that warns on
         # stdout (measured as a reviewer mutant) and the message would misdiagnose it as
         # "swallowed".
-        assert "::warning::" in _streams(done) and "ledger" in _streams(done), (
+        assert "::warning::" in _streams(done), (
             f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
         # …and the reason must survive as evidence — pinned on THIS diff's contract,
         # not on the substrate's wording (#13192 review cycle 11). ⛔ NOT the literal
@@ -222,6 +222,15 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # for. MEASURED: dropping the `[ledger]` marker from both `case` arms reds this
         # and nothing else — the strip alone leaves `::` off the line start, so the
         # marker is the half that nothing else protects.
+        # ⛔ STATED RESIDUAL: a mutant that KEEPS a marker line but REPLACES the
+        # substrate's text with a synthesised one (`echo "    [ledger] the ledger for
+        # '$1' could not be resolved"`) keeps all seven pins green. Catching it would
+        # need this assertion to grade the substrate's WORDING, which is exactly the
+        # false-block-on-TRUE-prose pin this file deleted at review cycle 11 — so the
+        # gap is the price of the property, taken deliberately. The realistic mutants
+        # (marker dropped, marker demoted to a warning, `af_resolve`'s line silenced,
+        # stderr swallowed) are all caught; only a wholesale rewrite of the message
+        # escapes, and it is visible in the diff that would do it.
         marked = [ln.lstrip() for ln in _streams(done).splitlines()
                   if ln.lstrip().startswith("[ledger]")]
         for title in TITLES:
@@ -469,11 +478,15 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert not [ln for ln in passthrough if "[ledger]" in ln], (
             f"the warning was re-marked as the error stream: {passthrough}")
 
-    def test_a_HEALTHY_ledger_search_warns_at_all(self, tmp_path):
+    def test_a_HEALTHY_ledger_search_warns_NOTHING(self, tmp_path):
         """The false direction of the same guard: a resolve that SUCCEEDS on a green
         reading must produce NO warning and NO annotation — three `::warning::` every
         30 minutes on a healthy run is the noise the warning exists to avoid, and
-        `if true;` in place of the `rc` guard passed every other pin here."""
+        `if true;` in place of the `rc` guard passed every other pin here.
+
+        ⛔ The name says `_NOTHING` because that is the contract; an earlier name
+        (`…_warns_at_all`) asserted the OPPOSITE of the body, so a failure summary
+        read `…_warns_at_all FAILED` for a pin that grades the ABSENCE."""
         stub, calls = _healthy_stub(tmp_path)
         done = _bash(_script(), cwd=ROOT, env={
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",

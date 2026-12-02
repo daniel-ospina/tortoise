@@ -1906,8 +1906,10 @@ first, then the Pages value, then redeploy Pages.
 
 ⚠️ **A `[ledger]` warning on a GREEN reading is not a red.** When the run reads `RC: 0` / `AGREE` it
 resolves all three ledger titles, and a failure to do so **logs `[ledger] …` and warns instead of
-failing the run** (#13192). Read the warning for the reason, because what an operator must DO differs
-by which half failed — the warning names the state it left:
+failing the run** (#13192). Read the captured `[ledger]` line for the reason — that is the line that
+names WHICH failure occurred; the `::warning::` beside it only states the consequence (all three
+possible outcomes at once, because `af_resolve`'s exit code does not carry which one). What an
+operator must DO differs by which half failed:
 
 | what the warning describes | the ledger is left | what to do |
 |---|---|---|
