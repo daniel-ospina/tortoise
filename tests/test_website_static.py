@@ -4031,10 +4031,16 @@ class TestProductRootMarkerContract:
         #     while the non-301 3xx class moved out of the fail-closed `*)` arm
         #     into warn+skip.
         # The step's own comment says the set is CLOSED, so grade the SET.
+        # ⛔ The label match tolerates SPACE BEFORE the `)` (`3?? )` is the same
+        # arm to the shell as `3??)`): requiring the paren to abut the pattern
+        # let an inserted `3?? )` arm leave the set unchanged and the exit count
+        # silent — measured GREEN — which is exactly the hole this assertion
+        # exists for. The exit count scans the JOINED case body, not per line,
+        # so an INLINE arm (`3?? ) echo …; exit 0 ;;`) is counted too.
         labels = {
             m.group(1)
             for ln in arm_lines[case_at + 1:esac_at]
-            if (m := re.match(r"^([^\s)]*(?:\|[^\s)]*)*)\)",
+            if (m := re.match(r"^([^\s)]*(?:\|[^\s)]*)*)\s*\)",
                               re.sub(r"\s+#.*$", "", ln.strip())))
         }
         assert labels == {"200|5??", "301", "*"}, (
@@ -4045,15 +4051,16 @@ class TestProductRootMarkerContract:
             "(`3??)` → `::warning::` → `exit 0 ;;`) left every pin green while "
             "the non-301 3xx class moved out of the fail-closed `*)` arm into "
             "warn+skip. Widen only with a run id, in the step's own comment.")
-        case_exits0 = [
-            ln for ln in arm_lines[case_at + 1:esac_at]
-            if re.fullmatch(r"exit\s+0\s*(?:;;)?",
-                            re.sub(r"\s+#.*$", "", ln.strip()))]
+        case_body = " ".join(
+            re.sub(r"\s+#.*$", "", ln.strip())
+            for ln in arm_lines[case_at + 1:esac_at])
+        case_exits0 = re.findall(r"(?<![\w$])exit\s+0(?![\w.\d])", case_body)
         assert len(case_exits0) == 1, (
             f"the propagation `case` carries {len(case_exits0)} `exit 0` "
             "arm(s); it needs exactly one — the single warn-and-skip its "
             "comment describes. Each extra one is a status class that stops "
-            "failing the job.")
+            "failing the job. (Graded on the JOINED body, so an inline arm "
+            "`3?? ) echo …; exit 0 ;;` counts.)")
         # The EXPORT must be reachable: no step-level `exit`/`return` between the
         # hop-location compare and the export. The compare's OWN nested `exit 1`
         # is deeper-indented and is the arm's verdict, so indent decides.
@@ -4735,51 +4742,76 @@ class TestProductRootMarkerContract:
           * `--max-time` removed from a probe: the poll's own comment says it
             "bounds the WAIT, so a blackholed connect or a stalled transfer
             cannot hold the retry loop", and this step runs in a
-            `cancel-in-progress: false` concurrency group — one stalled
-            transfer then holds the REQUIRED `verify-legal` job until the job
-            timeout.
+            `cancel-in-progress: false` concurrency group with no
+            `timeout-minutes` anywhere in the workflow — one stalled transfer
+            then holds the post-merge `verify-legal` job until GitHub's
+            360-minute default. (`verify-legal` is NOT a required check on
+            `main`; it runs post-merge on push, so the cost is a burned runner
+            and a stalled run, not a blocked PR.)
           * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
             `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
             the retry budget the step comments promise is gone, and a deploy
             that is merely still propagating reds.
         """
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
-        poll_lines = [ln.strip() for ln in poll_run.splitlines()
-                      if not ln.lstrip().startswith("#")]
-        pre_lines = [
-            ln.strip() for ln in _deploy_preflight_body().splitlines()
-            if not ln.lstrip().startswith("#")]
 
-        for name in ("C", "P", "T"):
-            probes = [ln for ln in poll_lines
+        def _statements(body: str) -> list[str]:
+            """Continuations JOINED, trailing comments stripped, comments dropped.
+
+            A `\\`-continuation is exactly where a cosmetic rewrap lands
+            (`C=$(curl -s \\` + newline + `--max-time 20 …` is the same argv to
+            the shell), and a pin that reds on a rewrap tells the next author to
+            weaken the pin rather than fix the step — the rule `code` and
+            `poll_flat` above already follow. Trailing comments are stripped so
+            a commented-out `sleep 30` cannot satisfy a literal.
+            """
+            flat = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
+            return [
+                re.sub(r"\s+#.*$", "", ln).strip()
+                for ln in flat.splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+
+        poll_lines = _statements(poll_run)
+        pre_lines = _statements(_deploy_preflight_body())
+
+        # ⛔ EVERY PROBE THAT DECIDES SOMETHING, not only the ones the poll reads.
+        # `TARGET_CODE` is the product-URL fetch — the preflight's PRIMARY
+        # assertion — and it was the one probe with no flag pin: deleting its
+        # `--max-time` left every pin green (measured). `-L` there is worse in the
+        # other direction: curl follows a 301 and reports the target's 200, so a
+        # URL that does not answer 200 at all passes.
+        for name, lines, where in (
+                ("C", poll_lines, "poll's"),
+                ("P", poll_lines, "poll's"),
+                ("T", poll_lines, "poll's"),
+                ("HOP", pre_lines, "preflight's hop"),
+                ("TARGET_CODE", pre_lines, "preflight's product-URL")):
+            probes = [ln for ln in lines
                       if re.search(rf"(?:^|\s){name}=\$\(curl", ln)]
             assert len(probes) == 1, (
-                f"the poll's `{name}` probe is not exactly one curl assignment: "
-                f"{probes}")
+                f"the {where} `{name}` probe is not exactly one curl "
+                f"assignment: {probes}")
             probe = probes[0]
             assert not any(
                 tok in ("-L", "--location")
                 or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
                 for tok in probe.split()), (
-                f"the poll's `{name}` probe follows redirects "
+                f"the {where} `{name}` probe follows redirects "
                 f"(`-L`/`--location`): {probe!r}. curl then reports the "
-                "redirect TARGET's status instead of the fixture's own, so the "
-                "success condition can never match and a CORRECT deploy reds "
-                "after exhausting the attempts — the \"assertion that cannot "
-                "pass on a correct deploy\" class this PR exists to remove.")
+                "redirect TARGET's status instead of the fixture's own, so a "
+                "status this step decides on is read from somewhere else: in "
+                "the poll the success condition can never match and a CORRECT "
+                "deploy reds after exhausting the attempts, and on the "
+                "product-URL probe it passes for a URL that does not answer 200 "
+                "at all.")
             assert "--max-time" in probe, (
-                f"the poll's `{name}` probe carries no `--max-time`: {probe!r}. "
+                f"the {where} `{name}` probe carries no `--max-time`: {probe!r}. "
                 "The step's own comment says `--max-time` bounds the WAIT so a "
-                "blackholed connect cannot hold the retry loop, and this step "
-                "runs in a `cancel-in-progress: false` concurrency group — one "
-                "stalled transfer then holds the REQUIRED `verify-legal` job "
-                "until the job timeout.")
-
-        hop = [ln for ln in pre_lines
-               if re.search(r"(?:^|\s)HOP=\$\(curl", ln)]
-        assert len(hop) == 1 and "--max-time" in hop[0], (
-            "the `Host preflight` hop probe is not one `curl` assignment "
-            f"carrying `--max-time`: {hop}")
+                "blackholed connect cannot hold the loop, and the poll step runs "
+                "in a `cancel-in-progress: false` concurrency group with no "
+                "`timeout-minutes` anywhere in the workflow — one stalled "
+                "transfer then holds the post-merge `verify-legal` job until "
+                "GitHub's 360-minute default.")
 
         for literal, why in (
                 ("MAX_ATTEMPTS=20",
