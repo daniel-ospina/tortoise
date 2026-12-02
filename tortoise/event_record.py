@@ -338,6 +338,22 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
         from .record_projection import scope_connection
 
         scope_connection(conn, org_id)
+    except Exception as exc:
+        # ⛔ A SCOPE REFUSAL IS NOT AN INSERT REFUSAL (round-4 review, P3). The
+        # prologue sat inside the insert's `try`, so a connection that BYPASSES RLS
+        # — the shape `scope_connection` exists to refuse, and it is refused BEFORE
+        # any statement runs — was recorded under stage `insert`. A report grouped by
+        # stage then said "the INSERT was refused" about an INSERT that was never
+        # attempted, which is the same operator/harm confusion round 9 fixed one arm
+        # over for `connect`. The stage names the thing that failed.
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.rollback()
+            with contextlib.suppress(Exception):
+                conn.close()
+        return _refused(graph, "scope", type_, event_id,
+                        f"{type(exc).__name__}: {exc}")
+    try:
         with conn.cursor() as cur:
             cur.execute(INSERT_SQL, (
                 org_id, graph_id, int(seq), ts, type_, event_id,
@@ -795,9 +811,10 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 f"graph_total {graph_total!r} is not an integer COUNT — a `bool` is refused "
                 f"by name here (it is an `int` subclass, so `True` would order as 1), a "
                 f"fractional or infinite total describes a walk nobody measured, and a "
-                f"value that is not a number at all names nothing; either way it cannot "
-                f"stand as the proof that this {len(graph_rows)}-row walk reached the end "
-                f"of the feed")
+                f"value this module cannot read as an integer (a non-numeric string, a "
+                f"`Decimal`, a numpy integer — see `_seq`) names nothing; either way it "
+                f"cannot stand as the proof that this {len(graph_rows)}-row walk reached "
+                f"the end of the feed")
             return verdict
         if total != len(graph_rows):
             verdict["reason"] = (

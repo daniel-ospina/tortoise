@@ -322,11 +322,11 @@ READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/event_store.py",
         "line": "645",
-        "reader": "capture_watermark",
+        "reader": "reestablish_watermark",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq), min(e.seq)",),
         "needs": "aggregate (max, min)",
         "class": "maintenance",
-        "why": "the pre-wipe capture; aggregates only.",
+        "why": "the POST-WIPE re-establishment (the pre-wipe capture reads `:GraphEventMeta`, not `:GraphEvent`); aggregates only.",
     },
     {
         "file": "tortoise/event_store.py",
@@ -342,7 +342,7 @@ READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/webhook_delivery.py",
         "line": "1049",
-        "reader": "_head_seq fallback",
+        "reader": "_events_head (the subscription head fallback)",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq)",),
         "needs": "aggregate (max)",
         "class": "maintenance",
@@ -352,11 +352,11 @@ READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/hosted_backup.py",
         "line": "892",
-        "reader": "backup footprint",
+        "reader": "_restore_event_meta",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq), min(e.seq)",),
         "needs": "aggregate (max, min)",
         "class": "maintenance",
-        "why": "reported beside the backup's other counts.",
+        "why": "written into the restored TEMP graph before the swap, beside the backup's other counts.",
     },
     {
         "file": "tortoise/hosted_backup.py",

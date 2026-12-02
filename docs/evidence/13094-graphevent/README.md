@@ -51,10 +51,10 @@ naming it (that scan's text occurs four times in `hosted_backup.py`; the two row
 | 8 | `purge_expired` | `event_store.py:1191` | predicate delete | maintenance |
 | 9 | `purge_overflow` (count) | `event_store.py:1205` | whole-label count | maintenance |
 | 10 | `purge_overflow` (delete) | `event_store.py:1215` | ordered, limited delete | maintenance |
-| 11 | `capture_watermark` | `event_store.py:645` | aggregate `max, min` | maintenance |
+| 11 | `reestablish_watermark` (the POST-wipe re-establishment; the pre-wipe capture reads `:GraphEventMeta`) | `event_store.py:645` | aggregate `max, min` | maintenance |
 | 12 | `_refresh_first_seq` | `event_store.py:1266` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
-| 13 | `webhook_delivery._head_seq` fallback | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
-| 14 | backup footprint | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
+| 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
+| 14 | `_restore_event_meta` | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
 | 15 | whole-graph scan (restore's dirty-target pre-check) | `hosted_backup.py:1382` | a label-agnostic read of the target graph | maintenance |
 | 16 | whole-graph scan (restore's node-count verification) | `hosted_backup.py:1583` | a label-agnostic read of the graph | maintenance |
 
@@ -368,18 +368,21 @@ TREE-LEVEL FIGURE HERE, and typing one is the rot the D5 rule in
 `docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md` forbids (a citation set must name the head
 it was read at): this branch is a
 SHARED VESSEL: `git diff origin/main -- 'tortoise/*.py'` MIXES this record's four files with `main`'s own
-later commits — `backup_sweep.py` (`#14950`, **862+13** churned) and `hosted_api.py` (`#14964`, **16+6**),
-plus `activation_scorecard.py` (`#14962`, 3+3) — because this branch's base predates them. So a raw
-`tortoise/*.py` count is neither this PR's delta nor a drift in this record; read this PR's own change with
-the three-dot form, `git diff origin/main...HEAD`, which is the one that excludes the base's later work.
-⛔ `#8694`'s rotate/revoke cascade is in the MERGE BASE now (`87e0f4fa4e`, an ancestor of both this head and
-`main`), so it contributes NOTHING to either diff — an earlier cut of this paragraph blamed it for that
-count (round-2 review of head `919a666c6d`, P2). ⛔ AND SO IS `tortoise/sdk.py`: `main` does not touch it
-(`git log 75bcb97b1a..origin/main -- tortoise/sdk.py` is empty), so it belongs to THIS record's delta
-(`origin/main...HEAD` shows the one-line `mirror_tenant` carrier, `#13094`), not to `main`'s — an earlier cut
-of this very sentence listed it as `main`'s because the commit's SUBJECT mentions sdk.py cites while its diff
-is `hosted_api.py` (round-3 review, P2). `#13094`'s OWN claim is scoped to its own paths and is read the same
-way, at the head you merge:
+later commits — `backup_sweep.py` **862+13** (all of it `#14950`), `hosted_api.py` **16+6** (spread over
+THREE commits: `#14950` 10+0, `#14964` 5+5, `#14962` 1+1), and `activation_scorecard.py` **3+3** (`#14962`)
+— because this branch's base predates them. So a raw `tortoise/*.py` count is neither this PR's delta nor a
+drift in this record; read this PR's own change with the three-dot form, `git diff origin/main...HEAD`,
+which is the one that excludes the base's later work. ⛔ `#8694`'s rotate/revoke cascade is in the MERGE BASE
+now (`87e0f4fa4e`, an ancestor of both this head and `main`), so it contributes NOTHING to either diff — an
+earlier cut of this paragraph blamed it for that count (round-2 review of head `919a666c6d`, P2). ⛔ AND SO
+IS `tortoise/sdk.py`: `main` does not touch it (`git log 75bcb97b1a..origin/main -- tortoise/sdk.py` is
+empty), so it belongs to THIS record's delta (`origin/main...HEAD` shows the one-line `mirror_tenant` carrier,
+`#13094`), not to `main`'s — an earlier cut of this very sentence listed it as `main`'s because the commit's
+SUBJECT mentions sdk.py cites while its diff is `hosted_api.py` (round-3 review, P2). ⛔ AND `hosted_api.py`'s
+figure is NOT one PR's: the tree-wide number was once labelled `#14964` alone, whose own diff is **5+5** of
+that **16+6** (round-4 review, P2) — the per-commit figures are given above so a reader checking a label finds
+the label's number. `#13094`'s OWN claim is scoped to its own paths and is read the same way, at the head you
+merge:
 `git diff origin/main -- 'tools/graphevent_home.py' 'tests/test_13094_graphevent_home.py' 'docs/evidence/13094-graphevent/'`
 no longer carries a typed count or a typed file list, which is why the earlier revision's figure
 (a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves
@@ -424,7 +427,7 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
    delete a row unless the census proves coverage in the same process (the `#13610`/`#13796` pattern
    already used for vectors: a gate that is **measured, never asserted**).
 4. **Re-point the four maintenance readers** that reach the label directly rather than through
-   `read_after`: `_head_seq`'s fallback (`webhook_delivery.py:1049`), the backup footprint
+   `read_after`: `_events_head` (`webhook_delivery.py:1049`), `_restore_event_meta`
    (`hosted_backup.py:892`), and the two restore-side scans (`:1382`/`:1583`). ⚠️ Neither is an
    export scan — both are in `restore_graph`, and the export side is NOT censused at all
    (`hosted_backup.py:454` and `hosted_api.py:37677`, #14204), so a re-point driven by this census

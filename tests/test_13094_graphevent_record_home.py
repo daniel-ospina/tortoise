@@ -42,6 +42,7 @@ with the record migrations applied (`tests/test_9078…::_ensure_record_schema`)
 from __future__ import annotations
 
 import ast
+import decimal
 import hashlib
 import json
 import os
@@ -115,6 +116,9 @@ class _Cursor:
     def execute(self, sql, params=None):
         self._owner.statements.append((sql, params))
         self._last = params
+        fail_insert = getattr(self._owner, "fail_insert", None)
+        if fail_insert is not None and sql.lstrip().upper().startswith("INSERT"):
+            raise fail_insert
         if (getattr(self._owner, "fail_cleanup", False)
                 and sql.startswith(("ROLLBACK TO SAVEPOINT", "RELEASE SAVEPOINT"))):
             raise RuntimeError("the savepoint cleanup could not be issued")
@@ -147,11 +151,17 @@ class _FakeRecord:
     """An injected `connect` seam: it records the statements the mirror issues."""
 
     def __init__(self, *, rowcount=1, rows=None, fail_with=None,
-                 span=(0, None, None), autocommit=False, fail_cleanup=False):
+                 span=(0, None, None), autocommit=False, fail_cleanup=False,
+                 fail_insert=None):
         self.statements: list[tuple[str, tuple]] = []
         self.rows = list(rows or [])
         self.rowcount = rowcount
         self.fail_with = fail_with
+        #: ⛔ A CURSOR THAT CANNOT BE HAD IS NOT A STATEMENT THAT FAILED (round-4
+        #: review, P3). `fail_with` raises on `conn.cursor()`, which is what the TENANT
+        #: SCOPE does first, so a leg meaning "the INSERT was refused" must fail on the
+        #: INSERT itself — `fail_insert` does, and the stage it produces is `insert`.
+        self.fail_insert = fail_insert
         self.span = span
         self.autocommit = autocommit
         self.fail_cleanup = fail_cleanup
@@ -397,7 +407,7 @@ def test_the_insert_is_idempotent_on_the_stores_own_identity(monkeypatch):
 
 def test_a_refused_mirror_row_is_a_named_deficit_and_never_raises(monkeypatch):
     """A record outage is a HOLE, reported; it is not a crashed mutation."""
-    record = _FakeRecord(fail_with=RuntimeError("connection refused"))
+    record = _FakeRecord(fail_insert=RuntimeError("connection refused"))
     with _arm(monkeypatch):
         outcome = er.mirror_event(8, "PointAdded", "ev-8", {}, ts="2026-12-01T00:00:00+00:00",
                                   connect=lambda _dsn: record)
@@ -410,13 +420,42 @@ def test_a_refused_mirror_row_is_a_named_deficit_and_never_raises(monkeypatch):
     assert state[0]["first_event_id"] == "ev-8"
 
 
+def test_a_tenant_scope_refusal_is_not_filed_as_an_insert(monkeypatch):
+    """A scope refusal happens BEFORE any statement, so the stage must say so.
+
+    ⛔ THE PROLOGUE SAT INSIDE THE INSERT'S OWN `try` (round-4 review, P3), so a
+    connection that BYPASSES RLS — the exact shape `scope_connection` refuses, and it
+    refuses before a statement runs — was recorded under stage `insert`. A report
+    grouped by stage then read "the INSERT was refused" about an INSERT that was never
+    attempted, which is the operator/harm confusion round 9 already fixed one arm over
+    for `connect` ("a connect failure is not an insert failure"). The stage names the
+    thing that actually failed.
+    """
+    def _boom(_conn, _org_id):
+        raise RuntimeError(
+            "this connection BYPASSES RLS — the tenant scope refuses to run on it")
+
+    record = _FakeRecord()
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", _boom)
+    with _arm(monkeypatch):
+        outcome = er.mirror_event(9, "PointAdded", "ev-9", {},
+                                  ts="2026-12-01T00:00:00+00:00",
+                                  connect=lambda _dsn: record)
+    assert outcome.status == er.REFUSED and outcome.refusal == "scope"
+    assert er.deficits()[0]["stage"] == "scope"
+    assert sum(1 for sql, _p in record.statements if sql == er.INSERT_SQL) == 0, (
+        f"no INSERT ran, so the stage cannot be `insert`: {record.statements!r}")
+    assert "BYPASSES RLS" in (outcome.detail or ""), (
+        "the detail must keep the cause the bucketing no longer carries")
+
+
 def test_the_deficit_map_is_not_the_feeds_degraded_state(monkeypatch):
     """Two different questions: "the feed is dead" vs "the copy has a hole".
 
     Conflating them would make every `poll_events` caller refuse to answer over
     a mirror gap, when the graph — the authority — is perfectly healthy.
     """
-    record = _FakeRecord(fail_with=RuntimeError("nope"))
+    record = _FakeRecord(fail_insert=RuntimeError("nope"))
     proj = _proj()
     with _arm(monkeypatch):
         er.mirror_event(9, "PointAdded", "ev-9", {}, ts="2026-12-01T00:00:00+00:00",
@@ -435,7 +474,7 @@ def test_a_later_success_does_not_clear_a_recorded_hole(monkeypatch):
     could clear the count — the exact reasoning `event_store.record_degraded`
     states for the feed itself, applied to its copy.
     """
-    bad = _FakeRecord(fail_with=RuntimeError("down"))
+    bad = _FakeRecord(fail_insert=RuntimeError("down"))
     good = _FakeRecord()
     with _arm(monkeypatch):
         er.mirror_event(1, "PointAdded", "ev-a", {}, ts="2026-12-01T00:00:00+00:00",
@@ -1081,7 +1120,7 @@ def test_a_connect_failure_is_named_apart_from_an_insert_failure(monkeypatch):
     assert outcome.status == er.REFUSED and outcome.refusal == "connect"
     assert er.deficits()[0]["stage"] == "connect"
     er.clear_deficits()
-    record = _FakeRecord(fail_with=RuntimeError("policy"))
+    record = _FakeRecord(fail_insert=RuntimeError("policy"))
     with _arm(monkeypatch):
         outcome = er.mirror_event(1, "PointAdded", "ev-insert", {},
                                   ts="2026-12-01T00:00:00+00:00",
@@ -1702,8 +1741,14 @@ def test_a_floorable_graph_total_is_refused_rather_than_converted():
     # ⛔ AND THE ARM THAT IS NEITHER A BOOL NOR A NUMBER AT ALL (round-3 review, P3):
     # `_seq` refuses an unparseable value too, so the message must name a cause that
     # applies to it rather than only the bool and the fractional ones.
-    assert "not a number at all" in er.compare(
+    assert "cannot read as an integer" in er.compare(
         graph, [dict(row) for row in graph], graph_total="two")["reason"]
+    # …and the same arm must be TRUE of a value that IS a number and is still refused
+    # (`_seq` refuses a `Decimal` by name; `"not a number at all"` was the round-3
+    # wording and was FALSE for exactly these — round-4 review, P3).
+    assert "cannot read as an integer" in er.compare(
+        graph, [dict(row) for row in graph],
+        graph_total=decimal.Decimal("2"))["reason"]
     # …and a total that IS a whole number still has to agree with the walk, or the
     # walk cannot claim it reached the end (the leg above).
     assert er.compare(graph, [dict(row) for row in graph],
