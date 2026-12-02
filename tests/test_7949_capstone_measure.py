@@ -12067,12 +12067,12 @@ _INDEX_ROW_ANCHORS: tuple[_IndexRowAnchor, ...] = (
     # document, so mutating THIS clause (`opens `:28598`` -> `:28597`) left `485 passed`
     # (MEASURED, round 3). The bare `is `:28635` at THIS head` had no reader at all.
     (
-        "the `_list_dedup_candidates` signature the row says opens `:28598`",
+        "the `_list_dedup_candidates` signature the row says opens `:28870`",
         r"`_list_dedup_candidates` opens `:(?P<n>\d+)`",
         "def _list_dedup_candidates(",
     ),
     (
-        "the `limit:` continuation line the row says is `:28599`",
+        "the `limit:` continuation line the row says is `:28871`",
         r"\(`:(?P<n>\d+)` is its `limit:` line\)",
         # ⛔ A TWO-LINE FRAGMENT, not the bare continuation: `limit: int = 50) ->
         # list[dict]:` also occurs at `:28235` (`def _belief_timeline(...)`), so as a single
@@ -12082,7 +12082,7 @@ _INDEX_ROW_ANCHORS: tuple[_IndexRowAnchor, ...] = (
         ("limit: int = 50) -> list[dict]:", '"""Review queue for dedup candidates'),
     ),
     (
-        "the filter`s ONLY-occurrence cite the row says is `:28635` at THIS head",
+        "the filter`s ONLY-occurrence cite the row says is `:28907` at THIS head",
         r"`dedup_reviewed IS NULL` is `:(?P<n>\d+)` at THIS head",
         "dedup_reviewed IS NULL",
     ),
@@ -12131,9 +12131,9 @@ _INDEX_ROW_ANCHOR_LABELS = frozenset({
     "the `_logger.warning(` line named beside the stale pair",
     "the `docs/00_index.md` capstone row's meta-fold `stats` cite",
     "the `docs/00_index.md` `#12296` row's dedup-filter cite",
-    "the `_list_dedup_candidates` signature the row says opens `:28598`",
-    "the `limit:` continuation line the row says is `:28599`",
-    "the filter`s ONLY-occurrence cite the row says is `:28635` at THIS head",
+    "the `_list_dedup_candidates` signature the row says opens `:28870`",
+    "the `limit:` continuation line the row says is `:28871`",
+    "the filter`s ONLY-occurrence cite the row says is `:28907` at THIS head",
     "the `sdk.py:147` `#14381` insert",
     "the `org_info` span's START",
     "the `org_info` span's END",
@@ -12345,23 +12345,29 @@ def test_the_index_table_row_states_each_anchor_it_names_at_this_head() -> None:
 
     # ⛔ F2'S NON-VACUITY, proved by REPLAY on a mutated copy of the document rather than argued
     # in the comment that claims it (#14386 review round 8, P2 — MEASURED). The census counts with
-    # `r"sdk\.py:147(?!\d)"`; entry 10 grades ONE of the SIX occurrences at this head, so
-    # repointing the other FIVE to `sdk.py:1475` — a line that is not the `#14381` insert — must
-    # red. Under the `str.count` this arm shipped with, the mutated document still counted every
+    # the needle's OWN line at this head (`_sdk147_address()`, `rf"sdk\.py:{address}(?!\d)"`);
+    # entry 10 grades ONE of the FOUR occurrences at this head, so repointing the others to
+    # `:<address>5` — a line that is not the `#14381` insert — must red. Under the `str.count` this arm shipped with, the mutated document still counted every
     # occurrence and the census returned `[]`, which is why this assertion is here: reverting the
     # boundary reds HERE. (Those totals are THIS head's reading: `_SDK147_OCCURRENCES` is the
     # census — #14386 review round 10 caught this block still typing the pre-dedup two/seven,
     # 20 lines from a paragraph that had already been corrected.)
     _doc_now = _EPIC_CITE_DOCS["05-verify.md"].read_text(encoding="utf-8")
-    _mutated = _doc_now.replace("sdk.py:147", "sdk.py:1475")
+    # ⛔ THE MUTATION TARGETS THE DERIVED ADDRESS (#13450), never a typed `147`: a replay that
+    # repoints a spelling the document no longer uses is VACUOUS — it would assert against a
+    # document it never changed. `_sdk147_address()` reads the needle's own line at this head.
+    _now_addr = _sdk147_address()
+    _mutated = _doc_now.replace(f"sdk.py:{_now_addr}", f"sdk.py:{_now_addr}5")
     assert _mutated != _doc_now, (
-        "the document states no `sdk.py:147` at all, so the F2 replay below would be vacuous — "
-        "re-derive the figure and this arm's population together")
+        f"the document states no `sdk.py:{_now_addr}` at all, so the F2 replay below would be "
+        "vacuous — re-derive the figure and this arm's population together")
     assert _sdk147_census_failures(_mutated), (
-        "the `sdk.py:147` census stayed GREEN with EVERY occurrence repointed to `sdk.py:1475`, "
+        f"the `sdk.py:{_now_addr}` census stayed GREEN with EVERY occurrence repointed to "
+        f"`sdk.py:{_now_addr}5`, "
         "a line that does not carry the `#14381` insert (#14386 review round 8, F2). The count "
         "is a SUBSTRING test again — no right boundary — so it cannot see a repoint to any "
-        "target whose digits begin `147`. Count with `r'sdk\\.py:147(?!\\d)'`.")
+        "target whose digits BEGIN with the derived address. Count with "
+        "`rf'sdk\\.py:{_sdk147_address()}(?!\\d)'`, never a typed number (#13450).")
 
 
 #: ⛔ THE `sdk.py:147` FIGURES ARE GRADED BY A DECLARED CENSUS, not by one `re.search`
@@ -12392,9 +12398,14 @@ def test_the_index_table_row_states_each_anchor_it_names_at_this_head() -> None:
 #: ROUND MEASURED, kept as history: the live count is `_SDK147_OCCURRENCES`, which cycle 3 lowered
 #: to 4 after deleting two statements of the token that belonged to refuted figures. A reader who
 #: takes these for this head's numbers has the same defect the census exists to catch.)
-#: The census now matches `sdk\.py:147(?!\d)`, and that mutation is replayed as an
-#: assertion in `test_the_index_table_row_states_each_anchor_it_names_at_this_head`, so the
-#: boundary cannot be dropped again without a red.
+#: The census now matches `sdk\.py:<the address the needle is at>(?!\d)`, and that mutation is
+#: replayed as an assertion in `test_the_index_table_row_states_each_anchor_it_names_at_this_head`,
+#: so the boundary cannot be dropped again without a red.
+#: ⛔ THE ADDRESS IS DERIVED, NOT TYPED (#13450). The regex used to hard-code `147`, which is the
+#: defect class this whole row exists to refuse: `sdk.py` moved by +1 under a lane that inserted an
+#: import above it, and the guard then counted a spelling the document had correctly stopped using
+#: — a guard that rots with the file it grades. `_sdk147_census_failures` resolves the needle's own
+#: line at THIS head and counts THAT; the occurrence declaration below is the only typed figure.
 _SDK147_NEEDLE = "from .live import canonical_direction"
 #: FOUR at this head — `grep -c`-style line counts say 3, the CENSUS counts OCCURRENCES and line
 #: 108 carries two. Lowered from 6 only because cycle 3 deleted two statements of it that were
@@ -12403,8 +12414,25 @@ _SDK147_NEEDLE = "from .live import canonical_direction"
 _SDK147_OCCURRENCES = 4
 
 
+def _sdk147_address() -> int:
+    """The line `_SDK147_NEEDLE` sits on at THIS head, read from the tree (#13450).
+
+    ⛔ DERIVED, because a typed `147` was the rot this row exists to refuse: the address moved
+    under a lane that inserted an import above it and the census then counted a spelling the
+    document had correctly stopped using. One resolver, so the census and the F2 replay below
+    cannot disagree about which address they grade.
+    """
+    lines = {key: path.read_text(encoding="utf-8").splitlines()
+             for key, path in _EPIC_CITE_SOURCES.items()}["sdk"]
+    true_lines = [n for n, line in enumerate(lines, 1) if _SDK147_NEEDLE in line]
+    assert len(true_lines) == 1, (
+        f"`{_SDK147_NEEDLE}` occurs at {true_lines} in `sdk` — the address this census grades "
+        "is not unique, so the census cannot mean one line")
+    return true_lines[0]
+
+
 def _sdk147_census_failures(doc_text: str | None = None) -> list[str]:
-    """Every `sdk.py:147` in the document, and the line it must name (round 6, P2).
+    """Every `sdk.py:<address>` in the document, and the line it must name (round 6, P2).
 
     `doc_text` lets a caller replay the census over a MUTATED copy of the document — that is how
     the right boundary below is proved to be load-bearing rather than asserted (#14386 round 8,
@@ -12412,23 +12440,19 @@ def _sdk147_census_failures(doc_text: str | None = None) -> list[str]:
     """
     doc = (doc_text if doc_text is not None
            else _EPIC_CITE_DOCS["05-verify.md"].read_text(encoding="utf-8"))
-    lines = {key: path.read_text(encoding="utf-8").splitlines()
-             for key, path in _EPIC_CITE_SOURCES.items()}["sdk"]
-    true_lines = [n for n, line in enumerate(lines, 1) if _SDK147_NEEDLE in line]
     failures: list[str] = []
+    # ⛔ THE ADDRESS IS READ FROM THE TREE (#13450): see `_SDK147_NEEDLE` above for why a typed
+    # number here is the rot this row refuses. `_sdk147_address()` owns the uniqueness assert.
+    address = _sdk147_address()
     # ⛔ `(?!\d)`, NOT `str.count` (#14386 review round 8, F2 — MEASURED): without the right
     # boundary `sdk.py:1475` counts, so repointing five of seven occurrences stayed GREEN.
-    found = len(re.findall(r"sdk\.py:147(?!\d)", doc))
+    found = len(re.findall(rf"sdk\.py:{address}(?!\d)", doc))
     if found != _SDK147_OCCURRENCES:
         failures.append(
-            f"the document states `sdk.py:147` {found} time(s), not the declared "
+            f"the document states `sdk.py:{address}` {found} time(s), not the declared "
             f"{_SDK147_OCCURRENCES} — an occurrence was repointed to a different line (the "
             "fail-open direction: one `re.search` cannot see the others) or a sentence that "
             "stated it was deleted. Re-derive the figure and update the declaration together")
-    if len(true_lines) != 1:
-        failures.append(
-            f"`{_SDK147_NEEDLE}` occurs at {true_lines} in `sdk` — the `:147` figures name a "
-            "line that is no longer unique, so the census cannot mean one address")
     return failures
 
 

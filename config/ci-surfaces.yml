@@ -106,14 +106,17 @@ version: 1
 # (`core`, `#14790`) and its `tests/test_key_revocation_cascade_8694.py`, beside this PR's
 # `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
-# `_pipeline_stages34.py` — the verb packs two shards at 790.7 s
-# (a, i) and ten at 790.8 s (b, c, d, e, f, g, h, j, k, l), so `ceil(790.8/60 x 2)` = 27 m
+# `_pipeline_stages34.py` — the verb packs six shards at 790.9 s
+# (a, d, f, i, k, l) and six at 791.0 s (b, c, e, g, h, j), so `ceil(791.0/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 790.8 = 2.0486) on every one of the twelve shards, so the two agree by construction
+# (1620 / 791.0 = 2.0480) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins; the previous spellings of this sentence
-# were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins, and RE-DERIVED AGAIN when this PR's own
+# `tests/test_record_verb.py` registration (dual `core`+`api`) added a pool member; the previous
+# spellings of this sentence
+# were the pre-registration `two at 790.7 / ten at 790.8`, this branch's
+# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
 # branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
 # `six at 789.8 / two at 789.7`, and `main`'s pre-`#14911` `six at 789.9 / six at 790.0` — NONE of
 # which describes this tree, and a carried figure is the class
@@ -900,6 +903,16 @@ surfaces:
   # `__main__.py`-only diff (the #1349/#2938/#3154 silent-drop class). The file
   # is NOT in `carve_out:` — it rides in `test_files`.
   - test_9556_record_restore_verb.py
+  # #14907 (this PR): the `record` verb's on/off surface, the same argument as the
+  # #9556 row above — its subject is `tortoise/__main__.py` (the `record`/`record
+  # off` verbs and the `capture_install` seams they call), which is an EXACT `api`
+  # SOURCE_PATTERN whose match REPLACES the `core` fallback. Measured with only the
+  # `core` row in place: `select(['tortoise/__main__.py'])` → `surfaces=['api']`,
+  # this file ABSENT — so a follow-up that breaks `record off`'s removal would merge
+  # green on the only diff that can cause it (the #1349/#2938/#3154 class).
+  # DUAL-REGISTERED with `core`, where the mechanism half (`capture_install.py`,
+  # no SOURCE_PATTERN) is the subject. DB-free, so NOT carve_out-registered.
+  - test_record_verb.py
   # #10663 review (P2): DUAL-REGISTERED with `core` for the #9556 reason exactly
   # — two of its tests pin `tortoise/__main__.py` (the `PlacementTableUnavailable`
   # branches in `_cmd_record_reconcile` and `_cmd_record_restore`), and
@@ -3497,6 +3510,24 @@ surfaces:
   # overviews), the corpus's byte-identity to #14592's fixture for doc-01..doc-05, and the
   # scorer staying artifact-only.
   - test_14691_noise_evidence.py
+  # #14907 (new file, this PR): the `record` verb's on/off surface —
+  # `tortoise record on|off --harness <h>` (`tortoise/__main__.py`'s `_cmd_record`)
+  # and the installer seams it calls in `tortoise/capture_install.py`. Every test
+  # asserts the resolved bytes on disk (never source text); the ones that take the
+  # `cli` fixture drive the REAL `python -m tortoise`, the rest call
+  # `install_capture` / `remove_capture` in-process.
+  # DUAL-REGISTERED with `api` for the #9556 reason exactly: `tortoise/__main__.py`
+  # is an EXACT `api` SOURCE_PATTERN whose match REPLACES the `core` fallback
+  # (#2938), so a verb-only diff never runs THIS row (measured:
+  # `--changed-files tortoise/__main__.py` → `surfaces: ['api']`, this file
+  # ABSENT from `test_files`). `capture_install.py` matches no SOURCE_PATTERN, so
+  # a mechanism-only diff falls through to `core` and this row carries it. The
+  # tests that take the `cli` fixture drive the real `python -m tortoise`; the rest
+  # call `install_capture` / `remove_capture` in-process — all of them assert the
+  # resolved bytes on disk rather than source text. DB-free
+  # (`TORTOISE_DB_URI=""`, every path under `tmp_path`), so deliberately NOT
+  # carve_out-registered.
+  - test_record_verb.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).

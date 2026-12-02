@@ -7697,7 +7697,8 @@ async def provision_tenant(request: Request):
         _minted_here = not (_seen and _seen[0][0])
         # #2001 (W5): eager OnboardingState init in the SAME statement as
         # TeamMeta (graph-side atomicity) — first-org semantics here
-        # (selfhost single-tenant mint; fork card asked once, set-once).
+        # (selfhost single-tenant mint; fork card asked once — the answer is
+        # changeable while setup is open, #14907 stage 6).
         from tortoise.onboarding import state as _os
         _init_q, _init_p = _os.eager_init_query(
             "CREATE (:TeamMeta {name: $name, created: $now})",
@@ -26706,12 +26707,10 @@ def _record_capture_last_error(org_id: str, harness: str | None,
 # records harness + server timestamp. #3700: the `harness` in that key is the
 # CALLER's declaration (`InstallProbeRequest.harness`), not a server
 # observation — no credential→harness binding exists, so the server observed
-# that an install signal arrived, not which harness sent it. The dashboard
-# discloses that: the row rendering this probe-derived state shows the
-# attribution beside the harness NAME
-# (`website/apps/dashboard/src/captureStatus.js::harnessAttributionForHarness`,
-# using `harnesses.js::HARNESS_ATTRIBUTION`) — the plain `waiting` label
-# itself does not carry it.
+# that an install signal arrived, not which harness sent it. The plain state
+# word therefore carries no attribution (`waiting` renders as `No sessions
+# yet`), and #14907 replaced the per-row caveat with the row's one ACTION
+# (`tortoise record on|off --harness <h>`), which acts on the machine it names.
 # The dashboard 4-state (off →
 # install-pending → waiting → active, Task 16/17 canonical names) reads it:
 # NO probe yet ⇒ install-pending; probe no receipt ⇒ waiting; receipt ⇒
@@ -34290,16 +34289,34 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
     ``fork = None`` into a fresh default graph and silently dropped the owner's
     choice — the one thing this carry exists to preserve.
 
-    So the FLOW keys are ranked after the progress keys, and every one of them
-    is orderable for the same reason the progress keys are — monotonic along a
-    copy chain, not a guess about what the value means:
+    So the FLOW keys are ranked after the progress keys, and each one is
+    orderable for a stated reason — monotonic along a copy chain, not a guess
+    about what the value means:
 
-    * ``fork`` — SET-ONCE (`write_fork` answers 'conflict' rather than
-      overwrite), copied forward, so a snapshot carrying one is strictly later
-      than a snapshot that has none;
-    * ``fork_unsure_at`` — LWW while the fork is unset, and CLEARED when the fork
-      is answered, so among snapshots still awaiting a choice a later stamp is a
-      later state;
+    * ``fork`` + ``fork_unsure_at`` — ranked as ONE **engagement** bit, NOT as
+      two orderable values (#14907 stage 6). The pair used to be orderable and
+      this ranking used it: `write_fork` was set-once and
+      `write_fork_unsure_at` REFUSED an already-answered org, so the answer
+      could only ever be ADDED and "carries a fork" strictly beat "does not".
+      Stage 6 deliberately breaks that: the answer is changeable while setup is
+      open for an org that did not inherit its fork (a `compact` org does), and
+      each verb CLEARS the other's key (`onboarding_checkpoint` calls
+      `clear_fork_unsure_at` after a fork write; `write_fork_unsure_at` sets
+      `n.fork = NULL` in the same statement). Both directions are therefore
+      legal transitions, so NEITHER "has a fork" NOR "has a stamp" is later
+      than the other — swap the two keys and the stale answer beats a newer
+      deferral, keep them and the stale deferral beats a newer answer. What IS
+      monotonic is engagement itself: every legal transition leaves at least
+      one of the two set, so ``engaged`` only goes 0 → 1 along a chain — which
+      is exactly the premium #10452 needed (an engaged snapshot must beat an
+      unengaged one).
+      ⛔ THE RESIDUAL IS NAMED, NOT GUESSED: two ENGAGED snapshots that differ
+      only in WHICH key is set (answer vs deferral) — or in the answer itself
+      (`self` vs `build`, now that a change is legal) — tie here and fall to
+      candidate order. Ordering them would need a per-write counter the node
+      does not carry: `version` is written as `1` at creation and never
+      incremented (`grep -n 'version' tortoise/onboarding/state.py`). Asserting
+      an order anyway is the false precision this docstring exists to avoid.
     * ``compact`` — set at node creation and carried forward, so it only ever
       goes False → True along a chain.
 
@@ -34313,10 +34330,13 @@ def _onboarding_progress(node: dict, steps: list[str]) -> tuple:
     status = 1 if node.get("status") == "complete" else 0
     members = sum(len(steps_done or ()) for steps_done in
                   _os.parse_member_progress(node.get("member_progress")).values())
-    fork = 1 if node.get("fork") in _os.FORK_VALUES else 0
-    unsure = str(node.get("fork_unsure_at") or "")
+    # #14907 stage 6: the two fork keys are MUTUALLY CLEARING, so neither is
+    # orderable on its own — only the fact of engagement is monotonic (see the
+    # docstring's first FLOW bullet).
+    engaged = 1 if (node.get("fork") in _os.FORK_VALUES
+                    or node.get("fork_unsure_at")) else 0
     compact = 1 if node.get("compact") else 0
-    return (status, len(steps), members, fork, unsure, compact)
+    return (status, len(steps), members, engaged, compact)
 
 
 def _pick_onboarding_source(candidates: list[str], org_id: str) -> str | None:
@@ -34327,10 +34347,17 @@ def _pick_onboarding_source(candidates: list[str], org_id: str) -> str | None:
     `_historical_onboarding_sources` already established (a per-graph namespace
     before the bare historical ones) — but only after the FLOW half of the
     comparison, because "equal progress" does NOT mean "the same state":
-    `_onboarding_progress` ranks the flow keys too, so the tie that reaches this
-    fallback is one where the two snapshots carry the same choice AND the same
-    progress. (Before that, a tie was decided by candidate order alone and a
-    stale ``fork = None`` beat the owner's answered fork — #10452 review P2.)
+    `_onboarding_progress` ranks the flow half too, so the tie that reaches this
+    fallback is one where the two snapshots agree on progress AND on
+    ENGAGEMENT — not on the answer. ⛔ That last point is the residual
+    `_onboarding_progress` names: since #14907 stage 6 the fork answer and the
+    deferral clear each other and the answer is changeable while setup is open
+    and the org did not inherit its fork (`compact`),
+    so two engaged snapshots differing in which key is set, or in the answer
+    itself (`self` vs `build`), rank EQUAL here and fall to candidate order.
+    Ranking them would need a per-write counter the node does not carry.
+    (Before that, a tie was decided by candidate order alone and a stale
+    ``fork = None`` beat the owner's answered fork — #10452 review P2.)
 
     A read FAILURE propagates, deliberately. This is the repair arm for a record
     a failed carry stranded, so "I could not read this candidate" must never be
@@ -45219,7 +45246,8 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
 
 
 # #2001 (W5): agent/internal checkpoint — the ONLY surface for the agent
-# steps + fork/compact set-once + last_decide_attempt LWW + member_progress.
+# steps + fork `changeable-while-open` (#14907 stage 6) + compact set-once +
+# last_decide_attempt LWW + member_progress.
 # Per-step write-surface ownership (scope pin 8): the PATCH surface accepts
 # operational keys + catalog-presented (no dashboard path has sent the latter
 # since #3913); agents checkpoint everything else.
@@ -45256,7 +45284,7 @@ class OnboardingCheckpointRequest(BaseModel):
     status: str | None = None
     # #2407: "not sure yet — decide later" fork-card answer — a MARKER
     # (true) that records fork_unsure_at server-side WITHOUT consuming the
-    # set-once fork value. Never a timestamp from the client (server-stamped).
+    # fork value. Never a timestamp from the client (server-stamped).
     fork_unsure_at: bool | None = None
     model_config = {"extra": "forbid"}
 
@@ -45280,13 +45308,21 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
       path has sent a step since the #3913 owner ruling; see
       ``_DASHBOARD_WRITABLE_STEPS``); the non-step FLOW ops below keep the
       dual-auth lane.
-    - fork/compact → set-once (first write wins; same-value replay 200;
+    - fork → `CHANGEABLE_WHILE_OPEN` (#14907 stage 6, **OVERRIDES** the
+      set-once rule): first write wins, same-value replay 200, a DIFFERENT
+      value 200 while the Organization's setup is open **and it did not inherit
+      its fork** (a `compact` org is never asked the card, so its inherited
+      answer stays set-once — 409), and 409 ``fork_already_set`` once it is
+      complete.
+    - compact → set-once (first write wins; same-value replay 200;
       changed → 409).
     - fork_unsure_at (true) → #2407 "not sure yet — decide later": records
-      the fork-card deferral (server-stamped ISO timestamp) WITHOUT
-      consuming the set-once fork — fork stays NULL so the card stays
-      answerable; repeat → 200 (re-stamp); fork already set or compact org
-      → 409 (never asked / already answered).
+      the fork-card deferral (server-stamped ISO timestamp) so the card stays
+      answerable; repeat → 200 (re-stamp); compact org (never asked) or a
+      COMPLETE Organization (its answer is final) → 409. On an OPEN
+      Organization an existing answer is SUPERSEDED and cleared in the same
+      write (#14907 stage 6 — the spec makes "Not sure yet — decide later"
+      re-answerable).
     - last_decide_attempt → LWW; 'failed' is SKIPPED once decide-completed
       exists (dismissal alone never completes).
     - member_progress → {user_id: [steps]} user-scoped map-merge;
@@ -45366,6 +45402,12 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
                                     detail="fork must be 'self' or 'build'")
             outcome = _os.write_fork(proj, org_id, body.fork,
                                      status_from_mirror=legacy_mirror)
+            # #14907 stage 6: a 409 here means the answer is FINAL — the
+            # Organization's setup is COMPLETE, or it is COMPACT and inherited
+            # its fork at creation (`write_fork` = CHANGEABLE_WHILE_OPEN, which
+            # **OVERRIDES** the set-once fork rule). A different value while
+            # setup is still open returns 'changed' and persists — it is not a
+            # conflict, so nothing is raised for it.
             if outcome == "conflict":
                 raise HTTPException(
                     status_code=409,
@@ -45383,9 +45425,17 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
             outcome = _os.write_fork_unsure_at(
                 proj, org_id, at, status_from_mirror=legacy_mirror)
             if outcome == "conflict":
+                # ⛔ NOT ``fork_already_set`` (#14907 review, P2): this arm refuses
+                # BECAUSE THE ANSWER IS FINAL — the setup is COMPLETE (which is
+                # reachable with ``fork`` still NULL, e.g. an Organization
+                # grandfathered to complete), or the org is COMPACT and inherited
+                # its fork. Telling an agent "a fork is already set" about a null
+                # fork sends it looking for a value that does not exist, so the
+                # detail names the real condition. ``write_fork``'s own 409 keeps
+                # ``fork_already_set`` — there a fork genuinely is set.
                 raise HTTPException(
                     status_code=409,
-                    detail={"message": "fork_already_set"})
+                    detail={"message": "answer_final"})
         elif body.compact is not None:
             outcome = _os.write_compact(proj, org_id, bool(body.compact),
                                         status_from_mirror=legacy_mirror)
