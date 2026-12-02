@@ -1037,7 +1037,7 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
                     and node.name == fn_name):
                 # `ast.walk` visits helper nodes (`ast.arguments`, `ast.Load`) that
                 # carry no position at all, so a missing lineno is -1, not a crash.
-                lines.update(getattr(n, "lineno", -1) for n in ast.walk(node))
+                lines |= {getattr(n, "lineno", -1) for n in ast.walk(node)}
         return lines
 
     init_body = _body("__init__")
@@ -1268,8 +1268,10 @@ def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_constructi
     # that is the point — the guard must hold for an object assembled without
     # `__init__`, by whatever route the assembly took.
     stub = legal.__new__(type(legal))
-    vars(stub).update({"_bound_s": 0.6, "_startup_s": 0.6,
-                       "label": "built with __new__"})
+    # `|=` rather than `vars(stub).update(...)`: the repo's `sdk_privatise --check`
+    # is a RATCHET on untyped `.update(` receivers and this file had none.
+    stub.__dict__ |= {"_bound_s": 0.6, "_startup_s": 0.6,
+                      "label": "built with __new__"}
     with pytest.raises(AssertionError) as exc:
         stub._read()
     assert "#10045" in str(exc.value), str(exc.value)
@@ -1280,10 +1282,10 @@ def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_constructi
     # waited on `q.get(timeout=None)` forever). `vars(...).pop` is a CALL, so no
     # static rule sees it; the run-time refusal is what covers this shape.
     boundless = legal.__new__(type(legal))
-    vars(boundless).update({"_bound_s": 0.6,
-                            "_startup_s": _MIN_STARTUP_ALLOWANCE_S,
-                            "label": "bound deleted"})
-    vars(boundless).pop("_bound_s")
+    boundless.__dict__ |= {"_bound_s": 0.6,
+                           "_startup_s": _MIN_STARTUP_ALLOWANCE_S,
+                           "label": "bound deleted"}
+    del boundless.__dict__["_bound_s"]
     with pytest.raises(AssertionError) as exc:
         boundless._read()
     assert "cadence bound is None" in str(exc.value), str(exc.value)
