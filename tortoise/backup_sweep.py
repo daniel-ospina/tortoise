@@ -577,25 +577,31 @@ def _coerce_state_count(value: Any) -> tuple[int, bool]:
 
 
 def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
-    """A usable previous per-label census, or ``{}`` if ANY entry is not a count.
+    """The usable previous per-label census, entry by entry.
 
     Same corruption surface as :func:`_coerce_state_count`, one level deeper: a
     dict whose VALUES are not numbers (or are ``Infinity``) reaches
-    ``_check_per_label_drift``'s ``prev_n <= 0`` and raises there. The WHOLE
-    census is dropped rather than the unusable entries: an entry-wise drop would
-    take a label out of the comparison while leaving the sweep LOOKING like it
-    compared, i.e. it would hide that label's drop behind a clean-looking
-    acceptance, whereas a whole-census drop is one visible, logged, uniform
-    condition (see the call site) — and a per-label census missing one label is
-    not a census at all.
+    ``_check_per_label_drift`` and raises there. Unusable ENTRIES are dropped and
+    every usable one is kept, because the two alternatives are both worse
+    (#12136 review round 2):
 
-    ⚠️ THE COST, stated because it is a real blind spot: with no usable census
-    the per-label guard does not run for THIS sweep, and an accepted sweep
-    re-stamps the post-drop census as the baseline. So a drop landing in the
-    coercing sweep is not accused and does not survive, exactly the #14956
-    residual. The alternative is worse (a raise means the graph never backs up
-    again); the call site logs every coercion so the condition is visible rather
-    than silent.
+    - **raise** — the sweep dies, per-graph isolation turns it into `status:
+      error` with no state write, and the graph never backs up again;
+    - **drop the WHOLE census on one bad entry** — the per-label guard does not
+      run at all, and the accepted sweep re-stamps the post-drop census, so a
+      real drop on a HEALTHY label in that same sweep is neither accused nor
+      kept. One corrupt entry would buy silence for every other label.
+
+    Dropping only the unusable entries keeps the healthy comparison intact. The
+    partial census does NOT look like a clean one: ``usable`` is ``False``
+    whenever anything was dropped, and the call site's WARNING names the dropped
+    labels — so "this sweep compared a subset" is stated, not inferred.
+
+    ⚠️ THE COST that remains, stated because it is real: a dropped label is not
+    compared on THIS sweep, and an accepted sweep re-stamps the post-drop census
+    as the baseline, so that one label's drop does not survive (the #14956
+    residual). It is a strictly narrower blind spot than the whole-census drop it
+    replaces.
 
     Returns ``(counts, usable)``, where ``usable`` follows
     :func:`_coerce_state_count`'s meaning-not-representation rule: a census whose
@@ -605,16 +611,19 @@ def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
     if not isinstance(value, dict):
         return {}, False
     counts: dict[str, int] = {}
+    dropped = False
     for label, count in value.items():
         if isinstance(count, bool) or count is None:
             # Mirrors `_coerce_state_count`: a bool coerces to 1/0 SILENTLY, so
             # `{"Point": true}` would otherwise be compared as a genuine baseline
             # of 1 with no warning at all (#12136 review P3).
-            return {}, False
+            dropped = True
+            continue
         try:
             coerced = int(count)
         except (TypeError, ValueError, OverflowError):
-            return {}, False
+            dropped = True
+            continue
         if coerced <= 0:
             # `query_label_counts` only ever emits counts > 0, so a
             # non-positive entry is CORRUPT, not a real baseline: keeping it
@@ -622,9 +631,10 @@ def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
             # continue`) with no warning — the invisible variant of the blind
             # spot this whole normalisation exists to make visible (#12136
             # review P3).
-            return {}, False
+            dropped = True
+            continue
         counts[str(label)] = coerced
-    return counts, True
+    return counts, not dropped
 
 
 def _split_structural_label_breaches(
@@ -1362,8 +1372,16 @@ def _backup_graph(
     # again (review P3). Normalise it to "no baseline census": the guard then has
     # nothing to compare, which is the conservative reading of a value the code
     # cannot interpret, and the next accepted sweep re-stamps a clean one.
-    prev_label_counts, census_usable = _coerce_state_label_counts(
-        prior.get("label_counts"))
+    raw_census = prior.get("label_counts")
+    prev_label_counts, census_usable = _coerce_state_label_counts(raw_census)
+    # ⛔ NAME the entries coercion threw away (#12136 review round 2). A partial
+    # census still COMPARES (see the helper), so "the guards did not run" would
+    # be false — but which label is missing from the comparison is exactly what
+    # an operator has to know, and it is derivable here without a second return
+    # value: the usable keys are the ones that survived.
+    dropped_labels = (
+        sorted(set(map(str, raw_census)) - set(prev_label_counts))
+        if isinstance(raw_census, dict) else [])
     # ⛔ Only a PRESENT-and-unusable field warns: `prior.get("node_count")` is
     # `None` for a graph with no baseline at all (every new org), and `None != 0`
     # would log the corruption warning on EVERY sweep of every chronic-empty org
@@ -1402,11 +1420,14 @@ def _backup_graph(
         logger.warning(
             "baseline state for %s/%s is not readable (node_count=%r, "
             "label_counts=%r) — coerced to node_count=%d and %d usable label "
-            "counts; the baseline guards do not compare against an unreadable "
-            "value on THIS sweep, and the accepted sweep re-stamps a clean "
-            "census, so a drop landing in this sweep is NOT accused",
+            "counts (dropped: %s); the baseline guards do not compare against "
+            "an unreadable value on THIS sweep, and the accepted sweep "
+            "re-stamps a clean census, so a drop landing in THIS sweep is NOT "
+            "accused. A DROPPED label is not compared this sweep — the "
+            "remaining labels still are",
             org_id, graph_id, prior.get("node_count"),
-            prior.get("label_counts"), prev_node_count, len(prev_label_counts))
+            raw_census, prev_node_count, len(prev_label_counts),
+            ", ".join(dropped_labels) or "none")
 
     # ── #12136: WHICH content definition produced the baseline census this
     # sweep is about to compare against. Stamped on every accepted run and

@@ -1053,16 +1053,20 @@ change.
   AND raise the rest) is tracked in #14956.
 A baseline whose `state.json` is **not readable** — an unparsable object, a
 non-dict `node_count`/`label_counts`, or non-numeric / bool / negative /
-`Infinity` counts — is *coerced* rather than raised on: `node_count` reads as 0 and an
-unreadable census as no census, because a raise makes that graph return
-`status: error` on **every** sweep with no state write (a graph that never backs
-up again). This is a **one-sweep blind spot, not a repair**: with no usable
-census the per-label guard does not run, and an accepted sweep re-stamps the
-post-drop census, so a drop landing in that sweep is neither accused nor kept
-(the #14956 class). The sweep logs a WARNING naming the org/graph and both raw
-values, so a coerced baseline is visible in the app log rather than looking like
-a clean acceptance — grep it (`baseline state for … is not readable`) when a
-graph's incidents and its state disagree. It fires only when a value was
+`Infinity` counts — is *coerced* rather than raised on, because a raise makes that
+graph return `status: error` on **every** sweep with no state write (a graph that
+never backs up again). The coercion is **per field and per entry**:
+`node_count` falls back to 0, and each unusable **census entry is dropped while
+the usable ones are kept and still compared** — one corrupt label must not buy
+silence for a real drop on every healthy label in that sweep (it did, on an
+earlier revision of #12136). What remains is a **one-sweep blind spot on the
+dropped entries only, not a repair**: a dropped label is not compared that sweep,
+and an accepted sweep re-stamps the post-drop census, so that label's drop is
+neither accused nor kept (the #14956 class). The sweep logs a WARNING naming the
+org/graph, both raw values **and the dropped labels**, so a coerced baseline is
+visible in the app log rather than looking like a clean acceptance — grep it
+(`baseline state for … is not readable`) when a graph's incidents and its state
+disagree. It fires only when a value was
 **present and could not be made usable**: an absent baseline (a new org, or one
 whose every sweep has fired so far), a healthy `node_count: 0` (the re-baseline
 of an empty graph) and a *numeric string* (`"42"`, which coerces without losing

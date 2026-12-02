@@ -1737,9 +1737,14 @@ def test_sweep_nonpositive_census_entry_is_dropped_loudly(
     `query_label_counts` only ever emits counts > 0, so a negative entry cannot
     be real — and keeping it made `_check_per_label_drift` skip that label
     silently (`if prev_n <= 0: continue`), the invisible variant of the blind
-    spot the coercion exists to make visible. Dropping the whole census routes it
-    through the same WARNING as any other unusable baseline, and the accepted
-    sweep re-stamps a clean one.
+    spot the coercion exists to make visible. The entry is DROPPED and the
+    condition routes through the same WARNING as any other unusable baseline; the
+    accepted sweep re-stamps a clean census.
+
+    This test's baseline carries ONLY the corrupt label, so the drop leaves no
+    census to compare and the sweep is accepted — the sibling test below pins the
+    other half of the rule, that a corrupt entry does not take a HEALTHY label's
+    comparison down with it (review round 2).
 
     Both boundary values are pinned (`-1` and `0`): the rule is `<= 0`, and a
     mutation to `< 0` would reinstate the silent skip for the LIKELIEST corrupt
@@ -1767,6 +1772,61 @@ def test_sweep_nonpositive_census_entry_is_dropped_loudly(
             "a corrupt census must be reported, not silently un-compared"
         assert read_graph_state(store, "team_x", "default")["label_counts"] == \
             {"Point": 1}
+
+
+@pytest.mark.parametrize("bad_count", [-1, 0, "nope", None, True])
+def test_sweep_corrupt_census_entry_does_not_hide_a_healthy_labels_drop(
+        shared_proj, caplog, bad_count):
+    """#12136 (review round 2): one corrupt entry must not un-compare the rest.
+
+    The coercion used to drop the WHOLE census on the first bad entry, and an
+    accepted sweep re-stamps the post-drop census — so a single corrupt label
+    bought silence for a REAL drop on every healthy label in that same sweep.
+    Measured on the old code: `{"Point": 40, "X": 0}` with `Point` down to 1
+    backed up and advanced the baseline, accusing nothing.
+
+    Now the corrupt entry is dropped, the warning NAMES it, and `Point` is still
+    compared — so the drop fires. This test fails on the whole-census rule in
+    either direction (drop-everything keeps the archive; skipping the guard
+    silently loses the incident).
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 40, "X": bad_count},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+
+        # (1) The HEALTHY label's real drop is still accused.
+        assert org_res["status"] == "data_loss_candidate", org_res
+        incident = [i for i in res["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE"]
+        assert len(incident) == 1, res["incidents"]
+        assert "Point" in incident[0]["detail"]["label_breaches"]
+        assert "X" not in incident[0]["detail"]["label_breaches"]
+
+        # (2) …and the sweep SAYS the census was partial, naming the dropped
+        #     label — a partial comparison must not read as a clean one.
+        corruption = [r.getMessage() for r in caplog.records
+                      if "is not readable" in r.getMessage()]
+        assert corruption, "the corrupt entry must be reported"
+        assert "dropped: X" in corruption[0], corruption[0]
+
+        # (3) The archive is DELETED (a fire), i.e. the guard did not merely
+        #     warn while waving the drop through.
+        assert not list_backups(store, "team_x", "default")
 
 
 def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
