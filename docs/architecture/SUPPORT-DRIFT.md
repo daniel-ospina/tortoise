@@ -355,15 +355,21 @@ says *"nothing moved"* while the business changed.
    treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
    moved"*.
 2. **The arrow must be wired as the SOURCE, and exactly one.** An `IMPL` is operator-mediated and **directional**:
-   `(source)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL]->(target)`, where `input_ids[0]` is the source. A
-   segment wired at index ≠ 0 is refused by the renumbering guard, and a **direct** `:Object`→`:Object` `IMPL` edge
-   additionally requires `op_type IS NULL` on both endpoints. So *"I linked them"* is not sufficient — **the link
-   must be the first input of an operator**.
-3. **Level-matching cuts both ways.** `phi_impl = exp(-w·(c_a − c_b)²)` pulls the target toward the source's
-   **level** — which §3.5 already uses to explain why a `Beta(1,1)` source drags a 0.9 target *down*. The same
-   arithmetic pushes a **strong downstream node back up onto a weakened upstream one**: the fall is not guaranteed
-   to be visible at the far end, because the strong end is also evidence *for* the weak one. So *"the feature's
-   confidence fell"* is a **measurement**, not a deduction — which is why §7 must measure it rather than infer it.
+   `(source)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(target)`. Inputs are ordered by `idx`, so
+   `input_ids[0]` **is** the source — a segment wired at any other index is not refused, it is simply a **target**.
+   What *is* refused is the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped) and the
+   direction is **not** bidirectional, the `source_stripped` guard drops the whole factor rather than renumber a
+   live target into the source slot and invert the arrow (`ep.py:2343-2363`). And a **direct** `:Object`→`:Object`
+   `IMPL` edge — no operator at all — additionally requires `op_type IS NULL` on both endpoints (`_non_operator`,
+   `ep.py:152-198`). So *"I linked them"* is not sufficient — **the link must be the first input of an operator**.
+3. **Level-matching is symmetric in the potential but direction-gated in the message.** `phi_impl =
+   exp(-w·(c_a − c_b)²)` pulls the target toward the source's **level** — which §3.5 already uses to explain why a
+   `Beta(1,1)` source drags a 0.9 target *down*. The factor charges **both** corners, so a strong downstream node
+   also pushes a weakened upstream one back **up** — **but only where a back-message may flow**: `->` is forward
+   only, `<-` backward only, `<->` and an **absent** direction both ways, `-` neither (`direction_flows`,
+   `live.py:1561-1578`). So a one-way chain does **not** damp the fall from its strong end and a bidirectional one
+   does; *"the feature's confidence fell"* is therefore a **measurement**, not a deduction, and **which** of the
+   two you get is a property of the wiring. That is why §7 must measure it rather than infer it.
 
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
@@ -668,17 +674,17 @@ here; whether it arrives automatically on every read or only on request is §4.5
                                                                         //   decision, not a wording fix).
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
   "since_basis": "commitment" | "first-observation",   // what "since" dates — see below, and it is never
-                                                                      //   upgraded to "commitment" after the fact
+                                                       //   upgraded to "commitment" after the fact
   "moved":  -0.42,                             // the change in this node's confidence since "since"
   "chain": [                                    // the link that moved, and what it moved through
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:feature", "mean_then": 0.82, "mean_now": 0.31},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
-  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers actually rest
-                                                    //   on (§4.2's ep_state rules). "unknown-chain" is §2.5.1's
-                                                    //   silently-defeated chain — report the finding, never
-                                                    //   "nothing moved".
+  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on (§4.2's
+                                                                         //   ep_state rules). "unknown-chain" is
+                                                                         //   §2.5.1's silently-defeated chain —
+                                                                         //   report the finding, never "nothing moved".
 }
 ```
 
