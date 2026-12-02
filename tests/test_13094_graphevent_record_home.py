@@ -297,6 +297,39 @@ def test_a_mirror_missing_both_a_tenant_and_a_dsn_names_the_tenant_first(monkeyp
     assert len(recorded) == 1 and recorded[0]["stage"] == "no_tenant"
 
 
+def test_an_armed_mirror_with_a_malformed_dsn_names_malformed_dsn_not_unarmed(
+        monkeypatch):
+    """The third name in `.env.example`'s mapping: SET-but-unusable is not MISSING.
+
+    The precedence row above pins which name wins when TWO things are missing;
+    this pins the name a DSN gets when it is PRESENT and wrong. `record_dsn()`
+    returns `None` for an absent/blank value and RAISES `RecordWriteError` for a
+    configured-but-unusable one (wrong scheme, whitespace, no host), and
+    `mirror_event` files those two outcomes under different stages
+    (`event_record.py:300-306`). Calling a misconfigured DSN `unarmed` would send
+    an operator to a variable that is set — the same wrong-variable defect the
+    precedence row exists to prevent, one branch over — and `.env.example`'s
+    paragraph claims the distinction outright, so it must be a statement about
+    the code rather than a comment. Swapping `"malformed_dsn"` for `"unarmed"`
+    in that except-branch reddens this row and nothing else.
+    """
+    with _arm(monkeypatch, dsn="mysql://u:p@127.0.0.1:3306/record"):
+        outcome = er.mirror_event(1, "PointAdded", "ev-malformed", {"a": 1},
+                                  ts="2026-12-01T00:00:00+00:00")
+    assert outcome.status == er.REFUSED
+    assert outcome.refusal == "malformed_dsn", (
+        "a DSN that is SET but unusable is `malformed_dsn`; `unarmed` would tell "
+        "the operator a variable is missing while it is present and wrong")
+    detail = outcome.detail or ""
+    assert "TORTOISE_RECORD_DSN" in detail, (
+        "the refusal must name the variable to fix, not the mirror's decline")
+    assert "127.0.0.1" not in detail and "mysql" not in detail.split("must start")[0], (
+        "a refused DSN is secret material: the detail may carry its fingerprint "
+        "and the required scheme, never the value")
+    recorded = er.deficits()
+    assert len(recorded) == 1 and recorded[0]["stage"] == "malformed_dsn"
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 2. The mirror's row: five node properties, in the store's own identity order
 # ════════════════════════════════════════════════════════════════════════════
