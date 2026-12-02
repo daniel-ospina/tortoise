@@ -1274,21 +1274,59 @@ def _entry_validation_error(entry: dict) -> str | None:
 
 
     def _url_parts(value: object):
-        """`urlsplit` for an absolute http(s) URL, else `None` — pi's `URL.canParse`."""
+        """`urlsplit` for a URL pi's `new URL()` accepts, else `None`.
+
+        ⛔ `str.startswith(("http://", "https://"))` WAS NOT A MIRROR OF
+        `URL.canParse` + protocol, and it diverged in BOTH directions (round 5, P1 —
+        measured against pi's real validator, not against prose):
+
+        * pi REJECTS `https://`, `http://`, `https://:8000/mcp`,
+          `http://localhost:abc/mcp` and any URL with a space in the authority; the
+          `startswith` test accepted all five, so an entry pi DROPS graded as a
+          loadable config — `resolves-unprobed` and then `OK` under `--live`.
+        * pi ACCEPTS `HTTPS://example.test/mcp`, `https:example.test/mcp` and
+          `https:/example.test/mcp` (JS normalises special-scheme URLs); the
+          `startswith` test rejected all three — a false DOWN on a config pi
+          connects.
+
+        So the check is a PARSE (scheme + non-empty authority + a castable port) and
+        the authority-less spellings JS normalises are normalised here too. Returns
+        the parsed parts, or `None` for anything pi would refuse.
+        """
         if not isinstance(value, str):
             return None
         try:
             parts = urllib.parse.urlsplit(value)
         except ValueError:
             return None
-        if parts.scheme not in ("http", "https") or not parts.netloc:
+        if parts.scheme.lower() not in ("http", "https"):
+            return None
+        if not parts.netloc:
+            # JS normalises `https:host/path` and `https:/host/path` to the authority
+            # form; `urlsplit` reads them as an opaque path. Re-split with `//`.
+            rest = value.split(":", 1)[1] if ":" in value else ""
+            try:
+                parts = urllib.parse.urlsplit(
+                    parts.scheme + "://" + rest.lstrip("/"))
+            except ValueError:
+                return None
+        netloc = parts.netloc
+        if not netloc or parts.hostname is None:
+            return None
+        if any(ch.isspace() for ch in netloc):
+            return None          # `new URL("https:// example.test")` throws
+        try:
+            # `.port` raises ValueError on a non-numeric or out-of-range port; the
+            # value itself is not needed here, only the parse.
+            _ = parts.port
+        except ValueError:
             return None
         return parts
 
     def _loopback_redirect(value: object) -> bool:
         """pi's `isLoopbackRedirectUri`: http, a loopback host, no query, no fragment."""
         parts = _url_parts(value)
-        return (parts is not None and parts.scheme == "http"
+        return (parts is not None and parts.scheme.lower() == "http"
                 and parts.hostname in ("localhost", "127.0.0.1", "::1")
                 and not parts.query and not parts.fragment)
 
@@ -1325,7 +1363,18 @@ def _entry_validation_error(entry: dict) -> str | None:
             if not _loopback_redirect(callback):
                 return ("oauth.callbackUrl must be an http URI on localhost, "
                         "127.0.0.1, or [::1] without query or fragment")
-            callback_port = urllib.parse.urlsplit(callback).port
+            # ⛔ REACHED ONLY WHEN `_loopback_redirect` PASSED, and it now rejects a
+            # non-numeric port itself (`urlsplit().port` raises) — but the cast is
+            # guarded anyway (round 5, P1): `http://localhost:8O08/callback` (letter
+            # `O` for zero) reached an unguarded `.port` read and took `mcp-status`
+            # and `onboard` down with a ValueError traceback instead of grading
+            # `entry-invalid`. A VERDICT, never a traceback, is this module's
+            # deliverable, and neither command wraps `check` in a boundary.
+            try:
+                callback_port = urllib.parse.urlsplit(callback).port
+            except ValueError:
+                return ("oauth.callbackUrl must be an http URI on localhost, "
+                        "127.0.0.1, or [::1] without query or fragment")
             if callback_port and port is not None and callback_port != port:
                 return "oauth.callbackUrl and oauth.callbackPort name different ports"
         registration = value.get("clientRegistration")
@@ -1344,8 +1393,8 @@ def _entry_validation_error(entry: dict) -> str | None:
         if metadata is not None:
             parts = _url_parts(metadata)
             if parts is None or not (
-                    parts.scheme == "https"
-                    or (parts.scheme == "http" and parts.hostname in (
+                    parts.scheme.lower() == "https"
+                    or (parts.scheme.lower() == "http" and parts.hostname in (
                         "localhost", "127.0.0.1", "::1"))):
                 return ("oauth.authServerMetadataUrl must be an https URL, or http on "
                         "localhost, 127.0.0.1, or [::1]")
@@ -1372,7 +1421,12 @@ def _entry_validation_error(entry: dict) -> str | None:
         return "legacy SSE transport is not supported; use the streamable HTTP URL"
     url_value = entry.get("url")
     if isinstance(url_value, str) and kind in (None, "http", "streamable-http"):
-        if not url_value.startswith(("http://", "https://")):
+        # ⛔ A PARSE, NOT A PREFIX TEST (round 5, P1): `startswith(("http://",
+        # "https://"))` accepted `https://` and `https://:8000/mcp`, which pi's
+        # `URL.canParse` REFUSES — an entry pi DROPS graded as loadable — and rejected
+        # `HTTPS://host/mcp` and `https:host/mcp`, which pi ACCEPTS, i.e. a false DOWN
+        # on a config pi connects. `_url_parts` is the one mirror of that test.
+        if _url_parts(url_value) is None:
             return "url must be an http or https URL"
         if "headers" in entry and not _string_record(entry["headers"]):
             return "headers must map names to strings"
@@ -1384,10 +1438,18 @@ def _entry_validation_error(entry: dict) -> str | None:
             if not isinstance(auth, dict) or not isinstance(auth.get("provider"), str) \
                     or not auth.get("provider"):
                 return "auth.provider must be a provider name"
-            if url_value.startswith("http://"):
-                host = url_value.split("//", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
-                if host not in ("localhost", "127.0.0.1", "[::1]"):
-                    return "auth requires an https URL, or http on loopback"
+            # ⛔ HOSTNAME, NOT A STRING SPLIT (round 5, P2). pi compares
+            # `new URL(url).hostname` to LOOPBACK_HOSTS; the split version
+            # (`split("//")…rsplit(":")`) broke on `[::1]` (→ `"["`), on
+            # `http://LOCALHOST:8000/mcp` (case) and on `http://u:p@localhost:8000/mcp`
+            # (userinfo), so a working loopback+auth entry was a false DOWN — the
+            # module's own stated worse error, on shapes two other helpers in this
+            # file already carry bracket-aware fixes for.
+            parts = _url_parts(url_value)
+            if parts is not None and parts.scheme.lower() == "http" \
+                    and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+                return ("auth requires an https URL, or http on localhost, "
+                        "127.0.0.1, or [::1]")
         return None
     command = entry.get("command")
     if isinstance(command, str) and kind in (None, "stdio"):
@@ -1478,7 +1540,19 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
             # entry stays live. Adopting a rejected entry read a working install as
             # `no-credential`/`command-missing`/`entry-invalid` and aimed its fix at
             # the project file.
-            rejected = _entry_validation_error(top_entry) is not None
+            #
+            # ⛔ AND A PROJECT ENTRY MAY NOT DECLARE A CREDENTIAL PROVIDER (round 5,
+            # P2). `dist/extensions/mcp/config.js` refuses it in its own
+            # `scope === "project" && "url" in config && config.auth` arm, AFTER the
+            # validator — "auth is only allowed in the global mcp.json" — and drops the
+            # entry, exactly like a validation error. Measured before this clause, on a
+            # TRUSTED project: a global entry with `headers` beside a project entry with
+            # `auth` graded `no-credential` DOWN with `source=<project file>`, while pi
+            # dropped the project entry and connected the GLOBAL one — a false DOWN
+            # naming the wrong layer, which is the misattribution this module exists to
+            # remove.
+            rejected = (_entry_validation_error(top_entry) is not None
+                        or ("url" in top_entry and "auth" in top_entry))
             layers = layers[-1:] if rejected else layers[:1]
         else:
             # OVERRIDE: applied ATOMICALLY. pi refuses the whole override — and keeps

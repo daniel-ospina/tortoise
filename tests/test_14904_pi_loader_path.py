@@ -727,14 +727,29 @@ def test_a_value_pi_REJECTS_is_a_DOWN_not_a_green(project, tmp_path, monkeypatch
     # differs while the verdict is still DOWN at exit 1. Asserting ENTRY_INVALID for
     # these would pin an ORDER the module never promised; asserting nothing would
     # leave the green-able class uncovered.
-    for field, bad in (("url", "ftp://example.test/mcp"), ("url", "not-a-url")):
-        entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
-        entry[field] = bad
+    # ⛔ `str.startswith(("http://", "https://"))` WAS NOT A MIRROR of pi's
+    # `URL.canParse` + protocol (round 5, P1). Every spelling below is REJECTED by
+    # pi's `new URL()` and was ACCEPTED by the prefix test, so the entry pi DROPS
+    # graded as a loadable config: measured `resolves-unprobed` (exit 3) and then
+    # `OK … tools registered` under `--live`. The CLASS here is `no-credential`
+    # rather than `entry-invalid` because an entry declaring `url` is classified as an
+    # HTTP shape BEFORE the validator runs — the order is not promised, the DOWN is.
+    # A shape pi accepts is covered in the LEGAL table of the oauth arm below.
+    # ⛔ A PURE URL ENTRY, with a credential so the credential arm cannot mask the
+    # verdict: `{type: "stdio", command: …}` makes pi IGNORE `url` entirely (its
+    # validator only looks at `url` when `type` is absent/http/streamable-http), so
+    # setting `url` on the stdio bridge entry grades a shape pi accepts.
+    for bad in ("ftp://example.test/mcp", "not-a-url", "https://", "http://",
+                "https://:8000/mcp", "http://localhost:abc/mcp",
+                "https:// example.test/mcp"):
+        entry = {"url": bad, "headers": {"Authorization": "Bearer t"}}
         (home / ".pi" / "agent" / "mcp.json").write_text(
             json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
         verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
         assert verdict.exit_code == 1 and not verdict.ok, (
-            f"pi cannot load `{field}: {bad!r}` — got {verdict.line()}")
+            f"pi cannot load `url: {bad!r}` — got {verdict.line()}")
+        assert verdict.status == mcp_selfcheck.ENTRY_INVALID, (
+            f"pi DROPS `url: {bad!r}` — got {verdict.line()}")
 
     # The same entry with a LEGAL eager value is NOT rejected — the arm grades the
     # value, not the field's presence: `exposure` is exactly what this lane WRITES.
@@ -1821,6 +1836,12 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
                    "callbackUrl": "http://localhost:8080/other"}},
         {"oauth": {"authServerMetadataUrl": "http://example.test/m"}},
         {"oauth": {"authServerMetadataUrl": "not-a-url"}},
+        {"oauth": {"authServerMetadataUrl": "https://example.test:abc/m"}},
+        # ⛔ THE LETTER `O` FOR ZERO USED TO CRASH, not grade (round 5, P1):
+        # `urlsplit(...).port` raises ValueError and neither `mcp-status` nor
+        # `onboard` wraps `check` in a boundary, so the run died with a traceback
+        # instead of reporting `entry-invalid`.
+        {"oauth": {"callbackUrl": "http://localhost:8O08/callback"}},
     ]
     for extra in rejected:
         entry = {**base, **extra}
@@ -1840,6 +1861,18 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
                    "callbackUrl": "http://localhost:8080/callback"}},
         {"oauth": {"authServerMetadataUrl": "https://example.test/m"}},
         {"oauth": {"authServerMetadataUrl": "http://localhost/m"}},
+    ]
+    # ⛔ …AND EVERY URL SPELLING pi ACCEPTS BUT A PREFIX TEST DOES NOT (round 5, P1).
+    # `new URL()` normalises these; rejecting them was a false DOWN on a config pi
+    # connects — the module's own stated worse error.
+    legal += [
+        {"url": "HTTPS://example.test/mcp"},
+        {"url": "https:example.test/mcp"},
+        {"url": "https:/example.test/mcp"},
+        {"url": "http://[::1]/mcp", "auth": {"provider": "p"}},
+        {"url": "http://[::1]:8000/mcp", "auth": {"provider": "p"}},
+        {"url": "http://LOCALHOST:8000/mcp", "auth": {"provider": "p"}},
+        {"url": "http://u:p@localhost:8000/mcp", "auth": {"provider": "p"}},
     ]
     for extra in legal:
         entry = {**base, **extra}
