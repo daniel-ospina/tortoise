@@ -1435,17 +1435,30 @@ def _backup_graph(
     # DATA_LOSS_CANDIDATE, never skipped as steady-0", i.e. the code did the one
     # thing its own signal said it would not. ANY recorded census counts as
     # content, usable or not.
-    # ⛔ KEY PRESENCE, not truthiness (#12136 review round 8): the census arm
-    # first tested `bool(raw_census)`, which is False for the FALSY-but-present
-    # shapes `{"label_counts": null | [] | 0 | "" | false}` — so those skipped a
-    # total wipe as `empty_skipped` while the `elif unusable_fields` warning
-    # fired and closed by promising the incident the code then did not file (the
-    # same contradiction round 5 fixed for the truthy half). `{}` was silent on
-    # both. The rule the comment above states — ANY recorded census counts as
-    # content, usable or not — is presence, and no writer in the tree omits the
-    # key, so every such state is out-of-band anyway.
+    # ⛔ RECORDED CONTENT or AN UNREADABLE CENSUS — never bare key presence
+    # (#12136 review rounds 5, 8, 9). Three shapes, three answers:
+    #   • `{"Point": 10}` — records content                       ⇒ present.
+    #   • `null` / `[]` / `0` / `""` / `false` — present but coerces to ZERO
+    #     usable entries and DROPS them (`census_usable` False), so the prior
+    #     total is genuinely unknown ⇒ present.
+    #   • `{}` — the coercer certifies it as COMPLETE and empty (`({}, [])`, so
+    #     `census_usable` True, nothing dropped): it records no content, exactly
+    #     like an absent key ⇒ silent. Treating presence alone as "present"
+    #     manufactured a DATA_LOSS_CANDIDATE on a healthy empty graph, hourly,
+    #     while the corruption warning called a complete census "not readable".
+    # No writer in the tree omits `node_count`, so all of these are out-of-band
+    # states — which is the surface this whole coercion family exists for.
     node_count_unreadable = not node_count_usable and (
-        "node_count" in prior or "label_counts" in prior)
+        "node_count" in prior
+        # RECORDED content (>=1 census entry)…
+        or bool(raw_census)
+        # …or a census that IS present and CANNOT be read: `null` / `[]` / `0` /
+        # `""` / `false` coerce to zero usable entries, so a prior total is
+        # genuinely unknown for them — unlike `{}`, which the coercer certifies
+        # as complete and empty (nothing was dropped), where an accusation would
+        # be manufactured on a healthy empty graph and re-fire hourly (#12136
+        # review round 9).
+        or ("label_counts" in prior and not census_usable))
     unusable_fields = (
         node_count_unreadable
         or ("label_counts" in prior and not census_usable))

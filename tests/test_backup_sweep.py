@@ -1858,12 +1858,12 @@ def test_sweep_census_only_baseline_counts_as_present(shared_proj):
         assert inc["detail"]["previous"] is None, inc["detail"]
 
 
-@pytest.mark.parametrize("census", [None, [], 0, "", False, {}])
+@pytest.mark.parametrize("census", [None, [], 0, "", False])
 def test_sweep_falsy_census_is_still_a_recorded_baseline(shared_proj, census):
     """#12136 (review round 8): a FALSY but PRESENT census is still a baseline.
 
     The arm tested `bool(raw_census)`, so `{"label_counts": null | [] | 0 | ""
-    | false}` — and `{}` — read as "no prior total": an empty graph returned
+    | false}` read as "no prior total": an empty graph returned
     `empty_skipped` with no incident, forever (that branch returns before the
     state write). Four of those shapes ALSO fired the `elif unusable_fields`
     warning, whose closing line promises "An unreadable prior COUNT on a 0-node
@@ -1891,6 +1891,37 @@ def test_sweep_falsy_census_is_still_a_recorded_baseline(shared_proj, census):
         assert inc["detail"]["previous"] is None, inc["detail"]
         assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
         assert inc["detail"]["drop_pct"] is None, inc["detail"]
+
+
+def test_sweep_empty_census_object_is_silent_not_corrupt(shared_proj, caplog):
+    """#12136 (review round 9): `{"label_counts": {}}` is COMPLETE, not corrupt.
+
+    It differs from the falsy shapes above in the one way that matters: the
+    coercer returns `({}, [])` — zero usable entries AND zero dropped, i.e. a
+    readable census that records no content, exactly like an absent key. Key
+    PRESENCE as the test therefore manufactured a `DATA_LOSS_CANDIDATE` (with
+    `previous_unreadable`) on a healthy empty graph that re-fired hourly, while
+    the corruption warning called a complete census "not readable … dropped:
+    none". The shape no writer emits (both persist `node_count` alongside), so
+    this pins the out-of-band reading an operator would hand-write for "nothing
+    here".
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"label_counts": {}}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped", (
+            res["results"]["team_x"])
+        assert res["incidents"] == [], res["incidents"]
+        assert not [r for r in caplog.records if "not readable" in r.getMessage()]
 
 
 def test_sweep_unusable_census_only_baseline_counts_as_present(shared_proj):

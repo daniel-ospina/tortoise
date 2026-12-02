@@ -1086,7 +1086,10 @@ the graph silently on **every** later sweep — a total wipe that files nothing,
 forever, and is invisible to `graph_error_streaks` because `empty_skipped` is not
 `error`. **Absent** is still silent (a new org with no baseline): only a value
 that is PRESENT and unreadable — a bad field or a bad object — is a possible
-loss. ⚠️ The corrupt `state.json` stays in place until an operator re-baselines
+loss. "Unreadable" is a property of the VALUE, not of the key: a census the
+coercer certifies as complete and empty (`label_counts: {}`) records nothing,
+so it reads as absent and stays silent, while `null` / `[]` / `0` / `""` /
+`false` drop entries and therefore make the prior total genuinely unknown. ⚠️ The corrupt `state.json` stays in place until an operator re-baselines
 (a fire never writes state), so the incident repeats by design.
 The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is
