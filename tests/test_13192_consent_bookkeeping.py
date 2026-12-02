@@ -144,7 +144,8 @@ _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::en
 #: converged once the *predicate* was written down once, with a decision table.
 #:
 #: WHAT IS GRADED — a state TERM is a CLAIM unless a negator governs it in its own
-#: clause (`;`, `,`, ` — `, `and` — the boundaries of the assertion it belongs to):
+#: clause (the boundaries are the `_CLAUSE_BREAK` set below, and are NOT re-listed here:
+#: a second copy of that list is the drift class this file keeps recording):
 #:
 #:   text                                         | graded as
 #:   ---------------------------------------------|---------------------------
@@ -176,14 +177,25 @@ _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::en
 #: state the code EMITS, not a better regex.
 _STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
 _NEGATOR = re.compile(
-    r"\b(no|not|nothing|nobody|never|neither|nor|without|rather|cannot|can't|instead)\b")
+    r"\b(no|not|nothing|nobody|never|neither|nor|without|rather|cannot|can't)\b")
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
 #: the guard's OPEN and went GREEN (measured). The assertion a state word belongs to does
 #: not cross a bracket.
 _CLAUSE_BREAK = re.compile(
-    r";|,|\s+—\s+|\b(?:and|but|so|which|while|yet|whereas|leaving|then)\b|[()]")
+    r";|,|\s+—\s+|\b(?:and|but|so|which|while|yet|whereas|leaving|then|instead)\b|[()]")
+#: ⛔ `instead` IS HERE, NOT IN `_NEGATOR` (#14969 review round 8). It INTRODUCES a new
+#: assertion (`no note is recorded; instead the issue stays OPEN`) rather than denying
+#: one, so as a negator it excused the OPEN that follows it — the same shape `but` and
+#: `so` were moved here for, one word over. ⛔ `nothing` and `rather` STAY negators while
+#: they are the only thing keeping two CORRECT forms green (`nothing is closed by it`,
+#: `UNVERIFIED rather than OPEN` — both in the decision table above), so when they bind a
+#: VERB instead (`nothing prevents the issue staying OPEN`, `we would rather leave the
+#: issue OPEN`) they are a STATED RESIDUAL, not a fix: separating a negated verb from the
+#: state it fails to deny is parsing, and five rounds of regex refinement in this file
+#: each closed one bypass and opened a false block. The trigger to revisit is a state the
+#: CODE emits, not a better regex.
 #: ⛔ AN ESCAPE CONNECTIVE IS A CLAUSE BOUNDARY. "A negator governs it" is not "a negator
 #: is present before it": with the boundary set stopping at `and`, the `not` in `did NOT
 #: confirm` (which negates CONFIRM) excused every later state term, so six AT mutants and
@@ -621,8 +633,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"this pin grades the wrong clause: {head[1]!r}")
         at = tail[0]
         # ⛔ THE MECHANISM, STATED ONCE: remove ONLY a TRUE SUB-CASE GUARD — a
-        # parenthetical that opens with a conditional AND carries a negation
-        # ("if it did not land …"). Everything else is GRADED, never deleted.
+        # conditional that either states no OPEN at all, or states it only after a
+        # negator ("if it did not land …"). Everything else is GRADED, never deleted.
         # ⛔ Three earlier forms of this pin each failed a fresh review, and the reason
         # was always the same: they removed or enumerated TEXT instead of grading the
         # CLAIM. Recorded, because each failure is a distinct bypass and the next editor
@@ -680,6 +692,23 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
 
         unguarded = _true_sub_case.sub(
             lambda m: " " if _is_true_sub_case(m.group(0)) else m.group(0), at)
+        # ⛔ THE SAME GUARD OUTSIDE PARENTHESES (#14969 review round 8). The conditional
+        # is legitimate in any form an author might write it, but the mechanism above is a
+        # PAREN pattern, so the em-dash and semicolon spellings of the SAME true sub-case
+        # (`… UNVERIFIED — if the PATCH landed, it is CLOSED and no later tick writes the
+        # record`) were graded on their `CLOSED` and FALSE-RED (measured on both). The
+        # clause form is adjudicated by the SAME `_is_true_sub_case` rule, so the two
+        # spellings cannot disagree — which is what "one predicate" has to mean.
+        _COND_START = re.compile(r"(?i)^\s*(?:if|unless|when|where|otherwise)\b")
+
+        def _drop_conditional_clauses(text: str) -> str:
+            parts = re.split(r"(;|\s+—\s+)", text)
+            return "".join(
+                " " if (i % 2 == 0 and _COND_START.match(seg)
+                        and _is_true_sub_case(seg)) else seg
+                for i, seg in enumerate(parts))
+
+        unguarded = _drop_conditional_clauses(unguarded)
         # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
         # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
         # whole clause in one such paren left `unguarded` a single space and every later
