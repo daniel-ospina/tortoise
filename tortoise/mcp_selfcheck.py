@@ -603,6 +603,64 @@ def _pi_override_tokens(path: Path) -> list[str]:
 _UNDECIDED = object()
 
 
+def _expand_braces(pattern: str) -> list[str]:
+    """One level of minimatch's brace expansion, recursively for nested groups."""
+    match = re.search(r"\{([^{}]*)\}", pattern)
+    if match is None:
+        return [pattern]
+    out: list[str] = []
+    for alternative in match.group(1).split(","):
+        out.extend(_expand_braces(
+            pattern[:match.start()] + alternative + pattern[match.end():]))
+    return out
+
+
+def _glob_matches(subject: str, pattern: str) -> bool:
+    """Does ONE minimatch pattern match a slash-free resource name?
+
+    ⛔ NOT `fnmatch` (round 9, P1 fix, second cut). `fnmatch`'s `*` crosses `/` while
+    minimatch's does not, and it has no `**/`, braces or extglob — so `**/*`,
+    `**/builtin:mcp`, `{builtin,other}:mcp` and `builtin:@(mcp)` all matched under pi
+    and NOT here, which would have credited a builtin pi had excluded (the #14904
+    direction this module must never open). This translator implements the pieces pi's
+    own settings examples use, and every pattern it cannot translate answers "no
+    match", so the caller's conservative branch still decides DISABLED.
+    """
+    out: list[str] = []
+    index, length = 0, len(pattern)
+    while index < length:
+        char = pattern[index]
+        if pattern.startswith("**", index):
+            index += 2
+            if index < length and pattern[index] == "/":
+                index += 1
+                out.append("(?:.*/)?")      # `**/` matches ZERO or more segments
+            else:
+                out.append(".*")
+            continue
+        if char == "*":
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        elif char == "@" and index + 1 < length and pattern[index + 1] == "(":
+            close = pattern.find(")", index)
+            if close < 0:
+                return False
+            alternatives = pattern[index + 2:close].split("|")
+            out.append("(?:" + "|".join(re.escape(a) for a in alternatives) + ")")
+            index = close
+        else:
+            out.append(re.escape(char))
+        index += 1
+    return re.fullmatch("".join(out), subject) is not None
+
+
+def _pi_override_matches(pattern: str, subject: str) -> bool:
+    """Can a settings override pattern name this BUILTIN resource?"""
+    return any(_glob_matches(subject, alternative)
+               for alternative in _expand_braces(pattern))
+
+
 def _pi_builtin_state(tokens: list[str], name: str) -> object:
     """pi's answer for one BUILTIN from one settings list.
 
@@ -626,7 +684,22 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
     for token in tokens:
         subject = token[1:].strip()
         if token.startswith("!"):
-            if subject:
+            # ⛔ A `!` TOKEN ANSWERS ONLY WHEN IT CAN MATCH THIS BUILTIN (round 9, P1).
+            # Any non-empty `!` used to decide DISABLED, so a benign glob exclusion —
+            # `{"extensions": ["!**/*.test.ts"]}`, which pi's minimatch does NOT match
+            # against `builtin:mcp` — reported the built-in loader OFF. On a plain box
+            # that emptied `active_loaders`, `classify` answered `no-loader`, and
+            # `tortoise onboard --harness pi` REFUSED itself with "keep the built-in
+            # MCP support enabled, or install the `mcp-client` extension" — a remedy
+            # the user had already satisfied, writing nothing. Every form pi honours
+            # (`!**`, `!*`, `!builtin:*`, `!builtin:mcp`) still decides DISABLED, so no
+            # false green is added; a pattern that cannot name `builtin:<name>` simply
+            # contributes no answer.
+            # `name` arrives ALREADY qualified (`builtin:mcp`) from the one caller, so
+            # it is not re-prefixed here — doing that made the subject
+            # `builtin:builtin:mcp`, which no pattern matched, and an explicit
+            # `!builtin:mcp` read as "no answer" (a false credit).
+            if subject and _pi_override_matches(subject, name):
                 mentions = True
             continue
         if token[:1] not in ("+", "-"):
@@ -1350,7 +1423,14 @@ def _canonical_host(hostname: str, *, bracketed: bool = False) -> str | None:
     # base 8 — so a label that is all digits or `0x`-prefixed counts as a number here,
     # and the radix parse below is what may then fail.
     last = labels[-1]
-    ends_in_number = (last.isdigit() or last[:2].lower() == "0x")
+    # ⛔ ASCII-ONLY, because `str.isdigit()` IS NOT WHATWG's DIGIT TEST (round 9, P1).
+    # It is True for U+00B2, U+2460, U+2488 …, which `int()` then REFUSES — so
+    # `https://①/mcp` made `_ipv4_label` raise and took `classify`/`check` (and hence
+    # `mcp-status` and `onboard`) down with a ValueError TRACEBACK, while pi ACCEPTS
+    # that host and REJECTS `https://⒈/mcp`. WHATWG's step is an ASCII-digit test, and
+    # a non-ASCII label is the declared IDNA residual's business, not this rule's.
+    ends_in_number = ((last.isascii() and last.isdigit())
+                      or last[:2].lower() == "0x")
     if not ends_in_number:
         return host                  # a domain name
     numbers = [_ipv4_label(label) for label in labels]
@@ -1391,8 +1471,8 @@ def _ipv4_label(label: str) -> int | None:
     elif len(label) > 1 and label.startswith("0"):
         digits, base, valid = label[1:], 8, "01234567"
     else:
-        if not label or not label.isdigit():
-            return None
+        if not label or not label.isascii() or not label.isdigit():
+            return None              # ASCII digits only — see `ends_in_number`
         return int(label, 10)
     if not digits:
         return 0                      # WHATWG: an empty remainder is 0, not a failure
@@ -3577,6 +3657,12 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
     # rendering a green with no mention that the entry is lazy (#14897).
     probed.tier = static.tier
     probed.tier_source = static.tier_source
+    # ⛔ AND THE LOADER, which is the field that answers "is this the file that RUNS"
+    # (round 9, P2). It was carried on every STATIC verdict and dropped on every
+    # PROBED one, so `classify` said `pi-builtin` and `check(live=True)` — the default
+    # `mcp-status` uses — said `''` for the same file. The green path is exactly where
+    # that question matters.
+    probed.loader = static.loader
     # ⛔ THE ORIGIN IS PART OF THE TIER, NOT DECORATION. `tier_note()` falls back to
     # "inherited from {tier_source}" when the origin is empty, so a verdict rebuilt
     # here that carries `tier` + `tier_source` but NOT `tier_origin` re-attributes a

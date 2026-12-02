@@ -975,12 +975,27 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
     #14904 itself — write a file the running loader never opens, then green it.
 
     So the contract is the safe one, not the clever one: ONE override token anywhere in
-    the settings and this extension is not credited, so `tortoise onboard` targets the
-    BUILT-IN loader — whose file pi reads unless ITS token says otherwise. The install
-    still works, through a loader we can prove, and nothing is ever written for a loader
-    we merely guessed at. The cost is a false `loader-ignores-file` DOWN in the honest
-    direction when an UNRELATED extension is switched off, which is visible and cannot
-    produce a green.
+    the settings and THIS EXTENSION is not credited, so `tortoise onboard` targets the
+    BUILT-IN loader — whose file pi reads unless ITS OWN token says otherwise. The
+    install still works, through a loader we can prove, and nothing is ever written for
+    a loader we merely guessed at. The cost is a false `loader-ignores-file` DOWN in the
+    honest direction when an UNRELATED extension is switched off, which is visible and
+    cannot produce a green.
+
+    ⚠️ **NARROWED FOR THE BUILTIN** (round 9, P1 — a DELIBERATE change to the blanket
+    rule this test used to pin). The delegation half above is unchanged. What changed is
+    the BUILTIN's own answer: it used to be "any `!` token ⇒ the built-in is not
+    creditable either", and MEASURED that turned a benign exclusion into a dead end —
+    `{"extensions": ["!**/*.test.ts"]}` (a pattern pi's own minimatch cannot match
+    against `builtin:mcp`) emptied `active_loaders`, so `tortoise onboard --harness pi`
+    REFUSED ITSELF with "keep the built-in MCP support enabled, or install the
+    `mcp-client` extension" — a remedy the user had already satisfied — and wrote
+    nothing. A refusal whose stated fix is already done is the dead end this module's
+    header forbids. So a `!` token now answers for the builtin only when its pattern CAN
+    match `builtin:<name>`; every form pi honours (`!**`, `!*`, `!**/*`,
+    `!**/builtin:mcp`, `!{builtin,other}:mcp`, `!builtin:@(mcp)`) still decides
+    DISABLED, so no green is added — the conversion is a real (small) minimatch, and a
+    pattern it cannot translate answers "no match", which is the conservative branch.
     """
     home = _home_with_extension(tmp_path, monkeypatch)   # extension ON DISK
     for tokens in (["-extensions/mcp-client/index.ts"],
@@ -996,16 +1011,20 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
             json.dumps({"extensions": tokens}), encoding="utf-8")
         assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
             f"`{tokens}` cannot be resolved here, so the extension must not be credited")
-        # ⛔ ANY `!` TOKEN LEAVES THE BUILTIN UNDECIDED, AND UNDECIDED IS NOT CREDITED.
-        # pi resolves `!` with minimatch (`!**`, `!**/*`, `!{a,b}:mcp`, `!builtin:@(mcp)`
-        # all exclude `builtin:mcp`); `fnmatch` is a different dialect, and two review
-        # rounds in a row found the next construct it misses. So a `!` token means no
-        # creditable loader at all — a refusal the operator can see, never a green.
-        if any(token.startswith("!") for token in tokens):
-            assert mcp_selfcheck.active_loaders("pi", project) == (), tokens
-        else:
-            assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
-                "pi-builtin"], tokens
+        # ⛔ A `!` TOKEN ANSWERS FOR THE BUILTIN ONLY WHEN ITS PATTERN CAN MATCH IT
+        # (round 9 — see the docstring's NARROWED note). pi resolves `!` with
+        # minimatch, and `!**`, `!**/*`, `!{a,b}:mcp` and `!builtin:@(mcp)` all exclude
+        # `builtin:mcp`; `!extensions/mcp-client/index.ts`, `!*/index.ts` and `!*.ts`
+        # cannot (the builtin's resource string is slash-free), so pi keeps the
+        # built-in enabled there — and refusing the install on those was a dead end
+        # whose remedy the user had already satisfied.
+        forced_off = any(
+            token.startswith("!")
+            and mcp_selfcheck._pi_override_matches(token[1:], "builtin:mcp")
+            for token in tokens)
+        expected = [] if forced_off else ["pi-builtin"]
+        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == (
+            expected), tokens
 
     # The INSTALLER therefore writes the layer the BUILT-IN reads, never the extension's.
     (home / ".pi" / "agent" / "settings.json").write_text(
@@ -2123,3 +2142,89 @@ def test_the_no_loader_DOWN_names_the_AGENT_DIR_when_that_is_the_cause(
     disabled = mcp_selfcheck.check("pi", project_dir=project, live=False)
     assert disabled.status == mcp_selfcheck.NO_LOADER, disabled.line()
     assert "no MCP loader is enabled" in disabled.detail, disabled.detail
+
+
+def test_a_UNICODE_DIGIT_host_is_GRADED_not_a_traceback(project, tmp_path,
+                                                        monkeypatch):
+    """`str.isdigit()` is not WHATWG's digit test, and `int()` refuses what it admits.
+
+    ⛔ MEASURED (round 9, P1): `str.isdigit()` is True for U+00B2, U+2460, U+2488 …
+    while `int()` raises on them, so `https://①/mcp` in `<agentDir>/mcp.json` made
+    `_ipv4_label` raise and took `classify` AND `check` — hence `tortoise mcp-status`
+    and `tortoise onboard --harness pi` — down with a ValueError TRACEBACK, while pi
+    ACCEPTS that host. Neither command wraps `check` in a boundary, so the module's
+    "a VERDICT, never a traceback" promise was broken by a host nobody would call
+    exotic.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    for host in ("\u2460", "\u00b2", "\u2488", "a\u2461b"):
+        entry = {"url": f"https://{host}/mcp",
+                 "headers": {"Authorization": "Bearer t"}}
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        # The assertion is that this RETURNS. A raise fails the test with the traceback.
+        mcp_selfcheck.check("pi", project_dir=project, live=False)
+        mcp_selfcheck.classify("pi", project_dir=project)
+
+
+def test_a_BENIGN_extension_exclusion_does_not_disable_the_BUILTIN(
+        project, tmp_path, monkeypatch):
+    """A `!` glob that cannot name `builtin:mcp` must not answer for it.
+
+    ⛔ MEASURED (round 9, P1): ANY non-empty `!` token decided DISABLED, so
+    `{"extensions": ["!**/*.test.ts"]}` — which pi's own minimatch does NOT match
+    against `builtin:mcp` — reported the built-in loader OFF. On a plain box that
+    emptied `active_loaders`, `classify` answered `no-loader`, and
+    `tortoise onboard --harness pi` REFUSED itself with a remedy the user had already
+    satisfied ("keep the built-in MCP support enabled"), writing nothing.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    settings = home / ".pi" / "agent" / "settings.json"
+
+    # Patterns that cannot name the builtin contribute NO answer.
+    for benign in (["!**/*.test.ts"], ["!extensions/**"], ["!old-*"]):
+        settings.write_text(json.dumps({"extensions": benign}), encoding="utf-8")
+        assert mcp_selfcheck._pi_builtin_state(
+            mcp_selfcheck._pi_override_tokens(settings), "builtin:mcp") is None, benign
+        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)], benign
+        result = harness_onboard.write_config("pi", project)
+        # `wrote` is empty on the SECOND and third pass — the entry is already right —
+        # so the assertion is that the run neither refused nor failed to land the file.
+        assert not result.refusals, (benign, result.refusals)
+        assert result.wrote or result.planned, benign
+        assert (home / ".pi" / "agent" / "mcp.json").exists(), benign
+
+    # …and every form pi HONOURS still decides DISABLED, so no false green is added.
+    for disabling in (["!**"], ["!*"], ["!builtin:*"], ["!builtin:mcp"],
+                      ["-builtin:mcp"], ["-builtin:mcp", "+builtin:mcp"]):
+        settings.write_text(json.dumps({"extensions": disabling}), encoding="utf-8")
+        assert mcp_selfcheck._pi_builtin_state(
+            mcp_selfcheck._pi_override_tokens(settings), "builtin:mcp") is False, (
+            f"{disabling} must still disable the built-in")
+        assert mcp_selfcheck.active_loaders("pi", project) == (), disabling
+        refused = harness_onboard.write_config("pi", project)
+        assert not refused.wrote and refused.refusals, disabling
+
+
+def test_the_PROBED_verdict_still_names_the_LOADER(project, tmp_path, monkeypatch):
+    """`check(live=True)` — the `mcp-status` default — must carry `Verdict.loader`.
+
+    ⛔ MEASURED (round 9, P2): the probe branches carried `source`, `transport`,
+    `configs_read`, `tier`, `tier_source` and `tier_origin` from the static verdict but
+    NOT `loader`, so `classify` answered `pi-builtin` and `check(live=True)` answered
+    `''` about the same file — inverted from the question "is this the file that
+    RUNS", on exactly the path where a green is printed.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    harness_onboard.write_config("pi", project)
+    assert (home / ".pi" / "agent" / "mcp.json").exists()
+
+    static = mcp_selfcheck.classify("pi", project_dir=project)
+    assert static.loader == "pi-builtin", static.line()
+    # The bridge entry resolves but the live call cannot answer — the verdict is DOWN
+    # and must STILL name the loader that owns the file.
+    probed = mcp_selfcheck.check("pi", project_dir=project, live=True)
+    assert probed.loader == "pi-builtin", (
+        f"the probed verdict dropped the loader: loader={probed.loader!r} "
+        f"status={probed.status} line={probed.line()}")
