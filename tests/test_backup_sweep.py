@@ -3118,8 +3118,13 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
                            config=_config())
     assert res["results"]["team_x"]["status"] == "backed_up", res["results"]
     assert res["results"]["team_y"]["status"] == "error"
+    # The headline is deliberately NOT degraded by an org-level failure (see the
+    # `status` gate's comment); this pins that choice so it cannot drift quietly
+    # while `errors` says otherwise.
+    assert res["status"] == "backed_up", res["status"]
     assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
-                                   "errors": 1, "org_errors": 1}, res
+                                   "errors": 1, "org_errors": 1,
+                                   "orgs_attempted": 2}, res
     org_failures = [f for f in res["graph_failures"] if f.get("scope") == "org"]
     assert org_failures == [{"org_id": "team_y", "scope": "org",
                              "error": "graph-name resolution failed",
@@ -3128,10 +3133,63 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
     rolled = json.loads(store.download(OPS_STATE_KEY))
     assert rolled["graph_totals"]["errors"] == 1, rolled["graph_totals"]
     assert rolled["graph_totals"]["org_errors"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["orgs_attempted"] == 2, rolled["graph_totals"]
     assert rolled["graph_failures"] == org_failures, rolled["graph_failures"]
 
 
-def test_graph_level_rollup_shape_is_unchanged_by_org_errors(shared_proj):
+def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
+        shared_proj, monkeypatch):
+    """#12136 (review P2): the 20-slot `graph_failures` cap must not be eaten by
+    org-scope entries.
+
+    `graph_failures` is persisted as a capped list, and an org-level entry is
+    high-cardinality — one per failed org — so in result order a partial
+    control-plane failure fills every slot and pushes out each PER-GRAPH cause.
+    That is the only place a per-graph `error` survives (`_backup_graph`'s error
+    paths return without logging), so in result order a run with 24 org
+    failures plus one real graph failure persisted 20 org entries and no graph
+    cause at all, while `graph_totals.errors` still counted the graph failure.
+
+    This pins the fix: graph-scope entries sort ahead of org-scope ones, so no
+    number of org failures can displace a graph cause from the cap.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    # `team_x` sorts last, so it is the worst case for a result-ordered cap.
+    for i in range(24):
+        reg.query("CREATE (t:Team {id:$id, tier:'pro'})",
+                  params={"id": f"aaa{i:02d}"})
+
+    def fake_sweep_org(*args, **kwargs):
+        org_id = kwargs.get("org_id")
+        if org_id == "team_x":
+            return {"status": "error", "org_id": org_id, "graphs": {
+                "default": {"status": "error", "org_id": org_id,
+                            "graph_id": "default", "error": "graph dump failed",
+                            "streak": 1}}}
+        return {"status": "error", "org_id": org_id,
+                "error": "team lock busy past the timeout"}
+
+    monkeypatch.setattr(backup_sweep, "_sweep_org", fake_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["graph_totals"]["errors"] == 25, res["graph_totals"]
+    assert res["graph_totals"]["org_errors"] == 24, res["graph_totals"]
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    persisted = rolled["graph_failures"]
+    assert len(persisted) == 20, len(persisted)
+    # The P2: the single graph cause must survive the cap.
+    graph_entries = [f for f in persisted if f.get("scope") != "org"]
+    assert [f.get("graph_id") for f in graph_entries] == ["default"], persisted
+    # R3: a per-graph entry keeps its shape — no `scope` key, `graph_id` present.
+    assert "scope" not in graph_entries[0], graph_entries[0]
+    assert graph_entries[0]["org_id"] == "team_x"
+
+
+def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):
     """The sibling rule: `org_errors` is carried ONLY when it is non-zero.
 
     `graph_totals` has historical fixtures and a documented meaning for

@@ -2727,6 +2727,13 @@ def run_backup_sweep(
     # `errors`) stays byte-identical on a clean run.
     if org_errors:
         graph_totals["org_errors"] = org_errors
+        # `attempted` counts GRAPHS while `errors` counts graph+org UNITS, so a
+        # run with an org-level failure has two denominators and
+        # `errors / attempted` can read above 100% (measured shape: attempted
+        # 47, errors 68). Publish the org denominator beside the count so the
+        # ratio is recoverable from the object rather than from a code comment;
+        # conditional, so a clean run keeps the historical shape exactly.
+        graph_totals["orgs_attempted"] = len(results)
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
         _write_json(
             storage, OPS_STATE_KEY,
@@ -2737,7 +2744,21 @@ def run_backup_sweep(
                 "source": resolved_source,  # #2823: which control plane
                 "last_run_source": resolved_source,  # the same run, by definition
                 "graph_totals": graph_totals,
-                "graph_failures": graph_failures[:20],
+                "graph_failures": (
+                    # ⛔ SCOPE-AWARE ORDER BEFORE THE CAP (#12136 review P2): an
+                    # org-level entry is high-cardinality — one per failed org —
+                    # so in result order a partial control-plane failure fills all
+                    # 20 slots and pushes EVERY per-graph cause out. That is the
+                    # one place a per-graph error survives (`_backup_graph`'s error
+                    # paths return without logging), so losing it loses the cause
+                    # everywhere. Measured on this PR's own measured shape plus one
+                    # real graph failure: the old order persisted 20 org entries
+                    # and no graph cause; graph causes now sort first, so a
+                    # graph failure can never be displaced by org failures. The
+                    # clean-run shape is untouched (both lists empty).
+                    [f for f in graph_failures if f.get("scope") != "org"]
+                    + [f for f in graph_failures if f.get("scope") == "org"]
+                )[:20],
                 "graph_error_streaks": streaks,
             },
         )
