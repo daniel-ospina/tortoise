@@ -394,8 +394,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
 
         MUTANT that reverts this pin (MEASURED: GREEN under every pin before this one):
         restore "a failure BEFORE a refused close leaves the issue OPEN (nothing is
-        claimed resolved) and the next green tick retries, " — the first assertion
-        reds. Dropping §4.4's credential caveat reds the last one."""
+        claimed resolved) and the next green tick retries, " — the COUNT assertion reds
+        first and reports the arm as absent (it is selected by the label `BEFORE the
+        close`, which that spelling no longer carries), then the retry-split assertions
+        red once the label is restored. Dropping §4.4's credential caveat reds the
+        last one."""
         stub, _calls = _stub(tmp_path, 1)
         done = _bash(_script(), cwd=ROOT, env={
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
@@ -441,10 +444,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert "refused on permissions" in text, (
             "the permissions-refused PATCH is no longer named in the pre-close clause — "
             f"it is this workflow's own named hazard (`issues: write`): {text!r}")
-        assert "neither is" in text, (
+        filed_not_retried = ("neither is", "is not either", "nor is", "also cannot")
+        assert any(f in text for f in filed_not_retried), (
             "the permissions-refused PATCH is no longer filed with the NON-retried "
             f"causes, so it reads as something to wait out: {text!r}")
-        not_retried = ("every tick fails",)
+        not_retried = ("every tick fails", "on every tick", "identically on every tick",
+                       "fails the same way")
         assert any(n in text for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
@@ -519,7 +524,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         head = text.split("a close whose", 1)
         assert len(head) == 2, (
             f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
-        at = head[1].split(", and a failure after", 1)[0]
+        tail = head[1].split(", and a failure after", 1)
+        assert len(tail) == 2, (
+            "the AT arm is no longer TERMINATED where this pin reads it — without the "
+            "end delimiter `at` silently spans the AFTER arm and every later warning, so "
+            f"this pin grades the wrong clause: {head[1]!r}")
+        at = tail[0]
         # Alternatives, not one spelling: UNCONFIRMED is the same state under another
         # name and must not red a true warning (a synonym reword did, measured) — the
         # SLICE above is what makes this assertion falsifiable, not the exact word.
@@ -603,6 +613,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"expected one skip warning per title ({len(TITLES)}), got {len(skipped)}: "
             f"{skipped}")
 
+        # ⛔ THE GREEN-RUN CONTRACT ITSELF, on this arm too: a `::error::` annotation makes
+        # the RUN an error even though the step exits 0, and this arm is where a future
+        # edit would naturally reach for one ("the temp file could not be created" IS an
+        # error). Three `::error::` lines here kept every pin green until this assertion.
+        assert not _reddening_annotations(done), (
+            "the skip arm emitted an ERROR annotation on a GREEN reading — the reader "
+            f"sees a failed run for a bookkeeping skip: {_streams(done)!r}")
         # ⛔ §4.4 tells an operator that NO `[ledger]` line means the resolve never
         # reached the substrate. That is only true if this arm really emits none (with a
         # `[ledger]` line added, the pre-delta file stayed GREEN — measured, so this is
@@ -615,7 +632,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         skip_warns = [ln for ln in text.splitlines()
                       if ln.lstrip().startswith("::warning::")]
         assert not [ln for ln in skip_warns
-                    if "OPEN" in ln or "UNVERIFIED" in ln or "CLOSED" in ln], (
+                    if any(st in _plain(ln) for st in ("open", "unverified", "closed"))], (
             "the skip warning claims a ledger STATE (OPEN/UNVERIFIED/CLOSED) for an arm "
             f"that never reached the substrate: {skip_warns}")
 
