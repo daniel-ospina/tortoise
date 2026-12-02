@@ -1331,24 +1331,31 @@ def _canonical_host(hostname: str, *, bracketed: bool = False) -> str | None:
     # ON (round 6, P2): `http://999.1.1.1/mcp` and `http://1.2.3.4.5/mcp` were graded
     # VALID here and REJECTED by pi — a false PASS on the class this module exists to
     # close. `None` means "not a host pi accepts".
+    # ⛔ A TRAILING DOT IS STRIPPED FOR THE NUMBER TEST, NOT AN EXEMPTION FROM IT
+    # (round 8, P2). Returning early for EVERY host ending in `.` re-opened round 6's
+    # false-PASS class on its trailing-dot spelling: `new URL("https://999.1.1.1./")`
+    # THROWS, and so do `0198.`, `1.2.3.4.5.` and `abc.1.`, while the early return
+    # accepted all four. `new URL("https://.").hostname` is `"."` — the one host where
+    # the trailing dot leaves nothing to test.
     labels = host.split(".")
-    # ⛔ WHATWG'S "ENDS IN A NUMBER", plus the digit-only host (round 7, P1). MEASURED
-    # against `new URL`: `http://0198/` and `http://08/` THROW (their octal form does
-    # not parse) while `http://0bA/`, `http://0P/` and `http://0x/` are DOMAINS, and
-    # `abc.1` throws because its LAST label is a number. So the decision is not "does
-    # every label parse" — it is "does the last label parse, OR is the whole host
-    # digits-and-dots only", and only then must EVERY label parse.
-    digits_and_dots = all(not label or label.isdigit() for label in labels)
-    numeric = [_ipv4_label(label) for label in labels]
-    # ⛔ AN EMPTY LAST LABEL IS NOT "ENDS IN A NUMBER" — WHATWG says so explicitly, and
-    # a trailing dot is an ordinary FQDN: `new URL("https://.")` and
-    # `new URL("http://P-b9@.")` both ACCEPT, while treating the host as a digit-only
-    # IPv4 candidate rejected them (a false block).
-    if not labels[-1] or (numeric[-1] is None and not digits_and_dots):
+    if labels and labels[-1] == "":
+        labels = labels[:-1]
+    if not labels or not any(labels):
+        return host                  # `"."` — a domain with an empty label
+    # ⛔ WHATWG'S "ENDS IN A NUMBER" (round 7, P1), measured against `new URL`:
+    # `http://0198/` and `http://08/` THROW (octal by leading zero, `9`/`8` invalid)
+    # while `http://0bA/`, `http://0P/` and `http://0x/` are DOMAINS, and `abc.1`
+    # throws because its LAST label is a number. Its step 5 is an ASCII-DIGIT test, not
+    # a radix parse — which is why `a.09` throws even though `09` does not parse in
+    # base 8 — so a label that is all digits or `0x`-prefixed counts as a number here,
+    # and the radix parse below is what may then fail.
+    last = labels[-1]
+    ends_in_number = (last.isdigit() or last[:2].lower() == "0x")
+    if not ends_in_number:
         return host                  # a domain name
-    if any(n is None for n in numeric):
-        return None                  # starts like IPv4, does not parse like one
-    numbers = numeric
+    numbers = [_ipv4_label(label) for label in labels]
+    if any(n is None for n in numbers):
+        return None                  # ends like IPv4, does not parse like one
     if len(numbers) > 4:
         return None
     if any(n < 0 for n in numbers):
@@ -1438,15 +1445,29 @@ def _entry_validation_error(entry: dict) -> str | None:
     — the validator gap is not among them. `oauth` was the gap that mattered: see
     `_oauth_error` below, where its absence was a measured false PASS.
 
-    ⛔ WHAT IS STILL NOT MODELLED, stated rather than promised — a MEASURED residual,
-    not a guess. Differential runs against pi's real `validateMcpServerConfig` (node,
-    `dist/core/mcp-servers.js`) over ~2,150 adversarial shapes leave ONE divergence:
-    a host that WHATWG's IDNA step rejects while this mirror accepts
-    (`https://".0198/`). Everything else agrees, in both directions. The mirror also
-    does not grade a PROJECT-scope entry carrying `auth`, which
-    `dist/extensions/mcp/config.js` rejects (a project file may not declare a
-    credential provider); THAT one is graded, in the replacement arm of
-    `_read_entry_for_layers`.
+    ⛔ WHAT IS STILL NOT MODELLED, stated as a CLASS rather than as a coverage claim.
+    Differential runs against pi's real `validateMcpServerConfig` (node,
+    `dist/core/mcp-servers.js`) at this head cover url spellings, hosts (numeric IPv4
+    shorthands, invalid numeric hosts, IPv6 literals, userinfo inside brackets,
+    trailing dots, percent escapes), the full `oauth` matrix, `auth`, `headers`,
+    `toolExposure`, `exposure`, `enabled`, `description`, `timeout`, `type`, both
+    transports and `null` in every optional field. ⚠️ NO DIVERGENCE COUNT IS QUOTED
+    HERE: the last three rounds each published one and each was falsified by a bigger
+    corpus, because a count is a claim about the corpus that produced it. What is
+    stated instead is the ONE CLASS the mirror does not implement, measured at this
+    head:
+
+      * **UTS46/IDNA host processing.** A host whose IDNA step pi REJECTS is accepted
+        here — measured `https://xn--<ZWSP>/mcp` and `https://a<ZWJ>b/mcp` (pi rejects,
+        this mirror returns no error). It is the same direction for any label UTS46
+        remaps or refuses. Closing it needs an IDNA implementation, which is a larger
+        change than this PR's subject and carries its own false-block risk on
+        internationalised domains, so it is declared rather than half-built. Tracked
+        on #14939.
+
+    A PROJECT-scope entry carrying `auth` — which `dist/extensions/mcp/config.js`
+    rejects, because a project file may not declare a credential provider — IS graded,
+    in the replacement arm of `_read_entry_for_layers`.
     """
     exposures = ("codemode", "deferred", "direct", "hidden")
     aliases = {"codemode-deferred": "codemode"}
@@ -1528,8 +1549,16 @@ def _entry_validation_error(entry: dict) -> str | None:
         #   `http://localhost:80/callback` → port "" (the scheme default is suppressed,
         #   so pi's `if (urlPort && …)` never compares it).
         default_port = {"http": 80, "https": 443}.get(parts.scheme.lower())
+        # ⛔ THE BRACKET TEST IS ABOUT THE HOST, NOT THE AUTHORITY (round 8, P1).
+        # `netloc` is `u:p@[::1]`, which does not start with `[`, so a URL carrying
+        # USERINFO before an IPv6 literal took the unbracketed branch, hit the
+        # `":" in host` rule and graded `entry-invalid` — a false block on a URL pi
+        # accepts (`http://user:pass@[::1]/mcp`), and in the other direction
+        # `http://u@[v1.abc]/mcp` graded VALID while pi rejects it. Same
+        # bracket-awareness class round 5 fixed in the `auth` arm, one helper over.
+        hostport = netloc.rpartition("@")[2]
         canonical = _canonical_host(parts.hostname,
-                                    bracketed=netloc.startswith("["))
+                                    bracketed=hostport.startswith("["))
         if canonical is None:
             return None          # a host `new URL()` refuses
         return _UrlParts(

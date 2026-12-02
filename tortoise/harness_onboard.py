@@ -288,6 +288,20 @@ def _other_active_declaration(harness: str, loaders, chosen: str | None,
             continue
         if mcp_selfcheck._entry_validation_error(entry) is not None:
             continue
+        # ⛔ AND THE PROJECT-SCOPE `auth` EXCLUSION (round 8, P2). pi's built-in loader
+        # DROPS a project entry that declares a credential provider — "auth is only
+        # allowed in the global mcp.json" (`dist/extensions/mcp/config.js`) — so such
+        # an entry is not a second connection. This is the SAME gate
+        # `_read_entry_for_layers`' replacement arm applies; the warn/verdict pair
+        # disagreed here only because that arm needs BOTH layers present, and a
+        # project-only declaration never reaches it. Measured: both loaders live,
+        # project trusted, `<proj>/.pi/mcp.json` carrying `url` + `auth` → this warning
+        # fired and advised deleting a valid, committed project config.
+        if loader.merge_mode == "replace" and "url" in entry and "auth" in entry:
+            user_layers = {str(mcp_selfcheck._resolve_layer(rel))
+                           for rel in loader.user}
+            if source not in user_layers:
+                continue
         return loader.name, source
     return None
 

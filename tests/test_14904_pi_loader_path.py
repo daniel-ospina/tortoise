@@ -1913,7 +1913,18 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
         {"url": "https://%86._/mcp"},
         {"url": "http://ex\x00ample/mcp"},           # raw C0
         {"url": "http://ex\x7fample/mcp"},           # DEL
-        {"url": "http://[v1.abc]/mcp"},              # IPvFuture`
+        {"url": "http://[v1.abc]/mcp"},              # IPvFuture
+        # ⛔ ROUND 8: the BRACKET test is about the HOST, not the authority — with
+        # userinfo in front of a bracketed host the bracketed grammar was skipped
+        # entirely, so a non-IPv6 bracket graded VALID.
+        {"url": "http://u@[v1.abc]/mcp"},
+        # …and a trailing dot is STRIPPED for the number test, not an exemption from
+        # it: every shape round 6 closed is accepted again once a dot is appended.
+        {"url": "https://999.1.1.1./mcp"},
+        {"url": "https://0198./mcp"},
+        {"url": "https://1.2.3.4.5./mcp"},
+        {"url": "https://abc.1./mcp"},
+        {"url": "https://a.09/mcp"},
         # …and the `null` shapes, on the branch where `oauth` is validated at all.
         {"oauth": None},
         {"oauth": {"callbackPort": None}},
@@ -1995,6 +2006,16 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
         {"url": "https://0x"},
         {"url": "https://]7AH@.T"},
         {"url": "https:// f%d@cf7"},
+        # ⛔ ROUND 8: USERINFO IN FRONT OF AN IPv6 LITERAL. `netloc` is `u:p@[::1]`,
+        # which does not start with `[`, so the bracketed grammar was skipped and the
+        # URL graded `entry-invalid` — a false block on a config pi connects. And a
+        # trailing-dot loopback is CANONICALISED by `new URL` (`127.0.0.1.` →
+        # `127.0.0.1`), so `auth` on it is allowed.
+        {"url": "http://user:pass@[::1]/mcp"},
+        {"url": "http://u:p@[::1]:8000/mcp"},
+        {"url": "https://u@[0:0:0:0:0:0:0:1]/mcp"},
+        {"url": "http://127.0.0.1./mcp", "auth": {"provider": "p"}},
+        {"url": "https://127.1./mcp", "auth": {"provider": "p"}},
         # ⛔ A TRAILING SPACE IS STRIPPED BY WHATWG's PRE-PARSE TRIM.
         {"url": "https://api.example.test "},
     ]
