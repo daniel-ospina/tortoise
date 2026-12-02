@@ -17,6 +17,14 @@ import { fileURLToPath } from 'node:url'
 import { WIZARD_STEPS } from './wizardFlow.js'
 import { DATA_SOURCES_ORDER } from './integrationsGrid.js'
 import { DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD } from './demandCapture.js'
+// ⛔ The MOUNT pins below read STRIPPED source, not raw. A JSX comment holding the
+// same text satisfies a raw `src.match` — `{/* <HarnessStatusCard state={state}
+// surface={surface} /> */}` — so a raw pin certifies a tree with NO card mounted at
+// all: measured on this file's first cut, that mutant left 1205/1205 dashboard tests
+// green. The deleted `harnessDisclosureTripwire.test.js` read stripped source for
+// exactly this reason (its docstring lists it among the six targeted evasions), and
+// `stripComments` is the shared helper every sibling tripwire already uses.
+import { stripComments } from './testSupport.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -259,13 +267,29 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // (undefined, …)`), so the interface tells the user recording is off WHILE IT
   // IS ON and offers no Copy control — the exact screen stage 4 exists to fix.
   // Measured before these two lines existed: dropping `state={state}` from the
-  // mount left 210/210 dashboard tests green; adding a second
-  // `<HarnessStatusCard state={state} surface={surface} />` left 65/65 of the
-  // wiring suites green.
-  assert.equal((src.match(/<HarnessStatusCard\b/g) || []).length, 1,
+  // mount left the whole dashboard suite green, and adding a second
+  // `<HarnessStatusCard state={state} surface={surface} />` left the mount/wiring
+  // suites green — i.e. NOTHING in the tree carried either pin (the only
+  // `<HarnessStatusCard` assertion at that head was `surface={surface}`, further
+  // up this test). Reproduce with the two mutants, not with a borrowed count:
+  // delete `state={state}` from `main.jsx`'s mount, then add a second mount.
+  //
+  // ⛔ AND OVER STRIPPED SOURCE, for the reason the import at the top of this
+  // file states: a JSX comment quoting the mount satisfies a raw match.
+  const code = stripComments(src)
+  assert.equal((code.match(/<HarnessStatusCard\b/g) || []).length, 1,
     'exactly one mount — a second one would render a second, unpinned card')
-  assert.match(src, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
+  assert.match(code, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
     'the mount must pass the LIVE state, or every row reads `off` with no action')
+  // …and it must be mounted INSIDE `MemorySources`, not merely somewhere in the
+  // file: the deleted tripwire's third arm, which this PR did not move either. A
+  // card rendered anywhere else is a second, unpinned list.
+  const msStart = code.indexOf('function MemorySources(props)')
+  assert.ok(msStart > -1, 'MemorySources(props) must still be declared in main.jsx')
+  const msEnd = code.indexOf('\ncreateRoot(document.getElementById(\'root\'))', msStart)
+  assert.ok(msEnd > msStart, 'the MemorySources body must end before the app mounts')
+  assert.ok(code.slice(msStart, msEnd).includes('<HarnessStatusCard state={state} surface={surface} />'),
+    'the card must be mounted INSIDE MemorySources — the one Settings/wizard source list')
   // a mount that passes nothing falls back to 'wizard' (fail-closed): the
   // component default must not be 'settings', which would publish the manual
   // path from every undeclared mount — and, since #3514, would also attribute an
