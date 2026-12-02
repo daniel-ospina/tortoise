@@ -222,8 +222,22 @@ _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
 _CLAUSE_CONNECTIVES = (
     r"and|but|so|which|while|yet|whereas|leaving|then|instead|however|though|although|"
     r"since|because|thus|therefore|hence|consequently|meaning|whereupon")
+#: ⛔ EVERY DASH AN AUTOCONVERTER PRODUCES IS A BOUNDARY, not just the em dash
+#: (#14969 review round 13, P1 — a BYPASS). The alternation used to be `\s*—\s*`
+#: alone, so the ordinary artefacts an editor substitutes for `—` — the en dash, a
+#: spaced hyphen, a doubled hyphen, an ellipsis — broke NO clause, and the window for
+#: a state term then ran back into the PREVIOUS clause, where a denial excused it.
+#: MEASURED at `abc403432e` by rewriting the real AT clause and running this file's
+#: own pins (control: 11 passed):
+#:   `… UNVERIFIED – the issue may stay OPEN (…)`   — 11 PASSED  (missed, U+2013)
+#:   `… UNVERIFIED - the issue may stay OPEN (…)`   — 11 PASSED  (missed, hyphen)
+#:   `… UNVERIFIED -- the issue may stay OPEN (…)`  — 11 PASSED  (missed)
+#:   `… UNVERIFIED… the issue may stay OPEN (…)`    — 11 PASSED  (missed, U+2026)
+#:   `… UNVERIFIED — the issue may stay OPEN (…)`   — 1 FAILED   (caught, em dash)
+#: ⚠️ `{{1,2}}` is doubled ON PURPOSE — inside an f-string a bare `{1,2}` is a TUPLE
+#: replacement, not a quantifier, and silently matches nothing.
 _CLAUSE_BREAK = re.compile(
-    rf"[.;:,]|\s*—\s*|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+    rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
 #: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
 #: them out was the largest hole in this rule (#14969 review round 9). With only the
 #: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
@@ -596,6 +610,22 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the AFTER-close clause claims a ledger STATE (OPEN/unresolved) — the close "
             "LANDED here, so the state is correct and only the RECORD is defective; "
             f"'still OPEN' sends the operator to wait for what cannot happen: {text!r}")
+        # ⛔ AND THE STATE MUST BE THE ONE THE LANDED CLOSE LEAVES (#14969 review round
+        # 13, P1). The negative check above grades the OPEN family; it is blind to a
+        # reword that states a DIFFERENT non-CLOSED state, and `unverified` is not in
+        # `_STATE_TERMS` at all, so that reword is invisible to every family here.
+        # MEASURED at `abc403432e` by rewording the real warning (control: 11 passed):
+        #   `… a failure AFTER a close leaves it OPEN with the RECORD defective`       RED
+        #   `… a failure AFTER a close leaves it UNVERIFIED with the RECORD defective` 11
+        #                                                              PASSED  (missed)
+        # This arm is reached only after `#${n} was CLOSED` (`auto-file-issue.sh:396`),
+        # so CLOSED is the state it must STATE. The positive half is what closes the
+        # gap: the shared predicate, not a third grader.
+        after_state = unnegated_state_terms(_plain(text))
+        assert "closed" in after_state, (
+            "the AFTER-a-close arm no longer states the state a LANDED close leaves "
+            f"(CLOSED) — an operator told OPEN/UNVERIFIED waits for a tick that cannot "
+            f"come: graded={after_state} text={text!r}")
         # ⛔ NO RETRY PROMISE ON THIS ARM (#14969 review round 19, P1). The close has
         # LANDED, so the next tick's resolve finds no open match and returns without
         # writing anything (`auto-file-issue.sh:368`, "nothing to resolve") — a promise to
@@ -656,7 +686,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             r"present|is\s+there|present)\b|\bnote\s+(?:exists?|present)\b|"
             r"\bthere\s+is\s+(?:a\s+)?note\b", re.I)
         no_write = re.compile(
-            r"write\s+nothing|write\s+no\b|do\s+n(?:o|')t\s+(?:post|add)|"
+            r"write\s+nothing|do\s+n(?:o|')t\s+(?:post|add)|"
             r"nothing\s+to\s+add|add\s+nothing", re.I)
         _by_hand = re.compile(r"by\s+hand|manual\w*|hand-?writ\w*", re.I)
         # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
@@ -717,6 +747,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #:     next green tick` is not, and separating them means binding the promise to
         #:     its CAUSE — the same parsing limit this file records for verb-binding
         #:     negators. An appended affirmative retry sentence therefore passes.
+        #:   · THE SYNONYM GAP. Every family above is an English word set, and a set
+        #:     cannot be closed: `never made it`, `write no note`, `repair the credential`,
+        #:     `a PATCH that PERMISSIONS refused` were each refused until it was added.
+        #:     This is the class that makes a FALSE BLOCK the live risk on a reword, and it
+        #:     is why every family was widened by UNION rather than replaced — the tuples
+        #:     are kept beside the patterns. Closing it needs the workflow to emit a
+        #:     structured state the pin can read, not a better regex (the same conclusion
+        #:     `_STATE_TERMS` records for the fold-back check).
         #:   · PRESENCE, NOT EXHAUSTION. A clause ADDED beside the two remedies
         #:     (`the drift reading itself is RED`, `… so no action`) is not refused; only
         #:     the arms' own content is graded.
@@ -1095,7 +1133,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: STATE TERM belongs to the guard, and any other bracket — one claiming a state,
         #: or one that never closes — is a boundary.
         _ASSERT_START = re.compile(
-            rf"[.;:]|\s*—\s*|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
+            rf"[.;:]|\s*[—–]\s*|\s+-{{1,2}}\s|…|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
 
         #: The ones that can CONTINUE an antecedent rather than start an assertion; see
         #: `_guard_end`. They end the guard only after it has stated a state term.
@@ -1523,6 +1561,77 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         for title in TITLES:
             assert title in log, (
                 f"the successful resolve for {title!r} never ran; gh log={log!r}")
+
+    def test_every_dash_an_editor_autoconverts_is_a_clause_boundary(self):
+        """Every dash a word processor substitutes for `—` ends the denial's reach.
+
+        ⛔ A BYPASS PINNED BY ITS MEASURED SHAPE (#14969 review round 13, P1). The
+        boundary set carried `\s*—\s*` alone, so with an en dash, a spaced hyphen, a
+        doubled hyphen or an ellipsis the window before `OPEN` ran back into the
+        PREVIOUS clause — where `did not confirm` excused it. MEASURED at
+        `abc403432e` by rewriting the real AT clause: the four non-em-dash spellings
+        kept all 11 pins GREEN, the em-dash one red. Each spelling below is the same
+        claim and must be graded as one.
+
+        MUTANT that reverts this pin: drop the `[—–]`/hyphen/ellipsis alternatives from
+        `_CLAUSE_BREAK`, and every row except the em dash fails here.
+        """
+        denial = ("a close whose response did not confirm it leaves the state "
+                  "unverified")
+        for sep in ("—", "–", "-", "--", "…"):
+            text = f"{denial} {sep} the issue may stay open (no later tick writes it)"
+            assert "open" in unnegated_state_terms(text), (
+                f"a state claim after {sep!r} is excused by a negator in the PREVIOUS "
+                f"clause — the boundary set does not treat that dash as a clause "
+                f"break: {text!r}")
+            # No surrounding spaces: the em/en dash and the ellipsis are boundaries
+            # tight too (a spaced-hyphen form is only ordinary WITH spaces).
+            if sep in ("—", "–", "…"):
+                tight = f"{denial}{sep}the issue may stay open"
+                assert "open" in unnegated_state_terms(tight), (
+                    f"a tight {sep!r} is not a clause boundary: {tight!r}")
+        # …and the trade stays the safe one: a DENIAL after the same dash is still a
+        # denial, so the pin cannot be satisfied by refusing every dash-joined clause.
+        assert unnegated_state_terms("the issue is not open – it is closed now") == [
+            "closed"], (
+            "a denial after a dash was mis-graded as a claim — the boundary change "
+            "must widen only what ENDS a denial's reach, never what starts one")
+
+    def test_a_CR_before_an_error_prefix_is_still_neutralised(self, tmp_path):
+        """A bare CR must not smuggle a fresh `::` line past the `[ledger]` marker.
+
+        ⛔ LATENT, AND STATED AS SUCH (#14969 review round 13, P2). `read` splits only
+        on `\n`, so `\r::error::…` arrives intact, misses both literal arms and falls to
+        `*)` — emitting `    [ledger] \r::error::…`. Both the runner's line reader and
+        `splitlines` (which the pins use) treat `\r` as a terminator, so the stream then
+        carries a FRESH line beginning `::`, which is exactly the annotation the marker
+        exists to prevent. Today's substrate emits 0 CR bytes, so this is robustness,
+        not the live #13192 shape — but the comment's promise is absolute.
+
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing
+        `\r::error::MARK boom`, because the real substrate cannot be made to emit a CR.
+        MUTANT: delete `line=${line//$'\r'/}` — this pin then sees `::error::MARK boom`
+        as a line of its own and fails.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        end = script.index("\n  }\n", start) + len("\n  }\n")
+        fn = script[start:end]
+        sub = tmp_path / ".github" / "scripts"
+        sub.mkdir(parents=True)
+        (sub / "auto-file-issue.sh").write_text(
+            "#!/bin/sh\nprintf '\\r::error::MARK boom\\n' >&2\nexit 1\n",
+            encoding="utf-8")
+        done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
+                     cwd=tmp_path, env={})
+        assert done.returncode == 0, done.stderr
+        assert "MARK boom" in _streams(done), (
+            f"the substrate's CR-prefixed diagnostic was lost rather than marked "
+            f"inert: {_streams(done)!r}")
+        assert not _reddening_annotations(done), (
+            "a bare CR before `::error::` survived the `[ledger]` marker, so the "
+            "diagnostic annotates the GREEN run it was meant to explain: "
+            f"{_reddening_annotations(done)!r}")
 
 
 class TestARedReadingStillFailsLoudly:
