@@ -54,12 +54,12 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // read through a text window any more: every LIVE mount's NAMED prop is read off
 // the element itself. What remains is graded as TEXT for a stated reason:
 //   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
-//     sibling's props — the `<MemorySources` CENSUS and the `.integration-modal`
-//     presence rows. A SPREAD's CONTENTS are the one thing the AST cannot resolve
+//     sibling's props — the `<MemorySources` CENSUS and the `.integration-tile-body`
+//     copy rows. A SPREAD's CONTENTS are the one thing the AST cannot resolve
 //     (`overriddenAfter()` says why); its PRESENCE, ARGUMENT NAME and POSITION are
 //     all readable, so every mount that spreads a bundle is selected and guarded
 //     off the element, never off its spelling (the Settings mount included — see
-//     `settingsMounts` below);
+//     `settingsMounts` below); the `.integration-modal` rows are AST-selected too;
 //   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
 //     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
 //     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
@@ -401,18 +401,17 @@ function dialogNode() {
   return dialogs[0]
 }
 
-// Its ATTRIBUTES are pinned over the OPENING element, NOT the whole subtree:
-// `node.start..end` spans the children too, so moving `role="dialog"` /
-// `aria-modal` onto the `.integration-demand-status` child left 16/16 GREEN
-// with the dialog element itself losing its role (#14960 cycle 6 P2). The
-// `onKeyDown` handler is an attribute too, so the containment pins read this
-// span as well.
-function dialogOpening() {
-  const { openingElement } = dialogNode()
-  return mainCode.slice(openingElement.start, openingElement.end)
-}
-
-// …but the Close button's `autoFocus` lives INSIDE the subtree, so THAT pin walks
+// The Close button's `autoFocus` lives INSIDE the dialog's subtree, so THAT pin
+// walks the subtree — from the SAME `dialogNode()`, so the two can never resolve
+// to different dialogs. It walks it as NODES (`jsxElementsWhere()`), not as a
+// text slice: a slice of the subtree is what made the `autoFocus`/`ref` adjacency
+// a spelling requirement (#14960 cycle 8).
+//
+// ⛔ `dialogOpening()` USED TO LIVE HERE and is gone (#14960 review P2): every
+// attribute pin now reads `dialogNode().openingElement` or the `onKeyDown`
+// attribute's own value span, so the helper had no caller — a helper nothing
+// calls is a claim nothing checks. Its docstring also still claimed the
+// containment pins read that slice, which had stopped being true.
 // the subtree instead — from the SAME `dialogNode()`, so the two can never
 // resolve to different dialogs. It walks it as NODES (`jsxElementsWhere()`), not
 // as a text slice: a slice of the subtree is what made the `autoFocus`/`ref`
@@ -634,13 +633,26 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
   const tiles = jsxElementsWhere(
     (node) => namedAttributes(node, 'data-integration-key').length > 0, gridOpening())
   assert.ok(tiles.length > 0, 'the grid renders tiles — elements carrying `data-integration-key`')
+  // ⛔ THE ATTRIBUTES OF THE TILE ITSELF, not a slice of its SUBTREE (#14960
+  // review P1): `mainCode.slice(tile.start, tile.end)` includes the children, so
+  // moving `aria-label` onto the tile's `<span className="integration-tile-body">`
+  // child left this row GREEN with the button having no accessible name at all —
+  // the same shape as the `role="dialog"`-onto-a-child finding. Each pin reads
+  // the tile's OWN attribute list.
   for (const tile of tiles) {
     assert.equal(tile.openingElement.name.type === 'JSXIdentifier' ? tile.openingElement.name.name : null,
       'button', 'a tile is a real interactive control — a `<div role="button">` cannot be activated from the keyboard')
-    const tileSrc = mainCode.slice(tile.start, tile.end)
-    assert.match(tileSrc, /aria-label=\{tileAriaLabel\(t, tileStatusInputs\)\}/,
-      'the label names the integration AND its state')
-    assert.doesNotMatch(tileSrc, /\bdisabled\s*=/, 'no tile may carry a disabled attribute — not even a coming-soon one')
+    const labelAttr = namedAttributes(tile, 'aria-label').pop()
+    const labelExpr = labelAttr && labelAttr.value && labelAttr.value.type === 'JSXExpressionContainer'
+      ? labelAttr.value.expression : null
+    assert.ok(labelExpr && labelExpr.type === 'CallExpression'
+      && labelExpr.callee.type === 'Identifier' && labelExpr.callee.name === 'tileAriaLabel'
+      && labelExpr.arguments.length === 2
+      && labelExpr.arguments[0].name === 't'
+      && labelExpr.arguments[1].name === 'tileStatusInputs',
+    'the label names the integration AND its state — `aria-label={tileAriaLabel(t, tileStatusInputs)}` ON the tile, not on a child')
+    assert.equal(namedAttributes(tile, 'disabled').length, 0,
+      'no tile may carry a disabled attribute — not even a coming-soon one')
   }
 })
 
@@ -654,15 +666,13 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
 })
 
 test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
-  // ⛔ `dialogOpening()` — the OPENING TAG of THIS dialog, taken from its own
-  // AST node. These are ELEMENT-BEHAVIOUR literals, and `role="dialog"` occurs
-  // 7× in main.jsx, so a whole-file match over `mainCode` was satisfied by a
-  // SIBLING dialog: stripping `role`+`aria-modal` from the coming-soon dialog
+  // Every pin below reads THIS dialog's own AST node: `role="dialog"` occurs 7×
+  // in main.jsx, so a whole-file match over `mainCode` was satisfied by a
+  // SIBLING dialog — stripping `role`+`aria-modal` from the coming-soon dialog
   // alone, or emptying its Tab containment, left all 16 rows green (#14960
-  // cycle 6 P2). ⛔ AND the opening tag, not the subtree: `node.start..end`
+  // cycle 6 P2). ⛔ And the OPENING ELEMENT, not the subtree: `node.start..end`
   // includes the children, so moving `role`/`aria-modal` onto
   // `.integration-demand-status` was 16/16 GREEN (cycle 6 P2).
-  const dialog = dialogOpening()
   // ⛔ Read OFF THE OPENING ELEMENT, not matched in its text: `/role="dialog"/` is
   // satisfied by `data-role="dialog"` and `/aria-modal="true"/` by
   // `data-aria-modal="true"`, so the dialog could lose its ARIA role and modal
@@ -725,8 +735,11 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
     'Escape closes')
   // #8670: and the card owes the APG containment pair — a modal that announces
   // itself as one must contain its tab sequence.
+  // ⛔ The Tab branch grades the CONDITION and the EFFECT, not the joinery
+  // (#14960 review P2): a braced body on separate lines is behaviour-identical and
+  // reddened this row. Same intent the Escape pin states above.
   assert.match(handlerBody,
-    /\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
+    /if \(e\.key === 'Tab'\)\s*\{\s*if \(containTabFocus\(e\.currentTarget,\s*\{\s*shiftKey: e\.shiftKey\s*\}\)\)\s*e\.preventDefault\(\)\s*\}?/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
   // The Close button is a CHILD of the dialog, so this pin needs the SUBTREE —
   // and it reads `autoFocus` as an ATTRIBUTE of the element that owns the ref,
@@ -809,17 +822,31 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   //
   // A SPREAD's CONTENTS are what the AST cannot resolve (see `overriddenAfter()`);
   // its PRESENCE, ARGUMENT NAME and POSITION all are — which is exactly what
-  // `wizardMount()` pins for the wizard mount. So the Settings mount is "the
-  // `MemorySources` that spreads the bundle and overrides NO `order`" — the
-  // wizard mount spreads it and overrides the order, and the archived mount does
-  // not spread it at all.
+  // `wizardMount()` pins for the wizard mount. The Settings mount is "the
+  // `MemorySources` that spreads the bundle and carries NO `wizardHarness`" —
+  // that prop is the wizard mount's alone, and the archived mount does not spread
+  // the bundle at all.
+  // ⛔ NOT "overrides no `order`" (#14960 review P2): an explicit, behaviour-
+  // IDENTICAL `order={DATA_SOURCES_ORDER}` (the bundle at `main.jsx:9721` already
+  // sets that) reddened this row with `found 0` — a message false about the tree,
+  // and inconsistent with the `surface` allowance immediately below. Any explicit
+  // prop is now checked by VALUE, not by absence.
   const settingsMounts = jsxElementsNamed(mainAst(), 'MemorySources').filter(({ node }) =>
     node.openingElement.attributes.some(
       (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
-    && namedAttributes(node, 'order').length === 0)
+    && namedAttributes(node, 'wizardHarness').length === 0)
   assert.equal(settingsMounts.length, 1,
-    `exactly one <MemorySources> mount spreads the bundle WITHOUT overriding \`order\` — found ${settingsMounts.length}`
-    + ' (Settings takes the bundle order; the wizard mount spreads it and overrides the order)')
+    `exactly one <MemorySources> mount spreads the bundle and carries no \`wizardHarness\` — found ${settingsMounts.length}`
+    + ' (the Settings mount; the wizard mount spreads it and adds the wizard-only props)')
+  const settingsNode = settingsMounts[0].node
+  for (const [name, expected] of [['order', 'DATA_SOURCES_ORDER'], ['surface', 'DEMAND_SURFACE_SETTINGS']]) {
+    const own = namedAttributes(settingsNode, name)
+    assert.ok(own.length <= 1, `the Settings mount declares \`${name}\` at most once — a duplicate is last-writer-wins`)
+    if (own.length === 1) {
+      assert.equal(attributeIdentifier(settingsNode, name), expected,
+        `an explicit \`${name}\` on the Settings mount must be \`${expected}\` — the WIZARD mount is where the override belongs`)
+    }
+  }
   // ⛔ THE GUARD IS ABOUT THE BUNDLE SPREAD, NOT A NAMED PROP. The Settings mount
   // carries NO `surface` attribute (it arrives inside the bundle), so
   // `overriddenAfter(node, 'surface')` returned early at its `if (!named.length)`
