@@ -4144,6 +4144,50 @@ def test_sweep_mirror_failure_is_loud_and_primary_survives(shared_proj):
         # and the streak is recorded so /status surfaces the breach
         assert res["graph_error_streaks"].get("team_x:default") == 1
 
+def test_sweep_mirror_failure_does_not_claim_the_baseline_advanced(shared_proj,
+                                                                 caplog):
+    """#12136 (review P2): "baseline advances" is a claim about PERSISTED state.
+
+    The accept-path migration/definition-change lines used to be logged before
+    the #2319 mirror leg, which returns `_graph_read_error` on a copy/verify
+    failure WITHOUT writing state. A legacy baseline carrying `EpMeta` plus a
+    dead mirror therefore logged "archive kept, baseline advances" hourly while
+    the baseline was untouched — so the same breach re-detected every sweep and
+    the log contradicted the response (`_graph_read_error` carries no
+    `label_drift_structural_migrated`).
+
+    The claim now sits after `_write_json`, so a mirror failure logs nothing
+    about advancing and the baseline still carries the structural entry.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store = MemoryStorage()
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1, "EpMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=_config(),
+            mirror=_FailingMirrorStorage(),
+        )
+        assert res["results"]["team_x"]["graphs"]["default"]["status"] == "error"
+        assert not [r for r in caplog.records
+                    if "archive kept, baseline advances" in r.getMessage()], (
+            "the sweep abandoned before the state write and still claimed the "
+            "baseline advanced")
+        # …and the baseline is untouched, so the claim would have been false.
+        prior = json.loads(store.download(
+            _graph_state_key("team_x", "default")))
+        assert prior["label_counts"].get("EpMeta") == 1, prior
+
+
 # ── #2317 scheduled-restore-drill archive selection (pure storage) ──────────
 
 

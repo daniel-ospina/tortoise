@@ -1025,8 +1025,11 @@ excludes outright — is provably an artefact of a pre-#8595 baseline, so the
 archive is kept and the baseline advances instead of firing
 (`label_drift_structural_migrated`). Two log lines trace it, and they are not
 interchangeable: a `NOT accused this sweep` line fires at DETECTION (before the
-outcome is decided), and only an accepted sweep — which falls through to the
-state write — logs `archive kept, baseline advances`. On a MIXED breach (a
+outcome is decided), and only a sweep that has PERSISTED the baseline logs
+`archive kept, baseline advances` — all three such lines (structural migration,
+definition-change re-baseline, explained repair) sit after the `state.json`
+write, so a fire, a #2319 mirror failure or a failed write each log nothing
+about advancing (the baseline is then untouched and the next sweep re-detects). On a MIXED breach (a
 content label falls in the same sweep) the sweep **fires**: the archive is
 deleted, the baseline does not advance, and the only line is the detection one.
 ⚠️ **The remaining legacy instances still

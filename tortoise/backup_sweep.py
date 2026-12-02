@@ -1647,6 +1647,11 @@ def _backup_graph(
     explained_breaches: dict[str, dict[str, Any]] = {}
     structural_breaches: dict[str, dict[str, Any]] = {}
     definition_skipped: dict[str, dict[str, Any]] = {}
+    # Explained-repair breache(s) accepted by this sweep, recorded here so the
+    # "baseline advances" claim can be logged AFTER the state write (#12136
+    # review P2): everything between this block and that write can abandon the
+    # sweep without persisting anything.
+    explained_accepted: dict[str, dict[str, Any]] = {}
     if prev_label_counts and label_counts:
         breaches = _check_per_label_drift(
             prev_counts=prev_label_counts, current_counts=label_counts,
@@ -1674,9 +1679,9 @@ def _backup_graph(
                     "per-label drift on %s/%s NOT evaluated: the baseline's "
                     "content definition (%s) is not this sweep's (%s) — a "
                     "cross-definition comparison cannot tell a real drop from "
-                    "the definition change, so the baseline is re-established "
-                    "instead (archive kept, baseline advances); breaches not "
-                    "accused: %s",
+                    "the definition change, so the baseline is to be "
+                    "re-established (the accept path logs it, and only a sweep "
+                    "that WRITES state does); breaches not accused: %s",
                     org_id, graph_id, baseline_provenance.get("digest"),
                     provenance["digest"],
                     ", ".join(sorted(definition_skipped)))
@@ -1785,21 +1790,7 @@ def _backup_graph(
             # explained drop re-fire forever, deleting each sweep's archive
             # (#8660); advancing it also means a genuine wipe of the same label
             # LATER is measured from the repaired count and still fires.
-            logger.warning(
-                "per-label drift on %s/%s is explained by a stamped onboarding "
-                "repair — accepted, baseline advances: %s",
-                org_id, graph_id, explained_breaches)
-
-    # ── #12136 (1): the sweep reached here, so EVERY guard passed and the
-    # archive is kept — the structural entries this baseline carried are now
-    # genuinely migrated (they leave with the state write below). Logged HERE,
-    # not at detection, because a mixed breach fires instead and must not
-    # announce a migration it did not perform (review P2).
-    if structural_breaches:
-        logger.warning(
-            "per-label drift on %s/%s: migrated %s — pre-#8595 bookkeeping "
-            "left with the baseline; archive kept, baseline advances",
-            org_id, graph_id, ", ".join(sorted(structural_breaches)))
+            explained_accepted = explained_breaches
 
     # ── #2319 geo-mirror (env-guarded second-store copy): an ACCEPTED
     # archive (every guard passed) is copied to the mirror store and
@@ -1857,6 +1848,32 @@ def _backup_graph(
     _write_json(storage, _graph_state_key(org_id, graph_id), state)
     if graph_id == "default":
         _write_json(storage, f"{_TEAM_STATE_PREFIX}{org_id}/state.json", state)
+    # ── #12136: the accept-path claims go HERE, after the WRITE (#12136 review
+    # P2, twice). "archive kept, baseline advances" is a statement about state
+    # that has been persisted, and everything between the guards and this point
+    # can still abandon the sweep without persisting it: a fire returns early,
+    # the #2319 mirror leg returns `_graph_read_error` on a copy/verify failure,
+    # and a raise from `_write_json` itself unwinds to per-graph isolation. A
+    # claim logged before any of those tells an operator the baseline moved when
+    # it did not — and a legacy baseline then re-detects and re-logs it hourly.
+    if definition_changed:
+        logger.warning(
+            "per-label drift on %s/%s: baseline re-established under content "
+            "definition %s (was %s) — archive kept, baseline advances; "
+            "breaches not accused: %s",
+            org_id, graph_id, provenance["digest"],
+            baseline_provenance.get("digest"),
+            ", ".join(sorted(definition_skipped)))
+    if structural_breaches:
+        logger.warning(
+            "per-label drift on %s/%s: migrated %s — pre-#8595 bookkeeping "
+            "left with the baseline; archive kept, baseline advances",
+            org_id, graph_id, ", ".join(sorted(structural_breaches)))
+    if explained_accepted:
+        logger.warning(
+            "per-label drift on %s/%s is explained by a stamped onboarding "
+            "repair — accepted, baseline advances: %s",
+            org_id, graph_id, explained_accepted)
 
     # ── Retention (per-graph pool; the default graph's nested pool plus the
     # org-wide legacy flat drain in _sweep_org). ──
