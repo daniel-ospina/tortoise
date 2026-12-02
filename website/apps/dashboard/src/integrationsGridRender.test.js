@@ -437,6 +437,38 @@ function jsxElementsWhere(predicate, root = mainAst()) {
   return found
 }
 
+// Every node under `root` matching `predicate`, with its ancestor chain.
+// `jsxElementsWhere()` collects only JSXElements; this reaches the EXPRESSIONS
+// inside one — which is where `{wizardStepAnnounce}` lives (#14960 review P2).
+function nodesWhere(root, predicate) {
+  const found = []
+  const path = []
+  const visit = (cur) => {
+    if (Array.isArray(cur)) { for (const c of cur) visit(c); return }
+    if (!cur || typeof cur !== 'object') return
+    if (predicate(cur, [...path])) found.push({ node: cur, ancestors: [...path] })
+    path.push(cur)
+    for (const k of Object.keys(cur)) {
+      if (k === 'loc' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue
+      const v = cur[k]
+      if (v && typeof v === 'object') visit(v)
+    }
+    path.pop()
+  }
+  visit(root)
+  return found
+}
+
+// The `{wizardStepAnnounce}` expressions inside `element` that actually LIVE. A
+// statically dead one — `{false && <b>{wizardStepAnnounce}</b>}` INSIDE the live
+// span — announces nothing, and `main`'s exact literal refused it while a text
+// window over the subtree did not (a REGRESSION, #14960 review P2).
+function announcedExprs(element) {
+  return nodesWhere(element, (n) => n.type === 'JSXExpressionContainer'
+    && n.expression && n.expression.type === 'Identifier' && n.expression.name === 'wizardStepAnnounce')
+    .filter(({ node, ancestors }) => !staticallyDead(node, ancestors))
+}
+
 // The coming-soon dialog ELEMENT, selected ONCE from the AST. `role="dialog"`
 // occurs SEVEN times in main.jsx, so a whole-file presence check stayed green
 // when THIS dialog alone lost `role`/`aria-modal` or had its Tab containment
@@ -611,19 +643,19 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   const announcements = jsxElementsWhere((node, ancestors) =>
     hasClass(node, 'sr-only')
       && classNameIsStable(node)
-      && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}')
-      // ⛔ AND IT MUST BE RENDERED (#14960 review P2): this region carried no
-      // liveness arm while the card, both mounts and the logo branch all did, so
-      // `{false && (<span className="sr-only" …>{wizardStepAnnounce}</span>)}` left
-      // the whole suite 1206/0 GREEN with no live region at all — the row's message
-      // ("still renders the announced string") false about the tree. Its e2e cover
-      // asserts the region's TEXT on the wizard step, which a dead branch removes.
-      && !staticallyDead(node, ancestors))
+      // ⛔ AND IT MUST BE RENDERED — the ELEMENT *and* the CHILD (#14960 review P2):
+      // this region carried no liveness arm at all, so
+      // `{false && (<span className="sr-only" …>{wizardStepAnnounce}</span>)}` left the
+      // whole suite 1206/0 GREEN with no live region. And a statically-dead CHILD
+      // (`{false && <b>{wizardStepAnnounce}</b>}` INSIDE the live span) is the same
+      // corpse one level in — `main`'s exact literal red it, so the text-window child
+      // test was a REGRESSION. Both are now decided on the AST.
+      && !staticallyDead(node, ancestors)
+      && announcedExprs(node).length === 1)
   assert.equal(announcements.length, 1,
-    "exactly one `.sr-only` region renders `{wizardStepAnnounce}` and is RENDERED — a dead branch is not")
+    "exactly one `.sr-only` region renders `{wizardStepAnnounce}` in a LIVE branch — a dead branch, outer or inner, is not")
   const [announce] = announcements
   const { openingElement } = announce
-  const spanEl = mainCode.slice(announce.start, announce.end)
   // ⛔ The two attributes are read OFF THE ELEMENT, not matched in a slice of its
   // tag: `/\brole="status"/` is satisfied by `data-role="status"`, so the live
   // region could lose its real ARIA role with the row GREEN (#14960 cycle 8 P2,
@@ -640,8 +672,8 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
     assert.ok(!overriddenAfter(announce, name),
       `no spread may FOLLOW the sr-only region's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
   }
-  assert.match(spanEl, /\{wizardStepAnnounce\}/,
-    'the sr-only region still renders the announced string')
+  assert.equal(announcedExprs(announce).length, 1,
+    'the sr-only region still renders the announced string, in a LIVE branch')
 })
 
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
