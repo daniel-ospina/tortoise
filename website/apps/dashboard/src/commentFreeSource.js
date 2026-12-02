@@ -2,8 +2,8 @@
 // `overviewSettings.test.js` reads `main.jsx` with.
 //
 // ⛔ SCOPE, MEASURED RATHER THAN ASSUMED (#14959 review P2). The consumers are two
-// call sites in `overviewSettings.test.js` — `:36` for the mount census and `:76`
-// inside `cardsBlock()`, which strips there because the whitelist test hands it
+// call sites in `overviewSettings.test.js` — the `mountCode` read the mount census
+// uses, and the one inside `cardsBlock()`, which strips there because the whitelist test hands it
 // scratch-mutated text — plus its own test (`commentFreeSource.test.js`, 7 call
 // sites). Nothing else under `src/` consumes it. This note read "how the mount pins
 // in this package read `main.jsx`" until the rebase, and that WAS true when it was
@@ -118,10 +118,9 @@
 // literal in correct code, so a WHOLESALE literal mask turns their anchors into
 // misses with the markup intact. Measured with `jsxSourceProbe.js::maskLiterals`
 // over this module's output on `main.jsx`: the four `id="settings-…-heading"` home
-// pins (`overviewSettings.test.js:331-334`) miss, `cardsBlock`'s
-// `CARDS_OPEN = '<div className="cards">'` (`:68`) misses, and so do the
-// `SETTINGS_SECTION` / `PROFILE_SECTION` (`:39-40`) / `KEYS_SECTION` /
-// `GRAPHS_SECTION` (`:44-45`) slice bounds — the measured count is **9** missing
+// pins miss, `cardsBlock`'s `CARDS_OPEN = '<div className="cards">'` misses, and
+// so do the `SETTINGS_SECTION` / `PROFILE_SECTION` / `KEYS_SECTION` /
+// `GRAPHS_SECTION` slice bounds — the measured count is **9** missing
 // anchors, so an exemption list written from any shorter reading of it still reds
 // a correct tree. ⚠️ The pins that read
 // JSX EXPRESSION CONTAINERS (`'SetupGuideCard state={state} loading={loading}'`,

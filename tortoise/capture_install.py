@@ -4096,8 +4096,8 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
     really did stop.  ``actions`` therefore also carries what did NOT get
     removed; the user must be told, and that is not a write that landed.  (The
     earlier wording listed this arm as a refusal and the contract as "a populated
-    error", which the code has never done — `test_claude_removal_refuses_to_
-    delete_a_foreign_script` asserts ``res.ok``.)
+    error", which the code has never done — the foreign-script removal test in
+    ``tests/test_record_verb.py`` asserts ``res.ok``.)
 
     The MCP config is never touched (``.mcp.json`` / the harness's own MCP
     wiring): stopping capture is not disconnecting Tortoise, and the product's
