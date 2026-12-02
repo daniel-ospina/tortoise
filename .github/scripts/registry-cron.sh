@@ -1510,8 +1510,7 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
   # leg silently stopped measuring.
   if [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
     POOL_LIST_NOTE="
-ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. Round-2 review F2: the count is taken BEFORE the
-measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL — it is measured and
+ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL — it is measured and
 excluded either way, and neither its age nor its emptiness is a DR failure (#14981). Excluded
 prefixes are logged, not asserted."
   fi

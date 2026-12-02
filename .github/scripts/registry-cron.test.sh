@@ -4243,9 +4243,14 @@ reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
 export R2_DEFAULT_LIST_A="$TS_RECENT"
 export R2_DEFAULT_LIST="$TS_STALE"
+# The bound is exported HERE rather than inherited: case 78n deliberately unsets it to
+# pin the driver's default, so a later case that only IMPLIES 240 would stop crossing
+# the bound if anyone re-exports a wider window above, and stay green while the guard
+# it exists to protect is deleted (round-3 review finding 2). Self-contained, like 78n.
+export BACKUP_DRIVER_DOWN_THRESHOLD_MIN=240
 export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
 run_driver
-assert_eq "$RC" 0 "126b. a pause whose only >240m archive (the driver-down default) is OUT OF SCOPE stays silent"
+assert_eq "$RC" 0 "126b. a pause whose only >240m archive is OUT OF SCOPE stays silent"
 assert_not_match "$(cat "$LOG")" '\[DR\] SWEEP_OFF_STALE' \
   "126b. … no SWEEP_OFF_STALE from an age the sweep will never refresh"
 assert_contains "$OUT" "team teamB: newest archive" \
