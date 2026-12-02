@@ -107,9 +107,10 @@ version: 1
 # `tests/test_14904_pi_loader_path.py` (`core`, `#14933`), beside this PR's
 # `tests/test_14911_layered_eval.py` (`core`), THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
-# `_pipeline_stages34.py`, and THIS PR's own `tests/test_13094_graphevent_record_home.py` and
-# `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
-# the second no row at all, so each takes the header default), beside
+# `_pipeline_stages34.py`, `main`'s `tests/test_13094_graphevent_record_home.py` (`core`; its
+# `durations` row is the flat 2.0 `#14937` recorded, and it is `main`'s row rather than this PR's),
+# and THIS PR's own `tests/test_3713_one_capture_producer.py` (`core`; it carries NO `durations`
+# row, so the header default applies to it), beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
 # packs six shards at 791.5 s (b, c, e, g, h, j) and six at 791.4 s (a, d, f, i, k, l), so
 # `ceil(791.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
@@ -178,7 +179,7 @@ version: 1
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
-# `tests/test_13094_graphevent_record_home.py`, from the single `core` registration this lane
+# `tests/test_3713_one_capture_producer.py`, from the single `core` registration this lane
 # adds (the pool is a SET, so a registration is one member) — and the
 # REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
@@ -204,8 +205,12 @@ version: 1
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
 # `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
 # therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
-# `tests/test_13094_graphevent_record_home.py`: one `core` registration, ONE pool member, and the
-# ONE `durations` row this tree carries that `main` does not. Reading any of `main`'s rows as this
+# `tests/test_3713_one_capture_producer.py`: one `core` registration and ONE pool member, with NO
+# `durations` row of its own, so it takes the header default. ⛔ THIS SAID the added entry was
+# `tests/test_13094_graphevent_record_home.py` and that it was "the ONE `durations` row this tree
+# carries that `main` does not" — BOTH false at this head: that row is `main`'s (it is in
+# `set(fast_pool(origin/main))`), and the `durations` set difference is EMPTY IN BOTH DIRECTIONS
+# (measured). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
@@ -16837,18 +16842,17 @@ durations:
   # cannot carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only),
   # and a hand-picked sub-default figure has already been measured re-packing the `fast_shards`
   # partition and moving the graded name sets (#13722 on #14504). Because it EQUALS the implicit
-  # default, adding this row moves no shard: `push_legs` packs `two at 791.2 s (b, c) / ten at
-  # 791.1 s` ⛔ SUPERSEDED — this merged tree packs 791.3/791.2, see the RE-STATED note below — with
-  # the row, with the row deleted but the registration kept, and is unchanged in both
-  # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
-  # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
-  # produces emits — the row's own tree then packed 791.1/791.2). ⛔ RE-STATED after this PR folded
-  # `main` in: THIS MERGED tree packs `ten at 791.3 s (b, c, d, e, f, g, h, j, k, l) / two at
-  # 791.2 s (a, i)`, and the claim above still holds — MEASURED by deleting this row's weight while
-  # keeping its registration: the partition is IDENTICAL, so the row still moves no shard and the
-  # `core` registration is what puts it in the pool. The 791.1/791.2 figures are the pre-fold tree's
-  # reading, kept as history rather than rewritten (#14937 conflict resolution, P3: the fold
-  # re-derived the header block and left this contradicting figure 16k lines below it).
+  # default, adding this row moves no shard: `push_legs` packs the SAME partition with the row and
+  # with the row deleted but the registration kept — MEASURED both ways on this tree, by deleting
+  # this row's weight and re-running the verb. ⛔ THIS TREE'S PARTITION, re-derived after this PR
+  # folded `main` in and the branch was rebased onto it, is the one the `fast_shards` block above
+  # states — `six at 791.5 s (b, c, e, g, h, j)` and `six at 791.4 s (a, d, f, i, k, l)` — quoted here
+  # only to point at that sentence, not as a second independent claim. The `two at 791.2 / ten at
+  # 791.1` and `six at 790.9 / six at 791.0` figures this sentence carried in earlier cuts are
+  # PRE-FOLD history, kept as such. ⛔ It also carried `ten at 791.3 / two at 791.2` labelled "THIS
+  # MERGED tree", which was `origin/main`'s emission and never this tree's: that is the same
+  # carried-figure defect the header block warns about, 16k lines below the block that grades it
+  # (#14937 conflict resolution, P3; #14986's rebase re-derived this note too).
   # `tools/ci_timing.py --refresh-durations`
   # replaces it from the first push-to-main junit sweep that includes the file. What the weight
   # covers,
