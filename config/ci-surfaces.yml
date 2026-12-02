@@ -112,10 +112,10 @@ version: 1
 # (`core`) and ITS `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py` (all `core` on `main` too, so none of them is this lane's delta), and this
 # lane's `tests/test_13192_consent_bookkeeping.py` (`core`+`tier1`)
-# — the verb packs six shards at 791.4 s (a, d, f, i, k, l) and six shards at 791.5 s (b, c, e, g, h, j)
-# so `ceil(791.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) — and
+# — the verb packs ten shards at 791.6 s (a, d, e, f, g, h, i, j, k, l) and two shards at 791.7 s (b, c),
+# so `ceil(791.7/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) — and
 # the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.5 = 2.046747) on every one of the twelve shards, so the two agree by construction
+# (1620 / 791.7 = 2.0462296) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read.
 # ⛔ THAT CLAUSE IS RE-DERIVED WITH `--emit-push-matrix` ON THE FOLDED TREE, never picked from a
 # side: BOTH parents of the fold rewrote this paragraph and the fold kept BOTH spellings, leaving
@@ -137,9 +137,9 @@ version: 1
 # is re-measurable on this very tree: revert BOTH additions this diff makes (`core` and `tier1` — deleting
 # only the `core` one moves NOTHING, because `fast_pool()` is the UNION of the surfaces, so the `tier1`
 # membership keeps the file in the pool on its own) and re-run the verb; the worst shard and the
-# partition holding this file both move — `main`'s own is two shards at 791.2 s and ten at 791.3 s —
-# while the `27 m` minute does not (the printed ratio moves with the estimate, 2.0473 -> 2.046747) — so
-# this
+# partition holding this file both move — `main`'s own is six shards at 791.4 s and six at 791.5 s —
+# while the `27 m` minute does not (the printed ratio moves with the estimate, 2.046747 -> 2.0462296) —
+# so this
 # registration is the LAST movement of the partition, which is the only ordering claim made here.
 # ⛔ THE PRE-REGISTRATION FIGURES ARE DELIBERATELY NOT RESTATED, and the reason is the guard itself: a
 # shard-figure sentence the clause reader can parse IS a claim this block makes, and
@@ -152,42 +152,15 @@ version: 1
 # #14933), its `tests/test_13094_graphevent_record_home.py` (`core`, #14937), its
 # `tests/test_record_verb.py` registration (`core`+`api`, #14907/#14938), its
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) and its
-# `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`), plus this PR's
+# `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) and this block's earlier row
+# `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`), plus `main`'s
+# `tests/test_3713_one_capture_producer.py` (`core`, this fold's row) and its
+# `tests/test_13094_graphevent_record_home.py` (`core`, #14937), plus this PR's
 # `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
-# (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py` and its own
-# `tests/test_14904_pi_loader_path.py` (`core`, `#14933`), beside this PR's
-# `tests/test_14911_layered_eval.py` (`core`), THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py` — EVERY one of those is registered on `main` TOO (measured: each is
 # `core`, or `core`+`api`/`eval`, in BOTH manifests), so none of them is this lane's delta, and
 # none may be read as this lane's addition — that is the misattribution the row list above refuses.
-# `_pipeline_stages34.py`, and THIS PR's own `tests/test_13094_graphevent_record_home.py` and
-# `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
-# the second no row at all, so each takes the header default), beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 791.5 s (b, c, e, g, h, j) and six at 791.4 s (a, d, f, i, k, l), so
-# `ceil(791.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.5 = 2.04675) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree, rebased onto
-# `bcb3af52dfe`: the pool is every row named above, so no parent's last emission describes it —
-# `main`'s clause measured a tree without this PR's rows and this branch's measured one without
-# `main`'s. ⛔ THIS CLAUSE ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
-# registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
-# pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
-# previous spellings of this sentence were `six at 790.9 / six at 791.0` (the pre-`#14938` fold),
-# the pre-registration `two at 790.7 / ten at 790.8`, this branch's
-# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's pre-fold
-# `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at 789.7`, `main`'s
-# pre-`#14911` `six at 789.9 / six at 790.0`, and the `ten at 791.3 / two at 791.2` and
-# `ten at 791.1 / two at 791.2` this block stated before these registrations re-packed the bins —
-# NONE of which describes this tree, and a carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
-# `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
-# `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
-# `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
-# rather than from this lane, beside this block's earlier row
-# `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`).
 # ⛔ NO WEIGHT IS QUOTED FOR ANY OF THEM, for the same reason the `carry` sentence below gives: each
 # of these rows EXCEPT `tests/test_5058_provider_silent_cost.py` was at the flat
 # `DEFAULT_FAST_WEIGHT` when this sentence was written and the 2026-11-30 sweep gave it a measured
