@@ -487,6 +487,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         run) and §4.4's row, whose remedy must be "check the issue itself" — NOT "add the
         note by hand" (they may have to, but only once they have CONFIRMED the close
         landed) and not a promise that a tick will fix it.
+
+        ⛔ §4.4 IS ANOTHER FILE'S PROSE, so its pins are on the MEANING, never on one
+        lexeme — the convention the sibling pin at `:299-305` documents ("a reword inside
+        one family stays green, dropping an arm does not"). Measured against the single
+        lexemes this file used to carry: `check the issue itself` → `verify the issue's
+        state first`, and `unless the refusal is a permissions one` → `unless the token has
+        no `issues: write` scope`, both red the file while the row still said exactly the
+        right thing — a false block on a CORRECT artifact (third recurrence of the class
+        `a538b1c82a` fixed, then `b279573475` re-introduced). The families below accept
+        either phrasing; deleting the remedy or the caveat still reds.
         """
         stub, _calls = _stub(tmp_path, 1)
         done = _bash(_script(), cwd=ROOT, env={
@@ -536,8 +546,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert unverified, (
             "§4.4 lost the UNVERIFIED row — the only place an operator is told to "
             "CHECK the issue before acting on a close whose response did not confirm it")
-        assert any("check the issue itself" in _plain(ln) for ln in unverified), (
-            f"§4.4's UNVERIFIED row lost its 'check the issue itself' remedy: {unverified}")
+        # ⛔ REMEDY FAMILY, not a lexeme (see the docstring). Every member names THE
+        # ISSUE, so the author-unverified row's "check that the note is the one you
+        # expect" cannot satisfy it — the assertion can only be met by the AT-the-close
+        # row telling the operator to establish the issue's actual state.
+        check_issue = ("check the issue", "verify the issue", "confirm the issue",
+                       "inspect the issue", "look at the issue", "check its state",
+                       "the issue's state", "whether it is closed")
+        assert any(any(_plain(c) in _plain(ln) for c in check_issue)
+                   for ln in unverified), (
+            "§4.4's UNVERIFIED row lost its remedy — the operator is no longer told to "
+            "establish the issue's ACTUAL state before acting on a close whose response "
+            f"did not confirm it (so 'still waiting' reads as 'nothing to do'): {unverified}")
         assert not [ln for ln in unverified if "still open" in _plain(ln)], (
             f"§4.4 files the AT-the-close state as still OPEN again: {unverified}")
 
@@ -545,10 +565,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # is this workflow's own named hazard and the substrate hides its HTTP status.
         refused = [ln for ln in rows if "refused" in _plain(ln)]
         assert refused, f"§4.4 lost the refused-PATCH row: {rows}"
-        assert any("permission" in _plain(ln) for ln in refused), (
-            "§4.4's refused-PATCH row promises a retry unconditionally — a token "
-            "without `issues: write` is refused identically on EVERY tick and the "
-            f"substrate discards the PATCH's HTTP status, so the fix is the credential: {refused}")
+        # ⛔ Same convention one row down: the row's CLAIM is "a refusal on the GRANT is
+        # not a tick you can wait for", so either a permissions-class word or the grant
+        # itself expresses it. Measured: the single lexeme `permission` red the row when
+        # it was reworded to the equally-true `unless the token has no `issues: write`
+        # scope`; deleting the caveat leaves `the next green tick retries` and reds.
+        credential = ("permission", "issues: write", "scope", "grant", "credential",
+                      "authoriz", "403", "token without", "token has no")
+        assert any(any(_plain(c) in _plain(ln) for c in credential) for ln in refused), (
+            "§4.4's refused-PATCH row no longer names the CREDENTIAL side of a refusal — "
+            "a token without `issues: write` is refused identically on EVERY tick and the "
+            "substrate discards the PATCH's HTTP status, so a row that only promises a "
+            f"retry sends the operator to wait for what cannot happen: {refused}")
 
     def test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green(self, tmp_path):
         """⛔ The fix's OWN new arm, pinned: `mktemp` is a bare command under the
