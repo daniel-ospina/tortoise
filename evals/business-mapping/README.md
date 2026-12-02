@@ -8,7 +8,7 @@ This directory IS the committed fixture. The suite is a set of JSON files with
 hand-written labels and a stated rationale per label; the mechanisms are separate, swappable scripts
 that read them. Nothing here writes to the checkout it reads.
 
-```
+```text
 evals/                 the suite (the artefact of record — labels live here, nowhere else)
   01-entities.json       35 items  which KIND is this mention?
   02-relations.json      30 items  which declared relation, which way, how many?

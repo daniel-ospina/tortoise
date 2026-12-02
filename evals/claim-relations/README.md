@@ -39,7 +39,7 @@ Hard guards, in code and never in a prompt:
 
 ## Measured (this is the shipped code, not a prototype)
 
-```
+```text
 deterministic legs only      31/40 = 78%   false assertion 0   false abstention 8
 + the closed-choice rung     36/40 = 90%   false assertion 2   false abstention 1
 ```
@@ -63,6 +63,6 @@ cheap" against "vendor A is not cheap" is decidable and the current leg abstains
 ## `source_of_truth`
 
 Per item, in its `why`. Collectively: the owner ruling and the correction comment on
-#14924 (logic contradicts, state supersedes; a replacement needs standing; two
+issue `#14924` (logic contradicts, state supersedes; a replacement needs standing; two
 sources never replace each other), and the standard three-way attack distinction used
 by the argument-structure work (rebut / undercut / undermine).

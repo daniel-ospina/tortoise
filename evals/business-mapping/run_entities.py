@@ -106,8 +106,7 @@ def run(variant):
     by_id = {r["id"]: r for r in rows}
     merged = []
     for it in ITEMS:
-        r = dict(it)
-        r.update(by_id[it["id"]])
+        r = {**dict(it), **by_id[it["id"]]}
         r["_hint"] = it["text"][:60] + " -> " + it["target"][:30]
         merged.append(r)
     s = C.score("entities/" + variant, merged, extra_ok=lambda r: accepts(r))
