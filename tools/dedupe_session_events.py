@@ -268,6 +268,11 @@ class Line:
 
     raw: bytes
     record: dict | None
+    #: 0-based position in the file it was read from. Carried so a rewrite can
+    #: prove its keep/drop PARTITION covers every original line exactly once
+    #: (see :func:`apply`) instead of asserting an identity round-trip that can
+    #: never fail.
+    pos: int = 0
 
     @property
     def fingerprint(self) -> tuple[str, str] | None:
@@ -287,16 +292,17 @@ def read_lines(path: Path) -> list[Line]:
     else:
         data = path.read_bytes()
     out: list[Line] = []
-    for raw in data.splitlines(keepends=True):
+    for pos, raw in enumerate(data.splitlines(keepends=True)):
         if not raw.strip():
-            out.append(Line(raw=raw, record=None))
+            out.append(Line(raw=raw, record=None, pos=pos))
             continue
         try:
             parsed = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            out.append(Line(raw=raw, record=None))
+            out.append(Line(raw=raw, record=None, pos=pos))
             continue
-        out.append(Line(raw=raw, record=parsed if isinstance(parsed, dict) else None))
+        out.append(Line(raw=raw, record=parsed if isinstance(parsed, dict) else None,
+                        pos=pos))
     return out
 
 
@@ -480,6 +486,11 @@ class Report:
     #: archive is not something `--apply` can fix (the seal tool owns that file's
     #: round-trip contract) and a verify that demanded it would never pass.
     redundant_in_plain: int = 0
+    #: The BYTES of those same ``redundant_in_plain`` records. ``redundant_bytes``
+    #: covers EVERY redundant record (sealed and deferred included), so quoting it
+    #: beside the word "reclaimable" overstates the saving on a box whose repeats
+    #: are mostly sealed — the figure and its promise have to be the same set.
+    redundant_bytes_in_plain: int = 0
     #: Repeats whose later copy sits in a DEFERRED file — today's, or one modified
     #: inside the settle grace. Not reclaimable NOW (a writer may be on it) and
     #: therefore not exit 1; not invisible either (see `classified_day_files`).
@@ -487,6 +498,11 @@ class Report:
     #: Day files present but deferred — reported so the counts cannot look more
     #: complete than the measurement was.
     deferred_files: int = 0
+    #: The distinct (session_id, turns) identities THEMSELVES, not just their
+    #: count. The falsifier compares this SET: a count cannot distinguish a lost
+    #: identity from one that merely arrived late, and a live producer appending
+    #: to today's (deferred) file changes the count mid-run.
+    keys: set[tuple[str, str]] = field(default_factory=set)
 
     def render(self, label: str) -> str:
         return "\n".join([
@@ -508,7 +524,7 @@ class Report:
             f"{self.malformed_turns}",
             f"  first copy sealed in {ARCHIVE_DIRNAME}/ = {self.across_archive}",
             f"  reclaimable (later copy in a settled file) = "
-            f"{self.redundant_in_plain}",
+            f"{self.redundant_in_plain} ({self.redundant_bytes_in_plain} bytes)",
             f"  deferred ({self.deferred_files} file(s): today or a live append) "
             f"= {self.redundant_deferred}",
         ])
@@ -578,6 +594,7 @@ def measure(root: Path, *, include_archive: bool = True,
                 # reported and neither is green.
                 if kind == KIND_PLAIN:
                     report.redundant_in_plain += 1
+                    report.redundant_bytes_in_plain += len(line.raw)
                 elif kind == KIND_DEFERRED:
                     report.redundant_deferred += 1
             else:
@@ -587,6 +604,7 @@ def measure(root: Path, *, include_archive: bool = True,
                                if kind == KIND_DEFERRED)
     report.distinct_sessions = len(seen_sessions)
     report.distinct_keys = len(seen)
+    report.keys = set(seen)
     return report
 
 
@@ -604,6 +622,10 @@ class FilePlan:
     #: ``apply`` publishes over them — see ``_unchanged_stat``.
     before: os.stat_result | None = None
     size: int = 0
+    #: Every line read from the file, in order. The rewrite proves its partition
+    #: against THIS (keep+drop must cover it exactly once), because proving it
+    #: against a re-split of ``kept_bytes`` is a left inverse and can never fail.
+    original: list[Line] = field(default_factory=list)
 
     @property
     def touches(self) -> bool:
@@ -629,6 +651,7 @@ def plan(root: Path, *, today: date | None = None,
         lines = read_lines(path)
         entry = FilePlan(path=path, before=before,
                          size=sum(len(line.raw) for line in lines))
+        entry.original = lines
         for line in lines:
             fp = line.fingerprint
             # An unparsable / id-less line is never dropped: it cannot be proven
@@ -702,13 +725,24 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
         kept_bytes = b"".join(line.raw for line in entry.keep)
         dropped_bytes = b"".join(line.raw for line in entry.drop)
 
-        # ⛔ PROVE the rewrite before publishing it.  Re-parsing the bytes we are
-        # about to write is the only check that catches a vendored encoding slip
-        # (a missing trailing newline, a stripped CR) that would silently edit a
-        # record we promised to preserve byte-for-byte.
-        if _split_kept(kept_bytes) != [line.raw for line in entry.keep]:
+        # ⛔ PROVE THE PARTITION before publishing it — not an identity round-trip.
+        # The previous draft compared `_split_kept(kept_bytes)` to the kept raws,
+        # which can NEVER fail: `kept_bytes` is a join of raws that came from
+        # `splitlines(keepends=True)`, and re-splitting that join is a left
+        # inverse on that input. An inert check against exactly the encoding slip
+        # (a missing trailing newline, a stripped CR) it claimed to catch.
+        # What CAN fail is the PARTITION, so that is what is proved here.
+        positions = ([line.pos for line in entry.keep]
+                     + [line.pos for line in entry.drop])
+        if sorted(positions) != list(range(len(entry.original))):
             raise RuntimeError(
-                f"{entry.path.name}: rewrite would alter a KEPT line — refusing")
+                f"{entry.path.name}: the keep/drop partition does not cover the "
+                f"file exactly once ({len(positions)} lines for "
+                f"{len(entry.original)} read) — refusing to rewrite it")
+        if b"".join(line.raw for line in entry.original) != entry.path.read_bytes():
+            raise RuntimeError(
+                f"{entry.path.name}: the lines read do not reproduce the file "
+                f"byte-for-byte — refusing to rewrite it")
 
         quarantine_file = target / f"{entry.path.name}{QUARANTINE_SUFFIX}"
         _write_quarantine(quarantine_file, dropped_bytes)
@@ -898,26 +932,34 @@ def _publish(path: Path, data: bytes, *, mode: int | None = None) -> None:
 def _assert_nothing_lost(before: Report, after: Report) -> None:
     """The falsifier, run on every apply.
 
-    ``distinct_keys`` must be UNCHANGED: the dedupe removes copies, so the set of
-    distinct (session_id, turns) identities is the invariant.  It may not fall
-    (a unique was lost) — and it may not rise either, which would mean this run
-    destroyed the only copy of an identity the archive still holds.
+    The invariant is one-directional: the set of distinct (session_id, turns)
+    identities may GROW but must never SHRINK, and each non-record counter may
+    grow but never shrink.
+
+    Comparing COUNTS (the previous draft) was wrong in both directions, and it
+    failed loudly in the harmless one: ``measure`` includes the DEFERRED files —
+    today's, which a live ``reflect-hook`` producer is still appending to — so a
+    correct, fully-completed ``--apply`` raised "a unique record was lost or
+    duplicated" whenever a session was captured mid-run, and ``main`` then
+    reported a failed purge that had actually succeeded. Measured by appending
+    one record between the two reads. In the other direction, arithmetic cannot
+    see a loss masked by a simultaneous arrival; a set difference can.
     """
-    if after.distinct_keys != before.distinct_keys:
+    lost = before.keys - after.keys
+    if lost:
+        sample = sorted(lost)[:3]
         raise RuntimeError(
-            f"the distinct capture set changed: {before.distinct_keys} -> "
-            f"{after.distinct_keys} — a unique record was lost or duplicated")
-    if after.unparsable != before.unparsable:
-        raise RuntimeError(
-            f"unparsable lines changed: {before.unparsable} -> "
-            f"{after.unparsable} — a torn record was not preserved")
-    if after.idless != before.idless:
-        raise RuntimeError(
-            f"id-less records changed: {before.idless} -> {after.idless}")
-    if after.malformed_turns != before.malformed_turns:
-        raise RuntimeError(
-            f"malformed-turn records changed: {before.malformed_turns} -> "
-            f"{after.malformed_turns}")
+            f"{len(lost)} distinct capture(s) vanished: "
+            f"{before.distinct_keys} -> {after.distinct_keys} — a unique record "
+            f"was lost; e.g. {sample}")
+    for name, was, now_is in (
+            ("unparsable", before.unparsable, after.unparsable),
+            ("id-less", before.idless, after.idless),
+            ("malformed-turn", before.malformed_turns, after.malformed_turns)):
+        if now_is < was:
+            raise RuntimeError(
+                f"{name} records were destroyed: {was} -> {now_is} — a record "
+                f"that could not be proven redundant was not preserved")
 
 
 # ── restore / verify ─────────────────────────────────────────────────────
@@ -951,6 +993,20 @@ def restore(root: Path, stamp: str) -> str | None:
     files = manifest.get("files")
     if not isinstance(files, list):
         return f"{manifest_path} has no 'files' list — nothing to restore"
+    if not files:
+        # ⛔ PRESENT-BUT-ROWLESS IS NOT CLEAN. The manifest is the only thing that
+        # says which day a `.dropped.gz` belongs to, so rows lost to a truncated
+        # or damaged manifest leave the quarantined bytes unreachable — and
+        # reporting `restored 0 record(s)` with exit 0 over that is the same
+        # false-clean the no-INDEX arm already refuses one branch up. An EMPTY
+        # stamp dir (crash before any work) stays a legitimate no-op.
+        orphans = sorted(
+            entry.name for entry in os.scandir(target)
+            if entry.name.endswith(QUARANTINE_SUFFIX))
+        if orphans:
+            return (f"{manifest_path} lists no rows, but {len(orphans)} "
+                    f"quarantine file(s) sit beside it ({', '.join(orphans[:3])})")
+        return None
 
     restored = 0
     for row in files:
@@ -1083,7 +1139,31 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
             problems.append(f"{manifest_path} is not a manifest object "
                             f"(got {type(manifest).__name__})")
             continue
-        for row in manifest.get("files") or []:
+        files = manifest.get("files")
+        if not isinstance(files, list) or not files:
+            # ⛔ A manifest that EXISTS but lists no rows is the damaged-index
+            # shape, not the empty one: the `.dropped.gz` bytes are on disk and
+            # nothing names the day they belong to, so `restore` cannot reach
+            # them. Reading row-absence as clean is the same false-PASS the
+            # manifest-ABSENCE arm below refuses; the asymmetry is what let it
+            # survive. (No rows AND no bytes = crash before any work, still clean.)
+            orphans: list[str] = []
+            try:
+                orphans = sorted(
+                    entry.name
+                    for entry in os.scandir(base / name)
+                    if entry.name.endswith(QUARANTINE_SUFFIX))
+            except OSError as exc:
+                problems.append(f"cannot list {base / name}: {exc}")
+            else:
+                if orphans:
+                    problems.append(
+                        f"{manifest_path} lists no rows — "
+                        f"{len(orphans)} quarantine file(s) in {base / name} are "
+                        f"named by no index, so they can be neither checked nor "
+                        f"restored")
+            continue
+        for row in files:
             if not isinstance(row, dict):
                 continue
             rel = row.get("quarantine")
@@ -1250,8 +1330,13 @@ def main(argv: list[str] | None = None) -> int:
             not_reclaimable = (report.redundant_records
                                - report.redundant_in_plain)
             if report.redundant_in_plain:
+                # The bytes quoted must be the bytes of THESE records. Quoting
+                # `redundant_bytes` (which also counts sealed and deferred
+                # repeats) overstated the reclaim while promising it was
+                # "renewable without losing a capture".
                 print(f"\nVERDICT: {report.redundant_in_plain} reclaimable "
-                      f"redundant record(s) — {report.redundant_bytes} bytes "
+                      f"redundant record(s) — "
+                      f"{report.redundant_bytes_in_plain} bytes "
                       f"renewable without losing a capture", file=sys.stderr)
                 if args.reclaim:
                     _print_reclaim(root)

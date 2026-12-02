@@ -428,6 +428,44 @@ def test_verify_refuses_a_quarantine_that_has_bytes_but_no_index(tmp_path):
                         TODAY.isoformat()]) == dedupe.EXIT_VERIFY_FAILED
 
 
+def test_a_rowless_manifest_over_quarantined_bytes_is_refused(tmp_path):
+    """Review P2, cycle 6.  The manifest-ABSENT arm above was closed, but a
+    manifest that EXISTS with ``files: []`` over real ``.dropped.gz`` bytes read
+    as clean: `quarantine_problems` iterated `manifest.get("files") or []` (no
+    rows, no problems) and `restore` returned success printing
+    `restored 0 record(s)` — both documented recovery paths reporting a passing
+    verdict over a quarantine neither can reach.  Reachable by a truncated or
+    damaged manifest, which is exactly the crash this index exists to survive.
+
+    Mutation: drop the `not files` arm in `quarantine_problems` (or the empty-list
+    return in `restore`) and this row goes green over unreachable bytes.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="rowless")
+    assert target is not None
+    assert any(target.glob("*.dropped.gz")), "fixture produced no quarantine"
+
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["files"], "fixture manifest has no rows to lose"
+    manifest["files"] = []                       # rows lost, bytes remain
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    problems = dedupe.quarantine_problems(root)
+    assert any("lists no rows" in p for p in problems), (
+        f"a manifest with no rows over quarantined bytes read as clean: {problems}")
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok, f"verify passed a rowless manifest: {message}"
+
+    refusal = dedupe.restore(root, "rowless")
+    assert refusal is not None, (
+        "restore reported success restoring 0 records from quarantined bytes no "
+        "row names")
+    assert "lists no rows" in refusal
+
+
 def test_an_empty_stamp_directory_is_not_a_verify_failure(tmp_path):
     """The companion half of review P2-2.  `apply` creates the stamp directory
     BEFORE it moves anything, so a crash in that window leaves an EMPTY stamp dir
@@ -468,7 +506,12 @@ def test_verify_refuses_when_a_dropped_capture_resolves_nowhere(tmp_path):
 def test_apply_refuses_to_publish_when_the_distinct_set_would_change(
         tmp_path, monkeypatch):
     """``_assert_nothing_lost`` runs on every apply, so a bug that dropped a
-    unique cannot publish quietly — the run raises instead of reporting green."""
+    unique cannot publish quietly — the run raises instead of reporting green.
+
+    Mutation: drop the set difference (compare counts instead) and this row still
+    reds, but only because the fixture shrinks the count too; the LIVE-APPEND row
+    below is the one that pins the count comparison as WRONG.
+    """
     root = tmp_path / "session-events"
     _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
     _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
@@ -480,12 +523,48 @@ def test_apply_refuses_to_publish_when_the_distinct_set_would_change(
         report = real(path, **kwargs)
         calls["n"] += 1
         if calls["n"] > 1:          # the "after" read only
-            report.distinct_keys -= 1
+            # A LOST IDENTITY, expressed as it is actually detected: remove a
+            # key from the set. Decrementing the count alone would no longer be
+            # a loss the falsifier can see, which is the point.
+            report.keys.pop()
+            report.distinct_keys = len(report.keys)
         return report
 
     monkeypatch.setattr(dedupe, "measure", shrinking)
-    with pytest.raises(RuntimeError, match="distinct capture set changed"):
+    with pytest.raises(RuntimeError, match="distinct capture\\(s\\) vanished"):
         dedupe.apply(root, today=TODAY)
+
+
+def test_apply_does_not_call_a_live_append_a_lost_capture(tmp_path, monkeypatch):
+    """Review P1, cycle 6.  ``measure`` includes the DEFERRED (today's) file that a
+    live ``reflect-hook`` producer is still appending to, so a correct, completed
+    ``--apply`` raised "a unique record was lost or duplicated" whenever a session
+    was captured mid-run — and ``main`` then reported a purge that had actually
+    succeeded as a failure, with the wrong recovery advice.
+
+    Mutation: compare ``distinct_keys`` for EQUALITY (the previous draft) and this
+    row reds with the false loss.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    real = dedupe.measure
+    calls = {"n": 0}
+
+    def growing(path, **kwargs):
+        report = real(path, **kwargs)
+        calls["n"] += 1
+        if calls["n"] > 1:          # the "after" read only
+            # A capture arrived while the purge ran. Growth is legitimate.
+            report.keys.add(("freshly-captured", "0" * 64))
+            report.distinct_keys = len(report.keys)
+        return report
+
+    monkeypatch.setattr(dedupe, "measure", growing)
+    before, after, target, _notes = dedupe.apply(root, today=TODAY, stamp="grow")
+    assert target is not None, "a live append must not fail a completed apply"
+    assert after.distinct_keys == before.distinct_keys + 1
 
 
 def test_a_sealed_first_copy_still_reclaims_the_plain_one(tmp_path):
@@ -935,10 +1014,14 @@ def test_apply_fsyncs_the_quarantine_and_the_manifest_before_the_day_file(
     day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
 
     trace: list[tuple[str, str]] = []
+    sizes: dict[str, list[int]] = {}
     real_fsync, real_replace = os.fsync, os.replace
 
     def fsync(fd):
-        trace.append(("fsync", _fd_path(fd)))
+        path = _fd_path(fd)
+        trace.append(("fsync", path))
+        # The size AT the fsync, so a trailer written afterwards is visible.
+        sizes.setdefault(path, []).append(os.fstat(fd).st_size)
         return real_fsync(fd)
 
     def replace(src, dst, **kwargs):
@@ -956,6 +1039,19 @@ def test_apply_fsyncs_the_quarantine_and_the_manifest_before_the_day_file(
     assert quarantine_fsyncs, f"the quarantined bytes were never fsynced: {trace}"
     assert max(quarantine_fsyncs) < day_replace, (
         f"the day file was replaced before its quarantine was durable: {trace}")
+    # ⛔ The fsync must cover the gzip TRAILER, not just the payload. GzipFile
+    # writes CRC32+ISIZE in `__exit__`, so an fsync inside the `with` leaves the
+    # last bytes undurable — measured: 91 of 101 bytes. Comparing the size at the
+    # fsync to the file's final size is the only assertion that can see it; the
+    # order assertion above cannot.
+    for qpath, seen_sizes in sizes.items():
+        if not qpath.endswith(".dropped.gz"):
+            continue
+        final = os.path.getsize(qpath)
+        assert seen_sizes[-1] == final, (
+            f"the quarantine was fsynced at {seen_sizes[-1]} bytes but is {final} "
+            f"bytes — its gzip trailer was written AFTER the fsync, so a crash "
+            f"leaves it truncated: {qpath}")
 
     stamp_dir = os.path.realpath(str(root / ".dedupe" / "order"))
     manifest_replaces = [i for i, (op, path) in enumerate(trace)
