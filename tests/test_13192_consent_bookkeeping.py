@@ -141,16 +141,13 @@ def _plain(s: str) -> str:
     return s.replace("*", "").replace("_", "").replace("\u2019", "'").lower()
 
 
-#: The workflow commands that do NOT redden a run. `::warning::` is an annotation,
-#: `::notice::` is what `af_note` writes on the happy path, and the rest (`::debug::`,
-#: `::group::`, `::endgroup::`, `::add-mask::`, `::stop-commands::`/`::resume-commands::`)
-#: are log/masking directives that annotate nothing. Any command NOT in this list is
-#: treated as reddening — the safe polarity, including for a command this list has
-#: never heard of. (An earlier version of this comment said "every OTHER `::`-command
-#: reddens", which is FALSE — `::group::` does not — and the pin it justified refused
-#: a legitimate log-group edit on four tests. Measured.)
-_benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::endgroup::",
-                    "::add-mask::", "::stop-commands::", "::resume-commands::")
+# ⛔ `_benign_headings` WAS DEFINED HERE AND READ BY NOTHING (#14969 review round 27, P2
+# — MEASURED: `grep -c _benign_headings` returned 1, its own `def`). It was worse than
+# dead: its comment described the detector's rule as "any command NOT in this list is
+# treated as reddening", which `_reddening_annotations` does NOT do — it reds only a
+# REGISTERED `error` and lets `::notice::`/`::debug::`/`::group::` through on the
+# registration gate below. A future editor wiring the constant up would have imported
+# the wrong rule, so the constant is deleted rather than left to be picked up.
 
 #: The runner's V2 command set, verbatim (`ActionCommandManager.cs:34-46`: `stop-commands`
 #: plus every registered extension's `Command`). ⛔ `resume-commands` is NOT in it —
@@ -1628,14 +1625,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         def _unguard(text: str) -> str:
             """The COMPOSITION the pin below reads, named so it can itself be graded.
 
-            ⛔ THE WIRING WAS UNGRADED (#14969 review round 26, P2 — MEASURED). Each pass
-            was graded by the rule table, but the ORDER between them was not:
-            replacing `unguarded = _unguard(_at_fronted)` with `unguarded = _at_fronted`
-            left every pin GREEN, and with the paren pass gone a TRUE-sub-case paren
-            followed by an OPEN claim is swallowed whole by the clause pass (it then sees
-            the bracket still present and deletes through it). Both the live pin and the
-            table drive THIS function, so a de-wired helper reds a row that names the
-            composition instead of a neighbouring arm.
+            ⛔ THE WIRING WAS UNGRADED (#14969 review round 26, P2). Each pass was graded
+            by the rule table, but the ORDER between them was not:
+            `unguarded = _unguard(_at_fronted)` -> `unguarded = _at_fronted` left every
+            pin GREEN, and with the paren pass gone a TRUE-sub-case paren followed by an
+            OPEN claim is swallowed whole by the clause pass (it then sees the bracket
+            still present and deletes through it).
+            ⛔ THAT WAS STILL TRUE AFTER THE FIRST CUT OF THIS FIX, and round 27 measured
+            it (#14969 review round 27, P2 — MEASURED): the call-site mutant stayed GREEN
+            because a second, REDUNDANT `unguarded = _drop_conditional_clauses(unguarded)`
+            line re-applied the clause pass that this function had ALREADY applied, so
+            removing either one alone was invisible. Both the call site's dependence and
+            that redundant line are pinned now — the redundant line is deleted, and the
+            call-site mutant reds `test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open`
+            (35 -> 34 passed) instead of passing silently.
             """
             return _drop_conditional_clauses(_drop_true_sub_case_parens(text))
 
@@ -1697,7 +1700,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             assert _graded == _expected, (
                 f"the conditional-guard rule changed — {_shape!r} graded {_graded}, "
                 f"expected {_expected}; the comments above claim both directions")
-        unguarded = _drop_conditional_clauses(unguarded)
+        # ⛔ THE SECOND `_drop_conditional_clauses` PASS THAT USED TO SIT HERE IS GONE
+        # (#14969 review round 27, P2 — MEASURED). `_unguard` already applies the clause
+        # pass, so re-applying it here made BOTH the redundant line and the call site's
+        # dependence on `_unguard` individually invisible: deleting either left 35 passed.
+        # With it removed, the call-site composition is observable — `unguarded =
+        # _at_fronted` now reds the AT-arm row (35 -> 34). `_unguard` is the one place the
+        # order is stated, which is what the docstring above claims.
         # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
         # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
         # whole clause in one such paren left `unguarded` a single space and every later
