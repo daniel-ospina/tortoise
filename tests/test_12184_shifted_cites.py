@@ -221,18 +221,19 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29271`', _SDK, 29271, "result = apply_entity_merge("),
     # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
     # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
-    # `sdk.py:28635`, which names the filter at NO head measured here: it is `28870` on the base this
-    # branch was cut from (`f0753381ca09^`), and `28907` at this head AND at `origin/main`
-    # `f0753381ca09` — the move is `#14943`'s `+196/-67` on `sdk.py`, and this branch touches no `sdk.py`
-    # line. So it rotted on that base, and a reader following the index chain landed on a `# CORRECTS
-    # chain` comment, in a file the cite does not name.
+    # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
+    # this branch's base (`8cc534c11bdb`), and `28907` both at the base this branch is cut from
+    # (`origin/main` `f0753381ca09`) and at this head — the move is `#14943`'s `+196/-67` on `sdk.py`,
+    # and this branch touches no `sdk.py` line. So it was stale on that base already, and a reader
+    # following the index chain landed inside `_belief_timeline`'s `# CORRECTS chain` comment — same
+    # file, a function the cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
     (_EV, '`sdk.py:28907`', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
     # survivor-rejection sentence cited `sdk.py:28759`, which at this head is a line of
-    # `_dedup_content_candidates`'s docstring about `fold_allowed` (that base's `:28759` was `# Tier 1:
-    # hash vs existing decisions`, now `:28796` — true of `f0753381ca09^`, never of `origin/main`).
+    # `_dedup_content_candidates`'s docstring about `fold_allowed` (the pre-merge base's `:28759`,
+    # `f0753381ca09^`, was `# Tier 1: hash vs existing decisions`, now `:28796` — never `origin/main`'s).
     # The statement that HONOURS a named survivor is
     # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
     # is graded here by content so the pair of cites in this file cannot rot apart again.
