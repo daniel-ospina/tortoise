@@ -12922,8 +12922,8 @@ tier1:
 # tests/test_ci_selection.py::test_the_consent_key_runbook_pin_runs_on_a_runbook_only_diff.
 - test_consent_key_runbook_10488.py
 # #13192: the SECOND §4.4 reader, and it is new here. `test_13192_consent_bookkeeping.py`
-# became a runbook reader when its §4.4 pin landed (`b279573475`) — it now carries the
-# `"docs/infra-runbook.md"` literal the derivation in
+# became a runbook reader when its §4.4 pin landed (`b279573475`) — it now carries an
+# `infra-runbook.md` path literal (`ROOT / "docs" / "infra-runbook.md"`) that the derivation in
 # `tests/test_ci_selection.py::test_the_record_schema_placement_pins_run_on_a_doc_only_diff`
 # scans for. It was registered on `core` alone, so the pin was ASLEEP on exactly the diff that
 # can break it: `docs/infra-runbook.md` matches no SOURCE_PATTERNS row and `docs/` is a
