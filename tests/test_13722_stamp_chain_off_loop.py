@@ -548,10 +548,15 @@ def _unresolved_submissions(
       measured): `Holder._stamp_chain`, where `_stamp_chain` is an INSTANCE method,
       resolves here while the call hands it ONE argument, so the worker raises `TypeError`
       and the chain runs nowhere — the same harm this arm exists to refuse, and the arm's
-      own message invites the spelling. Deciding it needs the method's ARITY (a `self`
-      first parameter means the function must be bound first), which this leg does not
-      analyse, so it is DECLARED rather than guessed; `Holder._stamp_chain` with
-      `@staticmethod` is legal and stays GREEN.
+      own message invites the spelling. Deciding it needs the method's ARITY (a `self`/`cls`
+      first parameter means the function must arrive BOUND), which this leg does not analyse,
+      so it is DECLARED rather than guessed. ⛔ AND IT IS NOT ONLY THE MODULE-WIDE LEG
+      (round-19, measured): the class-scoped leg accepts the same gap — a `@classmethod`
+      handler submitting `cls._stamp_chain` where `_stamp_chain` is an INSTANCE method
+      resolves `{}` here, while at run time `cls._stamp_chain` is the plain function and the
+      pool calls it with ONE argument (`TypeError`), so the chain runs nowhere. Row (26)'s
+      `cls` fixture puts `@classmethod` on BOTH sides and therefore never exercises it;
+      `Holder._stamp_chain` with `@staticmethod` is the legal spelling and stays GREEN.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -2534,9 +2539,16 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         _check_stamp_chain_off_loop(
             cross_class, ast.unparse(cross_class), "cross-class")
 
-    # (13) A MODULE-BOUND `self` STILL CONSULTS THE NAME (round-6 finding F2, P3 — GREEN
-    #      before this row). The no-enclosing-class leg asked only whether `self` is
-    #      module-bound, so a class that does NOT define the method was accepted.
+    # (13) A MODULE-LEVEL `self` BINDING DOES NOT MAKE THE RECEIVER DECIDABLE (round-6 finding
+    #      F2, P3 — GREEN before this row; RESTATED round-18/19, measured). It pins the shape
+    #      the removed fallback accepted: `self = Holder()` at module scope, `Holder` defines
+    #      nothing, and the module's own `def _stamp_chain` exists — the submission still REDs,
+    #      because the literal `self`/`cls` leg consults the CLASS the body belongs to and
+    #      nothing else. ⛔ Rows (10) and (13) ride the same final rule ("no enclosing class ⇒
+    #      refuse"), which is why the `Holder`/`self = Holder()` setup is INERT here; it is
+    #      kept because it is the exact fixture the old fallback mis-resolved, and row (23) is
+    #      the variant where a SIBLING class supplies the name. Neither consults
+    #      `module_level` — that read is gone (round-18, P1).
     module_self = _tree([
         "class Holder:",
         "    pass",
@@ -2739,9 +2751,13 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      the removed fallback (`receiver.id in module_level` AND the name in the
     #      module-wide `class_attrs`) resolved it; `Holder()` has no `_stamp_chain`, so the
     #      submission raised `AttributeError` at the caller's argument evaluation and the
-    #      chain ran nowhere while the pin reported PASS. Row (13) is the case NO class
-    #      defines the name, which is why only a SECOND class can red this. The reddening
-    #      mutant is restoring the fallback (this row goes `{}` and the raise stops firing).
+    #      chain ran nowhere while the pin reported PASS. ⛔ ROW (13) IS NOT ITS DISTINGUISHING
+    #      FEATURE (round-19, measured): after the fallback was removed both rows are decided by
+    #      "no enclosing class ⇒ refuse", so the SECOND class is not what makes this RED — it is
+    #      kept because it is the shape the round-18 finding was measured on, and because it
+    #      would go GREEN again the moment the fallback (or any module-wide `class_attrs` read on
+    #      this leg) came back. The reddening mutant is restoring the fallback (this row goes
+    #      `{}` and the raise stops firing).
     module_self_sibling_decoy = _tree([
         "class Holder:",
         "    pass",
@@ -2817,8 +2833,12 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      `resolves = False` ("refuse every literal `self`/`cls` attribute submission", the
     #      over-block that cannot pass as the fix) left the whole suite at 128 passed. Both
     #      legal spellings are asserted here — the instance method, and the
-    #      `classmethod`/`cls` one — so a future WIDENING on this leg is caught as well as a
-    #      refusal, and the reddening mutant is named: `resolves = False` reds this row.
+    #      `classmethod`/`cls` one — so a future NARROWING on this leg cannot land silently.
+    #      ⛔ THIS ROW DOES NOT CATCH A WIDENING (round-19, measured): mutating the leg to
+    #      `resolves = True` leaves both asserts here GREEN, because a GREEN pin can only see a
+    #      refusal. The widening IS caught — by row (1), whose attribute fixture asserts RED, and
+    #      by the arm-3b mutant `submission-spells-an-attribute-no-class-defines` (measured: both
+    #      fail under `resolves = True`). Do not read this row as the widening pin.
     legal_self_submission = _tree([
         "class Impl:",
         "    def _stamp_chain(self, point):",
