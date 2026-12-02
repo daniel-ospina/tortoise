@@ -93,14 +93,16 @@ version: 1
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
 # `tests/test_relation_orientation_14304.py` (`core`, #14790 — no weight is quoted here: it
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
-# measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows, and
+# measured reading, exactly as the paragraph below describes) — so this tree carries `main`'s
+# entries, and
 # `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the header
 # default applies) is among THEM: it landed on `main`, so it is on BOTH sides of any set difference
 # and is NOT a registration this lane adds. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
-# With `main`'s entries AND this lane's registrations on the tree — `main`'s `#14858` triple
+# With `main`'s entries AND this lane's registration plus its `tier1` membership on the tree —
+# `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
