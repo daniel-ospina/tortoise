@@ -825,14 +825,16 @@ def test_the_record_door_hands_back_the_feeds_ts_shape_not_a_datetime():
     fed = datetime(2026, 12, 1, 0, 0, 0, 123456, tzinfo=UTC)
     conn = _FakeRecord(rows=[(7, fed, "PointAdded", "ev-7", {"n": 7})])
     rows = er.record_rows(conn, org_id="o", graph_id="g")
-    assert rows == [{"seq": 7, "ts": fed.isoformat(), "type": "PointAdded",
-                     "event_id": "ev-7", "payload": {"n": 7}}], (
-        "the record door handed back a datetime where the graph door hands back "
-        f"the feed's ISO-8601 string: {rows!r}")
-    # The production writer is `_iso_now`, which is UTC — so the string this door
-    # returns for a mirrored row is byte-identical to the one `read_after` returns
-    # for the same row, not merely equal as an instant.
-    assert rows[0]["ts"] == "2026-12-01T00:00:00.123456+00:00"
+    # ⛔ THE LITERAL, not `fed.isoformat()` (review round 16, P3-1). The production
+    # writer is `_iso_now`, which is UTC, so byte-identity with `read_after` means
+    # THIS string — and an expectation computed from the row's own input re-derives
+    # it instead of pinning it (the sibling assert this replaced could only fail
+    # when the assert above it had already raised, so no mutation of the diff made
+    # it the failing line: agent-infra#3442 rule 3).
+    assert rows == [{"seq": 7, "ts": "2026-12-01T00:00:00.123456+00:00",
+                     "type": "PointAdded", "event_id": "ev-7", "payload": {"n": 7}}], (
+        "the record door handed back a datetime, or a spelling the feed does not "
+        f"use, where the graph door hands back the feed's ISO-8601 string: {rows!r}")
     # An instant that arrived with another offset is spelled the population's way
     # (`+00:00`) — the instant is the contract, the caller's spelling is not.
     plus2 = datetime(2026, 12, 1, 2, 0, 0, tzinfo=timezone(timedelta(hours=2)))
