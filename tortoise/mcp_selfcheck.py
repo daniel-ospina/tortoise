@@ -3816,7 +3816,14 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
             tier=static.tier, tier_source=static.tier_source,
-            tier_origin=static.tier_origin)
+            tier_origin=static.tier_origin,
+            # ⛔ AND THE LOADER ON THESE ARMS TOO (round 14, P2). Round 9 carried it
+            # on the successful-PROBE arm and left these three field-for-field rebuilds
+            # without it, so `classify` said `pi-builtin` and `check(live=True)` said
+            # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
+            # unreproducible-credential exits — three of the four probed paths, and
+            # local stdio is the ordinary customer shape.
+            loader=static.loader)
     if static.transport == "stdio" and not _forwards_over_http(harness, project_dir):
         # ⛔ THE GATE IS THE ENTRY'S SHAPE, NOT THE PRESENCE OF AN ENDPOINT.
         # `endpoint is None` was the first cut of this condition, and it left a hole
@@ -3840,7 +3847,14 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
             tier=static.tier, tier_source=static.tier_source,
-            tier_origin=static.tier_origin)
+            tier_origin=static.tier_origin,
+            # ⛔ AND THE LOADER ON THESE ARMS TOO (round 14, P2). Round 9 carried it
+            # on the successful-PROBE arm and left these three field-for-field rebuilds
+            # without it, so `classify` said `pi-builtin` and `check(live=True)` said
+            # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
+            # unreproducible-credential exits — three of the four probed paths, and
+            # local stdio is the ordinary customer shape.
+            loader=static.loader)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:
         # The entry declares an `Authorization` header that expands to nothing (its
@@ -3858,7 +3872,14 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
             tier=static.tier, tier_source=static.tier_source,
-            tier_origin=static.tier_origin)
+            tier_origin=static.tier_origin,
+            # ⛔ AND THE LOADER ON THESE ARMS TOO (round 14, P2). Round 9 carried it
+            # on the successful-PROBE arm and left these three field-for-field rebuilds
+            # without it, so `classify` said `pi-builtin` and `check(live=True)` said
+            # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
+            # unreproducible-credential exits — three of the four probed paths, and
+            # local stdio is the ordinary customer shape.
+            loader=static.loader)
     probed = probe(project_dir=project_dir, url=endpoint, token=token,
                    send_credential=_entry_declares_credential(harness, static,
                                                               project_dir))
