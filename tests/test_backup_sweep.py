@@ -1747,7 +1747,7 @@ def test_sweep_unparsable_state_object_with_a_total_wipe_still_fires(shared_proj
     write, so without this arm a wiped graph whose baseline is unparsable files
     nothing on THIS sweep or on any later one, and `empty_skipped` is not
     `error`, so `graph_error_streaks` / `status: degraded` do not carry it
-    either. `_state_object_exists` already distinguishes the two; the empty arm
+    either. `_state_object_present_but_unparsable` already distinguishes the two; the empty arm
     must consult it.
     """
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
@@ -2013,11 +2013,11 @@ def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj
         assert read_graph_state(store, "team_x", "default")["node_count"] == 0
 
 
-def test_state_object_exists_does_not_claim_presence_on_a_storage_fault(
+def test_state_object_probe_does_not_claim_presence_on_a_storage_fault(
         shared_proj):
     """#12136 (review round 5): presence-UNKNOWN must not be reported as PRESENT.
 
-    `_state_object_exists` used to answer `True` for any non-`KeyError` download
+    The probe used to answer `True` for any non-`KeyError` download
     failure. That fed `state_object_unparsable` → `prior_total_unknown` → a
     `DATA_LOSS_CANDIDATE` on a 0-node sweep, so ONE transient GET on the legacy
     mirror minted a P0-class incident on a brand-new org — and because a fire does
@@ -2030,7 +2030,7 @@ def test_state_object_exists_does_not_claim_presence_on_a_storage_fault(
         def download(self, key):
             raise ConnectionError("transient")
 
-    assert backup_sweep._state_object_exists(
+    assert backup_sweep._state_object_present_but_unparsable(
         _FaultyStorage(), "team_x", "default") is False
 
 
@@ -2193,6 +2193,38 @@ def test_sweep_non_object_census_is_named_in_the_warning(shared_proj, caplog):
             corruption[0]
 
 
+def test_sweep_parsed_empty_state_object_is_not_corruption(shared_proj, caplog):
+    """#12136 (review round 6): a `state.json` of `{}` PARSED — it is not corrupt.
+
+    The probe used to answer presence only, so an object that downloads fine and
+    parses to an empty dict was reported as "exists but does not parse as a JSON
+    object" — a cause the read had already disproved — and on a 0-node graph it
+    set `prior_total_unknown` and filed a `DATA_LOSS_CANDIDATE` with
+    `previous: null`, forever, on a surface that never held a node (a fire does
+    not write state, so nothing replaced it).
+
+    A parsed-empty object records no content: nothing was accused, so the sweep
+    must be silent, back up, and re-stamp.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)  # EMPTY graph
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{}")
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped", \
+            res["results"]["team_x"]
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"]), res["incidents"]
+        assert not [r for r in caplog.records
+                    if "does not parse as a JSON object" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
 def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
     """#12136 (review P3): PRESENT-but-unparsable state must not look like "no
     baseline yet".
@@ -2256,29 +2288,52 @@ def test_coerce_state_fields_reject_bools_and_none():
         {"Point": 40}, ["X", "Y"])
 
 
-def test_state_object_exists_mirrors_the_baseline_read_order():
-    """#12136 (review P2): the presence probe must ask exactly what
-    `read_graph_state` reads.
+def test_state_object_probe_mirrors_the_baseline_read_order():
+    """#12136 (review P2): the probe must ask exactly what `read_graph_state`
+    reads — and (review round 6) must answer PARSABILITY, not mere presence.
 
     `read_graph_state` falls back to the legacy ORG-level file only for the
     `default` graph ("Custom graphs have no legacy file — empty dict"), and that
     mirror is on disk for essentially every org (the default graph writes it). So
     probing it for a custom graph makes a graph with NO baseline of its own look
     "present but unparsable" — a permanent hourly warning on a clean graph, and a
-    false statement about what is wrong with it. The probe now mirrors the read.
+    false statement about what is wrong with it. The probe mirrors the read.
+
+    ⛔ PRESENCE ALONE WAS WRONG: a `{}` object downloads fine AND parses to a
+    dict, so a presence-only probe reported it as unparsable — a parse failure the
+    read had already disproved, and (on a 0-node graph) a never-closing
+    `DATA_LOSS_CANDIDATE` on a surface that never held a node. A valid object and
+    a parsed-empty object are both NOT unparsable; only bytes `json` rejects, or a
+    non-object top level, are.
     """
     from tortoise.backup_sweep import _write_json
 
     store = MemoryStorage()
     _write_json(store, "ops/teams/team_x/state.json",
                 {"node_count": 7, "label_counts": {"Point": 7}})
-    # The default graph legitimately reads that mirror, so its presence counts.
-    assert backup_sweep._state_object_exists(store, "team_x", "default") is True
-    # A custom graph does NOT, so the mirror must not make it look corrupt.
-    assert backup_sweep._state_object_exists(store, "team_x", "g_c1") is False
-    _write_json(store, _graph_state_key("team_x", "g_c1"), {"node_count": 3})
-    assert backup_sweep._state_object_exists(store, "team_x", "g_c1") is True
-    assert backup_sweep._state_object_exists(store, "team_absent", "default") is False
+    # The default graph legitimately reads that mirror, and it parses: nothing to
+    # accuse.
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "default") is False
+    # A custom graph does NOT read the mirror, so the mirror must not make it look
+    # corrupt.
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is False
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_absent", "default") is False
+
+    # A parsed-EMPTY object is readable, not corrupt (#12136 review round 6).
+    _write_json(store, _graph_state_key("team_x", "g_c1"), {})
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is False
+
+    # Truncated bytes, and a non-object top level, ARE the corruption shape.
+    store.upload(_graph_state_key("team_x", "g_c1"), b"{")
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is True
+    store.upload(_graph_state_key("team_x", "g_c1"), b"[1, 2]")
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is True
 
 
 def test_sweep_numeric_string_state_is_compared_not_called_blind(

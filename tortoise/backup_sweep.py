@@ -50,8 +50,11 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   construction), so a real drop on the newly-skipped label would be migrated
   instead of fired — the fail-open direction this guard exists to prevent.
   A STAMPED baseline is protected by `label_drift_provenance_changed`; an
-  unstamped one is not, and the unstamped population is exactly the
-  currently-firing graphs (a fire does not write state). A MIXED
+  unstamped one is not, and the unstamped population INCLUDES — and is not
+  limited to — the currently-firing graphs (empty_skipped and `status: error`
+  runs also return before the state write, and an unswept graph keeps its
+  baseline): so when a label is added to `_EXPORT_SKIP_LABELS`, re-baseline
+  every graph whose baseline predates this field, not only the firing ones. A MIXED
   label (`Meta`) is NOT migrated: it may have been real content. Every accepted
   baseline also records `label_counts_provenance` (census query + predicate +
   skip sets + digest), so a FUTURE definition change reads as a definition
@@ -691,8 +694,12 @@ def _split_structural_label_breaches(
     on a newly-skipped label would be MIGRATED — archive kept, baseline advanced
     — instead of fired. A STAMPED baseline is protected by
     ``label_drift_provenance_changed``; an unstamped one is not, and the
-    unstamped population is precisely the currently-firing graphs, because a
-    fire does not write state. Closing that fully means refusing to migrate on an
+    unstamped population INCLUDES, and is not limited to, the currently-firing
+    graphs — `empty_skipped` and `status: error` runs also return before the state
+    write, and an unswept graph keeps its baseline — so a future addition to the
+    skip set needs a re-baseline of EVERY graph whose baseline predates this
+    field, not only of the firing ones. A fire does not write state, which is why
+    the firing graphs are always inside that set. Closing that fully means refusing to migrate on an
     unstamped baseline, which would reinstate the forever-firing archive delete
     for every graph this change exists to rescue — the trade is recorded here
     rather than left implicit.
@@ -908,21 +915,31 @@ def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
     return out
 
 
-def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
-    """Whether a baseline ``state.json`` EXISTS for this graph, readable or not.
+def _state_object_present_but_unparsable(storage, org_id: str, graph_id: str) -> bool:
+    """Whether a baseline ``state.json`` EXISTS and does NOT parse as a JSON object.
 
     :func:`_read_json` collapses EVERY unreadable shape to ``{}`` — an absent
     key (``KeyError``), malformed/truncated JSON (``ValueError``), a non-dict top
     level — so the sweep cannot tell "this org has no baseline yet" from "this
     org's baseline is CORRUPT", and the difference is the whole diagnostic: a new
     org legitimately has none (silence), while a truncated or partial write runs
-    the guards blind and must be reported (#12136 review P3). A successful
-    download means PRESENT even when the bytes will not parse.
+    the guards blind and must be reported (#12136 review P3).
 
-    ⛔ A FAILED download that is not a ``KeyError`` means UNKNOWN, and this returns
-    ``False`` for it (#12136 review round 5): claiming PRESENT on an
-    unclassifiable storage fault minted a false, never-closing
-    ``DATA_LOSS_CANDIDATE`` on a clean empty org — see the comment at the except.
+    ⛔ PRESENCE IS NOT THE QUESTION, and answering it alone was wrong (#12136
+    review round 6): a ``state.json`` of ``{}`` downloads fine AND parses to a
+    dict, so a presence-only probe called it "present but unparsable" — logging a
+    parse failure the read had already disproved, and on a 0-node graph filing a
+    permanent ``DATA_LOSS_CANDIDATE`` on a surface that never held a node. The
+    probe therefore runs the SAME parse the read does: a downloaded object is
+    unparsable only when ``json`` rejects it or its top level is not an object. A
+    parsed-but-empty object records no content, so nothing was accused and it
+    stays silent — which is the honest reading of "the baseline is empty", not
+    "the baseline is corrupt".
+
+    ⛔ A FAILED download that is not a ``KeyError`` means UNKNOWN, and this treats
+    it as ABSENT (#12136 review round 5): claiming PRESENT on an unclassifiable
+    storage fault minted a false, never-closing ``DATA_LOSS_CANDIDATE`` on a clean
+    empty org — see the comment at the except.
 
     ⚠️ Only the presence is probed here; the parse is :func:`_read_json`'s, so
     the two can never disagree about WHICH keys form the baseline. That includes
@@ -938,7 +955,7 @@ def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
         keys.append(f"{_TEAM_STATE_PREFIX}{org_id}/state.json")
     for key in keys:
         try:
-            storage.download(key)
+            raw = storage.download(key)
         except KeyError:
             continue
         except Exception:
@@ -954,12 +971,26 @@ def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
             # every sweep and needed a manual close. That is the false-
             # `DATA_LOSS_CANDIDATE` noise this whole change exists to end, so
             # the direction is flipped: a failed probe reads as ABSENT (the
-            # sweep proceeds, backs up and re-stamps, which self-heals), and a
-            # genuinely corrupt object still parses to `{}` on the read side, so
-            # `_read_json`'s own diagnostic is unaffected.
+            # sweep proceeds, backs up and re-stamps, which self-heals), and the
+            # genuinely corrupt shapes are still caught — by the parse below,
+            # which now runs on the bytes this probe already had to fetch.
             continue
-        return True
+        return _object_is_unparsable(raw)
     return False
+
+
+def _object_is_unparsable(raw: Any) -> bool:
+    """Whether these downloaded bytes fail to parse as a JSON OBJECT.
+
+    The exact inverse of :func:`_read_json`'s condition, kept beside it so the two
+    cannot drift: ``_read_json`` returns the parsed dict when it is one and ``{}``
+    otherwise, and this says which of those two happened.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return True
+    return not isinstance(parsed, dict)
 
 
 def _read_json(storage, key: str) -> dict[str, Any]:
@@ -1523,7 +1554,7 @@ def _backup_graph(
     # storage read.
     state_object_unparsable = bool(
         not unusable_fields and not prior
-        and _state_object_exists(storage, org_id, graph_id))
+        and _state_object_present_but_unparsable(storage, org_id, graph_id))
     # The prior TOTAL is unknown if either unreadable shape applies. Report it as
     # unknown (never a fabricated `0`) wherever the total is used.
     prior_total_unknown = node_count_unreadable or state_object_unparsable
