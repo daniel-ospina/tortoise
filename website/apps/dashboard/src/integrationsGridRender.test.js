@@ -50,9 +50,9 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // still read from RAW source — in cycle 6). Cycle 7 took the LIVE mounts' PROPS
 // off text: an attribute of the ELEMENT, read from the AST, because every text
 // window form was satisfiable from OUTSIDE the element (see `wizardMount()` and
-// the mount pins in the `§2` test), so no MOUNT is graded through a text window
-// any more. What remains is named, so that no sentence above can claim more than
-// the file does:
+// the mount pins in the `§2` test), so no prop read OFF AN ELEMENT is graded
+// through a text window any more. What remains is named, so that no sentence
+// above can claim more than the file does:
 //   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
 //     sibling's props — the `<MemorySources` CENSUS and the Settings mount's
 //     `<MemorySources {...memorySourcesProps} />` literal;
@@ -330,7 +330,7 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
   // it must pass it — null when no pick was established, so the 'claude' default
   // is never presented as a user choice.
   // ⛔ AND IT IS READ NOWHERE. `MemorySources` destructures `wizardHarness` and
-  // never references it again — a decision recorded at `main.jsx:9721`
+  // never references it again — a decision recorded at `main.jsx:9722`
   // ("nothing there READS it (#14918 c14)"; the prop is kept because deleting it
   // moves the world-projection census and its generated snapshot for no
   // behavioural gain). So this row pins the WIRING, not a rendered behaviour: it
@@ -343,7 +343,7 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
     && pick.consequent.type === 'Identifier' && pick.consequent.name === 'wizardHarness'
     && pick.alternate.type === 'NullLiteral',
     "the wizard mount must pass the user's own pick, and NULL when none was established — the WIRING, "
-    + 'not a rendered behaviour: `#14918 c14` records that the prop is read nowhere (main.jsx:9721)')
+    + 'not a rendered behaviour: `#14918 c14` records that the prop is read nowhere (main.jsx:9722)')
 })
 
 test('#3513/#14918: ONE forward control reaches done (index 4); Back lands on connect', () => {
@@ -603,6 +603,19 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   assert.equal(mounts.length, 1,
     'exactly one mount — ZERO mounts and a SECOND mount both fail here, and a second one would render a second, unpinned card')
   const mount = mounts[0].node
+  // ⛔ A spread that FOLLOWS a pinned attribute wins at runtime and cannot be
+  // resolved statically, so a pin on either prop is a claim this test cannot check
+  // (`overriddenAfter()`). Without this arm the card mount was the ONE live mount
+  // carrying no spread guard — the wizard mount and the archived rollback mount
+  // both had it. Measured (#14960 review, fresh context): appending
+  // `{...{ state: null, surface: 'settings' }}` to the mount left 16/16 GREEN
+  // while esbuild emitted `{ state, surface, ...{ state: null, … } }`, i.e. the
+  // spread won — the card received `state = null`, so every row read `off` with no
+  // action, which is the exact failure the `state` pin's own message names.
+  for (const name of ['state', 'surface']) {
+    assert.ok(!overriddenAfter(mount, name),
+      `no spread may FOLLOW the card mount's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
+  }
   assert.equal(attributeIdentifier(mount, 'surface'), 'surface',
     'the row must be told its surface, or the recipe gate cannot fire')
   // ── THE MOUNT-WIRING HALF (#14907 review, fresh context, mutation-proven) ──
