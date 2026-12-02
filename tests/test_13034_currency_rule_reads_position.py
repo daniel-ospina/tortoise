@@ -1323,18 +1323,38 @@ def _scope_tree(tree: ast.AST, source: str,
         and the line is where ``symtable`` puts the block (MEASURED: a function
         block's lineno is its ``def`` line). A miss is not an error — CPython
         inlines list/set/dict comprehensions — so the caller falls back.
+
+        ⛔ (NAME, LINE) IS NOT UNIQUE, so the order alone cannot pair them. Two
+        sibling genexprs on ONE line (`… for _x in (X for X in items)`) both
+        report name `genexpr` and the SAME lineno, and ``symtable`` lists the
+        FIRST ITERABLE's block FIRST while the AST walk reaches the OUTER node
+        first — so each node took the OTHER's block. MEASURED on this tree: the
+        swap happens at `tortoise/sdk.py:7301` and `:7315`, and a membership in
+        the outer genexpr was then resolved against the inner block's target
+        (review round 3, P3). The tie is broken by the node's OWN bound names:
+        a genexpr block's identifiers include its targets.
         """
         used = taken.setdefault(id(block), set())
-        for index, child in enumerate(block.get_children()):
-            if index in used:
-                continue
-            if child.get_name() != name:
-                continue
-            if child.get_lineno() != getattr(node, "lineno", None):
-                continue
-            used.add(index)
-            return child
-        return None
+        candidates = [
+            (index, child)
+            for index, child in enumerate(block.get_children())
+            if index not in used
+            and child.get_name() == name
+            and child.get_lineno() == getattr(node, "lineno", None)
+        ]
+        if not candidates:
+            return None
+        if len(candidates) > 1:
+            wanted = {target.id
+                      for generator in getattr(node, "generators", ())
+                      for target in ast.walk(generator.target)
+                      if isinstance(target, ast.Name)}
+            candidates.sort(key=lambda item: (
+                0 if wanted and wanted <= set(item[1].get_identifiers()) else 1,
+                item[0]))
+        index, child = candidates[0]
+        used.add(index)
+        return child
 
     def _record(target: ast.AST, value: ast.AST, scope: _Scope) -> None:
         if not isinstance(target, ast.Name):
@@ -1396,28 +1416,18 @@ def _scope_tree(tree: ast.AST, source: str,
     def _binding_scope(scope: _Scope, name: str = "") -> _Scope:
         """Where a walrus binds: the scope that ACTUALLY binds the name.
 
-        Two climbs, because PEP 572's rule is "the containing scope" and there
-        are two ways a comprehension is not it:
+        PEP 572's rule is "the containing scope", and an INLINED comprehension
+        (PEP 709, `synthetic`) has no block at all, so the climb must skip those.
 
-        * an INLINED comprehension (PEP 709, `synthetic`) has no block at all;
-        * a GENERATOR expression DOES have one, and reports the walrus target
-          `free`/`nonlocal` — so climbing on `synthetic` alone recorded the
-          binding in the genexpr's own `_Scope`, and the later read fell through
-          to "a local this resolver does not model" = not the vocabulary.
-          MEASURED (review round 3, P1):
-          `gen = ((T := VOCAB) for _ in [1]); list(gen); return status in T`
-          reported nothing, though `decide.T` is the vocabulary.
+        ⛔ THE `free`/`nonlocal` HALF OF THIS CLIMB IS GONE: it is `_record`'s,
+        which now climbs while the symbol is `free`/`nonlocal`, so keeping a
+        second copy here was redundant AND unpinned — MEASURED: deleting this
+        climb reddened NO test and changed no verdict across a 113-shape probe
+        matrix, because `_record`'s climb already lands the value in the block
+        the read resolves from (review round 3, P3). One implementation, one
+        thing to keep true.
         """
-        while scope.parent is not None:
-            if scope.synthetic:
-                scope = scope.parent
-                continue
-            try:
-                symbol = scope.block.lookup(name)
-            except KeyError:
-                break
-            if not (symbol.is_free() or symbol.is_nonlocal()):
-                break
+        while scope.parent is not None and scope.synthetic:
             scope = scope.parent
         return scope
 
@@ -2216,6 +2226,18 @@ class TestNoModuleSpellsAVocabularyMembership:
              "def decide(status):\n"
              "    return status in {**dict.fromkeys(T)}\n",
              "status in {"),
+            # ⛔ TWO SIBLING GENEXPRS ON ONE LINE SHARE (name, lineno), so pairing
+            # them by `symtable` ORDER gave each the OTHER's block: the outer
+            # genexpr's membership was then resolved against the INNER target and
+            # reported nothing. MEASURED as `[]` before the disambiguation
+            # (review round 3, P3); the same collision exists on this tree at
+            # `tortoise/sdk.py:7301` and `:7315`. The outer target here is `_x`,
+            # so `status in TERMS` IS the module vocabulary at runtime.
+            ("membership in one of two same-line genexprs",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def decide(status, items):\n"
+             "    return any(status in TERMS for _x in (TERMS for TERMS in items))\n",
+             "status in TERMS"),
         ):
             shape = tmp_path / f"scratch_shape_{abs(hash(label))}.py"
             shape.write_text(source, encoding="utf-8")
