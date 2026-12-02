@@ -783,7 +783,17 @@ def _pi_override_matches(pattern: str, subject: str) -> bool | object:
     return False
 
 
-def _pi_builtin_subjects(name: str) -> tuple[str, ...]:
+#: The `../` form of a builtin's baseDir-relative subject exists ONLY for the PROJECT
+#: list (`baseDir = <cwd>/.pi`). The GLOBAL list's baseDir is the AGENT dir, so its
+#: relative form is `<cwd>-relative-to-agentDir>/builtin:<name>` — never `../`, and not
+#: computable here. Offering `../builtin:<name>` to the global list made a global
+#: `+../builtin:mcp` an EXACT force-include there, so
+#: `["+../builtin:mcp", "!builtin:mcp"]` read ENABLED while pi leaves the builtin
+#: DISABLED (measured with pi's own functions) — a false green, the #14904 direction.
+_PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
+
+
+def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
     """The strings pi's matcher actually tests for a BUILTIN resource.
 
     ⛔ THE BASENAME IS NOT THE ONLY SUBJECT. `matchesAnyPattern(filePath, patterns,
@@ -798,8 +808,14 @@ def _pi_builtin_subjects(name: str) -> tuple[str, ...]:
     answer" and credited the built-in — `onboard` then wrote and greened
     `~/.pi/agent/mcp.json` on a box where pi loads no MCP loader (#14904 through the arm
     that claims to have closed it).
+
+    ⛔ THAT SECOND SUBJECT IS FOR THE PROJECT LIST ONLY (`project=True`). The GLOBAL
+    list's `rel` is a function of the AGENT dir, which this module does not resolve, so
+    offering `../builtin:<name>` there would let a global `+../builtin:mcp` FORCE-INCLUDE
+    a builtin pi has excluded — a false green. A `..`-bearing token in the global list
+    falls through to `_pi_override_spans_parent` and answers `_UNDECIDED` instead.
     """
-    return (name, f"../{name}")
+    return (name, f"../{name}") if project else (name,)
 
 
 def _pi_override_spans_parent(subject: str) -> bool:
@@ -814,7 +830,8 @@ def _pi_override_spans_parent(subject: str) -> bool:
     return any(part == ".." for part in subject.replace("\\", "/").split("/"))
 
 
-def _pi_builtin_state(tokens: list[str], name: str) -> object:
+def _pi_builtin_state(tokens: list[str], name: str, *,
+                      is_project: bool = False) -> object:
     """pi's answer for one BUILTIN from one settings list.
 
     Returns `True`/`False`, `None` when the list says nothing about it, or `_UNDECIDED`
@@ -854,7 +871,7 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
             # `!builtin:mcp` read as "no answer" (a false credit).
             if subject:
                 verdicts = [_pi_override_matches(subject, candidate)
-                            for candidate in _pi_builtin_subjects(name)]
+                            for candidate in _pi_builtin_subjects(name, project=True)]
                 if (any(v is True for v in verdicts)
                         or any(v is _UNDECIDED for v in verdicts)
                         or _pi_override_spans_parent(subject)):
@@ -868,7 +885,7 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
             if subject.startswith(prefix):
                 subject = subject[len(prefix):]
                 break
-        if subject in _pi_builtin_subjects(name):
+        if subject in _pi_builtin_subjects(name, project=is_project):
             mentions = True
             if token.startswith("+"):
                 plus = True
@@ -904,7 +921,8 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
         if token.startswith("!"):
             if subject:
                 verdicts = [_pi_override_matches(subject, candidate)
-                            for candidate in _pi_builtin_subjects(name)]
+                            for candidate in _pi_builtin_subjects(
+                                name, project=True)]
                 if (any(v is True for v in verdicts)
                         or any(v is _UNDECIDED for v in verdicts)
                         or _pi_override_spans_parent(subject)):
@@ -916,7 +934,7 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
             if subject.startswith(prefix):
                 subject = subject[len(prefix):]
                 break
-        if subject in _pi_builtin_subjects(name):
+        if subject in _pi_builtin_subjects(name, project=True):
             answer = token.startswith("+")
         elif subject.startswith(name) or _pi_override_spans_parent(subject):
             return _UNDECIDED
@@ -1833,10 +1851,12 @@ def _entry_validation_error(entry: dict) -> str | None:
           `https://xn--<ZWSP>/mcp`, `https://a<ZWJ>b/mcp` (a false PASS, so a `--live`
           run can green an entry pi never registered); and
         - a label UTS46 REMAPS ONTO A LOOPBACK NAME is ACCEPTED by pi and REJECTED
-          here — measured `http://ⓛocalhost/mcp`, `http://ｌocalhost/mcp`,
+          here — measured `http://ｌocalhost/mcp` (FULLWIDTH LATIN SMALL L),
           `http://local<ZWSP>host/mcp` and `http://１２７.０.０.１/mcp`, each graded
           `auth requires an https URL, or http on localhost …` under an `auth` entry
-          that pi connects (a false BLOCK).
+          that pi connects (a false BLOCK). ⚠️ `http://ⓛocalhost/mcp` (CIRCLED LATIN
+          SMALL L) is in the OTHER direction: pi rejects it too, so it is a false PASS
+          like the first bullet — an earlier cut of this list filed it under this one.
 
         Closing either needs an IDNA implementation, which is a larger change than this
         PR's subject and carries its own false-block risk on internationalised domains,
@@ -2222,7 +2242,15 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
     # refuses rather than as a healthy declaration.
     # `layers` is MOST-SPECIFIC FIRST, so a project layer is `layers[0]` — the same
     # position the replacement arm below reads as `top_entry`.
-    if merge_mode == "replace" and layers and "url" in layers[0][1] \
+    # ⛔ SINGLE LAYER ONLY (round 20, P1). Hoisting this above the two-layer arm made it
+    # fire when a USER layer also declares the server — and pi CONNECTS that one (a
+    # rejected project entry leaves the user entry live, which the arm below models), so
+    # the verifier reported "nothing connects" about a working config and `onboard`
+    # withheld the MCP-first instructions (#14607). Its prescribed remedy — delete
+    # `auth` from the project entry — turns it into an OVERRIDE that replaces the global
+    # entry and loses the provider: the "remedy that produces the false green" this
+    # round-19 change was itself written to avoid.
+    if merge_mode == "replace" and len(layers) == 1 and "url" in layers[0][1] \
             and "auth" in layers[0][1] and not _is_user_layer(layers[0][0], rels):
         # Marked, not DROPPED: `entry-absent` would say "no server is declared" about a
         # file that declares one, and its remedy ("register it") is an edit the user has

@@ -2620,6 +2620,23 @@ def test_a_PROJECT_only_auth_entry_is_the_ENTRY_PI_DROPS(project, tmp_path, monk
             f"pi drops a project entry carrying `auth` — got {verdict.line()}")
         assert "auth is only allowed in the global" in verdict.line(), verdict.line()
 
+    # ⛔ AND WITH A USER LAYER BESIDE IT, pi CONNECTS THAT ONE (round 20, P1). The gate
+    # must stay scoped to the single-layer case: hoisted, it reported "nothing connects"
+    # about a working config and `onboard` withheld the MCP-first instructions (#14607).
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://user.test/mcp/", "headers": {"Authorization": "Bearer t"}}}}),
+        encoding="utf-8")
+    project_layer.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "url": "https://proj.test/mcp/", "auth": {"provider": "p"},
+        "headers": {"Authorization": "Bearer t"}}}}), encoding="utf-8")
+    two_layer = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert two_layer.status != mcp_selfcheck.ENTRY_INVALID, (
+        f"pi drops the PROJECT entry and connects the USER one — a DOWN here is false: "
+        f"{two_layer.line()}")
+    assert two_layer.source and two_layer.source.startswith(str(home)), (
+        f"the verdict must name the layer pi actually connects: {two_layer.source}")
+
     # A USER-layer entry with `auth` is legal, and stays legal.
     project_layer.unlink()
     (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
