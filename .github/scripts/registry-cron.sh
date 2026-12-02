@@ -63,7 +63,7 @@ DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # `finish`es on an APP_DOWN arm and belongs after this leg, and a cached body
 # would hide an app that died between the two reads) — what is shared is the
 # BOUND, which is what makes the two verdicts comparable. The
-# daemon polls every 600 s (backup_watcher.py:1763, `interval_seconds`), so 30
+# daemon polls every 600 s (backup_watcher.py:1770, `interval_seconds`), so 30
 # is 3 missed polls —
 # the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
 # DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a different question:
@@ -1695,7 +1695,26 @@ elif [ "$R2_OK" = "1" ]; then
   # excluded), which is all this run can know.
   PARTIAL_SCOPE_NOTE="$POOL_SCOPE_NOTE"
   if [ "${R2_TEAM_COUNT}" = "0" ]; then
-    PARTIAL_SCOPE_NOTE="prefix population UNKNOWN (0 reached), so the out-of-scope count is UNMEASURED — every org the pool would have named is asserted"
+    # #14981 review F9 (round 13b): the previous sentence said "every org the pool
+    # would have named is asserted" — but `SCOPE_TRUSTED=1` and `R2_TEAM_COUNT=0`
+    # hold TOGETHER (the scope probe reads /status; the census reads R2), so a run
+    # with a CONFIRMED scope printed that sentence one line under
+    # "N org(s) outside … not asserted": two claims, one line apart, that refute
+    # each other.
+    #
+    # ⛔ It must NOT simply reuse `$POOL_SCOPE_NOTE` either: that note is built
+    # from `SCOPED_OUT_COUNT`, which is incremented INSIDE the per-prefix loop, so
+    # a 0-prefix run makes it "0 outside …" BY CONSTRUCTION — the "unknown reads
+    # as zero" shape this block exists to refuse. The confirmed count comes from
+    # the scope VERDICT instead (`NOT_ELIGIBLE_IDS`, measured independently of the
+    # census), so the disclosure survives WITHOUT turning an unmeasured counter
+    # into a measurement.
+    if [ "$SCOPE_TRUSTED" = "1" ]; then
+      CONFIRMED_OUT_COUNT="$(printf '%s\n' "$NOT_ELIGIBLE_IDS" | awk 'NF { n++ } END { print n+0 }')"
+      PARTIAL_SCOPE_NOTE="prefix population UNKNOWN (0 reached): the out-of-scope count is UNMEASURED and no prefix was excluded by this leg; ${CONFIRMED_OUT_COUNT} org(s) are outside the sweep's eligible set and are NOT asserted by this run (see the eligibility scope line)"
+    else
+      PARTIAL_SCOPE_NOTE="prefix population UNKNOWN (0 reached): the out-of-scope count is UNMEASURED and no prefix was excluded by this leg; the scope is UNKNOWN, so nothing is excluded from the assertion"
+    fi
   fi
   log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${PARTIAL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
 else

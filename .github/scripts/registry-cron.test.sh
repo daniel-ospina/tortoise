@@ -4650,6 +4650,50 @@ assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0)" \
 assert_not_contains "$OUT" "pool: 2 prefix(es) measured," \
   "130. … so a partial listing is never printed as a full measurement"
 
+# ── 130b. #14981 review F9: a CONFIRMED scope is not overridden by a 0-prefix run ──
+# `SCOPE_TRUSTED=1` and `R2_TEAM_COUNT=0` hold TOGETHER: the scope probe reads
+# `/status`, the census reads R2. So the top-level listing failing (STUB_LIST_FAIL)
+# while the classification is trusted reaches the 0-reached PARTIAL branch with
+# `POOL_SCOPE_NOTE` already saying "1 outside the sweep's eligible set (not
+# DR-covered, not asserted)". The old note REPLACED that with "every org the pool
+# would have named is asserted" — a sentence the line above it refutes, one line
+# under a disclosure it dropped. Deleting the whole `R2_TEAM_COUNT = 0` branch
+# left the suite green, so nothing could see it.
+reset_case
+export STUB_LIST_FAIL=1
+# R2_TEAMS is irrelevant (the top-level listing never answers) — the census is 0
+# by construction, which is the shape under test.
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
+  "130b. the scope IS trusted on this run (the premise of the case)"
+assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0) — 0 prefix(es) reached" \
+  "130b. … and the census never ran, so the PARTIAL branch is the one under test"
+assert_contains "$OUT" "prefix population UNKNOWN (0 reached)" \
+  "130b. the unmeasured census is named, not read as an empty pool"
+assert_contains "$OUT" "1 org(s) are outside the sweep's eligible set and are NOT asserted by this run" \
+  "130b. … and the scope disclosure SURVIVES (it used to be replaced)"
+assert_not_contains "$OUT" "0 outside the sweep's eligible set" \
+  "130b. … without turning the loop-counted counter into a measurement"
+assert_not_contains "$OUT" "every org the pool would have named is asserted" \
+  "130b. … and the note never claims an assertion the line above refutes"
+
+# The untrusted twin: same 0-reached census, but the scope is UNKNOWN, so the note
+# must not pretend a confirmed disclosure it never read.
+reset_case
+export STUB_LIST_FAIL=1
+export STUB_STATUS_BODY='{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"unknown":true,"last_sweep":{"last_sweep_at":"2026-08-09T23:30:00Z","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}'
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN" \
+  "130c. the scope is UNKNOWN on this run (the premise of the case)"
+assert_contains "$OUT" "the scope is UNKNOWN, so nothing is excluded from the assertion" \
+  "130c. … so the note states the UNKNOWN scope instead of a confirmed count"
+assert_not_contains "$OUT" "are outside the sweep's eligible set and are NOT asserted" \
+  "130c. … and it invents no confirmed disclosure for an unread classification"
+
 # ── 131. #14981 review P3: the summary never reports an UNMEASURED pool ─────
 # Every counter stays 0 when the preflight fails and the listing legs are
 # skipped, so a bare "0 prefixes measured, 0 asserted stale" line would be the
