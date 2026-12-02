@@ -49,6 +49,7 @@ than the one this sentence used to make.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -449,7 +450,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the permissions-refused PATCH is no longer filed with the NON-retried "
             f"causes, so it reads as something to wait out: {text!r}")
         not_retried = ("every tick fails", "on every tick", "identically on every tick",
-                       "fails the same way")
+                       "fails the same way", "never clear until")
         assert any(n in text for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
@@ -543,7 +544,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # so a bare "open" match false-reds a right artifact (measured).
         folded = ("leaves the state open", "state is open", "state still open",
                   "leaves it open", "it stays open", "stays open")
-        assert not any(f in at for f in folded), (
+        # ⛔ HEAD ONLY: the parenthetical carries the TRUE sub-case ("if it did not land
+        # the issue stays OPEN and the next tick retries"), which §4.4 states too — a
+        # whole-segment scan refuses a correct warning and calls it a fold-back.
+        assert not any(f in at.split("(", 1)[0] for f in folded), (
             f"the AT-the-close state is described as OPEN again: {at!r}")
         # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
         # MEANING (alternatives), because a synonym reword must not red a true pin —
@@ -552,7 +556,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # record", and a passive reword ("the record will never be written by a later
         # tick") carries it while matching no literal — measured as a false red.
         assert any(neg in at for neg in ("no later", "no subsequent", "nobody", "never")) \
-            and "writ" in at, (
+            and "writ" in at and "record" in at, (
             "the AT-the-close clause stopped saying the record is never written by a "
             f"later tick — the reason an operator must check the issue itself: {at!r}")
 
@@ -638,8 +642,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"substrate ran and named a cause': {text!r}")
         skip_warns = [ln for ln in text.splitlines()
                       if ln.lstrip().startswith("::warning::")]
-        assert not [ln for ln in skip_warns
-                    if any(st in _plain(ln) for st in ("open", "unverified", "closed"))], (
+        # ⛔ ANCHORED to a subject: a bare substring scan reds "nothing is closed by it"
+        # and "never opened a ledger" — lines that claim no state at all — while the claim
+        # it refuses is "the ISSUE is/stays OPEN".
+        state_claim = re.compile(r"(issue|ledger|state)\s+(is|stays|remains|was)\s+"
+                                 r"(open|closed|unverified)")
+        assert not [ln for ln in skip_warns if state_claim.search(_plain(ln)) or "unverified" in _plain(ln)], (
             "the skip warning claims a ledger STATE (OPEN/UNVERIFIED/CLOSED) for an arm "
             f"that never reached the substrate: {skip_warns}")
 
