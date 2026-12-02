@@ -56,8 +56,9 @@ Harness contract (cycle-4 P1-1, pinned):
     http://127.0.0.1).
   - TORTISE_HOST_CHECK == "1" gates the tortoise.* tests (#4 tortoise-host
     half, #5, #6, #8) — the post-deploy CI job (follow-up #677) sets it only
-    when its DNS preflight is green; a skipped tortoise.* test is
-    GREEN-WITH-ANNOTATION by design.
+    when its host preflight is green (the tortoise root 301s onto the canonical
+    product URL and that target carries the product marker); a skipped
+    tortoise.* test is GREEN-WITH-ANNOTATION by design.
 
 Run locally against a wrangler pages dev preview (TWO servers — #4054 split
 the auth surface onto the app origin; the marketing origin only 301s to it):
@@ -160,18 +161,21 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError  # noqa: 
 TORTISE_HOST_CHECK = os.environ.get("TORTISE_HOST_CHECK") == "1"
 
 # ── Product-root marker (cycle-4 P2-2; re-cut by PR #9652). ───────────────
-# The tortoise host serves `website/product.html` at `/` (the
-# `functions/_middleware.ts` rewrite), so this marker is how the suite proves
-# the rewrite happened. It is deliberately STRUCTURAL — an attribute on the
-# page's `<html>` element, not marketing copy.
+# The tortoise host 301s `/` onto `premiselabs.co/tortoise`, which serves
+# `website/product.html` (the `functions/_middleware.ts` rewrite), so this marker
+# is how the suite proves the post-301 target is the product page and not a
+# legacy landing. It is deliberately STRUCTURAL — an attribute on the page's
+# `<html>` element, not marketing copy.
 #
 # ⛔ This constant is a CI CONTRACT with TWO other surfaces; move all three or
 # none:
-#   1. `.github/workflows/deploy-pages.yml` — the `verify-legal` DNS preflight
-#      greps the served root for this exact string before exporting
-#      `TORTISE_HOST_CHECK=1`. Its miss branch is a `::warning::`, so a stale
-#      marker SKIPS the tortoise-host half of this suite (green), it does not
-#      red it.
+#   1. `.github/workflows/deploy-pages.yml` — the `verify-legal` host preflight
+#      follows the root 301 onto the canonical product URL and greps THAT target
+#      for this exact string before exporting `TORTISE_HOST_CHECK=1`. Its
+#      propagation misses (no answer, or a non-301 answer from a stale CNAME) only
+#      `::warning::` and skip; a wrong 301 target, a non-200 target, or this
+#      marker missing after a correct 301 is an `::error::`, because the host
+#      answered — that is the deploy's own artifact.
 #   2. `tests/test_website_static.py::TestProductRootMarkerContract` — pinned so
 #      the two strings cannot drift, the marker still occurs in the committed
 #      page, and it stays structural.

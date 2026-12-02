@@ -32,10 +32,11 @@ Repo-local, zero network, stdlib only (the test_waitlist_form.py pattern):
    a defect to "fix" — see `TestInvestorsProgressCopy`.
 
 7. Product-root marker contract (PR #9652 review, P1): the string that proves
-   the tortoise host serves product.html at `/` is pinned in TWO surfaces that
+   the tortoise host's root 301 lands on the product page (the middleware
+   rewrite) is pinned in TWO surfaces that
    drift independently — `PRODUCT_ROOT_MARKER` in
    `tests/e2e/test_legal_pages.py` (exercised by the pre-merge `legal-e2e` job
-   and by post-deploy `verify-legal`) and the `grep -qF` in the post-deploy DNS
+   and by post-deploy `verify-legal`) and the `grep -qF` in the post-deploy host
    preflight (`.github/workflows/deploy-pages.yml`), which NO pre-merge leg
    reads. Both must be structural (not hero prose) and must agree; see
    `TestProductRootMarkerContract`.
@@ -3158,8 +3159,9 @@ class TestMonospaceStackRendersAsAMonoFace:
 # ═══════════════════════════════════════════════════════════════════════════
 # Product-root marker contract (PR #9652 review, P1)
 # ═══════════════════════════════════════════════════════════════════════════
-# The tortoise host serves `product.html` at `/` (the
-# `website/functions/_middleware.ts` rewrite). TWO surfaces pin a string to
+# The tortoise host 301s its root onto `premiselabs.co/tortoise` (the
+# `website/functions/_middleware.ts` rewrite), which serves `product.html`. TWO
+# surfaces pin a string to
 # prove that rewrite happened, and neither can catch the other:
 #
 #   1. `tests/e2e/test_legal_pages.py` — `PRODUCT_ROOT_MARKER`, read by the
@@ -3168,11 +3170,17 @@ class TestMonospaceStackRendersAsAMonoFace:
 #      `_clean()`'s tag stripping). No count is stated on purpose — every add
 #      or retirement would re-stale the number (#3950); the shape is pinned by
 #      `test_every_marker_read_goes_through_the_raw_body_helper` below.
-#   2. `.github/workflows/deploy-pages.yml` — the post-deploy DNS preflight
-#      greps the served root and only then exports `TORTISE_HOST_CHECK=1`.
+#   2. `.github/workflows/deploy-pages.yml` — the post-deploy host preflight
+#      follows the tortoise host's root 301 onto the canonical product URL and
+#      greps THAT target, and only then exports `TORTISE_HOST_CHECK=1`.
 #
-# That preflight's miss branch is a `::warning::`, so a stale marker does not
-# red the job — it turns the tortoise-host half of the suite OFF, green. The
+# That preflight splits its misses: no answer, or an answer that is not the 301
+# fixture (a stale CNAME onto the legacy project), is a `::warning::` + skip —
+# the tortoise-host half of the suite turns OFF, green (#657/#540: a stale
+# subdomain never reds the job). But once the 301 IS the canonical one, a target
+# that is not 200 or does not carry this marker is THIS deploy's artifact and is
+# an `::error::` — otherwise a deploy that shipped without the product page would
+# red nothing, since no unconditional test fetches that URL. The
 # pre-merge `legal-e2e` job (`.github/workflows/ci.yml`) DOES run
 # `tests/e2e/test_legal_pages.py`, against a local `wrangler pages dev` with
 # `TORTISE_HOST_CHECK=1` — but it reads the e2e constant only, never the
@@ -3238,7 +3246,12 @@ def _company_root_marker() -> str:
 
 
 def _deploy_preflight_marker() -> str:
-    """The literal the `verify-legal` DNS preflight greps the served root for."""
+    """The literal the `verify-legal` host preflight greps the 301's TARGET for.
+
+    The preflight resolves `tortoise.premiselabs.co/`'s single 301 onto
+    `premiselabs.co/tortoise` (the ONE marketing host, #11762) and greps that
+    response — not the tortoise host's own root, which is a 301 with no body.
+    """
     src = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8")
     line = next(
         (ln for ln in src.splitlines()
@@ -3408,11 +3421,13 @@ class TestProductRootMarkerContract:
         html = PRODUCT_HTML.read_text(encoding="utf-8")
         assert marker in html, (
             f"PRODUCT_ROOT_MARKER {marker!r} does not occur in "
-            "website/product.html. The tortoise host serves that file at `/`, "
-            "so both consumers of the marker — tests/e2e/test_legal_pages.py "
-            "and the deploy-pages.yml DNS preflight — can no longer prove the "
-            "middleware rewrite. The preflight's miss branch is a ::warning::, "
-            "so the tortoise-host tests would SKIP (green) instead of failing. "
+            "website/product.html. The tortoise host 301s its root onto "
+            "premiselabs.co/tortoise, which serves that file, so both consumers "
+            "of the marker — tests/e2e/test_legal_pages.py and the "
+            "deploy-pages.yml host preflight — can no longer prove the post-301 "
+            "target is the product page. The preflight reds (::error::) when the "
+            "301 is correct but this marker is missing, so a deploy that shipped "
+            "the wrong product page reds the job. "
             "If you edited the page's identity, move the marker in BOTH places.")
 
     def test_the_marker_does_not_also_match_the_company_root(self):
@@ -3428,11 +3443,12 @@ class TestProductRootMarkerContract:
     def test_the_deploy_preflight_greps_the_same_marker(self):
         """One marker, one source: the workflow must grep the test's string."""
         assert _deploy_preflight_marker() == _product_root_marker(), (
-            "the deploy-pages.yml DNS preflight and PRODUCT_ROOT_MARKER in "
+            "the deploy-pages.yml host preflight and PRODUCT_ROOT_MARKER in "
             "tests/e2e/test_legal_pages.py disagree. Moving one without the "
             "other either reds the post-deploy suite on a correct page or "
-            "skips it green: the preflight only exports TORTISE_HOST_CHECK=1 "
-            "when its grep matches, and the miss branch is a ::warning::.")
+            "turns its tortoise-host half off: the preflight only exports "
+            "TORTISE_HOST_CHECK=1 when its grep matches, and — once the 301 onto "
+            "premiselabs.co/tortoise is correct — a marker miss is an ::error::.")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""

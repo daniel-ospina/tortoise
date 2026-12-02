@@ -1752,8 +1752,10 @@ def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
 
     `tests/test_website_static.py::TestProductRootMarkerContract` pins three
     surfaces together: `website/product.html`, the `PRODUCT_ROOT_MARKER`
-    literal in `tests/e2e/test_legal_pages.py`, and the DNS preflight grep in
-    `.github/workflows/deploy-pages.yml`. Only the first selected the guard —
+    literal in `tests/e2e/test_legal_pages.py`, and the host-preflight grep in
+    `.github/workflows/deploy-pages.yml` (it follows the tortoise root's 301 onto
+    `premiselabs.co/tortoise` and greps that target). Only the first selected the
+    guard —
     `tests/e2e/test_legal_pages.py` matched no SOURCE_PATTERNS row and fell
     back to `core`, where `test_website_static.py` (registered `onboarding`
     only) does not live.
@@ -1761,8 +1763,8 @@ def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
     So re-cutting the marker by editing ONLY the e2e constant — the file the
     contract is named after, and the edit PR #8597 and PR #9652 each had to
     make — ran no guard, and the workflow kept grepping the old string: the
-    preflight's `::warning::` branch then skipped the tortoise-host half green.
-    MEASURED before the entries: `_sel(["tests/e2e/test_legal_pages.py"])` ->
+    preflight then turned the tortoise-host half of the suite off. MEASURED
+    before the entries: `_sel(["tests/e2e/test_legal_pages.py"])` ->
     `surfaces == ["core"]` with `test_website_static.py` ABSENT.
 
     Both halves are asserted because the fix has both: the `onboarding`

@@ -1436,63 +1436,146 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      # Step 1: Deploy-completion poll — after the deploy step, poll the
-      # host-consolidation contract (2026-08-17): premiselabs.co/privacy →
-      # 301 → tortoise.premiselabs.co/privacy → 200 (retry ~30s × 5–10 min).
-      # The gate is the company-host 301 (DNS-independent). The tortoise-host
-      # 200 is WARN-only — a stale tortoise CNAME must never red this job
-      # (the suite's own TORTISE_HOST_CHECK contract treats stale DNS as
-      # green-with-annotation). --max-time prevents a transient connect
-      # failure from aborting the step under bash -e before the retry loop.
-      - name: Poll deploy completion (company 301 → tortoise 200)
+      # Step 1: Deploy-completion poll — after the deploy step, poll the LIVE
+      # host contract (owner decision 2026-11-10, epic #11762; implemented by
+      # #12031): ONE marketing host — the product set under `/tortoise`, the
+      # pages that govern the BUSINESS at the root — and
+      # `tortoise.premiselabs.co` as a PERMANENT 301 fixture onto it (retry
+      # ~30s × 5–10 min).
+      #
+      # ⛔ THIS POLL ASSERTED THE RETIRED DIRECTION UNTIL NOW, and could never
+      # pass on a correct deploy. It demanded
+      # `premiselabs.co/privacy → 301 → tortoise.premiselabs.co/privacy → 200`,
+      # i.e. the 2026-08-17 consolidation that #11762 INVERTED — so it required a
+      # 301 from the host that now correctly answers 200, retried twenty times
+      # and reddened the job (`attempt 1/20: company:200 tortoise:301` ×20).
+      # Measured identical on every `Deploy Landing Pages` run since the
+      # inversion, including the two that PRECEDE the ace9ddaf9498 merge
+      # (runs 46777882046 / 46680075818), so the red is the assertion's age, not
+      # that merge.
+      #
+      # ⛔ THE HARD GATE MUST BE SOMETHING ONLY THE DEPLOYED MIDDLEWARE PRODUCES.
+      # A 200 on `premiselabs.co/privacy` is NOT that: post-#12031 the company
+      # host has no branch for `/privacy`, so the request falls through
+      # `context.next()` to the static asset router and ANY deployment answers
+      # 200. The PRODUCT set IS Function-produced: `/docs` 301s to the canonical
+      # `/tortoise/docs` in one hop. ⛔ The compare must stay EXACT (code AND
+      # target), because pre-inversion that same path was ALSO a 301 — to a
+      # DIFFERENT target, `https://tortoise.premiselabs.co/docs` (`TORTOISE_ONLY`
+      # in `644a1558f0^`'s middleware) — so "any 301" would pass on the retired
+      # site. `/privacy` stays asserted because the legal pages are the job's
+      # subject.
+      #
+      # RESIDUAL, STATED (#14965): this identifies the live deployment
+      # GENERATION, not this commit. Every deployment since #12031 answers `/docs`
+      # and `/privacy` identically, so a slow upload can still be graded as the
+      # previous deployment by the suite below — the pre-change gate had the same
+      # scope, and a commit-scoped wait needs a signal the deployment itself
+      # exposes (its deployment URL / build sha), which this job does not capture.
+      # Do not read this poll as proof that THIS commit landed.
+      #
+      # The tortoise half is asserted exactly (one hop, the exact Location) but
+      # WARN-only — a stale subdomain must never red this job (the suite's own
+      # TORTISE_HOST_CHECK contract treats stale DNS as green-with-annotation,
+      # #657/#540). --max-time prevents a transient connect failure from aborting
+      # the step under bash -e before the retry loop.
+      - name: Poll deploy completion (company /docs 301 + /privacy 200 → tortoise 301)
         run: |
           MAX_ATTEMPTS=20
           for i in $(seq 1 $MAX_ATTEMPTS); do
-            C301=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://premiselabs.co/privacy || true)
-            T200=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://tortoise.premiselabs.co/privacy || true)
-            if [ "$C301" = "301" ]; then
-              if [ "$T200" != "200" ]; then
-                echo "::warning::company 301 live, but tortoise host returned $T200 (stale DNS?) — deploy considered complete, verify manually"
+            C=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://premiselabs.co/docs || true)
+            P=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://premiselabs.co/privacy || true)
+            T=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/privacy || true)
+            if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && [ "$P" = "200" ]; then
+              if [ "$T" != "301 https://premiselabs.co/privacy" ]; then
+                echo "::warning::company hop live, but the tortoise host answered '$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — deploy considered complete, verify manually"
               fi
-              echo "deploy complete — premiselabs.co/privacy 301 (attempt $i); tortoise:${T200:-unreachable}"
+              echo "deploy complete — premiselabs.co/docs '$C' and /privacy 200 (attempt $i); tortoise:${T:-unreachable}"
               break
             fi
             if [ "$i" -eq "$MAX_ATTEMPTS" ]; then
-              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:$C301"
+              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P'"
               exit 1
             fi
-            echo "attempt $i/$MAX_ATTEMPTS: company:$C301 tortoise:$T200, retrying in 30s..."
+            echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T', retrying in 30s..."
             sleep 30
           done
 
-      # Step 2: DNS preflight — dig +short tortoise.premiselabs.co CNAME
-      # target == premise-labs.pages.dev + root-marker curl; green ⇒ set
-      # TORTISE_HOST_CHECK=1 (tortoise.* tests run); stale ⇒ leave unset
-      # (skip — green-with-annotation; the premiselabs.co half remains
-      # the green signal).
-      - name: DNS preflight (tortoise.premiselabs.co CNAME + root-marker)
+      # Step 2: host preflight — the tortoise host must 301 onto the canonical
+      # product URL in ONE hop AND that target must serve the product document;
+      # green ⇒ set TORTISE_HOST_CHECK=1 (the tortoise.* tests run).
+      #
+      # ⛔ THE TWO MISS BRANCHES ARE NOT THE SAME KIND OF MISS, so they do not
+      # share a branch (a review finding of this change):
+      #   - NO ANSWER, or an answer that is not the 301 fixture (a 200 = a stale
+      #     CNAME onto the legacy project) is a PROPAGATION problem — `::warning::`
+      #     and skip, because #657/#540 rule that a stale subdomain must never red
+      #     this job;
+      #   - the host ANSWERS 301 but onto the wrong target, the 301's target is not
+      #     200, or the target carries no product root-marker — the host is
+      #     reachable and Function-backed, so these are THIS deploy's own artifact:
+      #     `::error::` + exit 1. Skipping there was the fail-open this gate exists
+      #     to prevent: the marker-miss branch used to warn, turn the eight
+      #     tortoise.* tests OFF and report green, and NO unconditional test in the
+      #     suite fetches `premiselabs.co/tortoise` with a 200 assertion — so a
+      #     deploy that shipped without the product page reddened nothing.
+      #
+      # ⛔ #8605: the retired predicate compared `dig +short … CNAME` against
+      # `premise-labs.pages.dev`, a name a PROXIED custom domain never answers
+      # (A/AAAA only — measured `dig +short tortoise.premiselabs.co` →
+      # 104.21.54.216 / 172.67.142.216, CNAME empty), so TORTISE_HOST_CHECK was
+      # never written and the gated tortoise.* checks skipped green on every run,
+      # indistinguishably from a pass. The predicate is now the host contract the
+      # suite asserts (`tests/e2e/test_legal_pages.py::
+      # test_product_served_on_tortoise_host`), which proxying cannot hide.
+      - name: Host preflight (tortoise 301 → company product URL + root-marker)
         run: |
-          CNAME=$(dig +short tortoise.premiselabs.co CNAME || true)
-          echo "tortoise.premiselabs.co CNAME target: ${CNAME:-<none>}"
-          # Accept trailing dot (standard dig output).
-          if [ "$CNAME" = "premise-labs.pages.dev." ] || [ "$CNAME" = "premise-labs.pages.dev" ]; then
-            ROOT_MARKER=$(curl -s https://tortoise.premiselabs.co/ 2>/dev/null || true)
-            # STRUCTURAL marker, not copy: `data-page="product"` on product.html's
-            # <html> element. The hero <h1> used to be the marker, so every hero
-            # rewrite (PR #8597, PR #9652) silently disarmed this preflight — its
-            # miss branch is a ::warning::, so the tortoise.* tests SKIP (green)
-            # instead of failing. Keep this string identical to PRODUCT_ROOT_MARKER
-            # in tests/e2e/test_legal_pages.py; it is pinned against that file and
-            # against website/product.html by
-            # tests/test_website_static.py::TestProductRootMarkerContract.
-            if echo "$ROOT_MARKER" | grep -qF 'data-page="product"'; then
-              echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
-              echo "DNS preflight green — tortoise.* tests enabled"
-            else
-              echo "::warning::tortoise host serves root but root-marker absent — tortoise.* tests skipped"
-            fi
+          HOP=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/ || true)
+          echo "tortoise.premiselabs.co/ → ${HOP:-<unreachable>}"
+          HOP_CODE="${HOP%% *}"
+          HOP_LOC="${HOP#* }"
+          # curl's `%{redirect_url}` is already ABSOLUTE (resolved against the
+          # effective URL), so there is no relative form to normalize here. The one
+          # tolerance that remains is a trailing slash; another host or path is never
+          # accepted (a `/tortoise` relative form would resolve back onto THIS host —
+          # a second hop off the fixture, which the suite forbids as well).
+          HOP_NORM="${HOP_LOC%/}"
+          if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then
+            echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#657/#540: a stale subdomain never reds this job)"
+            exit 0
+          fi
+          if [ "$HOP_CODE" != "301" ]; then
+            echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, or a stale CNAME onto the legacy project) — tortoise.* tests skipped (#657/#540)"
+            exit 0
+          fi
+          if [ "$HOP_NORM" != "https://premiselabs.co/tortoise" ]; then
+            echo "::error::tortoise.premiselabs.co/ answers 301 but redirects to '$HOP_LOC' — the host map must land on https://premiselabs.co/tortoise in ONE hop, and this host ANSWERED, so this is the deploy's map and not stale DNS"
+            exit 1
+          fi
+          MARKER_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-root-marker.html"
+          # ⛔ NOT fail-open, and not warn-only: the correct 301 above already
+          # proves the host is reachable and Function-backed, so a target that does
+          # not answer 200 is THIS deploy's problem, not propagation (#657/#540
+          # covers the SUBDOMAIN, and this is the company apex). Bounded retries so
+          # a single blip does not red the job: 3 attempts, 5s apart.
+          TARGET_CODE=""
+          for attempt in 1 2 3; do
+            TARGET_CODE=$(curl -s --max-time 20 -o "$MARKER_FILE" -w '%{http_code}' https://premiselabs.co/tortoise || true)
+            if [ "$TARGET_CODE" = "200" ]; then break; fi
+            echo "the 301's target (premiselabs.co/tortoise) → '${TARGET_CODE:-no answer}' (attempt $attempt/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 5; fi
+          done
+          if [ "$TARGET_CODE" != "200" ]; then
+            echo "::error::the 301's target https://premiselabs.co/tortoise answered '${TARGET_CODE:-no answer}' after 3 attempts — every redirect in the map must land on a 200 in the same deploy (a 301 that does not is a burned, browser-persistent redirect)"
+            exit 1
+          fi
+          ROOT_MARKER=$(cat "$MARKER_FILE" 2>/dev/null || true)
+          if echo "$ROOT_MARKER" | grep -qF 'data-page="product"'; then
+            echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
+            echo "host preflight green — the tortoise.* tests are enabled"
           else
-            echo "::warning::tortoise.premiselabs.co CNAME stale (got '${CNAME:-<none>}', expected premise-labs.pages.dev) — tortoise.* tests skipped"
+            echo "::error::https://premiselabs.co/tortoise answered 200 without the product root-marker — the redirect is correct, so this is THIS deploy's product page (missing or wrong), not DNS"
+            exit 1
           fi
 
       # Step 3: pytest — mirroring the welcome-e2e-monitor workflow
@@ -1536,10 +1619,15 @@ jobs:
       # "Effective date: YYYY-MM-DD" vs deploy-commit date
       # (git log -1 --format=%cs); if either is unavailable ⇒
       # warn + skip, never fail.
+      #
+      # ⛔ The served half reads the COMPANY host, because that is the host that
+      # SERVES the document since #11762 (`tortoise.premiselabs.co/privacy` is a
+      # 301 with an empty body, so the grep matched nothing and this comparison
+      # silently never ran — an inert probe, not a passing one).
       - name: Effective-date comparison (warn-only)
         if: always()
         run: |
-          SERVED_DATE=$(curl -s https://tortoise.premiselabs.co/privacy | grep -oP 'Effective date:\s*\K\d{4}-\d{2}-\d{2}' || true)
+          SERVED_DATE=$(curl -s https://premiselabs.co/privacy | grep -oP 'Effective date:\s*\K\d{4}-\d{2}-\d{2}' || true)
           DEPLOY_DATE=$(git log -1 --format=%cs 2>/dev/null || true)
           echo "served effective date: ${SERVED_DATE:-<not found>}"
           echo "deploy commit date:   ${DEPLOY_DATE:-<not found>}"
