@@ -51992,6 +51992,16 @@ async def backups_status(request: Request):
             "last_poll_at": hb.get("last_poll_at"),
             "age_minutes": watcher_age_min,
             "r2_ok": hb.get("r2_ok"),
+            # #14984 (raised by PR #14985's review): whether the LAST poll's
+            # eligibility read was DEGRADED, i.e. whether `per_team` above came
+            # from this poll's census or from the producer's last-known-good
+            # set (`backup_watcher._eligible_set` catches every exception and
+            # returns `_known_eligible`). Read from `_last_status` — the SAME
+            # object `per_team` comes from — because a liveness check alone
+            # cannot see it: a degraded poll still completes and keeps
+            # `last_poll_at` fresh. Published so the DR driver's scope gate can
+            # require it instead of trusting a cached classification (#14981).
+            "eligible_degraded": watcher_status.get("eligible_degraded"),
         },
         "driver": {"last_heartbeat_at": driver_hb.get("ran_at"), "age_minutes": driver_age_min},
         # #3944: the analytics heartbeat the external DR driver reads to detect

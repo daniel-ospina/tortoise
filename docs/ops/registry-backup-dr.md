@@ -165,7 +165,13 @@ survive an app fault. The gate is `watcher.running == true` **and** a numeric
 (`BACKUP_WATCHER_STALE_MIN`, default 30 — the SAME bound §2 uses to file
 `WATCHER_DOWN`, so one `/status` payload cannot produce two opposite verdicts;
 240 is not used here: that window answers "has a sweep landed", not "is this
-classification live"). The label KEYS are app-supplied, so they are
+classification live"). `watcher.eligible_degraded != true` is a third clause: a
+DEGRADED eligibility poll classifies from the producer's last-known-good set
+rather than this poll's census, while `running` and `age_minutes` stay healthy,
+so liveness alone cannot see it. An ABSENT field is a producer that predates
+the publish (`/status` carries it now) and is trusted exactly as before, so a
+rolling deploy cannot silently revert to whole-pool assertion. The label KEYS
+are app-supplied, so they are
 shape-filtered to the team-id shape (`\A…\z` — `$` also matches before a final
 newline) before use, because a key carrying a newline would otherwise fabricate
 two ids, one of which could be a real team. **The gate's OWN failure modes only
@@ -178,28 +184,32 @@ two mechanisms: (i) a SHORT read — a PostgREST page truncated at the
 deployment's `max_rows` (#5388); or (ii) a DEGRADED read — `_eligible_set`
 catches ANY exception, sets `eligible_degraded` and falls back to the
 last-known-good set (`backup_watcher.py:603-613`, the `except Exception` →
-`resolved = None` → `cached = self._known_eligible` path), and the poll still completes
-and writes its heartbeat, so the driver's liveness gate passes and an org that
+`resolved = None` → `cached = self._known_eligible` path), and the poll still
+completes and writes its heartbeat, so a liveness gate alone passes and an org that
 became eligible after that cached set is labelled `not_eligible` with nothing
-looking stale. Mechanism (ii) needs no truncation, no dead watcher and no
-malformed label, and the "completeness-check the page" fix in #14984 does not
-cover it, because this path returns a cached set rather than a short page. In
-that window the org has **no alarm on any surface**: this leg no longer asserts
-it, and the watcher RESOLVES that org's `STALE` / `NEVER_BACKED_UP` /
-`METADATA_LOST` / `BACKUP_SET_MISSING` and opens nothing (`not_eligible` means
-"not a DR gap", so it closes what a previous eligible poll opened). It clears
-when a COMPLETE eligibility read lands — and note that a `max_rows` truncation
-is deterministic, so for that cause "the next poll fixes it" is not true until
-the read itself is fixed. Before #14981 the driver's whole-pool assertion was
-the accidental backstop for this; that backstop is what the false red cost, and
-the widening is recorded in #14984 (the class's earlier form was #4315, closed
-into #5062). The signal that would close BOTH mechanisms already exists but is
-**not published**: `eligible_degraded` is on `_last_status` and in the R2
-heartbeat, and `/status`'s `watcher` block does not carry it, so this gate
-cannot fail open on it. The two fixes belong in `enumerate_eligible_orgs`
-(completeness-check the page and raise when it is short) and on `/status`
-(publish `eligible_degraded` and require it here), not here — both are #14984's
-scope.
+looking stale.
+
+Mechanism (ii) is **CLOSED here**, and it needed no producer redesign: the flag
+already existed on `_last_status` and in the R2 heartbeat (`:851`, `:920`) and
+was simply never published, so the fix was two lines plus a gate — `/status`'s
+`watcher` block carries `eligible_degraded` (`hosted_api.py`, from
+`_last_status`, the SAME object `per_team` comes from) and this gate requires
+it, so a cached set fails OPEN. That is option 2 of #14984.
+
+Mechanism (i) is the residual this issue still owns, and no gate above can see
+it: a truncated page raises nothing, so no flag is set and the surviving orgs
+are a plausible, complete-looking classification. In that window the org has
+**no alarm on any surface**: this leg no longer asserts it, and the watcher
+RESOLVES that org's `STALE` / `NEVER_BACKED_UP` / `METADATA_LOST` /
+`BACKUP_SET_MISSING` and opens nothing (`not_eligible` means "not a DR gap", so
+it closes what a previous eligible poll opened). It clears when a COMPLETE
+eligibility read lands — and note that a `max_rows` truncation is
+deterministic, so for that cause "the next poll fixes it" is not true until the
+read itself is fixed. Before #14981 the driver's whole-pool assertion was the
+accidental backstop for this; that backstop is what the false red cost, and the
+widening is recorded in #14984 (its earlier form, #4315, was closed into issue
+5062). The fix belongs in `enumerate_eligible_orgs` (completeness-check the
+page and raise when it is short, #5388's `query_with_total`), not here.
 
 **RTO (per-team restore, per tier):**
 

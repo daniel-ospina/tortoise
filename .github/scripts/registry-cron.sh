@@ -1177,6 +1177,21 @@ else
     # is supposed to survive an app fault. Trust the labels only when the
     # producer is demonstrably alive AND recent; otherwise fail open.
     SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded != true)' >/dev/null 2>&1; then
+    # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
+    # classifies from the producer's last-known-good set
+    # (`backup_watcher._eligible_set` catches every exception and returns
+    # `_known_eligible`), not from this poll's census — and it still COMPLETES,
+    # so `running` and `age_minutes` look perfectly healthy and every liveness
+    # arm above passes. An org that became eligible inside that window is
+    # labelled `not_eligible` and this leg would silently un-assert it, which is
+    # the total-silence shape the review found unnamed in the residual.
+    # The flag already rode the watcher's heartbeat and `_last_status`; it is
+    # published in /status's `watcher` block precisely so this gate can require
+    # it (hosted_api.py). Fail open, as everywhere else here: an ABSENT field is
+    # a producer that predates the publish (trusted, exactly as before this
+    # clause), `true` is a classification this run cannot trust.
+    SCOPE_REASON="watcher's last eligibility read was DEGRADED (a cached set, not this poll's census)"
   else
     SCOPE_TRUSTED=1
     # Review P2: these KEYS are app-supplied, and the set is newline-delimited.

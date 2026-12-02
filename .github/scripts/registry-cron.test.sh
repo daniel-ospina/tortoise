@@ -4506,6 +4506,44 @@ assert_contains "$OUT" "BACKUP_WATCHER_STALE_MIN='abc' is not whole minutes" \
   "132. … and the coercion is SAID, not swallowed"
 unset BACKUP_WATCHER_STALE_MIN
 
+
+# ── 133. #14984: a DEGRADED eligibility read does not scope ─────────────────
+# `_eligible_set` catches ANY exception, sets `eligible_degraded`, and returns
+# the LAST-KNOWN-GOOD set (backup_watcher.py:603-613, the `except Exception` ->
+# `resolved = None` -> `cached = self._known_eligible` path). The poll still
+# completes and writes the heartbeat, so `running` and `age_minutes` are perfectly
+# healthy: every liveness arm above passes while `per_team` is a cached
+# classification, and an org that became eligible inside that window reads
+# `not_eligible` and is silently un-asserted. The producer put the flag on its
+# heartbeat long ago (:851) and in `_last_status` (:920) but never in /status's
+# `watcher` block, so the driver could not require it — published now
+# (hosted_api.py) and required here. Absent is not degraded: a producer that
+# predates the publish must keep scoping exactly as before, or the gate would
+# silently revert to whole-pool assertion for a reason no log line states.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":true}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "133. a DEGRADED eligibility read does not scope the leg"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher's last eligibility read was DEGRADED" \
+  "133. … and the reason names the cached classification"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "133. … so BOTH tenants are asserted (fail-open)"
+# The mirror row, so the clause cannot be satisfied by ignoring the field: a
+# CONFIRMED (`false`) read scopes exactly as it did before this clause existed.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":false}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_eq "$RC" 0 "133. a CONFIRMED eligibility read still scopes the leg"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set" \
+  "133. … so the clause is not a blanket disable"
+
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

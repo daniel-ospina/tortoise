@@ -446,6 +446,63 @@ class TestDrStatus:
         # indistinguishable from an empty deployment.
         assert ls["source"] == "supabase"
 
+    def test_status_publishes_a_degraded_eligibility_read(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#14984 (raised by PR #14985's review): /status must say whether the
+        `per_team` it serves is THIS poll's census.
+
+        `_eligible_set` catches ANY exception and returns the last-known-good
+        set (`backup_watcher.py:535-553`) while the poll still COMPLETES — so
+        `running` and `age_minutes` look perfectly healthy and a reader that
+        grades the labels alone cannot tell a cached classification from a
+        measured one. The flag already rode the heartbeat and `_last_status`;
+        the DR driver's scope gate can only REQUIRE it once it is published
+        here, which is #14984 option 2.
+
+        The value must come from `_last_status` — the SAME object `per_team`
+        comes from — so the flag describes the payload beside it. No heartbeat
+        is written: a body that graded `hb` instead would report `None` next to
+        a `per_team` it took from the degraded poll, which is the mix this
+        pins against. The paired `False` call is the anti-blindfold arm (an
+        unconditional `true` would pass the first assertion alone).
+        """
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+        class _Inner:
+            def __init__(self, degraded):
+                self._last_status = {
+                    "per_team": {"teamA": "not_eligible"},
+                    "eligible_degraded": degraded,
+                }
+
+        class _Outer:
+            _thread = _Alive()
+
+            def __init__(self, degraded):
+                self._watcher = _Inner(degraded)
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(True))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["eligible_degraded"] is True, (
+            "a degraded eligibility read must be visible on the watcher block "
+            "— otherwise the driver trusts the cached classification: "
+            f"{body['watcher']}"
+        )
+        assert body["per_team"] == {"teamA": "not_eligible"}, (
+            "this test must exercise the same payload the flag describes"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(False))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["eligible_degraded"] is False, (
+            "a CONFIRMED read must report false, not a blanket true"
+        )
+
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,
                                                         mem_storage):
         """Boundary: with no ops/state.json the projection is omitted entirely —
