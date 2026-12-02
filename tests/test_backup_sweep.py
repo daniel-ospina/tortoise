@@ -3074,6 +3074,85 @@ def test_sweep_reports_resolved_source_in_ops_state(shared_proj):
     assert rolled["last_run_source"] == "supabase", rolled
 
 
+def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
+    """#12136: an org-level failure must never persist as `"errors": 0`.
+
+    MEASURED (drive run 46300489223, sweep 2026-11-29T19:25:31Z): the driver
+    logged `error=68` beside `(graph_totals: attempted 47, backed up 10)`, and
+    the roll-up it published — read back by every later run as `last_sweep` —
+    carried `"graph_totals": {"attempted": 47, "backed_up": 10, "errors": 0}`
+    with `"graph_failures": []`. Sixty-eight of the 115 enumerated orgs had
+    failed, and the one persisted surface an operator reads said zero errors.
+
+    The cause is the SHAPE of an org-level result: a failed graph-list
+    resolution, a busy per-org lock and a raised per-org sweep all return
+    `{"status": "error", ...}` with NO `graphs` map, and the roll-up loop
+    `continue`d on exactly that shape — so nothing counted them. The partial
+    case is the silent one: the every-org-failed case already has its own
+    flapping alarm (KIND_GRAPH_NAME_RESOLUTION_FAIL), so this test keeps one
+    healthy org beside the failing one.
+
+    Pinned rule: a no-graph-map error result increments the total `errors`, is
+    listed in `graph_failures` with `scope: "org"` (and NO invented graph id),
+    keeps its `resolution` marker, and adds `org_errors` so the two scopes stay
+    distinguishable without changing the historical meaning of `errors`.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    reg.query("CREATE (t:Team {id:'team_y', tier:'pro'})")
+    _seed_team_graph(proj, "team_y")
+    real = backup_sweep._sweep_org
+
+    def fake_sweep_org(*args, **kwargs):
+        if kwargs.get("org_id") == "team_y":
+            return {"status": "error", "org_id": "team_y",
+                    "error": "graph-name resolution failed",
+                    "resolution": True}
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "_sweep_org", fake_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["results"]["team_x"]["status"] == "backed_up", res["results"]
+    assert res["results"]["team_y"]["status"] == "error"
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 1, "org_errors": 1}, res
+    org_failures = [f for f in res["graph_failures"] if f.get("scope") == "org"]
+    assert org_failures == [{"org_id": "team_y", "scope": "org",
+                             "error": "graph-name resolution failed",
+                             "resolution": True}], res["graph_failures"]
+    # The PERSISTED copy is the artifact every later run reads back.
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_totals"]["errors"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["org_errors"] == 1, rolled["graph_totals"]
+    assert rolled["graph_failures"] == org_failures, rolled["graph_failures"]
+
+
+def test_graph_level_rollup_shape_is_unchanged_by_org_errors(shared_proj):
+    """The sibling rule: `org_errors` is carried ONLY when it is non-zero.
+
+    `graph_totals` has historical fixtures and a documented meaning for
+    `errors`; a clean sweep must keep the exact shape it always had, or every
+    reader of `last_sweep` silently gains a key it does not know.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["status"] == "backed_up", res
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 0}, res
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                      "errors": 0}, rolled["graph_totals"]
+
+
 def test_sweep_wrong_dialect_is_loud_not_no_teams(shared_proj, monkeypatch):
     """#2823 (P0 regression): a Supabase-lane run handed a registry-dialect
     source fails LOUD — `enum_failed`, never the benign `no_teams` that let the

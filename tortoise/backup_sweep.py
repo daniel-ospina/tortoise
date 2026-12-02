@@ -2645,11 +2645,45 @@ def run_backup_sweep(
     graphs_attempted = 0
     graphs_backed_up = 0
     graph_errors = 0
+    org_errors = 0
     graph_failures: list[dict[str, Any]] = []
     streaks: dict[str, int] = {}
     for org_id, res in results.items():
         org_graphs = res.get("graphs") if isinstance(res, dict) else None
         if not isinstance(org_graphs, dict):
+            # ⛔ AN ORG-LEVEL RESULT CARRIES NO GRAPH MAP, SO IT MUST BE COUNTED
+            # HERE (#12136). A failed graph-list resolution, a busy per-org lock
+            # and a raised per-org sweep ALL return `{"status": "error", …}`
+            # with no `graphs` key — this loop `continue`d on exactly that shape,
+            # so none of them ever reached the roll-up, and the published
+            # `graph_totals.errors` / `graph_failures` described only the orgs
+            # whose graphs had resolved. MEASURED (drive run 46300489223, sweep
+            # of 2026-11-29T19:25:31Z): the driver logged `error=68` beside
+            # `(graph_totals: attempted 47, backed up 10)` while the `last_sweep`
+            # every later run reads back carried `"errors": 0` and
+            # `"graph_failures": []` — 68 of 115 enumerated orgs had failed and
+            # the one persisted surface an operator reads said the run was
+            # clean. `errors` is that surface; a partial control-plane failure
+            # must not read as zero.
+            #
+            # The partial case is the one that went silent: the EVERY-org-failed
+            # case already has its own alarm (KIND_GRAPH_NAME_RESOLUTION_FAIL).
+            if isinstance(res, dict) and res.get("status") == "error":
+                org_errors += 1
+                org_failure: dict[str, Any] = {
+                    "org_id": org_id,
+                    "scope": "org",
+                    "error": str(res.get("error") or "")[:300],
+                }
+                # Same rule as the per-graph arm below: carry the cause class
+                # only when the result named one, and never invent a `graph_id`
+                # for a failure that never reached a graph — `scope` is what
+                # tells a reader which unit failed.
+                if res.get("error_kind"):
+                    org_failure["error_kind"] = res["error_kind"]
+                if res.get("resolution"):
+                    org_failure["resolution"] = True
+                graph_failures.append(org_failure)
             continue  # resolution/error results carry no graph map
         graphs_attempted += len(org_graphs)
         for gid, gr in org_graphs.items():
@@ -2682,7 +2716,17 @@ def run_backup_sweep(
             streaks.pop(next(iter(streaks)), None)
     graph_totals = {"attempted": graphs_attempted,
                     "backed_up": graphs_backed_up,
-                    "errors": graph_errors}
+                    # `errors` is FAILED UNITS, graph OR org: an org-level
+                    # failure is a graph set that produced no backup, so it
+                    # belongs in the field an operator reads as "did this run
+                    # work". The two scopes stay separable through
+                    # `org_errors` + `graph_failures[].scope`.
+                    "errors": graph_errors + org_errors}
+    # Provenance of the split, present ONLY when an org-level failure
+    # contributed — every historical fixture shape (and the meaning of
+    # `errors`) stays byte-identical on a clean run.
+    if org_errors:
+        graph_totals["org_errors"] = org_errors
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
         _write_json(
             storage, OPS_STATE_KEY,
