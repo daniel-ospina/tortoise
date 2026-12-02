@@ -66,7 +66,7 @@ non-dropped line is left alone rather than published.
 
 Usage::
 
-    python tools/dedupe_session_events.py --check            # exit 1 = redundancy
+    python tools/dedupe_session_events.py --check            # measure; see exit codes
     python tools/dedupe_session_events.py --apply            # move redundant copies
     python tools/dedupe_session_events.py --verify           # both sides, measured
     python tools/dedupe_session_events.py --restore <stamp>  # put a quarantine back
@@ -74,6 +74,22 @@ Usage::
 ``--check`` is the ALARM half: it is also the only executable detector of the
 defect #3713 was filed for, because a session recorded twice in this substrate
 IS the signature of more than one producer having written it.
+
+**Its exit code answers TWO different questions, and collapsing them is how the
+alarm stops alarming:**
+
+| exit | meaning | "is there work left?" | "was a session written twice?" |
+|---|---|---|---|
+| ``0`` | no repeat at all | no | no |
+| ``1`` | reclaimable redundancy | **yes** — run ``--apply`` | **yes** |
+| ``4`` | repeats exist, ALL of them inside the sealed archive | no | **yes** |
+| ``2`` | the substrate could not be read | — (an error, never a verdict) | — |
+
+A repeat whose later copy is sealed is real evidence of the duplication and is
+NOT something ``--apply`` may touch (the seal tool owns that file's round-trip
+contract), so it is neither green nor actionable — hence its own code.  A caller
+treating "nothing left to do" as ``{0, 4}`` converges; one that also wants to
+know whether the defect was ever present accepts ``{1, 4}``.
 """
 from __future__ import annotations
 
@@ -141,9 +157,21 @@ MANIFEST_NAME = "manifest.json"
 _DAY_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\.jsonl$")
 
 EXIT_OK = 0
+#: Redundancy a run can RECLAIM — `--apply` has work to do.
 EXIT_REDUNDANT = 1
 EXIT_ERROR = 2
+#: `--verify` could not prove the capture set survived.
 EXIT_VERIFY_FAILED = 3
+#: ⛔ Repeats EXIST but none is reclaimable: every later copy sits inside a sealed
+#: archive, which this tool never rewrites (the seal tool owns that file's
+#: round-trip contract).  It is neither the green "nothing to see" nor the
+#: actionable "redundancy found" — and collapsing it into either is how a detector
+#: stops detecting: exit 0 hides the very signature of the two-producer defect
+#: this tool exists to catch, and exit 1 makes `--check` → `--apply` →
+#: `--check` a loop that can never clear.  A caller asking "is there work left?"
+#: accepts {0, 4}; a caller asking "was one session written twice?" accepts
+#: {1, 4}.
+EXIT_UNRECLAIMABLE = 4
 
 
 # ── the redundancy rule ──────────────────────────────────────────────────
@@ -297,13 +325,25 @@ def plain_day_files(root: Path, *, today: date | None = None,
 
 
 def archive_day_files(root: Path) -> list[Path]:
-    """Sealed day files — MEASURED, never rewritten."""
+    """Sealed day files — MEASURED, never rewritten.
+
+    ⛔ AN UNREADABLE ARCHIVE IS NOT AN EMPTY ONE.  Swallowing the ``OSError``
+    would make ``measure`` report zero redundancy and ``--check`` print "the
+    substrate holds no redundant copy" with exit 0 over a directory it could not
+    read — the same false-clean this tool already refuses for a corrupt gzip
+    member, one function over.  And it would empty ``verify``'s sealed set, so a
+    capture the archive holds would read as MISSING.  Only ``ENOENT`` (no archive
+    at all — the normal state of a young substrate) is "nothing sealed".
+    """
     directory = root / ARCHIVE_DIRNAME
     try:
-        return sorted(Path(e.path) for e in os.scandir(directory)
-                      if e.name.endswith(".jsonl.gz") and e.is_file())
-    except OSError:
+        entries = list(os.scandir(directory))
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise OSError(f"cannot list {directory}: {exc}") from exc
+    return sorted(Path(e.path) for e in entries
+                  if e.name.endswith(".jsonl.gz") and e.is_file())
 
 
 # ── measurement ──────────────────────────────────────────────────────────
@@ -550,6 +590,18 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
                 raise RuntimeError(
                     f"{quarantine_file}: quarantine round-trip differs — refusing")
 
+        # ⛔ THE INDEX LEADS THE DESTRUCTION.  The manifest is the ONLY thing
+        # `--restore` reads, so writing it once at the end means a failure or a
+        # SIGINT mid-loop leaves day files already rewritten and quarantined
+        # bytes with NO index — and the abort message ("refused: …") reads as
+        # "nothing happened".  Staged here, BEFORE the day file is replaced, so
+        # the worst case is a manifest row whose day file was never rewritten:
+        # `--restore` then re-appends records that are still there, which is a
+        # harmless duplicate.  The opposite order is a silent loss (reproduced
+        # with an ENOSPC raised by `_publish` on the second file: file 1 already
+        # emptied, quarantine present, `manifest present: False`, `--restore`
+        # refusing).
+        _write_manifest(target, manifest)
         stat = entry.path.stat()
         _publish(entry.path, kept_bytes)
         # Preserve the ORIGINAL mtime: a rewritten settled day must not read as
@@ -572,11 +624,25 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
         notes.append(f"{entry.path.name}: kept {len(entry.keep)} "
                      f"dropped {len(entry.drop)}")
 
-    (target / MANIFEST_NAME).write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _write_manifest(target, manifest)
     after = measure(root, today=today, now=now)
     _assert_nothing_lost(before, after)
     return before, after, target, notes
+
+
+def _write_manifest(target: Path, manifest: dict) -> None:
+    """Atomically (re)write the quarantine's index.
+
+    Called BEFORE each day file is replaced, so the index never lags the
+    destruction it describes (see the write-ahead note in :func:`apply`).
+    """
+    body = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    tmp = target / f".{MANIFEST_NAME}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(body)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, target / MANIFEST_NAME)
 
 
 def _split_kept(data: bytes) -> list[bytes]:
@@ -769,7 +835,13 @@ def verify(root: Path, stamp: str | None = None, *,
         for item in row.get("dropped_fingerprints") or []:
             if not isinstance(item, str) or ":" not in item:
                 continue
-            sid, _, digest = item.partition(":")
+            # ⛔ `rsplit`, not `partition`: a `session_id` is a caller string and
+            # MAY contain a colon (measured with `pi:cell-7:01a0b3`), while the
+            # digest is fixed-length hex with none.  Splitting on the FIRST colon
+            # made such a record unmatchable, so `--verify` reported a capture
+            # MISSING that was sitting in the kept file — a false refusal on a
+            # healthy purge, which is how an operator learns to ignore the check.
+            sid, _, digest = item.rpartition(":")
             if (sid, digest) not in present and (sid, digest) not in sealed:
                 missing.append(item)
     if missing:
@@ -847,12 +919,15 @@ def main(argv: list[str] | None = None) -> int:
                     _print_reclaim(root)
                 return EXIT_REDUNDANT
             if archive_only:
-                print(f"VERDICT: nothing reclaimable; {archive_only} repeat(s) "
-                      f"live entirely inside {ARCHIVE_DIRNAME}/ and are not "
-                      f"rewritten (the seal tool owns that file)", file=sys.stderr)
+                print(f"VERDICT: {archive_only} repeat(s) exist but NONE is "
+                      f"reclaimable — every later copy sits inside "
+                      f"{ARCHIVE_DIRNAME}/, which this tool never rewrites (the "
+                      f"seal tool owns that file). A session WAS written more "
+                      f"than once; there is nothing for `--apply` to do.",
+                      file=sys.stderr)
                 if args.reclaim:
                     _print_reclaim(root)
-                return EXIT_OK
+                return EXIT_UNRECLAIMABLE
             if args.reclaim:
                 _print_reclaim(root)
             print("\nVERDICT: the substrate holds no redundant copy")
@@ -889,7 +964,21 @@ def main(argv: list[str] | None = None) -> int:
               f"removed)")
         return EXIT_OK
     except (OSError, RuntimeError) as exc:
-        print(f"refused: {exc}", file=sys.stderr)
+        # ⛔ Say what may already have changed.  A mid-run abort is NOT "nothing
+        # happened": day files are replaced one at a time, so an abort part-way
+        # leaves the earlier ones rewritten (and indexed — the manifest is
+        # written before each replace).  Reporting only the exception reads as a
+        # no-op, and the operator's next move depends on which it was.
+        if args.apply:
+            print(f"refused: {exc}", file=sys.stderr)
+            print("⚠️  an apply that aborted mid-run may already have rewritten "
+                  "earlier day files. Nothing is lost: every dropped record is "
+                  "in the quarantine and indexed by its manifest, so "
+                  f"`--restore {args.stamp or '<stamp>'}`, or a re-run of "
+                  "`--check`, tells you where you are.",
+                  file=sys.stderr)
+        else:
+            print(f"refused: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
 

@@ -596,8 +596,9 @@ def test_check_clears_when_the_only_repeats_are_sealed_in_the_archive(tmp_path):
     keys on what a run can RECLAIM; the archive-only repeats are still reported
     (as a line, not as a refusal).
 
-    Mutation: exit on `redundant_records` again and the post-apply `--check`
-    stays red forever.
+    Mutation: exit 1 on `redundant_records` and the post-apply `--check` stays
+    ACTIONABLE-red forever; exit 0 on it and the detector goes green on a
+    session that was written twice.
     """
     root = tmp_path / "session-events"
     (root / "archive").mkdir(parents=True)
@@ -609,12 +610,16 @@ def test_check_clears_when_the_only_repeats_are_sealed_in_the_archive(tmp_path):
 
     report = dedupe.measure(root, today=TODAY)
     assert report.redundant_records == 1 and report.redundant_in_plain == 0
+    # ⛔ NOT exit 0: the repeat is real and the alarm must still say so — an exit
+    # code a caller reads must not go green on the signature of the two-producer
+    # defect. NOT exit 1 either: there is nothing for `--apply` to do, so a
+    # "did the loop converge?" caller accepts {0, 4} and stays convergent.
     assert dedupe.main(["--root", str(root), "--check", "--today",
-                        TODAY.isoformat()]) == dedupe.EXIT_OK
+                        TODAY.isoformat()]) == dedupe.EXIT_UNRECLAIMABLE
     assert dedupe.main(["--root", str(root), "--apply", "--today",
                         TODAY.isoformat()]) == dedupe.EXIT_OK
     assert dedupe.main(["--root", str(root), "--check", "--today",
-                        TODAY.isoformat()]) == dedupe.EXIT_OK
+                        TODAY.isoformat()]) == dedupe.EXIT_UNRECLAIMABLE
 
 
 def test_apply_refuses_a_quarantine_stamp_already_in_use(tmp_path):
@@ -641,3 +646,114 @@ def test_apply_refuses_a_quarantine_stamp_already_in_use(tmp_path):
         (root / ".dedupe" / "S" / "manifest.json").read_text())
     assert len(manifest["files"]) == 1, (
         "the first run's manifest row was overwritten")
+
+
+def test_the_manifest_leads_the_destruction(tmp_path, monkeypatch):
+    """Review F6, cycle 2.  The manifest is the ONLY thing `--restore` reads, so a
+    failure or a SIGINT part-way through the loop used to leave day files already
+    rewritten and quarantined bytes with NO index — and the abort message read as
+    "nothing happened".  The index must LEAD each replace.
+
+    Observed before the fix: `_publish` raising ENOSPC on the second file left
+    file 1 emptied, its quarantine on disk, and `manifest.json` absent, so
+    `--restore` refused.
+
+    Mutation: move `_write_manifest` back below the loop and the manifest is
+    absent at the moment of the abort.
+    """
+    root = tmp_path / "session-events"
+    for day in (date(2026, 11, 28), date(2026, 11, 29), date(2026, 11, 30)):
+        _write_day(root, day, [_record("s", _turns(2)), _record("s", _turns(2))])
+
+    real_publish = dedupe._publish
+    calls = {"n": 0}
+
+    def flaky(path, data):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError(28, "No space left on device")
+        real_publish(path, data)
+
+    monkeypatch.setattr(dedupe, "_publish", flaky)
+    with pytest.raises(OSError):
+        dedupe.apply(root, today=TODAY, stamp="boom")
+
+    manifest_path = root / ".dedupe" / "boom" / "manifest.json"
+    assert manifest_path.is_file(), (
+        "a day file was already rewritten with no manifest on disk — the "
+        "quarantine is unreachable by --restore")
+    manifest = json.loads(manifest_path.read_text())
+    # The write-ahead row names the file that WAS published; the one that failed
+    # is named too, which is the harmless direction (restore re-appends a record
+    # that is still there rather than losing one).
+    assert manifest["files"], manifest
+    assert (root / ".dedupe" / "boom" / "2026-11-28.jsonl.dropped.gz").exists()
+
+
+def test_a_session_id_containing_a_colon_still_verifies(tmp_path):
+    """Review F7, cycle 2.  The manifest stores `f"{sid}:{digest}"` and `verify`
+    split it on the FIRST colon, so any `session_id` containing one could never
+    match — `--verify` reported a capture MISSING that was sitting in the kept
+    file, i.e. a false refusal on a healthy purge, which teaches an operator to
+    ignore the check.
+
+    Observed before the fix with `sid = "pi:cell-7:01a0b3"`: `2 capture(s) …
+    present NEITHER in a day file NOR in the archive`, exit 3.
+
+    Mutation: `partition(":")` and this row re-appears.
+    """
+    root = tmp_path / "session-events"
+    sid = "pi:cell-7:01a0b3"
+    rec = _record(sid, _turns(2))
+    _write_day(root, date(2026, 11, 29), [rec])
+    _write_day(root, date(2026, 11, 30), [rec, rec])
+
+    _b, after, target, _ = dedupe.apply(root, today=TODAY, stamp="colon")
+    assert target is not None
+    assert after.distinct_keys == 1
+    ok, message = dedupe.verify(root, "colon", today=TODAY)
+    assert ok, message
+
+
+def test_an_unreadable_archive_category_is_an_error_not_an_empty_one(tmp_path):
+    """Review F8, cycle 2.  `archive_day_files` swallowed EVERY `OSError`, so an
+    archive it could not list read as an EMPTY archive: `--check` reports zero
+    redundancy and exits 0 over a substrate it could not read, and `verify`'s
+    sealed set empties so a capture the archive holds reads as MISSING.  Only
+    `ENOENT` (no archive at all) is "nothing sealed".
+
+    Mutation: `except OSError: return []` and this row's `pytest.raises` fails.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    # No archive at all: the normal state of a young substrate.
+    assert dedupe.archive_day_files(root) == []
+
+    # An archive that exists but is not a directory.
+    (root / "archive").write_text("not a directory")
+    with pytest.raises(OSError):
+        dedupe.archive_day_files(root)
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_ERROR
+
+
+def test_check_reports_an_unreclaimable_repeat_as_neither_green_nor_actionable(
+        tmp_path):
+    """Review F9, cycle 2 — the other half of F3.  Exit 0 hides the signature of
+    the two-producer defect; exit 1 makes the documented loop non-convergent.  The
+    CLI therefore answers BOTH questions: `{0, 4}` = "no work left", `{1, 4}` =
+    "a session was written more than once".
+
+    Mutation: fold `EXIT_UNRECLAIMABLE` into `EXIT_OK` and the detector goes green
+    on a substrate holding a repeated capture.
+    """
+    root = tmp_path / "session-events"
+    (root / "archive").mkdir(parents=True)
+    same = _record("a", _turns(2))
+    with gzip.open(root / "archive" / "2026-11-01.jsonl.gz", "wb") as fh:
+        fh.write(json.dumps(same).encode() + b"\n")
+        fh.write(json.dumps(same).encode() + b"\n")
+
+    code = dedupe.main(["--root", str(root), "--check", "--today", TODAY.isoformat()])
+    assert code == dedupe.EXIT_UNRECLAIMABLE
+    assert code not in (dedupe.EXIT_OK, dedupe.EXIT_REDUNDANT)
