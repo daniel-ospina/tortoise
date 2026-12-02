@@ -1844,10 +1844,12 @@ def test_sweep_unusable_census_only_baseline_counts_as_present(shared_proj):
     `node_count_unreadable` first keyed the census arm on `prev_label_counts`
     (the USABLE census), so `{"label_counts": ["Point"]}` with no `node_count`
     key — a census that is present but uncountable — looked like no baseline at
-    all: an empty sweep returned `empty_skipped` with no incident and no
-    warning, and, since that arm returns before the state write, the corrupt
-    object was never replaced, so the graph was skipped silently on every later
-    sweep as well. `raw_census` (truthy for any recorded census, usable or not)
+    all: an empty sweep returned `empty_skipped` with no incident, and, since
+    that arm returns before the state write, the corrupt object was never
+    replaced, so the graph was skipped on every later sweep as well. The
+    `elif unusable_fields` warning DID fire — and its closing line promised
+    exactly the incident the code then failed to file, which is what made this
+    shape worth a round: the operator's signal contradicted the outcome. `raw_census` (truthy for any recorded census, usable or not)
     is what "the baseline recorded content" means.
     """
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841

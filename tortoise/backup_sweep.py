@@ -1421,8 +1421,12 @@ def _backup_graph(
     # ⛔ `bool(raw_census)`, not `bool(prev_label_counts)` (#12136 review round
     # 5): `prev_label_counts` is the USABLE census, so a PRESENT-but-corrupt one
     # (`["Point"]`, `{"Point": 0}`, `{"Point": null}`) is empty there and the
-    # shape fell back to `steady-0` — silent, unrepaired, and contradicting the
-    # warning's own text. ANY recorded census counts as content, usable or not.
+    # shape fell back to `steady-0`: no incident, never repaired — and the
+    # `elif unusable_fields` warning DID fire and closed by promising "An
+    # unreadable prior COUNT on a 0-node sweep is reported as
+    # DATA_LOSS_CANDIDATE, never skipped as steady-0", i.e. the code did the one
+    # thing its own signal said it would not. ANY recorded census counts as
+    # content, usable or not.
     node_count_unreadable = not node_count_usable and (
         "node_count" in prior or bool(raw_census))
     unusable_fields = (
