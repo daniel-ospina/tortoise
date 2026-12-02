@@ -4012,3 +4012,32 @@ def test_a_pipe_inside_the_absorbs_cell_cannot_truncate_it(tmp_path, monkeypatch
         f"{tier_row}"
     )
     out.unlink()
+
+
+def test_no_destination_row_fuses_two_entries_onto_one_line() -> None:
+    """One entry per line, because `E501` is ignored so `ruff` cannot see a fused row.
+
+    Measured (#11609 lane P12 review, finding 7):
+    `"tortoise_adjust_relationship": "adjust_relationship",    "tortoise_refresh_confidence":
+    "refresh_confidence",` — two `DESTINATION` entries on one 114-character line. The map
+    is read by a human answering "why can't I call X?", and a fused line hides the second
+    key from every grep-shaped read of it. `ruff`'s `E501` is deliberately NOT enforced in
+    this repo (pyproject: "redundant with `ruff format`"), so the only gate that can catch
+    this is one that looks at the block itself.
+
+    The separator counted is `": "` — key-quote → colon → space → value-quote — so a
+    second entry on a line is exactly a second occurrence. Comments are skipped on
+    purpose: a row's rationale may quote a destination.
+    """
+    src = (ROOT / "tools" / "bridge_table.py").read_text(encoding="utf-8")
+    start = src.index("DESTINATION = {")
+    end = src.index("\n}\n", start)
+    block = src[start:end]
+    assert block.count('": "') > 50, (
+        "the DESTINATION block was not found (or is much smaller than it was) — this "
+        f"test would be vacuous: {block[:80]!r}")
+    offenders = [ln for ln in block.splitlines()
+                 if not ln.lstrip().startswith("#") and ln.count('": "') > 1]
+    assert offenders == [], (
+        "these `DESTINATION` lines hold more than one entry, so the second key is "
+        f"invisible to a line-oriented read of the map: {offenders!r}")

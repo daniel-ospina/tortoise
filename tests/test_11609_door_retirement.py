@@ -1014,12 +1014,12 @@ class TestProtectedDoorsStayLive:
     false, the second on the #9660 ruling that keeps `tortoise_delete` and widens it — FIVE
     by lane P7 in the change that registered their destinations, NINE (the whole envelope
     category) by lane P11 in the change that applied `_row_section_envelope` at the
-    container boundaries — so
-    25 − 2 − 2 − 2 − 2 − 5 − 9 = 3, and the population is 3 and ONE
-    of them carries a retaining PROPERTY, and EVERY ONE is read back from the code below —
-    none is a name that only appears in the `PROTECTED` dict,
-    which is the weaker treatment this class reserves for `NO_CONTAINER_YET` (#13052
-    review F3):
+    container boundaries, and the LAST ONE by lane P12, which ARCHIVED `tortoise_query`
+    — so `25 − 2 − 2 − 2 − 2 − 5 − 9 − 1 = 1`, and the population at this head is ONE
+    (`tortoise_ingest`, held by `NO_CONTAINER_YET`) and NONE of it carries a retaining
+    PROPERTY (`PROTECTED` is empty). Every name in the two tables is read back from the
+    code below — none is a name that only appears in a table, which is the weaker
+    treatment this class reserves for `NO_CONTAINER_YET` (#13052 review F3):
 
       · 0 envelope doors — the category is EMPTY at this head, and it is empty because lane
         P11 made its reason false rather than because a row was dropped: the nine doors that
@@ -1031,8 +1031,14 @@ class TestProtectedDoorsStayLive:
         cases, which is the #13052 false-green shape;
       · 0 `rest_spec` doors — the category is EMPTY on this tree, because the coupling is
         measured FALSE for every door that ever claimed it;
-      · 1 paged destination (`tortoise_query`) — the two retired pointers that name it,
-        and the paging parameters those pointers and the live door agree on;
+      · 0 paged destinations — the ONE row this category held (`tortoise_query`) left in
+        lane P12, and it left the way every row here must: its ROLE moved with the pointers
+        that defined it (`tortoise_paginated_query` and `tortoise_query_points_by_tag` now
+        name `tortoise_search_knowledge`'s `mode="full_text"` / `mode="tag"` arms), and the
+        door was then ARCHIVED. ⛔ The invariant the row stood for did NOT leave with it — it
+        is pinned at the destination by `tests/test_11609_p12_query_destination.py`, which
+        is why removing the row here is not a lost assertion (a door-side parametrization
+        over an empty set would be the #13052 false-green shape);
       · 0 "no arm on the recorded container" doors — the category is EMPTY, and that is
         the interesting state, not an omission. It held FOUR absences, two per container,
         and each pair left in the batch that made its absence false: #11609 P1 built
