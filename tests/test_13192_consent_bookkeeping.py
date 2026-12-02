@@ -157,7 +157,7 @@ _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::en
 #: this predicate adjudicates a state TERM and a negator in its own clause. It does not
 #: parse English, so a fold-back written with NO state term passes: `the matter is
 #: disputed` and `we are still waiting on it` both measure `[]`. (⛔ `the close is
-#: disputed` is NOT such an example — `close` is a state term at :236, so that one is
+#: disputed` is NOT such an example — `close` is a state term at :169, so that one is
 #: refused; it was written here as a passing case and measured the opposite.) A negator
 #: before the term is read as a DENIAL, in both directions: `the issue was never closed`
 #: and `the issue is not open` both measure `[]`, and the second is a TRUE denial that
