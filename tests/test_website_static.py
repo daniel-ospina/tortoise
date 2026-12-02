@@ -3851,29 +3851,30 @@ class TestProductRootMarkerContract:
             "applies appended `GITHUB_ENV` lines in order, so a later empty "
             "write overrides the 1 — the tortoise half then skips green and "
             "nothing else fetches the product URL (#8605, measured).")
-        # ⛔ THE DESTINATION IS PART OF THE EXPORT. Any second write to
-        # `"$GITHUB_ENV"` in this step — `truncate -s 0 "$GITHUB_ENV"` below the
-        # export is the measured one — empties the file the export just filled,
-        # and no `NAME=`-shaped pattern can see it because it names no operand.
-        # The step must therefore touch its env file EXACTLY ONCE, in the export.
-        assert code.count('"$GITHUB_ENV"') == 1, (
-            "the `Host preflight` step writes `\"$GITHUB_ENV\"` "
-            f"{code.count(chr(34) + '$GITHUB_ENV' + chr(34))} time(s); it must be "
+        # ⛔ THE DESTINATION IS PART OF THE EXPORT, AND IT IS GRADED BY MENTION,
+        # NOT BY SPELLING. Any second write to the env file — `truncate -s 0
+        # "$GITHUB_ENV"` below the export is the measured one — empties what the
+        # export just filled, and no `NAME=`-shaped pattern can see it because
+        # it names no operand.
+        # ⛔ THE FIRST FORM OF THIS PIN COUNTED THE `"$GITHUB_ENV"` SPELLING,
+        # and a single missing QUOTE defeated it: `truncate -s 0 ${GITHUB_ENV}`
+        # adds a writer while adding ZERO `"$GITHUB_ENV"` occurrences, so it
+        # left all 10 pins in this class GREEN (measured) and emptied the env
+        # file anyway — the #8605 false PASS this pin exists to refuse,
+        # restored by one character. Grade the NAME, live, whatever the quoting.
+        live_code = "\n".join(_live)
+        assert live_code.count("GITHUB_ENV") == 1, (
+            "the `Host preflight` step MENTIONS `GITHUB_ENV` on "
+            f"{live_code.count('GITHUB_ENV')} live code line(s); it must be "
             "exactly once, in the export. A second writer needs no operand name "
-            "(`truncate -s 0 \"$GITHUB_ENV\"`, `: > \"$GITHUB_ENV\"`), so no "
-            "name pattern in this class can see it, and the measured effect is "
-            "an EMPTY env file after a green preflight — the #8605 false PASS "
-            "with every other pin green.")
-        env_target = [ln for ln in _live
-                      if re.search(r"(?<![\w$])GITHUB_ENV(?::=|=)", ln)
-                      or re.search(r"printf\s+-v\s+GITHUB_ENV\b", ln)]
-        assert env_target == [], (
-            "the `Host preflight` step REBINDS `GITHUB_ENV` "
-            f"({env_target}). `GITHUB_ENV=/dev/null` one line above the export "
-            "leaves the export line live, uncommented and undiverted — and the "
-            "value never reaches the suite, because the append follows the "
-            "shell variable, not the runner's path. That is the #8605 false "
-            "PASS with every other pin in this class green (measured).")
+            "(`truncate -s 0 \"$GITHUB_ENV\"`, `: > \"$GITHUB_ENV\"`), and it "
+            "does not even need the quotes (`truncate -s 0 ${GITHUB_ENV}`), so "
+            "grading the `\"$GITHUB_ENV\"` spelling alone left that unquoted "
+            "writer green — the measured effect is an EMPTY env file after a "
+            "green preflight: the #8605 false PASS with every other pin green.")
+        # (The `GITHUB_ENV=/dev/null` rebind pin that used to sit here is
+        # SUBSUMED by the mention count above: a rebind is a second mention, so
+        # it reds there first and a second assertion could never fire.)
         # (5) EVERY fail-closed arm must BOTH emit `::error::` AND EXIT NON-ZERO.
         # The step has four fail-closed arms (product URL not 200, marker miss,
         # hop answers a wrong/3xx/4xx status, hop's 301 target wrong). Neutering
@@ -4455,18 +4456,45 @@ class TestProductRootMarkerContract:
         # patterns above cannot see it — refuse it against every guarded name.
         _guarded = ("TARGET_CODE", "HOP", "HOP_CODE", "HOP_LOC", "C", "P",
                     "T", "GITHUB_ENV", "TORTISE_HOST_CHECK")
+        # ⛔ THE WHOLE BUILTIN FAMILY, not the `read` spelling. `readarray` and
+        # `mapfile` are bash's own array-read builtins: they write their argument
+        # NAME with no `=` and no `read` token, so `readarray -t P <<< 200` and
+        # `mapfile -t P <<< 200` left all 10 pins GREEN (measured) while the
+        # `read -r P <<< 200` spelling this pin refuses was correctly RED — a
+        # one-token bypass of a pin whose whole message is "the assignment pins
+        # cannot see it".
         read_write = re.compile(
-            r"(?<![\w$])read\b[^\n]*\b(?:" + "|".join(_guarded) + r")\b")
+            r"(?<![\w$])(?:read|readarray|mapfile)\b[^\n]*\b(?:"
+            + "|".join(_guarded) + r")\b")
         for lines, where in ((code_lines, "Host preflight"),
                              (poll_lines, "Poll deploy completion")):
             hits = [ln for ln in lines if read_write.search(ln)]
             assert hits == [], (
-                f"the `{where}` step ASSIGNS a guarded operand with `read`: "
-                f"{hits}. `read` writes its argument names with no `=` and no "
-                "listed builtin, so the assignment pins above cannot see it — "
-                "measured: `read -r HOP_CODE HOP_LOC <<< …` forced the hop "
-                "target and `read -r GITHUB_ENV <<< /dev/null` emptied the env "
-                "file, both with every pin in this class green.")
+                f"the `{where}` step ASSIGNS a guarded operand with a "
+                f"read-builtin (`read`/`readarray`/`mapfile`): {hits}. They "
+                "write their argument names with no `=` and no listed "
+                "assignment builtin, so the assignment pins above cannot see "
+                "them — measured: `read -r HOP_CODE HOP_LOC <<< …` forced the "
+                "hop target and `read -r GITHUB_ENV <<< /dev/null` emptied the "
+                "env file, both with every pin in this class green; and the "
+                "`readarray -t P <<< 200` / `mapfile -t P <<< 200` spellings "
+                "forced the operand with all 10 pins still green.")
+
+        # ⛔ A `for` LOOP TARGET IS AN ASSIGNMENT TOO, and it is the one spelling
+        # with no `=`, no builtin and no expansion for the patterns above to
+        # read: measured, `for P in 200; do :; done` inserted above the success
+        # condition left all 10 pins GREEN with `P` forced.
+        for_write = re.compile(
+            r"(?<![\w$])for\s+(?:" + "|".join(_guarded) + r")\s+in\b")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            hits = [ln for ln in lines if for_write.search(ln)]
+            assert hits == [], (
+                f"the `{where}` step binds a guarded operand as a `for` loop "
+                f"target: {hits}. A loop target is written by the shell with no "
+                "`=`, no builtin and no expansion, so no pattern above can see "
+                "it (measured: `for P in 200; do :; done` left all 10 pins green "
+                "with the operand forced).")
 
         # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
         # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
@@ -4513,7 +4541,10 @@ class TestProductRootMarkerContract:
             false-red the committed file.
             """
             write = re.compile(rf"(?<![\w$]){name}(?::=|=)")
-            printf_v = re.compile(rf"printf\s+-v\s+{name}\b")
+            # ⛔ The `-v` TARGET may be QUOTED: `printf -v 'P' 200` writes `P`
+            # exactly like the bare form, and the unquoted-only pattern left it
+            # GREEN (measured, all 10 pins passed) while forcing the operand.
+            printf_v = re.compile(rf"printf\s+-v\s+[\"']?{name}[\"']?\b")
             return [ln for ln in lines
                     if write.search(ln) or printf_v.search(ln)]
 
