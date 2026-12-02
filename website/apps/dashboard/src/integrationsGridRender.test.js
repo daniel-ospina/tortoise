@@ -338,10 +338,25 @@ function wizardMount() {
   // ⛔ Every pin below reads this element's OWN attributes, so a spread AFTER any
   // of them would make the pin a claim the test cannot check (see
   // `overriddenAfter()`).
-  for (const name of ['order', 'surface', 'wizardHarness']) {
+  for (const name of ['order', 'surface', 'wizardHarness', 'state']) {
     assert.ok(!overriddenAfter(mount, name),
       `no spread may FOLLOW the wizard mount's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
   }
+  // ⛔ AND NO SPREAD MAY FOLLOW `{...memorySourcesProps}` ITSELF (#14960 review P1,
+  // REGRESSION): the per-attribute loop above only sees NAMED attributes, and this
+  // mount declares no named `state`, so `{...{ state: undefined }}` placed after the
+  // bundle is invisible to it — measured 16/0 GREEN with the Data-sources step
+  // rendering the `if (!state)` error card (`main.jsx:13993`). `origin/main`'s text pin
+  // `/<MemorySources\s*\{\.\.\.memorySourcesProps\}\s*order=/` refused ANY content
+  // between the bundle and `order`, so dropping to AST reads lost this constraint.
+  // The Settings mount has the same guard.
+  const wizardAttrs = mount.openingElement.attributes
+  const bundleAt = wizardAttrs.findIndex(
+    (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
+  assert.ok(bundleAt >= 0, 'the wizard mount spreads `{...memorySourcesProps}`')
+  assert.ok(!wizardAttrs.slice(bundleAt + 1).some((a) => a.type === 'JSXSpreadAttribute'),
+    'no spread may FOLLOW `{...memorySourcesProps}` on the wizard mount — a later spread wins at runtime '
+    + 'and can override `state`, and no named-attribute read can see it')
   return mount
 }
 
