@@ -238,11 +238,17 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   review round 9; the previous cut of this bullet said it was not): it is matched against
   `builtin:<name>` with a small minimatch translation (`**`, `**/`, `*`, `?`, braces, `@(…)`), so
   every form pi honours — `!**`, `!*`, `!**/*`, `!**/builtin:mcp`, `!{builtin,other}:mcp`,
-  `!builtin:@(mcp)` — still decides DISABLED. The reason for the narrowing is measured: the blanket
+  `!builtin:@(mcp)` — still decides DISABLED, and so does `!builtin:\mcp`, because a backslash is
+  minimatch's ESCAPE. ⛔ The pattern is NOT normalised: pi applies `toPosixPath(normalizePath(pattern))`,
+  and pi's `normalizePath` is not node's `path.normalize` — it does not collapse `./`, so
+  `!./builtin:mcp` excludes nothing in pi. A review round that measured node's `path.normalize`
+  claimed it did and the mirror briefly refused those installs; falsified in the next round. The
+  reason for the narrowing is measured: the blanket
   rule made `{"extensions": ["!**/*.test.ts"]}` — a pattern pi's matcher cannot apply to
   `builtin:mcp` — empty the creditable loaders, so `tortoise onboard --harness pi` refused itself
   with a remedy the user had already satisfied. Any pattern the translator CANNOT represent
-  (`[a-z]`, `+(…)`, `*(…)`, `?(…)`, `!(…)`, a backslash) answers UNDECIDED, and undecided is never
+  (`[a-z]`, `+(…)`, `*(…)`, `?(…)`, `!(…)`, a brace RANGE like `{b..n}`) answers UNDECIDED, and
+  undecided is never
   credited — the installer then refuses to write, rather than writing and greening a file nothing
   reads.
 * ⛔ **TWO PRECEDENCE RULES, NOT ONE.** The GLOBAL list is a SET (`isEnabledByOverrides`: `!`, then

@@ -689,10 +689,24 @@ def _glob_to_regex(pattern: str) -> str | object:
             out.append("(?:" + "|".join(pieces) + ")")
             index = close + 1
             continue
-        elif char == "!" or char == "(" or char in "[\\":
+        elif char == "\\":
+            # ⛔ minimatch's ESCAPE, not an unsupported construct (round 13, P1).
+            # `builtin:\mcp` matches `builtin:mcp` in pi (measured through pi's own
+            # matcher), because `\m` is the escaped letter. Treating it as UNDECIDED
+            # would DISABLE where pi does too — but the round-12 code REWROTE `\` to
+            # `/`, which made the pattern an exact string that cannot match, leaving the
+            # builtin CREDITED and reproducing #14904.
+            if index + 1 < length:
+                out.append(re.escape(pattern[index + 1]))
+                index += 2
+                continue
+            out.append(re.escape(char))
+            index += 1
+            continue
+        elif char == "!" or char == "(" or char == "[":
             # Minimatch negation, an extglob this translator does not implement
-            # (`+(…)`, `*(…)`, `?(…)`, `!(…)`, a stray `(`), a character class or an
-            # escape. UNDECIDED — never "no match", because "no match" CREDITS.
+            # (`+(…)`, `*(…)`, `?(…)`, `!(…)`, a stray `(`), or a character class.
+            # UNDECIDED — never "no match", because "no match" CREDITS.
             return _UNDECIDED
         else:
             out.append(re.escape(char))
@@ -717,44 +731,29 @@ def _glob_matches(subject: str, pattern: str) -> bool | object:
     return re.fullmatch(body, subject) is not None
 
 
-def _normalise_override_pattern(pattern: str) -> str | object:
-    """pi's `toPosixPath(normalizePath(pattern))`, for the shapes that can matter here.
+def _normalise_override_pattern(pattern: str) -> str:
+    """pi's `toPosixPath(normalizePath(pattern))` for the `!` arm.
 
-    ⛔ THE `!` ARM MATCHED THE RAW TOKEN WHILE pi NORMALISES IT (round 12, P1).
-    `minimatch(rel, toPosixPath(normalizePath(pattern)))` collapses `./`, `//` and
-    `/./`, so `!./builtin:mcp` EXCLUDES `builtin:mcp` in pi — measured, while the raw
-    comparison answered "no answer" and the builtin stayed CREDITED:
-    `{"extensions": ["!./builtin:mcp"]}` wrote and greened `~/.pi/agent/mcp.json` on a
-    box with no MCP loader at all (#14904, the direction this module must never open).
-    The `+`/`-` arm a few lines below already stripped `./`, which is how the same token
-    worked for `-` and silently not for `!`.
+    ⛔ IT IS THE IDENTITY HERE, AND ROUND 12's COLLAPSING WAS A FALSE FIX. That round
+    reported `!./builtin:mcp` as a pi-applied exclusion and this function was written to
+    reproduce it — measured against node's `path.normalize`, which DOES collapse `./`.
+    pi does not use `path.normalize`: `matchesAnyPattern`
+    (`dist/core/package-manager.js`) applies `toPosixPath(normalizePath(pattern))`, and
+    pi's `normalizePath` (`dist/utils/paths.js`) only trims when `options.trim` is set,
+    expands a leading `~`, and rewrites Windows drive paths — while `toPosixPath` is
+    `p.split(sep).join("/")`, the IDENTITY on POSIX. Reproduced through pi's own code:
+    `./builtin:mcp`, `.//builtin:mcp`, `././builtin:mcp` and `builtin:mcp/.` all
+    normalise to THEMSELVES and do NOT match `builtin:mcp`, so the round-12 change made
+    the mirror DISABLE on four tokens pi ignores — a hard refusal of
+    `tortoise onboard --harness pi` whose remedy the user had already satisfied, the
+    round-9 dead end re-entered from the other side.
 
-    A trailing `/` is NOT stripped — pi keeps it, and `builtin:mcp/` does not match.
-    A residual `..` segment is `_UNDECIDED`: it can only be resolved by the filesystem
-    semantics a builtin's resource string does not have.
+    So nothing is collapsed. A `\\` is NOT rewritten either: on POSIX it reaches
+    `minimatch` as its ESCAPE character, so `builtin:\\mcp` DOES exclude `builtin:mcp`
+    in pi (measured) — rewriting it to `/` left the builtin CREDITED, which is #14904.
+    The translator handles the escape (see `_glob_to_regex`).
     """
-    absolute = pattern.startswith(("/", "\\"))
-    text = pattern.replace("\\", "/")
-    # Leading `./` (and `././`) collapse away; a leading empty segment does too when the
-    # pattern is RELATIVE — `path.normalize(".//x")` is `x`, while `"/x"` stays absolute.
-    while text.startswith("./"):
-        text = text[2:]
-    trailing_slash = text.endswith("/")
-    parts: list[str] = []
-    for segment in text.split("/"):
-        if segment in ("", "."):
-            continue
-        if segment == "..":
-            # Only the filesystem can resolve `..`, and a builtin's resource string has
-            # no filesystem. UNDECIDED rather than a guess.
-            return _UNDECIDED
-        parts.append(segment)
-    joined = "/".join(parts)
-    if absolute:
-        joined = "/" + joined
-    if trailing_slash and joined and not joined.endswith("/"):
-        joined += "/"               # pi KEEPS a trailing slash, and `builtin:mcp/` misses
-    return joined
+    return pattern
 
 
 def _pi_override_matches(pattern: str, subject: str) -> bool | object:
@@ -1797,6 +1796,12 @@ def _entry_validation_error(entry: dict) -> str | None:
         # `urlsplit` only lstrips, so the trailing space survived into `netloc` and the
         # entry graded `entry-invalid` — a false block whose prescribed remedy was
         # "fix the field" over an invisible character.
+        # ⛔ TAB/LF/CR ARE REMOVED ANYWHERE, NOT ONLY AT THE ENDS (round 13, P2).
+        # WHATWG strips them from the whole input before parsing — `new URL("http://\t/mcp")`
+        # is valid with hostname `mcp` — while a leading/trailing strip left `http://\t/mcp`
+        # with an empty host and graded a config pi loads as `entry-invalid`. A false
+        # block, measured on 2 of 94 single tab/CR/LF insertions.
+        value = value.replace("\t", "").replace("\n", "").replace("\r", "")
         value = value.strip("".join(chr(c) for c in range(0x21)))
         # ⛔ A BACKSLASH IS A PATH SEPARATOR for a special scheme in WHATWG
         # (`new URL("https://h:8080\\mcp")` keeps port 8080 and path `/mcp`);

@@ -1013,7 +1013,17 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
             f"`{tokens}` cannot be resolved here, so the extension must not be credited")
         # …and the shapes that must NOT disable: `{mcp}` keeps its braces LITERAL in
     # minimatch (no comma, no range), and a trailing slash is kept.
-    for literal in ("builtin:{mcp}", "builtin:mcp/"):
+    for literal in ("builtin:{mcp}", "builtin:mcp/",
+                    # pi's `normalizePath` does NOT collapse `./` — it is pi's own
+                    # function, not node's `path.normalize`, and `toPosixPath` is the
+                    # identity on POSIX — so these do NOT exclude `builtin:mcp` there.
+                    # #14933's round 12 measured node's `path.normalize` instead and
+                    # made the mirror DISABLE on all four: a hard refusal of `onboard`
+                    # whose remedy the user had already satisfied. Falsified in round 13.
+                    "./builtin:mcp", ".//builtin:mcp", "././builtin:mcp",
+                    "builtin:mcp/.",
+                    # …and a trailing escaped dot is a literal `mcp.`, which misses.
+                    "builtin:mcp\\."):
         assert mcp_selfcheck._pi_override_matches(literal, "builtin:mcp") is False, literal
 
     # ⛔ A `!` TOKEN ANSWERS FOR THE BUILTIN ONLY WHEN ITS PATTERN CAN MATCH IT
@@ -1125,11 +1135,10 @@ def test_ANY_exclusion_GLOB_leaves_NO_loader_and_refuses(
                  "!builtin:@(mcp)", "!builtin:[a-z]cp", "!builtin:+(mcp)",
                  "!m([!x])", "!builtin:*", "!builtin:@(mc*)", "!builtin:@(*)",
                  "!builtin:@(m*)", "!!**/*.test.ts",
-                 # ⛔ ROUND 12: pi NORMALISES the pattern (`toPosixPath(normalizePath)`)
-                 # before matching, so the `./`-spelled exclusion applies there and used
-                 # to answer "no answer" here — crediting a builtin pi had disabled.
-                 "!./builtin:mcp", "!.//builtin:mcp", "!././builtin:mcp",
-                 "!builtin:mcp/.",
+                 # ⛔ A BACKSLASH IS minimatch's ESCAPE, so `builtin:\\mcp` DOES exclude
+                 # `builtin:mcp` in pi (measured through pi's own matcher). Rewriting it
+                 # to `/` left the builtin CREDITED — #14904 (round 13, P1).
+                 "!builtin:\\mcp",
                  # …and a brace RANGE (`{b..n}`, no comma) is expanded by minimatch and
                  # was treated here as the literal alternative `b..n`.
                  "!builtin:{b..n}cp"):
@@ -2213,7 +2222,8 @@ def test_a_BENIGN_extension_exclusion_does_not_disable_the_BUILTIN(
     # `onboard` refused an install pi would load).
     for benign in (["!**/*.test.ts"], ["!extensions/**"], ["!old-*"],
                    ["!builtin:mcp "], [" -builtin:mcp"], ["!builtin: mc"],
-                   ["!builtin:{mcp}"], ["/builtin:mcp"]):
+                   ["!builtin:{mcp}"], ["/builtin:mcp"],
+                   ["!./builtin:mcp"], ["!builtin:mcp/."]):
         settings.write_text(json.dumps({"extensions": benign}), encoding="utf-8")
         assert mcp_selfcheck._pi_builtin_state(
             mcp_selfcheck._pi_override_tokens(settings), "builtin:mcp") is None, benign
@@ -2336,3 +2346,23 @@ def test_a_BUILTIN_scoped_token_does_not_hide_an_INSTALLED_extension(
         json.dumps({"extensions": ["!extensions/mcp-client/index.ts"]}),
         encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is False
+
+
+def test_a_TAB_or_NEWLINE_inside_the_url_is_REMOVED_like_WHATWG(project, tmp_path,
+                                                                monkeypatch):
+    """WHATWG strips ASCII tab/LF/CR ANYWHERE in the URL, not only at its ends.
+
+    ⛔ MEASURED (round 13, P2): `new URL("http://\\t/mcp")` is valid with hostname
+    `mcp`, while a leading/trailing strip left an empty host and graded `entry-invalid`
+    — a false block on a config pi loads, with a "fix the field" remedy that means
+    finding an invisible character.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    for url in ("http://\t/mcp", "http://mcp/\t", "http://\n/mcp",
+                "http://\r\n/mcp", "https://example.test/\tmcp"):
+        entry = {"url": url, "headers": {"Authorization": "Bearer t"}}
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        assert mcp_selfcheck._entry_validation_error(entry) is None, (
+            f"{url!r} is a URL pi accepts")
