@@ -259,7 +259,17 @@ jobs:
               bash .github/scripts/auto-file-issue.sh resolve \
                 --title "$1" --why "$2" 2>"$errf" || rc=$?
               if [ -s "$errf" ]; then
-                while IFS= read -r line; do
+                # ⛔ `|| [ -n "$line" ]` IS LOAD-BEARING (#14969 review round 11, P2).
+                # A bare `while read` DROPS a final line that carries no trailing newline,
+                # and an unterminated last line is exactly the shape a truncated or
+                # `printf`-written stderr takes. MEASURED against a synthetic stderr of
+                # `first reason\nlast reason with NO trailing newline`: as shipped, only
+                # `    [ledger] first reason` reaches the log and the second line is in
+                # NEITHER stream; with the guard, both are emitted. Today's `af_err` uses
+                # `echo`, so this is latent rather than live — but this whole diff exists
+                # so that the reason SURVIVES as evidence on a green run, and a reader
+                # must not lose the only diagnostic to a missing newline.
+                while IFS= read -r line || [ -n "$line" ]; do
                   case "$line" in
                     '::warning::'*) echo "$line" >&2 ;;
                     '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;

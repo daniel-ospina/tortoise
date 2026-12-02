@@ -737,8 +737,40 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 return True
             return bool(_NEG_WORD.search(low[:om.start()]))
 
-        unguarded = _true_sub_case.sub(
-            lambda m: " " if _is_true_sub_case(m.group(0)) else m.group(0), at)
+        # ⛔ A PARENTHESISED GUARD IS NOT A LICENCE TO DELETE THE WHOLE PAREN (#14969
+        # review round 11, P1). The substitution that used to stand here decided on the
+        # WHOLE region — `" " if _is_true_sub_case(m.group(0)) else m.group(0)` — so a
+        # real claim that FOLLOWED the guard but still sat inside the bracket was deleted
+        # with it. That is round 9's greedy-delete bypass one bracket over, and it is the
+        # bracket the SHIPPED warning actually uses (`(if the PATCH landed it is CLOSED
+        # and no later tick writes the record)`), so it is the door a future reword is
+        # most likely to walk through. MEASURED at `6bdd0b4fc9` by rewriting the real AT
+        # clause of the workflow and running these pins (control: 10 passed):
+        #   `… UNVERIFIED (if the PATCH did not land that is a retryable fault; the issue
+        #    stays OPEN and no later tick writes the record)`      — 10 PASSED  (missed)
+        #   `… UNVERIFIED (if the PATCH did not land that is a retryable fault — the issue
+        #    stays OPEN and no later tick writes the record)`      — 10 PASSED  (missed)
+        #   the SAME claim outside any paren                          — 1 FAILED  (caught)
+        # So the pin whose whole purpose is to refuse `the issue stays OPEN` in the AT
+        # clause passed a warning that says exactly that. The fix is the one already
+        # applied to the clause form: SPLIT INSIDE THE BRACKET on the same boundaries and
+        # delete ONLY the guard, leaving whatever follows it inside the paren graded.
+        def _drop_true_sub_case_parens(text: str) -> str:
+            def repl(m: re.Match[str]) -> str:
+                whole = m.group(0)
+                inner = whole[1:-1]                 # the region without its brackets
+                cm = _COND_WORD.search(inner)
+                if cm is None:
+                    return whole
+                rest = inner[cm.start():]
+                end = _ASSERT_START.search(rest)
+                guard, tail = (rest[:end.start()], rest[end.start():]) if end else (rest, "")
+                if not _is_true_sub_case(guard):
+                    return whole                    # a real claim: graded, never deleted
+                kept = inner[:cm.start()] + tail
+                # Keep the tail — it is the part of the bracket the guard did not cover.
+                return " " if not kept.strip() else kept
+            return _true_sub_case.sub(repl, text)
         # ⛔ THE SAME GUARD OUTSIDE PARENTHESES (#14969 review round 8). The mechanism
         # above is a PAREN pattern, so the other spellings of the SAME true sub-case were
         # graded on their `CLOSED` and FALSE-RED (measured on ALL FIVE: `;`, an em dash, a
@@ -836,6 +868,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 out.append(seg[:m.start()] + ("" if _is_true_sub_case(guard) else guard) + tail)
             return "".join(out)
 
+        # The paren pass runs HERE, after `_COND_WORD`/`_ASSERT_START` exist: it reuses
+        # the same boundaries as the clause pass, so the bracket and the clause forms
+        # cannot disagree — the same reason both read `_CLAUSE_CONNECTIVES`.
+        unguarded = _drop_true_sub_case_parens(at)
         unguarded = _drop_conditional_clauses(unguarded)
         # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
         # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
@@ -860,6 +896,39 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert not unnegated_state_terms(unguarded), (
             "the AT-the-close state is described as OPEN/CLOSED again outside the TRUE "
             f"conditional sub-case: {at!r}")
+        # ⛔ THE BRACKET FORM OF THE SAME BYPASS, PINNED (#14969 review round 11, P1).
+        # The paren pass used to decide on the WHOLE bracket, so a claim that FOLLOWED
+        # the guard but still sat inside it was deleted with it and never graded. Both
+        # shapes below were MEASURED GREEN at `6bdd0b4fc9`: rewriting the real AT clause
+        # to each of them left the pin set at `10 passed`, while the IDENTICAL claim
+        # outside the bracket correctly red. They are graded through the SAME chain the
+        # assertion above uses — not a second predicate — so a future reword cannot
+        # re-open this door without reddening this list.
+        for shape, want_claim in (
+            ("(if the PATCH did not land that is a retryable fault; the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault — the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            # The TRUE sub-case, which must stay GREEN — otherwise this pin blocks the
+            # very artifact the file exists to protect.
+            ("(if the PATCH landed it is CLOSED and no later tick writes the record)",
+             False),
+        ):
+            seen = _drop_conditional_clauses(_drop_true_sub_case_parens(shape))
+            assert bool(unnegated_state_terms(seen)) is want_claim, (
+                "a claim sitting INSIDE a bracket is deleted with the guard before it "
+                "— the bracket form of the greedy-delete bypass, or its over-block "
+                f"twin: {shape!r} -> {seen!r}")
+        # ⛔ DISCLOSED RESIDUAL, MEASURED (#14969 review round 11). `_is_true_sub_case`
+        # reasons about `open` ALONE — the state the AT clause must not assert. A guard
+        # whose consequent states a DIFFERENT state term is still deleted whole, so
+        #   `(when the ledger lagged the record is PENDING a manual re-read and no later
+        #    tick writes the record)`
+        # measures GREEN at this head. Closing it means teaching the deletion gate the
+        # full `_STATE_TERMS` vocabulary, which is a predicate change that can false-RED
+        # the CLOSED branch the landed-case guard legitimately states — so it is recorded
+        # here as a KNOWN MISS with its shape, not silently widened, exactly as the
+        # bare-comma residual above is recorded.
         # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
         # MEANING (alternatives), because a synonym reword must not red a true pin —
         # `no later tick writes the record` → `no subsequent tick …` did (measured).
