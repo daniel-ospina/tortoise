@@ -365,8 +365,13 @@ def _ident_independent_unusable_cause() -> tuple[float, float, float]:
     NOT fall back on the convergence or endpoint-singularity text, which would send a caller to
     raise a cap that cannot help.
     """
-    from tortoise.confidence_comparison import DEFAULT_TOL, MAX_NODES, MIN_NODES
-    from tortoise.confidence_comparison import _probability_weights, _refine
+    from tortoise.confidence_comparison import (
+        DEFAULT_TOL,
+        MAX_NODES,
+        MIN_NODES,
+        _probability_weights,
+        _refine,
+    )
 
     candidate, baseline = (100000.0, 1.0), (1.0, 1.0)
     candidate_unusable = _probability_weights(MIN_NODES, *candidate) is None
