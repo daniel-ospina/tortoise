@@ -103,8 +103,9 @@ version: 1
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
 # SET DIFFERENCE below, not by a possessive: it ADDS ONE row
 # (`tests/test_11609_p12_query_destination.py`, registered on `api` — the graded clause below states
-# its `durations` provenance) and RETIRES FOUR suite files (each registered `api`+`core`, so two pool
-# members each, and each taking its `durations` row with it). ⛔ `main`'s rows include `#8694`'s
+# its `durations` provenance) and RETIRES FOUR suite files (each registered `api`+`core` — two
+# registrations, ONE pool member each, because the pool is a SET — and each taking its `durations`
+# row with it). ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
@@ -171,8 +172,14 @@ version: 1
 # `core`, or `core`+`api`/`eval`, in BOTH manifests), so none of them is this lane's delta, and
 # none may be read as this lane's addition — that is the misattribution the row list above refuses.
 # `_pipeline_stages34.py`, and THIS PR's own `tests/test_13094_graphevent_record_home.py` and
+# (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py` and its own
+# `tests/test_14904_pi_loader_path.py` (`core`, `#14933`), beside `main`'s
+# `tests/test_14911_layered_eval.py` (`core`), `main`'s
+# `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
+# `_pipeline_stages34.py`, and `main`'s `tests/test_13094_graphevent_record_home.py` and
 # `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
-# the second no row at all, so each takes the header default), beside
+# the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
+# measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
 # packs ten shards at 791.4 s (a, d, e, f, g, h, i, j, k, l) and two at 791.5 s (b, c), so
 # `ceil(791.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
@@ -218,6 +225,8 @@ version: 1
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `#8694`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk` — on
 # BOTH sides, so NOT this lane's — and
+# sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
+# own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
 # `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
@@ -477,17 +486,17 @@ version: 1
 # retires — ⛔ neither "that one file / reverse empty" nor "BOTH differences are empty", which are
 # what this sentence carried from two other trees.
 # `durations` differs from `main`'s by FIVE rows, one each way: the ONE this PR adds
-# (`tests/test_11609_p12_query_destination.py`, `0.2`) and the FOUR that leave with the retired
-# suites (`test_12372_entity_type_dropped.py` `0.2`, `test_12455_text_filters_dropped.py` `0.1`,
-# `test_12500_query_args_dropped.py` `0.2`, `test_12582_kind_typeerror.py` `0.1`) — MEASURED two
+# (`tests/test_11609_p12_query_destination.py`) and the FOUR that leave with the retired
+# suites (`test_12372_entity_type_dropped.py`, `test_12455_text_filters_dropped.py`,
+# `test_12500_query_args_dropped.py`, `test_12582_kind_typeerror.py`) — MEASURED two
 # ways, so the pair is stated rather than a count. ⛔ `tests/test_key_revocation_cascade_8694.py` is
 # NOT one of them: its row reads the same flat default on BOTH sides, and line
 # ~101 of this block already says that row is not this lane's. ⛔ THE
 # EMISSION STILL MOVES on this fold, but NOT because of those rows alone: the retirement frees
-# weight the greedy packer redistributes, which is what the sentence above re-derives. ⛔ NO NUMBER IS QUOTED FOR THE ADDED
-# WEIGHT: `_row_claims` and
-# `_carry_row_claims` are both blind to it (measured: the 8694 file is in NEITHER), so a figure
-# there would be GRADED-OR-ABSENT's failing half — stated, and read by nothing — and `surfaces`
+# weight the greedy packer redistributes, which is what the sentence above re-derives. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# ROW either: `_row_claims` does read it (the file is named in the graded clause), but
+# `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
+# GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
 # differs by that one file's `api` registration on the added side and by the four retired files'
 # `api`+`core` registrations on the removed side — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
