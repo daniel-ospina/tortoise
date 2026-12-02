@@ -127,8 +127,18 @@ def _plain(s: str) -> str:
     false PASS: `_` is a WORD character to Python's `re`, so `\b(?:open|…)\b`
     cannot match `_OPEN_` — the state term went ungraded and the pin stayed green
     on a claim it exists to refuse (measured: `the state is _OPEN_` kept all ten
-    pins green, while `**OPEN**` and plain `OPEN` both red it)."""
-    return s.replace("*", "").replace("_", "").lower()
+    pins green, while `**OPEN**` and plain `OPEN` both red it).
+
+    ⛔ THE TYPOGRAPHIC APOSTROPHE IS A ONE-KEYSTROKE BYPASS OF EVERY CONTRACTION
+    (#14969 review round 26, P1). `_RETRY_DENIAL`'s `won't`/`isn't`/`doesn't` were
+    matched literally, so an autocorrected `won’t` (U+2019) was not a denial AT ALL and
+    kept every pin green (measured: `won’t be retried by the next green tick`,
+    `isn’t retried …`, `doesn’t get retried …`). `_plain()` is the single normalisation
+    point, so the fold belongs HERE — the same reasoning that made every dash an
+    autoformatter produces a clause boundary two definitions up. `_NEG_GOVERNS` carries
+    `can't` and is shared with the STATE predicate, so the same blind spot existed one
+    arm over and is closed by the same line."""
+    return s.replace("*", "").replace("_", "").replace("\u2019", "'").lower()
 
 
 #: The workflow commands that do NOT redden a run. `::warning::` is an annotation,
@@ -142,21 +152,51 @@ def _plain(s: str) -> str:
 _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::endgroup::",
                     "::add-mask::", "::stop-commands::", "::resume-commands::")
 
-#: ⛔ THE LEGACY PARSER'S ACCEPTANCE RULE, NOT AN APPROXIMATION OF IT
-#: (#14969 review round 24, P2). `ActionCommand.TryParse` accepts `##[` at any offset
-#: (`ActionCommand.cs:132`), takes the command name as the text up to the FIRST SPACE
-#: (`:146-156`), and requires a closing `]` (`:139`, `rbIndex < 0` → false). So the name
-#: must be followed by `]` OR by ` <properties>]` — and ONLY by a space. Each of these
-#: is REJECTED by the runner and must therefore NOT red a correct fix:
-#:   `##[ error]`       -> name is `" error"`, `spaceIndex == 0` -> name `""` -> unregistered
-#:   `##[\terror]`      -> a tab is not the name/property separator either
+#: The runner's V2 command set, verbatim (`ActionCommandManager.cs:34-46`: `stop-commands`
+#: plus every registered extension's `Command`). ⛔ `resume-commands` is NOT in it —
+#: `grep -rn 'resume-commands' src --include=*.cs` over `actions/runner` returns nothing —
+#: which is why a `::` prefix is NOT evidence that V2 parsed the line (#14969 review round
+#: 25, P2). A `::resume-commands:: …` line therefore falls through to the LEGACY parser and
+#: its `##[error]` really does annotate.
+_V2_REGISTERED = frozenset({
+    "add-mask", "add-matcher", "add-path", "debug", "echo", "endgroup", "error",
+    "group", "internal-set-repo-path", "notice", "remove-matcher", "save-state",
+    "set-env", "set-output", "warning", "stop-commands",
+})
+
+#: ⛔ THE LEGACY PARSER'S ACCEPTANCE RULE, NOT AN APPROXIMATION OF IT (#14969 review
+#: rounds 24 and 25, P2). `ActionCommand.TryParse` takes ONE lookup at the FIRST `##[`
+#: (`ActionCommand.cs:132`, `IndexOf(Prefix)` — no rescan), reads the name as the text up to
+#: the first SPACE (`:146-156`), and requires a closing `]` (`:139`). So only the FIRST
+#: prefix can ever be acted on, and only with an exact (case-insensitive) registered name.
+#: REJECTED by the runner, so they must NOT red a correct fix:
+#:   `##[ error]`       -> name `" error"`, spaceIndex==0 -> `""` -> unregistered
+#:   `##[\terror]`      -> a tab is not the name/property separator
 #:   `##[error boom`    -> no `]` -> `rbIndex < 0` -> false
-#:   `##[error,file=x]` -> no space, so the NAME is `error,file=x`; legacy splits
-#:                         properties on `;`, not `,`
+#:   `##[error,file=x]` -> name is `error,file=x`; legacy splits properties on `;`, not `,`
+#:   `##[bogus] then ##[error] x` -> the FIRST prefix is `bogus`; the runner never rescans
 #: `erroring`/`errors` are excluded because that name would not match.
-#: (A V2-parseable line never reaches this parser at all — that exclusion lives in
-#: `_reddening_annotations`, not here, because it needs the `::` heading test.)
-_LEGACY_ERROR_RE = re.compile(r"##\[error(?: [^\]]*)?\]", re.I)
+_LEGACY_PREFIX_RE = re.compile(r"##\[([^\] ]*)(?: [^\]]*)?\]")
+
+
+def _v2_command_name(line: str) -> str:
+    """The V2 command name `TryParseV2` would read, or `""` if the line is not V2-shaped."""
+    s = line.lstrip()
+    if not s.startswith("::"):
+        return ""
+    rest = s[2:]
+    cut = len(rest)
+    for sep in (" ", ":"):
+        i = rest.find(sep)
+        if i != -1:
+            cut = min(cut, i)
+    return rest[:cut].lower()
+
+
+def _legacy_error_at_first_prefix(line: str) -> bool:
+    """True iff the FIRST `##[` carries the `error` command, as `TryParse` decides."""
+    m = _LEGACY_PREFIX_RE.search(line)
+    return bool(m) and m.group(1).lower() == "error"
 
 
 #: ⛔ ONE IMPLEMENTATION OF "DOES THIS TEXT CLAIM THE ISSUE IS IN A STATE". Three
@@ -235,6 +275,33 @@ _NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
 _RETRY_DENIAL = re.compile(
     rf"\b(?:{_NEG_GOVERNS}|won't|isn't|aren't|doesn't|don't|hasn't|haven't|"
     rf"wouldn't|shouldn't|couldn't)\b")
+#: ⛔ A DENIAL OF SOMETHING ELSE IN THE SAME SENTENCE IS NOT A DENIAL OF THE RETRY
+#: (#14969 review round 26, P1). A bare presence test over the promise's sentence
+#: FALSE-RED the arm's plainly-correct forms — measured, every pin red:
+#:   `… is retried by the next green tick, not by the credential`
+#:   `… is retried by the next green tick, and no operator action is needed`
+#:   `… is retried by the next green tick, without operator action`
+#: and the file names that direction as the unacceptable one. A negator whose object is
+#: an AGENT or a NEED is about the operator, not about the retry, so those spans are
+#: removed before the denial is read.
+#: ⚠️ STATED RESIDUAL (measured, not chased): the filter admits a miss —
+#: `… and no action by anyone will retry it` now reads green. So does a denial attached
+#: across an AUTO-CORRECTED DASH (`… next green tick — which will not happen`), because
+#: `_SENTENCE_BREAK` must not break on a dash there: the live sentence re-joined by a
+#: dash (`… next green tick — a missing token or gh/jq is NOT …`) would then FALSE-RED.
+#: Separating the two needs the same object binding one level further, and five rounds of
+#: regex refinement in this file each closed one bypass and opened a false block. The
+#: trigger to revisit is a state the CODE emits, not a better regex.
+_RETRY_DENIAL_BENIGN = re.compile(
+    r"\b(?:not|no|never)\b[^.;]{0,20}\bby\s+(?:the\s+)?(?:credential|operator|"
+    r"hand|manual|human)\b"
+    r"|\bno\b[^.;]{0,24}\b(?:action|intervention|step|repair|credential|further)\b"
+    r"|\bwithout\b[^.;]{0,20}\b(?:operator|manual|human|further|additional)\b")
+
+
+def _denies_the_retry(segment: str) -> bool:
+    """A denial of the RETRY, not merely a negator in the same sentence."""
+    return bool(_RETRY_DENIAL.search(_RETRY_DENIAL_BENIGN.sub("", segment)))
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
@@ -385,33 +452,34 @@ def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
     """
     offenders: list[str] = []
     for ln in _streams(done).splitlines():
-        stripped = ln.lstrip()
-        if stripped.startswith("::") and not stripped.startswith(_benign_headings):
-            offenders.append(ln)
-        elif not stripped.startswith("::") and _LEGACY_ERROR_RE.search(ln):
+        # ⛔ THE GATE IS V2 *REGISTRATION*, NOT A `::` PREFIX (#14969 review round 25, P2).
+        # `TryProcessCommand` consults the legacy parser only when `TryParseV2` returns
+        # FALSE (`ActionCommandManager.cs:70-71`), and `TryParseV2` returns false for an
+        # UNREGISTERED name — so `::resume-commands:: ##[error] boom` DOES reach the legacy
+        # parser and DOES annotate, while `::notice::see ##[error] usage` does not (one
+        # `notice`, `:44`). A `startswith("::")` test conflates those two.
+        name = _v2_command_name(ln)
+        if name in _V2_REGISTERED:
+            # V2 accepted the line, so the legacy parser is never consulted. Only a V2
+            # `error` command annotates as an error (`warning`/`notice` do not).
+            if name == "error":
+                offenders.append(ln)
+        elif _legacy_error_at_first_prefix(ln):
             # ⛔ GRADE THE GRAMMAR, NOT A SPELLING (#14969 review round 23, P2).
             # `"##[error]" in ln` matched ONE literal spelling, so narrowing the
             # workflow's substitution to `##[error]` alone left every pin green while a
             # captured `##[ERROR]` — or `##[error file=x;line=3]` — still annotated the
-            # green run. The legacy parser matches `##[` + a REGISTERED COMMAND NAME at
-            # any offset, and registration is case-insensitive:
-            # `src/Runner.Worker/ActionCommandManager.cs:25` `_registeredCommands =
-            # new(StringComparer.OrdinalIgnoreCase)`, and `ActionCommand.TryParse` takes
-            # the name as the raw text up to the first space (so properties are allowed
-            # and the name is matched case-insensitively). The detector must move with
-            # that rule or it protects only the mutants its author happened to imagine.
+            # green run. The name is matched case-insensitively
+            # (`src/Runner.Worker/ActionCommandManager.cs:25`) and may carry properties
+            # after a space (`ActionCommand.cs:146-156`), so a substring test is the
+            # wrong shape entirely.
             #
             # ⛔ AND IT MUST NOT OVER-RED — THE FALSE-RED DIRECTION IS THE
             # UNACCEPTABLE ONE (#14969 review round 24, P2). Every caller is
             # `assert not _reddening_annotations(…)`, so a shape the runner REJECTS that
-            # this helper flags is a pin failing on a CORRECT fix. `_LEGACY_ERROR_RE`
-            # therefore models `TryParse`'s acceptance rule rather than an approximation
-            # of it, and the `not stripped.startswith("::")` guard is load-bearing: a
-            # V2-PARSEABLE line never reaches the legacy parser at all, so
-            # `::notice::see ##[error] usage` is one `notice`
-            # (`ActionCommandManager.cs:44` registers it) and NOT an error — the old
-            # `elif` flagged it, because the benign-heading `if` arm and this one were
-            # not exclusive of the V2 set.
+            # this helper flags is a pin failing on a CORRECT fix. That is why the
+            # legacy test reads only the FIRST prefix (the runner never rescans) and why
+            # the V2 arm is gated on `/registration/` rather than on the `::` prefix.
             offenders.append(ln)
     return offenders
 
@@ -743,8 +811,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # CLOSED …)` passes every AT pin (measured). Negation-aware, so the correct
         # `no later tick writes the record` form stays green.
         _at_pre = _plain(after[0])[:_am.start()]
-        _at_hit = _AT_LABEL.search(_at_pre)
-        _at_segment = _at_pre[_at_hit.end():] if _at_hit else ""
+        _at_m = _AT_LABEL.search(_at_pre)
+        assert _at_m, (
+            "the AT-the-close clause is no longer identifiable — a missing delimiter "
+            f"must RED, never degrade to an empty subject that cannot fail: {_at_pre!r}")
+        _at_segment = _at_pre[_at_m.end():]
         assert not _promises_a_retry(_at_segment), (
             "the AT-the-close arm promises a RETRY — the retry applies only when the close "
             f"did NOT land, and this arm is the unconfirmed one: {_at_segment!r}")
@@ -980,10 +1051,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _promises_a_retry(text), (
             f"the retryable half (a transient search fault) is no longer named as "
             f"retried: {text!r}")
-        assert _RETRY_PROMISE.search(text) is not None, (
-            f"the retryable half (a transient search fault) is no longer named as "
-            f"retried: {text!r}")
-        assert not _RETRY_DENIAL.search(_cause), (
+        assert not _denies_the_retry(_cause), (
             "the retryable half (a transient search fault) is now DENIED its retry, so "
             "the arm tells an operator to wait for something it says will not happen: "
             f"{_cause!r}")
@@ -1003,7 +1071,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             default=0)
         _sent_next = _SENTENCE_BREAK.search(text, _promise.end())
         _sentence = text[_sent_start:_sent_next.start() if _sent_next else len(text)]
-        assert not _RETRY_DENIAL.search(_sentence), (
+        assert not _denies_the_retry(_sentence), (
             "the retryable half promises a retry and then DENIES it in the same "
             f"sentence, so the arm tells an operator to wait for nothing: {_sentence!r}")
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
@@ -1118,10 +1186,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and the AFTER clause — so "unverified" was supplied by the AFTER arm's
         # "only its AUTHOR is unverified", and rewording this clause to "OPEN" stayed
         # green (both measured). Segment slicing cannot be cross-satisfied.
-        _hit = _AT_LABEL.search(text)
-        assert _hit is not None, (
+        _at_m = _AT_LABEL.search(text)
+        assert _at_m, (
             f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
-        head = [text[:_hit.start()], text[_hit.end():]]
+        head = [text[:_at_m.start()], text[_at_m.end():]]
         # ⛔ THE DELIMITER IS THE WORDS, NOT THE PUNCTUATION (#14969 review round 21,
         # P1): the literal `", and a failure after"` refused a correct em-dash join of the
         # same two clauses, and the message blamed the artifact for a comma.
@@ -1942,6 +2010,8 @@ class TestTheAnnotationDetectorModelsTheRunnersGrammar:
         "text before ##[error]boom",      # TryParse: IndexOf(Prefix), ANY offset
         "::error::boom",                  # the V2 form
         "::error file=x::boom",           # V2 with properties
+        "::resume-commands:: ##[error] boom",   # NOT a V2 command -> legacy runs (round 25)
+        "::bogus-not-registered:: ##[error] boom",
     ])
     def test_the_runner_accepts_this_and_a_green_run_would_be_annotated(self, line):
         assert self._flagged(line), (
@@ -1958,6 +2028,7 @@ class TestTheAnnotationDetectorModelsTheRunnersGrammar:
         "##[errors]boom",          # likewise
         "::notice::see ##[error] usage",   # V2 parses as ONE notice; legacy never runs
         "::warning::##[error] usage",      # same, as a warning
+        "##[bogus] then ##[error] x",      # TryParse takes ONLY the FIRST `##[` (no rescan)
         "plain text, no command at all",
     ])
     def test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix(self, line):
