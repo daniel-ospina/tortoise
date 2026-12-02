@@ -98,6 +98,30 @@ const SUPPORTED = 'claude'
 const UNSUPPORTED = HARNESS_ORDER.find((h) => !HARNESS_CAPTURE_SUPPORT[h])
 
 const norm = (s) => s.replace(/\s+/g, ' ').trim()
+
+// ⛔ A BARE TICK IS NOT A SETTLE — measured under load (#14907 review round 6).
+// `button.click()` starts an ASYNCHRONOUS handler (`copy` awaits the clipboard
+// write), and a single `setTimeout(resolve, 0)` can land BEFORE React commits the
+// outcome. The region then reads `''` — the leading `setAnnounce('')` rendered,
+// the outcome did not — which is exactly how `a re-press INSIDE the flash window`
+// flaked inside the parallel DOM lane (2 of ~8 full runs, same assertion, same
+// empty string). Polling removes the race without weakening the assertion: the
+// condition is still required, just allowed to converge. The bound is 400 ms per
+// wait — two waits are 800 ms, comfortably INSIDE the 1600 ms flash window, so a
+// run slow enough to expire the window still reds the precondition assert below
+// rather than passing vacuously.
+const waitUntil = async (assertion, what, timeout = 400) => {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    try {
+      return assertion()
+    } catch (err) {
+      if (Date.now() >= deadline) throw new Error(`${what} (within ${timeout} ms): ${err.message}`)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+}
+
 const rowOf = (container, h) => container.querySelector(`#harness-note-${h}`).closest('.harness-status')
 const accessibleName = (el, container) => {
   // HTML-AAM: `aria-labelledby` targets when present, else the text content.
@@ -328,8 +352,9 @@ test('#14907: a re-press INSIDE the flash window still announces', async () => {
   observer.observe(region, { childList: true, characterData: true, subtree: true })
   try {
     button.click()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    await waitUntil(
+      () => assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL),
+      'the first press must announce its outcome')
     seen.length = 0            // forget the first press; only the second is under test
     // ⛔ THE PRECONDITION IS ASSERTED (#14907 review round 4): the whole test is
     // about a press INSIDE the flash window, and a stalled CI run that let the
@@ -339,7 +364,15 @@ test('#14907: a re-press INSIDE the flash window still announces', async () => {
     assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
       'the flash must still be up for this to be a test of the window')
     button.click()             // still inside the 1600 ms flash window
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    // ⛔ WAITED ON THE MUTATION, NOT THE FINAL TEXT — the final text is `Copied`
+    // either way, so `waitUntil(textContent === 'Copied')` here would be
+    // satisfied at once by the stale `Copied` from the press above and pass
+    // vacuously even with the leading clear deleted. `seen` only fills when the
+    // region actually CHANGES, which is the contract this test exists to pin.
+    await waitUntil(
+      () => assert.ok(seen.includes(CAPTURE_COPY_OK_LABEL),
+        'a second press inside the flash window must change the live region to the outcome'),
+      'the re-press must change the live region')
     assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
     assert.ok(seen.length > 0,
       'a second press inside the flash window must change the live region')
