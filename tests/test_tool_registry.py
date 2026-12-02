@@ -806,9 +806,18 @@ class TestDescriptionImprovements:
             "must point at the semantic alternative (the hybrid default)")
 
     def test_search_description_distinguishes_from_query(self):
+        """⛔ The pointer must RESOLVE, and this row used to PIN the dead one (#11609 lane
+        P12 review, finding 4). It asserted `"tortoise_query" in d` — and P12 ARCHIVED
+        `tortoise_query` (neither registry, no shim), so the test went on demanding a name
+        no client can call: the assertion was the reason the stale sentence SURVIVED, not
+        the gate that would have caught it. The structural alternative is now the container
+        arm the archived name's own forwarders name, and the assertion reads that spelling.
+        """
         d = self._desc("tortoise_search")
         assert "semantic" in d.lower(), d
-        assert "tortoise_query" in d, "must point at the structural alternative"
+        assert "tortoise_search_knowledge" in d and "full_text" in d, (
+            "must point at the structural alternative that RESOLVES (the container's "
+            f"`full_text` arm), not at a name the archive removed: {d}")
 
     def test_entity_profile_distinguished_from_list_topics(self):
         """#11609 Phase 2 moved BOTH doors into containers, so the distinction the pair
