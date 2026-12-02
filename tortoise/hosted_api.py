@@ -51976,6 +51976,17 @@ async def backups_status(request: Request):
         except ValueError:
             pass
 
+    # #14981 review P3 (round 12, N7): does this status CARRY a census?
+    # `watcher_status` is `{}` before the first poll, and it is also a non-empty
+    # dict (e.g. the raised-poll wrapper's `{"poll_error": …}`) that holds no
+    # census at all. An EMPTY `per_team` is a CONFIRMED census of nothing only
+    # when the producer also recorded `no_teams: true`, which it sets exactly
+    # when it enumerated zero orgs (`backup_watcher.py` — `if not orgs and not
+    # r2_orgs`). Every other empty pair is a census that was never taken, so it
+    # must not be published as `unknown: false` beside a healthy heartbeat.
+    _status_carries_census = bool(watcher_status.get("per_team")) or (
+        watcher_status.get("no_teams") is True
+    )
     return {
         "enabled": bool(cfg and cfg.enabled),
         "config_error": config_error,
@@ -51994,7 +52005,17 @@ async def backups_status(request: Request):
         # claim about a classification this run never read. An absent
         # classification is `unknown`; only a status that CARRIES the
         # classification surface (a poll that ran) may default to `False`.
-        "unknown": watcher_status.get("unknown", not watcher_status),
+        # Round 12 (N7) narrowed the default to the census itself: a status dict
+        # that is NON-empty but whose `per_team` is empty (and which did not
+        # record `no_teams: true`) still carries no classification, so the
+        # driver's scope gate would have published `CONFIRMED — 0 org(s)` about
+        # a census that was never taken — reachable through any producer state
+        # that sets no `unknown` key, including a pre-fix producer serving its
+        # first 60 s (the driver deliberately still trusts an ABSENT `unknown`
+        # for rolling deploys). The default is now keyed on the census, not on
+        # the dict's emptiness, so the invariant holds at the API surface and
+        # not only in the one producer that happens to satisfy it.
+        "unknown": watcher_status.get("unknown", not _status_carries_census),
         "last_sweep": last_sweep,
         "last_drill": last_drill,
         "watcher": {

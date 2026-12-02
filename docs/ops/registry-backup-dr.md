@@ -180,7 +180,7 @@ silently short of the R2 prefix count.
 
 **When the labels are trusted.** Fail-open, in the direction #3658 chose: no
 labels ⇒ no scoping ⇒ the WHOLE pool is asserted, exactly as before #14981.
-That covers `/status` unreadable, `simulate_app_down`, and **four refusal
+That covers `/status` unreadable, `simulate_app_down`, and **five refusal
 clauses**, in this order:
 
 1. **no `per_team` object** — the payload cannot carry labels at all;
@@ -230,7 +230,23 @@ clauses**, in this order:
    rather than this poll's census, while `running` and `age_minutes` stay healthy,
    so liveness alone cannot see it. An ABSENT field is a producer that predates
    the publish (`/status` carries it now) and is trusted exactly as before, so a
-   rolling deploy cannot silently revert to whole-pool assertion.
+   rolling deploy cannot silently revert to whole-pool assertion;
+5. **an EMPTY `per_team` that does not carry `no_teams: true`** — the producer
+   sets `no_teams` exactly when it enumerated zero orgs, so `per_team: {}` beside
+   anything else is a census that was NEVER TAKEN, not a confirmed empty one. The
+   clauses above cannot see it: a watcher whose first poll has not happened (the
+   loop waits 60 s before its first poll, and the heartbeat `/status` ages can be
+   the PREVIOUS process's stamp, so the liveness clause passes) and any RAISED
+   poll both publish `per_team: {}` beside a healthy `watcher` block. `/status`
+   reports both as `unknown` now, so this clause is the READER's half of the same
+   rule — and it is the half that covers a producer predating that fix, which
+   this gate still trusts by design (an ABSENT `unknown` is the rolling-deploy
+   compatibility guarantee in clause 2). Only the JSON boolean `true` admits an
+   empty census: `1`, `"true"` and `"yes"` are refused, the mirror of the flag
+   clauses' "only exactly `false` is CONFIRMED". It cannot cause a false
+   refusal — a non-empty `per_team` passes, and a genuinely empty deployment
+   carries `no_teams: true` — and it cannot cost coverage, because an unread
+   census asserts the WHOLE pool.
 
 The two flag clauses use ONE form — only ABSENT/`null`/exactly `false` is a
 CONFIRMED value, and every other shape (`1`, `0`, `"true"`, `"yes"`) is

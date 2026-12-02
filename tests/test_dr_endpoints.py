@@ -519,6 +519,14 @@ class TestDrStatus:
         The second arm is the anti-blindfold: a poll that DID carry a
         classification must still report `false`, so the fix cannot be a
         blanket `true`.
+
+        Round 12 (N7) adds the third and fourth arms: the default is keyed on
+        whether the status CARRIES a census, not on whether the dict is empty.
+        A non-empty status whose `per_team` is empty and which did not record
+        `no_teams: true` still carries no census (`unknown: true`), while a
+        genuinely empty deployment — the producer sets `no_teams` exactly when
+        it enumerated zero orgs — must stay `false`, or the driver's scope gate
+        would refuse a confirmed empty census for ever.
         """
 
         class _Alive:
@@ -526,10 +534,20 @@ class TestDrStatus:
                 return True
 
         class _NeverPolled:
-            _last_status = {}
+            def __init__(self):
+                self._last_status = {}
 
         class _Polled:
-            _last_status = {"per_team": {"teamA": "ok"}, "unknown": False}
+            def __init__(self):
+                self._last_status = {"per_team": {"teamA": "ok"}, "unknown": False}
+
+        class _UnreadCensus:
+            # A non-empty status with no census: the raised-poll wrapper's own
+            # shape, and the shape a pre-fix producer serves for its first 60 s.
+            _last_status = {"poll_error": "boom", "per_team": {}, "no_teams": False}
+
+        class _MeasuredEmpty:
+            _last_status = {"per_team": {}, "no_teams": True, "unknown": False}
 
         class _Outer:
             _thread = _Alive()
@@ -550,6 +568,22 @@ class TestDrStatus:
                           headers=INTERNAL_HEADERS).json()
         assert body["unknown"] is False, (
             f"a completed classification must still report false: {body}"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(_UnreadCensus()))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["unknown"] is True, (
+            "a non-empty status with an EMPTY per_team and no no_teams is a "
+            f"census that was never taken, not a confirmed one: {body}"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(_MeasuredEmpty()))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["unknown"] is False, (
+            "a producer that MEASURED zero orgs (no_teams: true) has a "
+            f"confirmed empty census and must not be refused: {body}"
         )
 
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,

@@ -1277,6 +1277,35 @@ else
     # operator was told the wrong cause and sent to the wrong system. Name both
     # possibilities, in the same vocabulary as the runbook ("not exactly false").
     SCOPE_REASON="watcher.eligible_degraded is true or not exactly false (a degraded/cached set, or a malformed flag — not this poll's census)"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e \
+      '((.per_team|length) > 0) or (.no_teams as $n | $n == true)' >/dev/null 2>&1; then
+    # #14981 review P3 (round 12, N7): an EMPTY `per_team` is a CONFIRMED census
+    # of nothing only when the producer also recorded `no_teams: true` — it sets
+    # that exactly when it enumerated zero orgs (`backup_watcher.py`:
+    # `if not orgs and not r2_orgs`). Every other empty pair means the census was
+    # never taken, and the four arms above cannot see it: they all pass on
+    # `{"per_team": {}, "watcher": {"running": true, "age_minutes": 1}}`, so
+    # the leg published `CONFIRMED — 0 org(s) outside the sweep's eligible set
+    # (the whole pool is a DR target)` — a VERIFIED claim about a classification
+    # the run never read, which is exactly what 125b and the `unknown` arm exist
+    # to prevent.
+    #
+    # Two doors reach it, both measured: (a) a watcher whose FIRST poll has not
+    # happened (the loop waits 60 s, and the heartbeat it publishes from R2 can be
+    # the PREVIOUS process's stamp, so the liveness arms pass); (b) any raised
+    # poll. `hosted_api.py` now marks both `unknown`, so this arm is the READER's
+    # side of the same rule — it holds even for a producer that predates that fix,
+    # which is the one case the driver still trusts on purpose (an ABSENT
+    # `unknown` is a rolling-deploy compatibility guarantee, so the flag alone
+    # cannot close it).
+    #
+    # It cannot cause a false refusal: a NON-empty `per_team` passes, and a
+    # genuinely empty deployment carries `no_teams: true`. The only computed
+    # producer payload with an empty `per_team` and `no_teams: false` also sets
+    # `unknown: true` and is refused a clause above. Direction is unchanged and
+    # fail-open — an unread census asserts the WHOLE pool, never less — so this
+    # arm costs a disclosure sentence, not coverage.
+    SCOPE_REASON="the watcher published no classification this poll (/status per_team is EMPTY and no_teams is not exactly true — a census that was never taken, not a confirmed empty one)"
   else
     # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
     # A key carrying a newline would fabricate TWO ids — one of which can be a

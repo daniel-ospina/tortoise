@@ -4247,6 +4247,15 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*Scoped to the DR-covered popul
 # against. NOTE a dead watcher is NOT in this list: /status keeps serving its
 # last poll's labels, which is why the probe gates on `watcher.running` and
 # `age_minutes` — case 129 pins that half.
+#
+# #14981 review P3 (round 12, N7): this fixture's `per_team` is EMPTY and it
+# carries no `no_teams`, i.e. it is precisely the "census never taken" shape —
+# an older producer in its first 60 s, or after a raised poll, is this payload
+# verbatim. It used to be asserted as `CONFIRMED — 0 org(s)`, i.e. the row PINNED
+# the hazard: a VERIFIED claim about a classification the run never read. The
+# empty-census arm now refuses it and the corrected sentence is asserted below;
+# what 125 exists for — RC 1 and BOTH tenants counted — is unchanged, because
+# the direction is fail-open either way.
 reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
 export R2_DEFAULT_LIST="$TS_STALE"
@@ -4254,8 +4263,10 @@ export STUB_STATUS_BODY="$(status_body false null null)"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
 run_driver
 assert_eq "$RC" 1 "125. with no eligibility labels the stale pool reds (fail-open)"
-assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set" \
-  "125. … and the leg reports there was nothing to exclude (not a broken read)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll (/status per_team is EMPTY and no_teams is not exactly true" \
+  "125. … an EMPTY per_team without no_teams is a census never taken, not a confirmed zero"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "125. … so it is never published as a verified claim about an unread census"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "125. … so BOTH tenants are counted (pre-#14981 behaviour, byte for byte)"
 
@@ -4890,15 +4901,69 @@ for bad_unknown in '1' '0' '"true"' '"yes"'; do
 done
 # The mirror row, so the clause cannot be satisfied by ignoring the field
 # altogether: an ABSENT `unknown` is a producer that predates the publish and is
-# still trusted, exactly as this clause's own comment claims.
+# still trusted, exactly as this clause's own comment claims. Round 12 (N7):
+# this row used to carry an EMPTY `per_team`, which conflated two different
+# questions — "is an absent `unknown` trusted?" and "is a census that was never
+# taken a confirmed zero?" (it pinned the second as a CONFIRMED). The pool is
+# now non-empty, so the row still discriminates the first, and the empty shapes
+# get their own rows below.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
+  "133d. an ABSENT unknown is still trusted (a producer that predates the publish)"
+
+# ── 133e. #14981 round-12 review N7: an EMPTY census is not a CONFIRMED zero ─
+# After the mirror row was narrowed, nothing distinguished "the producer measured
+# and found zero orgs" from "the producer has not measured yet": both render as
+# `per_team: {}`. `no_teams` is the discriminator — it is set EXACTLY when the
+# producer enumerated zero orgs. These three rows are the two ends of that rule,
+# and without the last one the new arm could over-refuse a legitimately empty
+# deployment and no test would notice.
+#
+# (i) empty `per_team`, no `no_teams` → UNKNOWN (the census never ran).
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
 run_driver
-assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
-  "133d. an ABSENT unknown is still trusted (a producer that predates the publish)"
+assert_eq "$RC" 0 "133e. an unread census beside a fresh pool stays silent (fail-open)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll" \
+  "133e. … and an EMPTY per_team without no_teams is UNKNOWN, never a confirmed zero"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "133e. … never 'the whole pool is a DR target' over a census nobody took"
+
+# (ii) empty `per_team`, `no_teams: true` → CONFIRMED-0: a genuinely empty
+# deployment. This is the anti-over-refusal row (mutation: dropping the
+# `no_teams` alternative from the arm makes it red).
+reset_case
+export R2_TEAMS=""                    # a measured-EMPTY pool
+unset R2_DEFAULT_LIST
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"no_teams":true,"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"no_teams","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 0 "133e. a genuinely empty deployment stays green"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set" \
+  "133e. … and a no_teams:true census stays CONFIRMED, not UNKNOWN"
+
+# (iii) `no_teams` in a MALFORMED shape is not a confirmed empty census. Same
+# hardened form as the sibling flag clauses: only the JSON boolean `true` counts.
+for bad_no_teams in '1' '"true"' '"yes"'; do
+  reset_case
+  export R2_TEAMS=""
+  unset R2_DEFAULT_LIST
+  export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"no_teams":%s,"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1}}' "$bad_no_teams" "$TS_RECENT")"
+  export STUB_SWEEP_BODY='{"status":"no_teams","teams_backed_up":0}'
+  run_driver
+  assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll" \
+    "133e. a MALFORMED no_teams ($bad_no_teams) is not a confirmed empty census"
+  assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+    "133e. … so it never publishes a confirmed zero for it ($bad_no_teams)"
+done
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
