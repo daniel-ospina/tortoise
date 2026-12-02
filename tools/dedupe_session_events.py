@@ -268,11 +268,6 @@ class Line:
 
     raw: bytes
     record: dict | None
-    #: 0-based position in the file it was read from. Carried so a rewrite can
-    #: prove its keep/drop PARTITION covers every original line exactly once
-    #: (see :func:`apply`) instead of asserting an identity round-trip that can
-    #: never fail.
-    pos: int = 0
 
     @property
     def fingerprint(self) -> tuple[str, str] | None:
@@ -292,17 +287,16 @@ def read_lines(path: Path) -> list[Line]:
     else:
         data = path.read_bytes()
     out: list[Line] = []
-    for pos, raw in enumerate(data.splitlines(keepends=True)):
+    for raw in data.splitlines(keepends=True):
         if not raw.strip():
-            out.append(Line(raw=raw, record=None, pos=pos))
+            out.append(Line(raw=raw, record=None))
             continue
         try:
             parsed = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            out.append(Line(raw=raw, record=None, pos=pos))
+            out.append(Line(raw=raw, record=None))
             continue
-        out.append(Line(raw=raw, record=parsed if isinstance(parsed, dict) else None,
-                        pos=pos))
+        out.append(Line(raw=raw, record=parsed if isinstance(parsed, dict) else None))
     return out
 
 
@@ -498,6 +492,11 @@ class Report:
     #: Day files present but deferred — reported so the counts cannot look more
     #: complete than the measurement was.
     deferred_files: int = 0
+    #: Records this run actually MOVED into the quarantine, and their bytes.
+    #: Taken from the plans, never from `before - after`: a live producer
+    #: appending mid-run makes that subtraction negative.
+    moved_records: int = 0
+    moved_bytes: int = 0
     #: The distinct (session_id, turns) identities THEMSELVES, not just their
     #: count. The falsifier compares this SET: a count cannot distinguish a lost
     #: identity from one that merely arrived late, and a live producer appending
@@ -725,20 +724,17 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
         kept_bytes = b"".join(line.raw for line in entry.keep)
         dropped_bytes = b"".join(line.raw for line in entry.drop)
 
-        # ⛔ PROVE THE PARTITION before publishing it — not an identity round-trip.
-        # The previous draft compared `_split_kept(kept_bytes)` to the kept raws,
-        # which can NEVER fail: `kept_bytes` is a join of raws that came from
-        # `splitlines(keepends=True)`, and re-splitting that join is a left
-        # inverse on that input. An inert check against exactly the encoding slip
-        # (a missing trailing newline, a stripped CR) it claimed to catch.
-        # What CAN fail is the PARTITION, so that is what is proved here.
-        positions = ([line.pos for line in entry.keep]
-                     + [line.pos for line in entry.drop])
-        if sorted(positions) != list(range(len(entry.original))):
-            raise RuntimeError(
-                f"{entry.path.name}: the keep/drop partition does not cover the "
-                f"file exactly once ({len(positions)} lines for "
-                f"{len(entry.original)} read) — refusing to rewrite it")
+        # ⛔ PROVE the bytes we are about to publish over are the bytes we read and
+        # decided on. This check CAN fire (a file rewritten between `plan` and
+        # here, a read that did not cover the whole file), and it is the one that
+        # catches a vendored encoding slip that would silently edit a record we
+        # promised to preserve byte-for-byte.
+        #
+        # NOTE (review P2, cycle 8): an earlier draft in this series proved the
+        # keep/drop PARTITION here (`sorted(pos) == range(len(original))`). That
+        # is true by CONSTRUCTION — `plan` appends each line to exactly one list —
+        # so it could never fail and was removed rather than shipped as a gate
+        # that reads like protection and provides none.
         if b"".join(line.raw for line in entry.original) != entry.path.read_bytes():
             raise RuntimeError(
                 f"{entry.path.name}: the lines read do not reproduce the file "
@@ -812,6 +808,15 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
 
     _write_manifest(target, manifest)
     after = measure(root, today=today, now=now)
+    # ⛔ The moved totals come from the PLANS, never from `before - after`. Since
+    # the falsifier tolerates a live producer appending mid-run, that subtraction
+    # can go NEGATIVE, and did: with 5 records appended to today's file before the
+    # `after` read, `--apply` printed `records moved: -3` while its true outcome
+    # was "kept 0 dropped 2". A destruction tool's headline number must be the
+    # work it actually did.
+    after.moved_records = sum(len(entry.drop) for entry in plans)
+    after.moved_bytes = sum(len(line.raw) for entry in plans
+                            for line in entry.drop)
     _assert_nothing_lost(before, after)
     return before, after, target, notes
 
@@ -890,10 +895,6 @@ def _write_manifest(target: Path, manifest: dict) -> None:
         os.fsync(fh.fileno())
     os.replace(tmp, target / MANIFEST_NAME)
     _fsync_dir(target)
-
-
-def _split_kept(data: bytes) -> list[bytes]:
-    return data.splitlines(keepends=True)
 
 
 def _publish(path: Path, data: bytes, *, mode: int | None = None) -> None:
@@ -979,7 +980,7 @@ def restore(root: Path, stamp: str) -> str | None:
     manifest_path = target / MANIFEST_NAME
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return f"cannot read {manifest_path}: {exc}"
     # ⛔ A manifest that PARSES but is not an object (`[]`, `"x"`, `3`) crashed
     # both `--verify` and `--restore` with an AttributeError — which is not in
@@ -1132,7 +1133,7 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                             f"{base / name} have no index, so they can be "
                             f"neither checked nor restored")
             continue
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             problems.append(f"cannot read {manifest_path}: {exc}")
             continue
         if not isinstance(manifest, dict):
@@ -1221,11 +1222,21 @@ def verify(root: Path, stamp: str | None = None, *,
     manifest_path = _quarantine_dir(root, stamp) / MANIFEST_NAME
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return False, f"cannot read {manifest_path}: {exc}"
     if not isinstance(manifest, dict):
         return False, (f"{manifest_path} is not a manifest object "
                        f"(got {type(manifest).__name__}) — the purge cannot be "
+                       f"proven reversible")
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        # ⛔ A non-list index is NOT "zero rows". Both siblings refuse this shape
+        # (`restore`, `quarantine_problems`), and reading it as empty here made
+        # `--verify` return PASS over a quarantine whose bytes may be gone —
+        # `all 0 dropped capture(s) still resolve`, exit 0 — a false PASS on the
+        # one verifier that is supposed to prove the purge reversible.
+        return False, (f"{manifest_path} has no 'files' list "
+                       f"(got {type(files).__name__}) — the purge cannot be "
                        f"proven reversible")
     present: set[tuple[str, str]] = set()
     sealed: set[tuple[str, str]] = set()
@@ -1246,7 +1257,7 @@ def verify(root: Path, stamp: str | None = None, *,
             if fp is not None:
                 sealed.add(fp)
     missing: list[str] = []
-    for row in manifest.get("files") or []:
+    for row in files:
         if not isinstance(row, dict):
             continue
         for item in row.get("dropped_fingerprints") or []:
@@ -1267,7 +1278,7 @@ def verify(root: Path, stamp: str | None = None, *,
                        + "\n  ".join(missing[:20]))
     total_dropped = sum(
         len(row.get("dropped_fingerprints") or [])
-        for row in (manifest.get("files") or []) if isinstance(row, dict))
+        for row in files if isinstance(row, dict))
     return True, (f"all {total_dropped} dropped capture(s) still resolve\n"
                   + report.render("substrate"))
 
@@ -1379,8 +1390,8 @@ def main(argv: list[str] | None = None) -> int:
                     print("\nnothing to do — no redundant record")
                 return EXIT_OK
             print(f"\nquarantine: {target}")
-            print(f"records moved: {before.records - after.records} "
-                  f"({before.bytes - after.bytes} bytes)")
+            print(f"records moved: {after.moved_records} "
+                  f"({after.moved_bytes} bytes)")
             print("the quarantine is the restore path — `--restore "
                   f"{target.name}` puts these records back")
             return EXIT_OK
@@ -1399,7 +1410,7 @@ def main(argv: list[str] | None = None) -> int:
               f"skipped — a restore must not re-create the duplication it "
               f"removed)")
         return EXIT_OK
-    except (OSError, RuntimeError, EOFError, zlib.error) as exc:
+    except (OSError, RuntimeError, EOFError, zlib.error, UnicodeDecodeError) as exc:
         # ⛔ Say what may already have changed.  A mid-run abort is NOT "nothing
         # happened": day files are replaced one at a time, so an abort part-way
         # leaves the earlier ones rewritten (and indexed — the manifest is

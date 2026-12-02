@@ -1274,6 +1274,110 @@ def test_the_quarantine_fsync_covers_the_gzip_trailer(tmp_path, monkeypatch):
             f"the fsync, so a crash can leave a quarantine `--restore` refuses")
 
 
+def test_an_undecodable_manifest_is_an_error_not_a_traceback(tmp_path):
+    """Review P1, cycle 8.  One exception type over from the non-object guard:
+    every manifest site does `manifest_path.read_text(encoding="utf-8")` inside
+    `except (OSError, json.JSONDecodeError)`, and `main` catches
+    `(OSError, RuntimeError, EOFError, zlib.error)`.  `UnicodeDecodeError` is a
+    `ValueError` and is in NONE of them, so a manifest with a stray byte escaped
+    as a traceback with interpreter exit 1 — and 1 is `EXIT_REDUNDANT`. The same
+    "a crash reads as a session was written twice" hole, one type over, on the
+    two documented recovery paths.
+
+    Mutation: drop `UnicodeDecodeError` from the three manifest handlers (and
+    from `main`'s tuple) and this row dies with a traceback and rc 1.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="undecodable")
+    assert target is not None
+    (target / "manifest.json").write_bytes(b'{"files": [], \xff}')
+
+    ok, message = dedupe.verify(root, "undecodable", today=TODAY)
+    assert not ok, "verify passed over a manifest it could not decode"
+    assert "cannot read" in message
+
+    rc = dedupe.main(["--root", str(root), "--verify", "--stamp", "undecodable",
+                      "--today", TODAY.isoformat()])
+    assert rc == dedupe.EXIT_VERIFY_FAILED, (
+        f"expected EXIT_VERIFY_FAILED, got {rc} — 1 is EXIT_REDUNDANT, so a "
+        f"crash would read as 'a session was written twice'")
+    assert rc != dedupe.EXIT_REDUNDANT
+
+    problem = dedupe.restore(root, "undecodable")
+    assert problem and "cannot read" in problem
+    assert dedupe.main(["--root", str(root), "--restore", "undecodable"]) == (
+        dedupe.EXIT_ERROR), "restore's documented EXIT_ERROR was not delivered"
+
+
+def test_verify_refuses_a_non_list_index_rather_than_reading_zero_rows(tmp_path):
+    """Review P2, cycle 8.  `verify` iterated `manifest.get("files") or []`, so a
+    non-list `files` became ZERO ROWS and the verdict was PASS — `all 0 dropped
+    capture(s) still resolve`, exit 0 — over a quarantine whose bytes were gone.
+    `restore` and `quarantine_problems` already refuse that shape; the verifier
+    that exists to prove reversibility was the one that did not.
+
+    Mutation: restore `for row in manifest.get("files") or []` and this row
+    reports a passing purge with the quarantined bytes deleted.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="nonseq")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"] = "corrupt"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    for dropped in target.glob("*.dropped.gz"):
+        dropped.unlink()                     # the only copy is now gone too
+
+    ok, message = dedupe.verify(root, "nonseq", today=TODAY)
+    assert not ok, f"verify passed a purge whose quarantine it cannot index: {message}"
+    assert "no 'files' list" in message
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "nonseq",
+                        "--today", TODAY.isoformat()]) == dedupe.EXIT_VERIFY_FAILED
+
+
+def test_the_apply_summary_counts_moved_records_from_the_plans(
+        tmp_path, monkeypatch, capsys):
+    """Review P2, cycle 8.  `--apply` printed `before.records - after.records`,
+    and since the falsifier now tolerates a live producer appending mid-run, that
+    subtraction can go NEGATIVE: measured `records moved: -3` while the true
+    outcome was `kept 0 dropped 2`. A destruction tool's headline number must be
+    the work it did, not arithmetic that a concurrent append can invert.
+
+    Mutation: print the `before - after` subtraction again and this row sees a
+    negative count.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    real = dedupe.measure
+    calls = {"n": 0}
+
+    def growing(path, **kwargs):
+        report = real(path, **kwargs)
+        calls["n"] += 1
+        if calls["n"] > 1:              # the "after" read only
+            report.records += 5         # five captures arrived mid-run
+            report.bytes += 500
+            for i in range(5):
+                report.keys.add((f"arrived-{i}", "0" * 64))
+            report.distinct_keys = len(report.keys)
+        return report
+
+    monkeypatch.setattr(dedupe, "measure", growing)
+    assert dedupe.main(["--root", str(root), "--apply", "--stamp", "moved",
+                        "--today", TODAY.isoformat()]) == dedupe.EXIT_OK
+    out = capsys.readouterr().out
+    assert "records moved: 1 " in out, (
+        f"the summary did not report the one record actually dropped: {out!r}")
+    assert "records moved: -" not in out, f"a negative move count was printed: {out!r}"
+
+
 def test_a_non_object_manifest_is_an_error_not_a_traceback(tmp_path):
     """Review P2 — `json.loads` succeeded, so every `manifest.get(...)` site was
     reached with a list/str/int and raised AttributeError, which is not in
@@ -1315,13 +1419,24 @@ def test_apply_preserves_the_day_files_mode(tmp_path):
 
     Mutation: drop `mode=stat.S_IMODE(...)` from the `_publish` call and the mode
     becomes 0644 (subject to umask).
+
+    ⛔ The umask is PINNED here (review P2, cycle 8). Left ambient, the row was
+    not discriminating on every box: under `umask 077` the reverted fix also
+    yields 0600 (`0666 & ~077`) and the row stayed GREEN over the very bug it
+    names. It only red under a permissive umask, so the guarantee rested on
+    whatever umask CI happened to run with. Pinned 0o022, the reverted fix yields
+    0644 deterministically.
     """
     root = tmp_path / "session-events"
     _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
     day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
     os.chmod(day, 0o600)
 
-    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="mode")
+    previous = os.umask(0o022)
+    try:
+        _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="mode")
+    finally:
+        os.umask(previous)
     assert target is not None
     mode = stat.S_IMODE(day.stat().st_mode)
     assert mode == 0o600, (
