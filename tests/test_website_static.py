@@ -3204,9 +3204,13 @@ class TestMonospaceStackRendersAsAMonoFace:
 # pre-merge `legal-e2e` job (`.github/workflows/ci.yml`) DOES run
 # `tests/e2e/test_legal_pages.py`, against a local `wrangler pages dev` with
 # `TORTISE_HOST_CHECK=1` — but it reads the e2e constant only, never the
-# workflow's grep, so it cannot see the preflight half drift; and until this PR
-# fixed the constant's ordering, its local-emulation canary was dead and the
-# tortoise-host tests skipped there too. Post-deploy, the preflight's marker is
+# workflow's grep, so it cannot see the preflight half drift. (The constant's
+# own ordering — it must be defined above the `TORTISE_EMULATED` canary — was
+# already correct before this PR and is pinned by
+# `test_the_marker_is_defined_before_the_emulation_canary_runs`, which this PR
+# neither adds nor touches; an earlier version of this sentence claimed this PR
+# fixed that ordering, which a review cycle disproved against `origin/main`.)
+# Post-deploy, the preflight's marker is
 # EXERCISED against a served page by no pre-merge leg at all — the pin here
 # compares the literal, never the page. The two legs' miss branches therefore
 # differ: a drifted marker SKIPS the tortoise-host half green in `legal-e2e` (the
@@ -3573,6 +3577,43 @@ class TestProductRootMarkerContract:
             "marker-less product page reports green — the #8605 false PASS, "
             "narrowed to one arm. Hoist the product-page assertion above both "
             "`exit 0` arms.")
+
+        # (3) The marker-MISS arm must EXIT NON-ZERO. Ordering alone is not
+        # enough: flipping the miss branch's `exit 1` to `exit 0` (and its
+        # `::error::` to `::warning::`) restores the #8605 false PASS EXACTLY —
+        # the miss warns, `TORTISE_HOST_CHECK` is never written, the
+        # tortoise-host half skips green, and no other leg fetches the product
+        # URL — while every assertion above still passes, because they all
+        # reason about ordering and fetch source and never about the arm's
+        # verdict. Measured by mutation on the committed step: `marker-miss →
+        # warn + exit 0` left all of them green.
+        arm_lines = code.splitlines()
+        gidx = next(
+            (i for i, ln in enumerate(arm_lines)
+             if "grep -qF" in ln and 'data-page="product"' in ln), None)
+        assert gidx is not None, (
+            "this pin cannot find the marker `if grep -qF …` line, so it cannot "
+            "read the miss arm's verdict")
+        close_at = next(
+            (i for i in range(gidx + 1, len(arm_lines))
+             if arm_lines[i].strip() == "fi"), None)
+        assert close_at is not None, (
+            "the marker `if grep -qF …` has no closing `fi` — an unreadable miss "
+            "arm is not a passing one")
+        miss_arm = "\n".join(arm_lines[gidx:close_at + 1])
+        assert "exit 1" in miss_arm, (
+            "the product-page marker miss no longer exits non-zero:\n"
+            f"{miss_arm}\n"
+            "A warn-and-continue there re-creates the #8605 false PASS: the "
+            "miss leaves TORTISE_HOST_CHECK unset, the tortoise-host half skips "
+            "green, and nothing else in the job fetches the product URL — so a "
+            "deploy that shipped a missing or marker-less product page reds "
+            "nothing.")
+        assert "exit 0" not in miss_arm, (
+            "the product-page marker miss carries an `exit 0`:\n"
+            f"{miss_arm}\n"
+            "That is the #677 propagation arm's answer; it must not be the "
+            "answer to this deploy's OWN artifact.")
 
         # The hop probe still exists and still names the tortoise host, and the
         # target it is compared against is the URL whose body was fetched.
