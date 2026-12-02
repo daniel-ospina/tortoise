@@ -587,3 +587,49 @@ class TestNoServedTextNamesAnArchivedDoor:
             "changes, this guard's retired-row arm must be re-measured, because the "
             "defect it covers (a served description naming an archived name) would then "
             "have no carrier")
+
+
+class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
+    """The failure this pins: TWO of this batch's own doc examples named the destination
+    with `point_kind=`, which is a parameter of `tortoise_list_knowledge`, not of
+    `tortoise_search_knowledge` — so the call the docs taught was refused at the wire
+    (`Unexpected keyword argument`), which is the "the argument does not reach the
+    destination" class this batch exists to close, reintroduced by the fix itself
+    (gate review round 15, measured). Nothing read those examples, so they shipped.
+
+    The examples are read from the documents, not restated here: a copied spelling would
+    pass while the document rotted.
+    """
+
+    EXAMPLES = (
+        ("docs/INGEST_CONTRACT.md", "tortoise_search_knowledge"),
+        ("client/README.md", "tortoise_search_knowledge"),
+    )
+
+    def test_the_doc_examples_use_only_kwargs_the_door_declares(self):
+        import inspect
+        import re
+        from pathlib import Path
+
+        from tortoise import mcp_server
+
+        params = inspect.signature(mcp_server.tortoise_search_knowledge).parameters
+        checked = 0
+        for rel, door in self.EXAMPLES:
+            text = (Path(__file__).resolve().parents[1] / rel).read_text(encoding="utf-8")
+            for line in text.splitlines():
+                if door not in line or "tortoise_search_knowledge(" not in line:
+                    continue
+                for kwargs in re.findall(re.escape(door) + r"\(", line):
+                    del kwargs
+                for call in re.finditer(re.escape(door) + r"\(([^)]*)", line):
+                    body = call.group(1)
+                    for name in re.findall(r"([a-z_][a-z0-9_]*)\s*=", body):
+                        assert name in params, (
+                            f"{rel}: the example passes {name}= to {door}, which does not "
+                            f"declare it (it declares {', '.join(params)}). The call in the "
+                            "document is refused at the wire; nothing else reads it.")
+                        checked += 1
+        assert checked >= 2, (
+            f"only {checked} example kwargs were read — the parser has stopped matching "
+            "the documents' spelling, which makes this a no-op gate, not a clean map")

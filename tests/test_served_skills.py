@@ -154,16 +154,18 @@ KNOWN_STALE_TOOL_NAMES = {
         # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
         # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
         # shim), so the mirror's FOUR uses of it (SKILL.md:338, 348, 379, 690) are BROKEN
-        # rather than redirected — unlike every other row in this map. RATCHETED anyway, and for the reason the map exists:
-        # `how-to-use-tortoise` is sha-pinned in `config/served-skills-upstream.yml`, so
-        # re-pointing it HERE drifts the mirror (`tools/served_skills_parity.py
-        # --check-local` -> DRIFT) and the next `--sync` reverts the fix. The destination
-        # the archived door's own retired pointers name is
-        # `tortoise_search_knowledge(mode="full_text"|"tag")`; re-cutting the mirror
-        # upstream shrinks this row out. ⚠️ THE FRONTMATTER'S `allowed-tools:` LINE IS THE
-        # WORSE HALF — a client honouring it is granted a name its `tools/list` does not
-        # carry; tracked upstream in `daniel-ospina/tortoise-skills-and-integrations#10`
-        # (measured: #10 is this skill's row, #9 is the `tortoise-file-finding` sibling).
+        # rather than redirected — unlike every other row in this map. RATCHETED anyway, and
+        # for the reason the map exists: `how-to-use-tortoise` is sha-pinned in
+        # `config/served-skills-upstream.yml`, so re-pointing it HERE drifts the mirror
+        # (`tools/served_skills_parity.py --check-local` -> DRIFT) and the next `--sync`
+        # reverts the fix. The destinations its broken lines need are the archived door's
+        # own retired pointers' (`tortoise_search_knowledge(mode="full_text"|"tag")`);
+        # re-cutting the mirror upstream shrinks this row out. ⚠️ THE PROSE IS THE LIVE HALF
+        # (a reader is told to call a name `tools/list` does not carry); the FRONTMATTER half
+        # is its sibling's — this skill's own `allowed-tools:` grants no MCP name at all,
+        # while `tortoise-file-finding`'s grants `mcp__tortoise__tortoise_query` — tracked
+        # upstream in `daniel-ospina/tortoise-skills-and-integrations#10` (this skill) and
+        # `#9` (the sibling), measured 2026-12-02.
         "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
     },
     "research-domain": {

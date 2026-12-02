@@ -769,7 +769,8 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
 #:     caller holding an old name is actually redirected), not pinned.
 #:
 #: "Live" is `TOOL_REGISTRY` membership — NOT `http_policy`, and the two are not
-#: the same surface. The one surviving row, `tortoise_query`, IS HTTP-advertised:
+#: the same surface. The last row this set held, `tortoise_query`, WAS HTTP-advertised
+#: until #11609 lane P12 ARCHIVED it (see the note at the end of this block):
 #: `tortoise_get_point` is the RETIRED spelling of the read the journey's
 #: "read it back by id" step performs, which the journey makes with
 #: `tortoise_get_entity(id, type="point")` (the registry's own
