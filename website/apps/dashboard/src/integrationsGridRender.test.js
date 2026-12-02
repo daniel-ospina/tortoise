@@ -636,6 +636,53 @@ function gridSlice(source) {
   return source.slice(start, end)
 }
 
+// Names bound to a statically FALSY literal, ANYWHERE in the file —
+// `const LEGACY_WIZARD_ARCHIVED = false` is how this file's own dead block is
+// spelled, and that declaration is not at module scope, so a module-scope-only scan
+// missed it (measured). A name qualifies only when EVERY declarator of it is falsy,
+// so a name reused for a live value elsewhere can never make a correct edit red.
+const DEAD_CONST_NAMES = (() => {
+  const seen = new Map()
+  const visit = (cur) => {
+    if (Array.isArray(cur)) { for (const c of cur) visit(c); return }
+    if (!cur || typeof cur !== 'object') return
+    if (cur.type === 'VariableDeclarator' && cur.id && cur.id.type === 'Identifier') {
+      const init = cur.init
+      const falsy = Boolean(init) && ((init.type === 'BooleanLiteral' && init.value === false)
+        || (init.type === 'NumericLiteral' && init.value === 0)
+        || init.type === 'NullLiteral')
+      const prev = seen.get(cur.id.name)
+      seen.set(cur.id.name, prev === undefined ? falsy : (prev && falsy))
+    }
+    for (const k of Object.keys(cur)) {
+      if (k === 'loc' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue
+      const v = cur[k]
+      if (v && typeof v === 'object') visit(v)
+    }
+  }
+  visit(mainAst())
+  const names = new Set()
+  for (const [name, allFalsy] of seen) if (allFalsy) names.add(name)
+  return names
+})()
+
+// Is this element behind a STATICALLY-FALSE `&&` guard? An AST read finds the
+// element wherever it sits, including inside a branch that never runs — so
+// `{false && (<HarnessStatusCard … />)}` satisfied the count, the prop reads AND
+// the owner arm on this tree and on `main`, while Settings rendered no card at all
+// (#14960 review P2, pre-existing residual, measured 1206/0 GREEN). The card is the
+// one pinned element with NO executed backstop (`captureRowsDom.test.jsx` renders
+// the component with fabricated props and says so), so the static arm has to refuse
+// the shape itself — both the literal form and the file's own `const … = false`
+// idiom.
+function staticallyDead(ancestors) {
+  return ancestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&' && a.left && (
+    (a.left.type === 'BooleanLiteral' && a.left.value === false)
+    || (a.left.type === 'NumericLiteral' && a.left.value === 0)
+    || a.left.type === 'NullLiteral'
+    || (a.left.type === 'Identifier' && DEAD_CONST_NAMES.has(a.left.name))))
+}
+
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
   // ⛔ THE TILES ARE ELEMENTS, NOT TEXT (#14960 review P1): `assert.match(gridSlice,
   // /<button/)` matched ANY `<button` in a ~2,358-char window that also holds the
@@ -1000,6 +1047,13 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   const mounts = jsxElementsNamed(mainAst(), 'HarnessStatusCard')
   assert.equal(mounts.length, 1,
     'exactly one mount — ZERO mounts and a SECOND mount both fail here, and a second one would render a second, unpinned card')
+  // ⛔ AND IT MUST BE RENDERED (#14960 review P2): every arm above is satisfied by a
+  // mount inside a branch that never runs — `{false && (<HarnessStatusCard … />)}`,
+  // or the file's own `{LEGACY_WIZARD_ARCHIVED && (…)}` idiom, left the whole static
+  // suite 1206/0 GREEN with Settings rendering no card. Pre-existing on `main`, but
+  // this is the ONE pinned element with no executed cover.
+  assert.ok(!staticallyDead(mounts[0].ancestors),
+    'the card must be RENDERED — a statically-false `&&` guard makes the whole branch dead, and a dead mount renders no card')
   const mount = mounts[0].node
   // ⛔ A spread that FOLLOWS a pinned attribute wins at runtime and cannot be
   // resolved statically, so a pin on either prop is a claim this test cannot check
@@ -1122,9 +1176,8 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
   // ternary is RIGHT, not that it runs — `{false && (mark.kind === 'logo' ? … )}`
   // made the whole branch dead with the row green. A literal-false `&&` ancestor
   // is the one shape a static read can refuse.
-  assert.ok(!logoAncestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&'
-    && a.left && a.left.type === 'BooleanLiteral' && a.left.value === false),
-  'the logo branch must be RENDERED — a literal-false `&&` guard makes the whole ternary dead')
+  assert.ok(!staticallyDead(logoAncestors),
+    'the logo branch must be RENDERED — a statically-false `&&` guard makes the whole ternary dead')
 })
 
 test('#3513: a collapsed integration panel is ACTUALLY hidden (the [hidden] attribute must win over .toggle-row)', () => {
