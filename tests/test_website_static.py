@@ -3175,10 +3175,14 @@ class TestMonospaceStackRendersAsAMonoFace:
 #      follows the tortoise host's root 301 onto the canonical product URL and
 #      greps THAT target, and only then exports `TORTISE_HOST_CHECK=1`.
 #
-# That preflight splits its misses: no answer, or an answer that is not the 301
-# fixture (a stale CNAME onto the legacy project), is a `::warning::` + skip —
-# the tortoise-host half of the suite turns OFF, green (#657/#540: a stale
-# subdomain never reds the job). The product URL's OWN 200 + marker, though, is
+# That preflight splits its misses by ANSWER, and the two halves do not share a
+# branch: `000`, a `200` from an older deployment, and a `5xx` are the STALE
+# shapes, and they are a `::warning::` + skip of the host-map comparison alone —
+# #677's rule (a stale subdomain never reds the job; WHICH answers count as
+# stale is this gate's own measured judgement, not the decision's text, since
+# #677 names no HTTP status). Any OTHER answer — a non-301 3xx, a 4xx — carries
+# the deployed map and is an `::error::`, because a stale CNAME cannot produce
+# one. The product URL's OWN 200 + marker, though, is
 # asserted BEFORE either warn-and-skip arm, unconditionally: it is THIS deploy's
 # artifact, and a miss there is an `::error::` — otherwise a deploy that shipped
 # without the product page would red nothing, since no unconditional test fetches
@@ -3198,7 +3202,7 @@ class TestMonospaceStackRendersAsAMonoFace:
 # local canary cannot tell a stale constant from a real one), while post-deploy a
 # marker miss is an `::error::` in EVERY case — the deploy's own artifact, never
 # propagation. The one thing still fail-open after deploy is the tortoise-host
-# 301 COMPARISON, and only while that subdomain is stale: the #657/#540 decision,
+# 301 COMPARISON, and only while that subdomain is stale: the #677 decision,
 # unchanged and not widened. That gap
 # is what the pre-merge leg lets through, so the change that breaks the marker is
 # the one whose PR-time verification quietly stops running (PR #8597 named this;
@@ -3547,7 +3551,7 @@ class TestProductRootMarkerContract:
         skip_at = code.find("exit 0")
         assert skip_at != -1, (
             "the `Host preflight` step has no `exit 0` propagation arm. If the "
-            "#657/#540 warn-and-skip was deliberately replaced, delete this "
+            "#677 warn-and-skip was deliberately replaced, delete this "
             "pin's ordering half rather than weakening it.")
         assert grep_at < skip_at, (
             "the product-page marker check comes AFTER the first `exit 0` "
