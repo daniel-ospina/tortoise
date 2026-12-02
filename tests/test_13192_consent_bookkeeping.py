@@ -22,14 +22,18 @@ body is never posted) against three shapes that matter:
 3. **A red reading still fails loudly**, because on that path the failing run IS
    the alert. The fix must not be reachable from it.
 
-⛔ The runner invokes `run:` as `bash --noprofile --norc -eo pipefail {0}` (this
-step body itself carries only `set -u`), so the harness below runs
-`bash -eo pipefail -c` on purpose: modelling it with `bash -c` would let a BARE
-failing call pass, which is the very mutant these pins exist to kill. `pipefail`
-is not decoration: neither arm has a pipeline TODAY, so nothing here depends on
-it, but a future edit that wrote `… | head` on the green arm would be graded by
-the runner and NOT by an `-e`-only harness — a false PASS in the one direction
-these pins exist to prevent.
+⛔ The runner invokes `run:` as **`bash -e {0}`** — bash's BINARY, `sh`'s ARG
+FORMAT — because this workflow declares no `shell:` key. `ScriptHandler.cs`
+sets `shellCommand = "sh"` on the default arm and only resolves the binary
+with `Which("bash", …)`; the arg format then comes from
+`ScriptHandlerHelpers._defaultArguments["sh"]`, which is `-e {0}`.
+`--noprofile --norc -e -o pipefail {0}` is the `shell: bash` form (what you get
+only when a step SAYS `shell: bash`), and it is STRICTER than what runs here:
+modelling `pipefail` would red a test on a future `… | head` that CI passes,
+which is the over-block direction. So the harness below runs `bash -e -c`.
+`-e` is the part that matters and the part that is real: modelling the step
+with `bash -c` would let a BARE failing call pass, which is the very mutant
+these pins exist to kill.
 """
 from __future__ import annotations
 
@@ -75,12 +79,12 @@ def _script() -> str:
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
-    """Run the step the way the RUNNER does: `bash -eo pipefail -c` (see module docstring)."""
+    """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
     base = {k: v for k, v in os.environ.items()
             if not k.startswith(("GH_", "GITHUB_", "RC", "VERDICT"))}
     base["PATH"] = os.environ.get("PATH", "")
     merged = {**base, **env}
-    return subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+    return subprocess.run(["bash", "-e", "-c", script],
                           cwd=str(cwd), env=merged,
                           capture_output=True, text=True, timeout=120)
 
