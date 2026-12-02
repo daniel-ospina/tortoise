@@ -3979,14 +3979,19 @@ class TestProductRootMarkerContract:
             "the `HOP=` probe no longer targets `tortoise.premiselabs.co/` "
             f"(found {hop_probe.strip()!r}), so the 301 fixture this step "
             "certifies is no longer what it reads")
-        # `-L` as its own token AND the fused `-sL` form: curl accepts both, and
-        # the fused spelling is the one a hand-edit produces.
+        # Every redirect-following spelling: `-L`, the fused `-sL`, AND
+        # `--location-trusted` — curl's sibling of `-L` ("Like -L, --location,
+        # but will allow sending the name + password to all hosts"), which
+        # matched neither the tuple nor the fused regex and was measured GREEN
+        # on every probe. `startswith("--location")` covers both long forms;
+        # the fused regex covers `-sL`.
         follows = any(
-            tok in ("-L", "--location")
+            tok.startswith("--location")
             or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
             for tok in hop_probe.split())
         assert not follows, (
-            "the tortoise-host probe follows redirects (`-L`/`--location`). "
+            "the tortoise-host probe follows redirects (`-L`/`--location`/"
+            "`--location-trusted`). "
             "curl then lands on the fixture's 301 target and reports `200`, the "
             "`200|5??` warn arm fires, the step exits 0 and "
             "`TORTISE_HOST_CHECK=1` is never written — the tortoise half then "
@@ -4683,8 +4688,9 @@ class TestProductRootMarkerContract:
             "bounds the WAIT, so a blackholed connect or a stalled transfer
             cannot hold the retry loop", and this step runs in a
             `cancel-in-progress: false` concurrency group — one stalled
-            transfer then holds the REQUIRED `verify-legal` job until the job
-            timeout.
+            transfer then holds the post-merge `verify-legal` job until the job
+            timeout (`verify-legal` is NOT a required status check on `main`;
+            it runs on `push` after merge).
           * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
             `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
             the retry budget the step comments promise is gone, and a deploy
@@ -4697,6 +4703,56 @@ class TestProductRootMarkerContract:
             ln.strip() for ln in _deploy_preflight_body().splitlines()
             if not ln.lstrip().startswith("#")]
 
+        def curl_bounds(line: str) -> list[int]:
+            """Every timeout VALUE this line passes to curl, quoted-aware.
+
+            ⛔ THE BOUND, NOT THE TOKEN. `--max-time 0` disables the timeout,
+            and `--max-time 20 -m 0` re-binds it to unlimited because curl
+            honours the LAST — both leave a `"--max-time" in line` pin GREEN,
+            which is the vacuous form this class already removed for the
+            effective-date fetch. A quoted span never reaches curl, so it is
+            blanked before counting.
+            """
+            argv = re.sub(
+                r"'[^']*'|\"[^\"]*\"",
+                lambda m: " " * len(m.group(0)), line)
+            return [int(v) for v in
+                    re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)(\d+)", argv)]
+
+        def assert_bounded_one(what: str, line: str) -> None:
+            bounds = curl_bounds(line)
+            assert len(bounds) == 1, (
+                f"{what} passes {len(bounds)} curl timeout value(s) {bounds}; "
+                "it needs exactly one. curl honours the LAST, so "
+                "`--max-time 20 -m 0` re-binds the transfer to unlimited while "
+                "a `--max-time` token pin still reads healthy.")
+            assert 0 < bounds[0] <= 60, (
+                f"{what} passes a curl timeout of {bounds[0]}s; it must be in "
+                "(0, 60]. `0` disables the timeout entirely and a large value "
+                "outlives the step (this workflow declares no "
+                "`timeout-minutes`, so GitHub's 360-minute default applies).")
+
+        def assert_follows_nothing(what: str, line: str) -> None:
+            bad = next((tok for tok in line.split()
+                        if tok.startswith("--location")
+                        or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)), None)
+            assert bad is None, (
+                f"{what} follows redirects (`{bad}`): {line!r}. `--location` "
+                "AND its sibling `--location-trusted` both follow; only the "
+                "first was rejected before this pin. A followed redirect makes "
+                "curl report the TARGET's status, so a condition that compares "
+                "the fixture's own status can never match.")
+
+        # (a) the poll's three probes: the FLAG, the BOUND, and the SUBJECT.
+        # The condition compares exact URLs, so the URL feeding it is part of
+        # the contract — a probe moved to `/tortoise/docs/` answers the IDENTICAL
+        # pinned string from the prefix-canonicalisation branch rather than the
+        # company-host one, and the poll then stops proving the inverted map.
+        expected_urls = {
+            "C": "https://premiselabs.co/docs",
+            "P": "https://premiselabs.co/privacy",
+            "T": "https://tortoise.premiselabs.co/privacy",
+        }
         for name in ("C", "P", "T"):
             probes = [ln for ln in poll_lines
                       if re.search(rf"(?:^|\s){name}=\$\(curl", ln)]
@@ -4704,49 +4760,102 @@ class TestProductRootMarkerContract:
                 f"the poll's `{name}` probe is not exactly one curl assignment: "
                 f"{probes}")
             probe = probes[0]
-            assert not any(
-                tok in ("-L", "--location")
-                or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
-                for tok in probe.split()), (
-                f"the poll's `{name}` probe follows redirects "
-                f"(`-L`/`--location`): {probe!r}. curl then reports the "
-                "redirect TARGET's status instead of the fixture's own, so the "
-                "success condition can never match and a CORRECT deploy reds "
-                "after exhausting the attempts — the \"assertion that cannot "
-                "pass on a correct deploy\" class this PR exists to remove.")
-            assert "--max-time" in probe, (
-                f"the poll's `{name}` probe carries no `--max-time`: {probe!r}. "
-                "The step's own comment says `--max-time` bounds the WAIT so a "
-                "blackholed connect cannot hold the retry loop, and this step "
-                "runs in a `cancel-in-progress: false` concurrency group — one "
-                "stalled transfer then holds the REQUIRED `verify-legal` job "
-                "until the job timeout.")
+            assert_follows_nothing(f"the poll's `{name}` probe", probe)
+            assert_bounded_one(f"the poll's `{name}` probe", probe)
+            assert expected_urls[name] in probe.split(), (
+                f"the poll's `{name}` probe no longer fetches "
+                f"`{expected_urls[name]}`: {probe!r}. The success condition "
+                "compares an EXACT string, so the URL that produces it is part "
+                "of the contract — a neighbouring path can answer the same "
+                "string from a different middleware branch, and the poll then "
+                "certifies a host map it never exercised.")
 
+        # (b) the preflight's PRODUCT-URL probe — the step's OWN-ARTIFACT
+        # assertion, and the one the flag loop above does not cover. Measured
+        # GREEN before this pin: `TARGET_CODE=$(curl -sL …)` follows a burned,
+        # browser-persistent 301 on the canonical URL and re-grades it as
+        # `200` + marker, so the arm that exists to catch exactly that can never
+        # fire.
+        target = [ln for ln in pre_lines
+                  if re.search(r"(?:^|\s)TARGET_CODE=\$\(curl", ln)]
+        assert len(target) == 1, (
+            "the `Host preflight` step's `TARGET_CODE` probe is not exactly one "
+            f"curl assignment: {target}")
+        assert_follows_nothing("the `TARGET_CODE` probe", target[0])
+        assert_bounded_one("the `TARGET_CODE` probe", target[0])
+
+        # (c) the preflight's hop probe.
         hop = [ln for ln in pre_lines
                if re.search(r"(?:^|\s)HOP=\$\(curl", ln)]
-        assert len(hop) == 1 and "--max-time" in hop[0], (
-            "the `Host preflight` hop probe is not one `curl` assignment "
-            f"carrying `--max-time`: {hop}")
+        assert len(hop) == 1, (
+            f"the `Host preflight` hop probe is not exactly one curl assignment: "
+            f"{hop}")
+        assert_follows_nothing("the hop probe", hop[0])
+        assert_bounded_one("the hop probe", hop[0])
+        assert "https://tortoise.premiselabs.co/" in hop[0].split(), (
+            "the hop probe no longer fetches the ROOT fixture "
+            f"`https://tortoise.premiselabs.co/`: {hop[0]!r}. The step then "
+            "compares a different host's answer and still prints 'host "
+            "preflight green'.")
 
-        for literal, why in (
-                ("MAX_ATTEMPTS=20",
-                 "the poll's attempt budget. A `1`/`2` budget checks one or two "
-                 "instants and reds a deploy that is still propagating, while "
-                 "the step comment still promises ~10 minutes"),
-                ("sleep 30",
-                 "the poll's inter-attempt wait. A shorter sleep turns the "
-                 "documented ~10-minute budget into seconds"),
-                ("for attempt in 1 2 3",
-                 "the preflight's 3 bounded attempts. One attempt reds a correct "
-                 "deploy on a single blip — the class this PR removes"),
-                ("sleep 5",
+        # (d) the retry BUDGETS, graded as WHOLE statements with a writer
+        # count. A substring-presence check was measured GREEN for
+        # `MAX_ATTEMPTS=200`, for a SECOND `MAX_ATTEMPTS=1` inserted under the
+        # pinned `MAX_ATTEMPTS=20` (effective budget = 1), for `sleep 300`, and
+        # for moving the wait into a dead branch (`if false; then sleep 30; fi`)
+        # — no wait at all, literal intact.
+        writers = [ln.strip() for ln in poll_lines
+                   if re.match(r"^MAX_ATTEMPTS=", ln.strip())]
+        assert writers == ["MAX_ATTEMPTS=20"], (
+            "the poll's `MAX_ATTEMPTS` writers are "
+            f"{writers}; there must be exactly one and it must be 20. A second "
+            "assignment (or a 3-digit budget) decides the loop's attempt count "
+            "while a `MAX_ATTEMPTS` substring pin still reads healthy — a "
+            "`MAX_ATTEMPTS=1` line makes the poll check one instant and reds a "
+            "deploy that is merely still propagating.")
+
+        for label, pattern, lines, why in (
+                ("sleep 30", r"^sleep 30$", poll_lines,
+                 "the poll's inter-attempt wait, whose comment promises "
+                 "~10 minutes; a shorter (or absent) sleep turns that into "
+                 "seconds"),
+                ("for attempt in 1 2 3", r"^for attempt in 1 2 3\b", pre_lines,
+                 "the preflight's 3 bounded attempts; one attempt reds a "
+                 "correct deploy on a single blip"),
+                ("sleep 5", r"(?:^|[\s;])sleep 5\s*(?:;|$)", pre_lines,
                  "the preflight's inter-attempt wait, whose comment promises "
                  "'3 attempts, 5s'")):
-            assert any(literal in ln for ln in pre_lines + poll_lines), (
-                f"the retry loops no longer carry `{literal}` — {why}. The pins "
-                "above grade reachability only, so the wait can be narrowed to a "
-                "single instant with every one of them green (measured: 8 "
-                "passed with this literal changed).")
+            hits = [ln.strip() for ln in lines
+                    if re.search(pattern, ln.strip())
+                    and "if false" not in ln]
+            assert len(hits) == 1, (
+                f"the retry budget statement `{label}` appears {len(hits)} "
+                f"time(s) in its step ({hits}) — {why}. Graded as a WHOLE "
+                "statement and excluded from a dead `if false` branch: a "
+                "substring check passed for `sleep 300` and for a wait moved "
+                "inside `if false; then …; fi`, which waits not at all.")
+
+        # (e) the preflight's `break`, mirroring the poll's. `for attempt in 1 2
+        # 3; do break;` is GREEN on every pin above and checks ONE instant, so a
+        # single blip reds a correct deploy — the class the budget pins claim to
+        # protect.
+        pre_breaks = [(i, ln.strip()) for i, ln in enumerate(pre_lines)
+                     if re.search(r"(?:^|[\s;])break\s*(?:;|$)", ln.strip())
+                     and "if false" not in ln]
+        ok_at = next(
+            (i for i, ln in enumerate(pre_lines)
+             if ln.strip().startswith('if [ "$TARGET_CODE" = "200" ]')), None)
+        assert ok_at is not None, (
+            "the preflight no longer tests `if [ \"$TARGET_CODE\" = \"200\" ]` "
+            "before breaking, so this pin cannot locate the success branch")
+        assert len(pre_breaks) == 1 and pre_breaks[0][0] >= ok_at, (
+            f"the preflight attempt loop carries {len(pre_breaks)} `break` "
+            f"statement(s) at {[i for i, _ in pre_breaks]}; it needs exactly "
+            "one, AT OR INSIDE the `if [ \"$TARGET_CODE\" = \"200\" ]` branch "
+            f"(first such check at {ok_at}). A `break` as the loop's first "
+            "statement checks ONE instant, so a single blip reds a correct "
+            "deploy. The statement is matched inline too (`… then break; fi`), "
+            "which is how this step writes it.")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
