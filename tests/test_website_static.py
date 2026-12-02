@@ -4254,18 +4254,42 @@ class TestProductRootMarkerContract:
         assert export_at is not None and export_at > loc_at, (
             "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
             "compare, so the host-map comparison cannot gate the export")
+        # ⛔ THE WINDOW WAS ONE LINE SHORT (measured, review round 4). Scanning
+        # only `loc_at + 1 … export_at` left every step-level exit ABOVE the
+        # compare invisible: `exit 0` inserted immediately above `HOP=$(curl …`,
+        # above `case "$HOP_CODE" in`, or above the compare itself kept all ten
+        # pins green (`10 passed`; the last of the three also `260 passed` on the
+        # whole file). Driven on the real step body, the compare placement was
+        # worse than the first: a host map landing on `https://evil.example/
+        # tortoise` returned **rc=0 with no `::error::`** and wrote NO
+        # `TORTISE_HOST_CHECK=1` — the gate's only deduction dead, the tortoise
+        # half skipping green. So the reachability scan covers the WHOLE body up
+        # to the export, and an exit is step-level when its indent is the body's
+        # BASE indent (the arms' `exit 0`/`exit 1` sit inside `if`/`case`, one
+        # level deeper, and are untouched).
+        # ⛔ THE INDENT IS THE COMPARE'S, NOT THE SLICE'S MINIMUM. `_deploy_
+        # preflight_body()` keeps the step's `- name:` line, whose indent is FOUR
+        # SHALLOWER than the body's statements; taking `min(...)` read the
+        # step-level indent as 6 and matched nothing at 10 — the pin was still
+        # blind and reported 10 passed over all three placements (measured on the
+        # first cut of this very fix, which is why it is stated here).
         loc_indent = len(arm_lines[loc_at]) - len(arm_lines[loc_at].lstrip())
         stray = next(
-            (ln.strip() for ln in arm_lines[loc_at + 1:export_at]
-             if re.match(r"^(?:exit|return)\b", ln.strip())
+            (ln.strip() for ln in arm_lines[:export_at]
+             if re.match(r"^(?:exit|return)\b", _strip_shell_comment(ln).strip())
              and (len(ln) - len(ln.lstrip())) <= loc_indent), None)
         assert stray is None, (
-            f"a step-level `{stray}` sits between the hop-location compare and "
-            "the `TORTISE_HOST_CHECK=1` export, so the export is DEAD CODE: the "
-            "step exits 0 before enabling the tortoise half, which then skips "
-            "green while every assertion above this line stays perfect. The "
-            "export pin alone cannot see this — it reads that the line exists, "
-            "not that it is reachable.")
+            f"a step-level `{stray}` sits ABOVE the `TORTISE_HOST_CHECK=1` export "
+            "(before the hop-location compare, or between it and the export), so "
+            "the export is DEAD CODE or the compare never runs: the step exits 0 "
+            "before enabling the tortoise half or before checking the redirect "
+            "target, and that half then skips green while every assertion above "
+            "this line stays perfect. Measured: an `exit 0` above the compare let "
+            "a wrong-target 301 (`https://evil.example/tortoise`) pass with rc=0, "
+            "no `::error::`, and an empty env file. The export pin alone cannot "
+            "see this — it reads that the line exists, not that it is reachable. "
+            "(Exits nested in `if`/`case` are the arms' own verdicts and are not "
+            "matched; step-level means the body's base indent.)")
 
         # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
         # no job-level `continue-on-error` today; a truthy one is a SIBLING of
@@ -4398,6 +4422,41 @@ class TestProductRootMarkerContract:
             "That exits on attempt 1 whatever the hosts answered, so the poll "
             "certifies every deploy — including a retired-direction one and a "
             "total network failure — while printing 'deploy complete'.")
+        # ⛔ `break` IS NOT THE ONLY WAY OUT OF THE LOOP (measured, review round 4
+        # of this change). Refusing extra `break`s left the SIBLING keywords free:
+        # inserting `continue` — or `exit 0` — as the loop body's FIRST statement
+        # kept all ten pins green (`10 passed`, and the whole file `260 passed`),
+        # and DRIVEN on the real step body under `bash -e` (stubbed `curl`, 20
+        # attempts, a host contract that never resolves) it issued **0 probes, 0
+        # waits, printed nothing and exited 0** — where the committed body issues
+        # 60 probes, waits 19 times and exits 1 with `::error::`. So `verify-legal`
+        # certified a deploy it never looked at. The guard is therefore on the
+        # CLASS — any early exit from the loop — not on the keyword.
+        early_exits = [
+            _strip_shell_comment(ln).strip()
+            for ln in poll_lines[loop_at + 1:cond_at]
+            if re.match(r"^(?:exit|return)\b", _strip_shell_comment(ln).strip())
+        ]
+        assert not early_exits, (
+            "the `Poll deploy completion` loop exits BEFORE its success condition "
+            f"({early_exits}) — a `break` under another keyword. `continue` skips "
+            "the probes and re-loops, `exit 0` ends the step outright; measured, "
+            "either one as the loop body's first statement left every other pin "
+            "green while the driven step issued zero probes and exited 0, so an "
+            "unconfirmed deploy reported 'complete'. The only exit from this loop "
+            "is the success branch's `break` or the exhaustion guard's `exit 1`.")
+        continues = [
+            _strip_shell_comment(ln).strip()
+            for ln in poll_lines
+            if re.match(r"^continue\b", _strip_shell_comment(ln).strip())
+        ]
+        assert not continues, (
+            "the `Poll deploy completion` loop carries a bare `continue` "
+            f"({continues}). Nothing in the committed step needs one, and each is "
+            "a way to reach the loop's end (and so its exit 0) without the host "
+            "contract having been confirmed: the probes are skipped and the "
+            "exhaustion guard — which lives at the END of the body — is never "
+            "reached.")
         probes = [i for i, ln in enumerate(poll_lines) if ln.strip().startswith("C=")]
         assert probes and probes[0] > loop_at and probes[0] < cond_at, (
             "the `Poll deploy completion` step reads `$C` in its success "
