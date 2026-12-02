@@ -2499,3 +2499,41 @@ def test_every_PROBED_exit_carries_the_loader(project, tmp_path, monkeypatch):
         f"the no-credential arm dropped the loader: {probed.status} "
         f"loader={probed.loader!r}")
     assert static.loader == "pi-builtin", static.line()
+
+
+def test_the_INSTALL_message_names_the_path_it_actually_wrote(tmp_path, monkeypatch):
+    """The success sentence must derive pi's root, not spell `~/.pi/agent/extensions`.
+
+    ⛔ MEASURED (review round 18, P2): this PR made pi's extension root
+    `PI_CODING_AGENT_DIR`-relative, but the sentence printed the hardcoded default — so
+    with `PI_CODING_AGENT_DIR=<sandbox>/custom/agent` the action lines wrote
+    `<sandbox>/custom/agent/extensions/…` and the success line named
+    `~/.pi/agent/extensions/…`, a directory holding nothing. A success claim about a
+    concrete path has to name the path that was written.
+    """
+    from tortoise import __main__ as cli
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+
+    # Default box: unchanged, and shortened under home.
+    assert cli._display_pi_ext_file("seam.ts") == (
+        "~/.pi/agent/extensions/seam.ts")
+
+    # `~/…` value: follows it.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/sub/agent")
+    assert cli._display_pi_ext_file("seam.ts") == "~/sub/agent/extensions/seam.ts"
+
+    # Absolute value UNDER home: still shortened, but not to the default.
+    agent = home / "custom" / "agent"
+    agent.mkdir(parents=True)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    assert cli._display_pi_ext_file("seam.ts") == (
+        "~/custom/agent/extensions/seam.ts")
+
+    # Absolute value OUTSIDE home: absolute, because `~` would be a lie.
+    outside = tmp_path / "outside-agent"
+    outside.mkdir()
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(outside))
+    shown = cli._display_pi_ext_file("seam.ts")
+    assert shown == f"{outside}/extensions/seam.ts", shown
+    assert "~/" not in shown

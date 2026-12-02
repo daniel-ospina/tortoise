@@ -275,14 +275,15 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
   the extension's shape for pi. They are a copy-paste surface, not the installer; same root, different
   surface, named here as OPEN rather than half-fixed.
 * **The detector does not read the deployed extension's VERSION.** The two-layer, per-field model is
-  right for the build measured here (§1b: `resolveMcpConfigPaths` `:1247`, `mergeMcpLayers` `:806`),
-  but nothing checks the build it is running against. An OLDER `mcp-client` that resolved
-  `.mcp.json` single-path would make `--offline` report a base-layer credential the running
-  extension does not forward. ⚠️ This bullet previously asserted that this box WAS such a build —
-  falsified by re-running §1b's own greps on THAT cell, see there. ⛔ THAT FALSIFICATION DID NOT MAKE
-  THE CLASS VACUOUS: `cmux` runs exactly such a build (`mergeMcpLayers` ×0, 1376 lines, §1b), so the
-  hypothesis became a MEASURED CASE on another cell in the same fleet. Named rather than fixed:
-  reading a build's version is its own change.
+  right for every build measured so far (§1b: `resolveMcpConfigPaths` `:1247`, `mergeMcpLayers`
+  `:806`, 2192 lines on this box), but nothing checks the build it is running against. An OLDER
+  `mcp-client` that resolved `.mcp.json` single-path would make `--offline` report a base-layer
+  credential the running extension does not forward. ⚠️ This bullet has now been wrong TWICE, in
+  both directions: it first named THIS box as the old build, then — after that was falsified — named
+  `cmux` as a MEASURED CASE of it (`mergeMcpLayers` ×0, 1376 lines), and re-running §1b's own
+  commands on `cmux` at this head returns the NEW build (2192 lines, `mergeMcpLayers` 16). It is a
+  HYPOTHESIS, not an observation on any cell measured so far. Named rather than fixed: reading a
+  build's version is its own change.
 * **`_other_active_declaration` walks only CREDITED loaders.** An "is it installed" answer this
   module genuinely cannot decide (an ignore rule that could hide the extension, a settings spelling
   it does not model) leaves that loader uncredited, and the duplicate warning then cannot see a live

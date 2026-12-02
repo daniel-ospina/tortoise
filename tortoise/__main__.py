@@ -6933,6 +6933,28 @@ _PI_MCP_GUIDANCE = (
 )
 
 
+def _display_pi_ext_dir() -> str:
+    """pi's extension ROOT as the installer resolves it, for a message to print.
+
+    ⛔ ONE DECLARATION, NEVER A SPELLING: pi's root is `getAgentDir()/extensions` and
+    `PI_CODING_AGENT_DIR` moves it, so a message that spells `~/.pi/agent/extensions`
+    names a path nothing was written to on exactly the boxes this PR taught the
+    installer to honour. A path under this process's home is shortened to `~/…`.
+    """
+    from tortoise.capture_install import pi_home
+
+    root = pi_home(Path.home())
+    try:
+        return "~/" + str(root.relative_to(Path.home()))
+    except ValueError:
+        return str(root)
+
+
+def _display_pi_ext_file(name: str) -> str:
+    """`_display_pi_ext_dir()` with a leaf appended."""
+    return f"{_display_pi_ext_dir()}/{name}"
+
+
 def _pi_capture_extension_name() -> str:
     """The Pi capture extension's REAL install name — never a literal (#3502).
 
@@ -7214,8 +7236,15 @@ def _install_capture_seam(args, install_capture) -> int:
         # an injection seam that is silent by default (empty graph) is
         # indistinguishable from one that never loaded — so the install says
         # which file carries it and which switch turns on the visible surface.
+        # ⛔ THE PATH IS DERIVED, NOT SPELLED (review round 18, P2). pi's extension
+        # root is `PI_CODING_AGENT_DIR`-relative since this PR (`hook_install.
+        # _pi_extensions_relpath`), so the hardcoded `~/.pi/agent/extensions/…` named a
+        # directory NOTHING was written to on exactly the box the env var moves —
+        # MEASURED with `PI_CODING_AGENT_DIR=<sandbox>/custom/agent`: the action lines
+        # wrote `<sandbox>/custom/agent/extensions/…` and this sentence printed
+        # `~/.pi/agent/extensions/…`. It reads the same declaration the installer does.
         print(f"Per-turn memory injection is installed as "
-              f"~/.pi/agent/extensions/{_pi_volunteer_extension_name()}: "
+              f"{_display_pi_ext_file(_pi_volunteer_extension_name())}: "
               "`before_agent_start` runs the shared reflex over your prompt and "
               "injects the why-context block silently. Set "
               '`{"volunteer": {"display": true}}` in '
@@ -7718,8 +7747,9 @@ def _install_read_hook_impl(args) -> int:
         print("  tortoise install devin   → <dir>/.devin/hooks.v1.json "
               "(UserPromptSubmit → volunteer-turn.sh devin; Claude-hooks "
               "output contract)")
-        print("  tortoise install pi      → ~/.pi/agent/extensions/"
-              f"{_pi_capture_extension_name()} (capture) + "
+        print(f"  tortoise install pi      → "
+              f"{_display_pi_ext_dir()}/{_pi_capture_extension_name()} "
+              f"(capture) + "
               f"{_pi_volunteer_extension_name()} (the per-turn READ seam: "
               "`before_agent_start` → the shared reflex → an injected "
               "message). Pi's hooks ARE extensions, so there is no shell-hook "
@@ -19348,7 +19378,8 @@ def main(argv: list[str] | None = None) -> int:
     session_verify.add_argument(
         "--dir", default=None,
         help="Install root to verify (claude: project dir; codex: $CODEX_HOME; "
-             "cursor: ~/.cursor; pi: ~/.pi/agent/extensions) — default: the "
+             "cursor: ~/.cursor; pi: ~/.pi/agent/extensions or, when "
+             "PI_CODING_AGENT_DIR is set, <that>/extensions) — default: the "
              "harness's own root")
     session_verify.add_argument(
         "--timeout", type=float, default=90.0,
