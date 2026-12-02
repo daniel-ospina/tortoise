@@ -307,13 +307,13 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
 })
 
 test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label', async () => {
-  // ⛔ THE SAME-STRING BAIL (#14907 review round 2, measured): `setAnnounce(shown)`
-  // is the only assignment, and React bails out when the same string is set
-  // again — so a region left holding "Copied" said nothing on the next press
-  // that copied. The revert timer now empties it with the label, which is what
-  // makes every press announce. Fake timers are confined to this test.
-  // Mutation: drop `setAnnounce('')` from the revert timer → the second press
-  // below is silent and this reds.
+  // ⛔ THE SAME-STRING BAIL (#14907 review round 2, measured): an outcome left in
+  // the region makes the NEXT press set the same string, and React bails out — so a
+  // copy that copied said nothing. TWO clears fix it, in two different jobs: the
+  // `setAnnounce('')` at the TOP of `copy` is what makes every press a region
+  // change (the in-window test below pins exactly that, with an observer); the
+  // timer's clear only keeps the RESTING state honest — the region empties with
+  // the label, and the `''` assertion below reds without it.
   vi.useFakeTimers()
   try {
     const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
@@ -337,7 +337,7 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // ⛔ THE VISIBLE CONTRACT HAD NO TEST OF ITS OWN (#14907 review round 3 P2,
   // closed here): the announced half got one, and the label was pinned only
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
-  // announcement (`:364` "the flash must still be up", `:325` "the label
+  // announcement (`:401` "the flash must still be up", `:325` "the label
   // reverted"). Nothing failed if the visible flash never appeared, or held the
   // outcome for ever, as long as the `role="status"` region still spoke: a
   // sighted user's ONLY feedback is this label (the button's `aria-label` is
