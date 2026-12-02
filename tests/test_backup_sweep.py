@@ -182,7 +182,8 @@ def _seed_flat_for_sweep(storage, team: str, graph_name: str,
     return backup_id
 
 
-def _make_env(monkeypatch, proj, *, seed_point: bool = True) -> FalkorProjection:
+def _make_env(monkeypatch, proj, *, seed_point: bool = True,
+              extra_orgs: tuple[str, ...] = ()) -> FalkorProjection:
     """Seed the (shared) projection with a registry Team node + team graph.
 
     `seed_point=False` leaves the team graph EMPTY (and without any baseline),
@@ -190,10 +191,22 @@ def _make_env(monkeypatch, proj, *, seed_point: bool = True) -> FalkorProjection
     It exists so those two tests need no `DETACH DELETE` of their own: the
     untyped-receiver ratchet counts `.query(` sites per source line, so a fixture
     that reuses this one is free while a hand-rolled wipe is not.
+
+    `extra_orgs` adds further registry Team nodes for the SAME reason: the
+    ratchet counts `.query(` SOURCE LINES, so a caller's `for` loop that creates
+    24 orgs is one more site, and a test that needs N orgs at all would add one.
+    Routing every org through the single `registry.query` below is what keeps
+    such a test at ZERO net new sites. Graphs are not created here — call
+    `_seed_team_graph` for any org whose graph must exist.
     """
     wipe(proj)
     registry = proj.db.select_graph(_REGISTRY_GRAPH)
-    registry.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
+    # ONE call site for every org, batched: `team_x` alone is the historical
+    # shape, and `UNWIND` over a one-element list is the same query.
+    registry.query(
+        "UNWIND $ids AS oid CREATE (t:Team {id: oid, tier:'pro'})",
+        params={"ids": ["team_x", *extra_orgs]},
+    )
     team_g = proj.db.select_graph(_team_graph("team_x"))
     if seed_point:
         team_g.query(
@@ -3072,6 +3085,223 @@ def test_sweep_reports_resolved_source_in_ops_state(shared_proj):
     # ...and records THIS run's dialect separately, so /status can answer both
     # "which lane produced these totals?" and "which lane did the last run read?".
     assert rolled["last_run_source"] == "supabase", rolled
+
+
+def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
+    """#12136: an org-level failure must never persist as `"errors": 0`.
+
+    MEASURED (drive run 46300489223, sweep 2026-11-29T19:25:29Z): the driver
+    logged `error=68` beside `(graph_totals: attempted 47, backed up 10)`, and
+    the roll-up it published — read back by every later run as `last_sweep` —
+    carried `"graph_totals": {"attempted": 47, "backed_up": 10, "errors": 0}`
+    with `"graph_failures": []`. Sixty-eight of the 112 orgs the run enumerated
+    (`last_team_count` 112 on its own roll-up; the concurrent census read 116)
+    had failed, and the one persisted surface an operator reads said zero
+    errors.
+
+    The cause is the SHAPE of an org-level result: a failed graph-list
+    resolution, a busy per-org lock and a raised per-org sweep all return
+    `{"status": "error", ...}` with NO `graphs` map, and the roll-up loop
+    `continue`d on exactly that shape — so nothing counted them. The partial
+    case is the silent one: the every-org-failed case already has its own
+    flapping alarm (KIND_GRAPH_NAME_RESOLUTION_FAIL), so this test keeps one
+    healthy org beside the failing one.
+
+    Pinned rule: a no-graph-map error result increments the total `errors`, is
+    listed in `graph_failures` with `scope: "org"` (and NO invented graph id),
+    keeps its `resolution` marker, and adds `org_error_count` so the two scopes stay
+    distinguishable without changing the historical meaning of `errors`.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    # `team_y` is created through the fixture's ONE batched query site, not by a
+    # `reg.query` of this test's own: the untyped-receiver ratchet counts source
+    # lines, and a test that needs a second org must not add one.
+    proj = _make_env(None, shared_proj, extra_orgs=("team_y",))
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    _seed_team_graph(proj, "team_y")
+    real = backup_sweep._sweep_org
+
+    def fake_sweep_org(*args, **kwargs):
+        if kwargs.get("org_id") == "team_y":
+            return {"status": "error", "org_id": "team_y",
+                    "error": "graph-name resolution failed",
+                    "resolution": True}
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "_sweep_org", fake_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["results"]["team_x"]["status"] == "backed_up", res["results"]
+    assert res["results"]["team_y"]["status"] == "error"
+    # The headline is deliberately NOT degraded by an org-level failure — the
+    # claim is stated at the `status` gate itself (`backup_sweep.py`, "#12136
+    # (review P2 — the decision, stated where the gate is)"), so this test's
+    # docstring does not need to carry the argument: it pins the choice so it
+    # cannot drift quietly while `errors` says otherwise.
+    assert res["status"] == "backed_up", res["status"]
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 1, "org_error_count": 1,
+                                   "orgs_enumerated": 2}, res
+    org_failures = [f for f in res["graph_failures"] if f.get("scope") == "org"]
+    assert org_failures == [{"org_id": "team_y", "scope": "org",
+                             "error": "graph-name resolution failed",
+                             "resolution": True}], res["graph_failures"]
+    # The PERSISTED copy is the artifact every later run reads back.
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_totals"]["errors"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["org_error_count"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["orgs_enumerated"] == 2, rolled["graph_totals"]
+    assert rolled["graph_failures"] == org_failures, rolled["graph_failures"]
+
+
+def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
+        shared_proj, monkeypatch):
+    """#12136 (review P2): the 20-slot `graph_failures` cap must not be eaten by
+    org-scope entries.
+
+    `graph_failures` is persisted as a capped list, and an org-level entry is
+    high-cardinality — one per failed org — so in result order a partial
+    control-plane failure would fill every slot and push out each PER-GRAPH
+    cause. That is the only place a per-graph `error` survives for the arms that
+    return `_graph_read_error` without logging (the mirror leg and a raised
+    per-graph sweep are logged). ⛔ THIS TEST DOES NOT EXECUTE RESULT ORDER
+    (#14996 review round 5, item 3): it asserts the FIXED order and the real
+    20-slot cap. The counterfactual (`in result order a run with 24 org
+    failures plus one real graph failure persisted 20 org entries and no graph
+    cause at all, while graph_totals.errors still counted the graph failure`)
+    was measured by REVERTING the ordering on a copy of the tree — mutation
+    provenance, not an assertion made here. Stating it as pinned would credit
+    this test with evidence it does not produce.
+
+    This pins the fix: graph-scope entries sort ahead of org-scope ones, so no
+    number of org failures can displace a graph cause from the cap.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    # 24 extra orgs through the fixture's ONE batched query site — a per-org
+    # `reg.query` loop here is an untyped-receiver site the ratchet reds.
+    # `team_x` sorts last, so it is the worst case for a result-ordered cap.
+    proj = _make_env(None, shared_proj,
+                     extra_orgs=tuple(f"aaa{i:02d}" for i in range(24)))
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+
+    def fake_sweep_org(*args, **kwargs):
+        org_id = kwargs.get("org_id")
+        if org_id == "team_x":
+            return {"status": "error", "org_id": org_id, "graphs": {
+                "default": {"status": "error", "org_id": org_id,
+                            "graph_id": "default", "error": "graph dump failed",
+                            "streak": 1}}}
+        return {"status": "error", "org_id": org_id,
+                "error": "team lock busy past the timeout"}
+
+    monkeypatch.setattr(backup_sweep, "_sweep_org", fake_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["graph_totals"]["errors"] == 25, res["graph_totals"]
+    assert res["graph_totals"]["org_error_count"] == 24, res["graph_totals"]
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    persisted = rolled["graph_failures"]
+    assert len(persisted) == 20, len(persisted)
+    # The P2: the single graph cause must survive the cap.
+    graph_entries = [f for f in persisted if f.get("scope") != "org"]
+    assert [f.get("graph_id") for f in graph_entries] == ["default"], persisted
+    # R3: a per-graph entry keeps its shape — no `scope` key, `graph_id` present.
+    assert "scope" not in graph_entries[0], graph_entries[0]
+    assert graph_entries[0]["org_id"] == "team_x"
+    # #12136 review P3: the cap is a PERSISTENCE bound only, so the returned
+    # list is the persisted sequence, uncapped — one run, one order.
+    returned = res["graph_failures"]
+    assert len(returned) == 25, len(returned)
+    assert returned[:20] == persisted, returned[:20]
+
+
+def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):
+    """The sibling rule: `org_error_count` is carried ONLY when it is non-zero.
+
+    `graph_totals` has historical fixtures and a documented meaning for
+    `errors`; a clean sweep must keep the exact shape it always had, or every
+    reader of `last_sweep` silently gains a key it does not know.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["status"] == "backed_up", res
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 0}, res
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                      "errors": 0}, rolled["graph_totals"]
+
+
+def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
+                                                             monkeypatch):
+    """#12136 (round-3 review): the org arm's `error_kind` pass-through must
+    have a PRODUCER, or it is dead code that reads as coverage.
+
+    #6977's rule is that a torn-down connection is a TRANSPORT failure, never a
+    finding about the data. The per-graph arm has classified itself since that
+    issue (`_graph_read_error`); the ORG arm — where nothing of the org was even
+    attempted — did not, so the roll-up's `error_kind` branch could never fire
+    and a teardown persisted as an unclassified org error. Both org producers
+    now classify:
+
+      * `_sweep_org`'s graph-list `except` (the read that resolves an org's
+        graphs — a network read, the likeliest teardown of all);
+      * the raised-per-org-sweep handler in `run_backup_sweep`.
+
+    Both are exercised here and asserted on the PERSISTED copy, because that is
+    what `/status` publishes and what an operator triages from.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj, extra_orgs=("team_w", "team_y"))
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    real_sweep_graph_list = backup_sweep._sweep_graph_list
+    real_sweep_org = backup_sweep._sweep_org
+
+    def torn_down_sweep_graph_list(registry, org_id):
+        if org_id == "team_w":
+            # FIXTURE FIDELITY (#14996 review round 3): the REAL
+            # `_sweep_graph_list` cannot raise a bare transport error — every
+            # read it makes (`org_graph_name`, `enumerate_org_graphs`) wraps the
+            # failure in `RuntimeError(...) from e`. So this arm's classifier is
+            # reached only through `is_instance_unavailable`'s `__cause__` walk;
+            # raising the bare exception here would keep the test green even if
+            # that walk regressed, i.e. even after the failure it exists to
+            # catch. Model the real raise.
+            raise RuntimeError(
+                f"team-graph enumeration failed for {org_id}: reset"
+            ) from ConnectionResetError(104, "Connection reset by peer")
+        return real_sweep_graph_list(registry, org_id)
+
+    def torn_down_sweep_org(*args, **kwargs):
+        if kwargs.get("org_id") == "team_y":
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return real_sweep_org(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "_sweep_graph_list",
+                        torn_down_sweep_graph_list)
+    monkeypatch.setattr(backup_sweep, "_sweep_org", torn_down_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 2, "org_error_count": 2,
+                                   "orgs_enumerated": 3}, res
+    org_entries = [f for f in res["graph_failures"] if f.get("scope") == "org"]
+    assert [(e["org_id"], e.get("error_kind"), e.get("resolution"))
+            for e in org_entries] == [("team_w", "transport", True),
+                                      ("team_y", "transport", None)], org_entries
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_failures"] == org_entries, rolled["graph_failures"]
 
 
 def test_sweep_wrong_dialect_is_loud_not_no_teams(shared_proj, monkeypatch):
