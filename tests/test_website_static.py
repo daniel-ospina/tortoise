@@ -4444,7 +4444,15 @@ class TestProductRootMarkerContract:
         # Each is one line in the guarded file, none touches a message or an
         # `exit`, and each restores the #8605 false PASS — the same argument as
         # every pin above, so they are pinned the same way: by the literal.
-        attempts = re.search(r"^\s*MAX_ATTEMPTS=(\d+)\s*$", poll_code, re.M)
+        # ⛔ TRAILING COMMENTS ARE COMMENTS HERE TOO: whole-line stripping alone
+        # read `MAX_ATTEMPTS=20  # 20 x 30s` as a non-integer literal and reddened
+        # a format-only edit (measured 1 failed on the committed step — the only
+        # red left once the retry-budget pins below stopped reading comments as
+        # code).
+        attempts = re.search(
+            r"^MAX_ATTEMPTS=(\d+)$",
+            "\n".join(re.sub(r"\s+#.*$", "", ln).strip()
+                      for ln in poll_code.splitlines()), re.M)
         assert attempts and int(attempts.group(1)) > 0, (
             "the `Poll deploy completion` step's `MAX_ATTEMPTS` is not a positive "
             f"integer literal (found {attempts.group(1) if attempts else None!r})."
@@ -4537,7 +4545,15 @@ class TestProductRootMarkerContract:
             "the `Host preflight` step no longer probes "
             "tortoise.premiselabs.co/ — the 301 comparison this pin pairs with "
             "has no subject")
-        assert '"$HOP_LOC" != "$CANONICAL_PRODUCT_URL"' in code, (
+        # ⛔ THE WHOLE STATEMENT, exactly like the `TARGET_CODE` guard above —
+        # a substring pin grades a FRAGMENT. Measured GREEN (10 passed) for
+        # `if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ] && false; then`: the
+        # compare is dead code, so the step prints "host preflight green" and
+        # exports `TORTISE_HOST_CHECK=1` over a wrong host map (driven to rc=0
+        # with `301 https://evil.example/`), while the fragment the pin reads
+        # sits there untouched.
+        assert any(ln.strip() == 'if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then'
+                   for ln in code.splitlines()), (
             "the 301's target is no longer compared against "
             "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
             "whose 200 + marker this step actually fetched.")
@@ -4827,10 +4843,18 @@ class TestProductRootMarkerContract:
             that is merely still propagating reds.
         """
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
-        poll_lines = [ln.strip() for ln in poll_run.splitlines()
+        # ⛔ A TRAILING `# …` IS A COMMENT, NOT CODE — the same rule the two pins
+        # above already apply. Whole-line stripping alone left the trailing form
+        # read as code, so a format-only edit reddened a CORRECT deploy
+        # (measured): `MAX_ATTEMPTS=20  # 20 x 30s` → 2 failed, and
+        # `HOP=$(curl … || true)  # the 301 fixture` → 1 failed. Every consumer
+        # below grades SHELL TEXT, and a `#` comment never reaches the shell.
+        poll_lines = [re.sub(r"\s+#.*$", "", ln).strip()
+                      for ln in poll_run.splitlines()
                       if not ln.lstrip().startswith("#")]
         pre_lines = [
-            ln.strip() for ln in _deploy_preflight_body().splitlines()
+            re.sub(r"\s+#.*$", "", ln).strip()
+            for ln in _deploy_preflight_body().splitlines()
             if not ln.lstrip().startswith("#")]
 
         def curl_bounds(line: str) -> list[int]:
