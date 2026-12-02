@@ -261,6 +261,82 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"expected one warning per unresolved title ({len(TITLES)}), got "
             f"{len(warnings)}: {warnings}")
 
+    def test_the_AFTER_close_arms_name_what_is_actually_wrong(self, tmp_path):
+        """⛔ `af_actor_ok` IS REACHED ONLY AFTER THE POST SUCCEEDED.
+
+        `auto-file-issue.sh:393-399`: the resolution comment is POSTed at `:393-395` and
+        `af_actor_ok "$resp"` runs at `:399`, so on the write-author exit the note EXISTS
+        — the substrate's own "the record is missing" line (`:396`) belongs to the POST
+        failure, not to this arm. The warning used to fold both into one clause,
+        "the record missing (no resolution NOTE, or a note whose author could not be
+        verified)", which contradicts itself: a note whose author could not be verified
+        IS a note. The consequence is not cosmetic — the operator is told the record is
+        absent, acts on it, and posts a DUPLICATE resolution note onto an already-closed
+        issue, while what is actually wrong goes unnamed. The warning is doubly
+        load-bearing here because the run stays GREEN, so it is the only signal.
+
+        This is the PIN for that wording (the wording itself landed separately); it
+        reds on a revert and on any rewording that loses either arm.
+        """
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        after = [ln for ln in _streams(done).splitlines()
+                 if ln.lstrip().startswith("::warning::") and "AFTER a close" in ln]
+        assert len(after) == len(TITLES), (
+            f"expected one AFTER-a-close warning per title ({len(TITLES)}), got "
+            f"{len(after)}: {after}")
+        text = after[0].split("AFTER a close", 1)[1]
+        # The class conflation, verbatim as it was: the note that EXISTS is called a
+        # missing record in the same breath as the one that does not.
+        assert ("record missing (no resolution note, or a note whose author could "
+                "not be verified)") not in text, (
+            "the AFTER-close clause is back to ONE class: it calls the unattributable-note "
+            "arm 'the record missing' although `af_actor_ok` runs only AFTER the POST "
+            "succeeded (`auto-file-issue.sh:393-399`), so that note EXISTS — an operator "
+            f"acting on this posts a duplicate note: {text!r}")
+        # …and BOTH sub-arms must still be named — the one where no note exists AND the
+        # one where it does — so the fix cannot drift into 'delete the half that was
+        # wrong'. Alternatives are listed because the pin is on the MEANING; a reword
+        # inside one family stays green, dropping an arm does not.
+        absent = ("never POSTED", "no note", "no resolution note")
+        present = ("it exists", "note EXISTS", "the note exists")
+        no_write = ("write nothing", "do not post a second", "do NOT add a second",
+                    "nothing to add")
+        # ⛔ Emphasis is stripped before matching: the runbook bolds the load-bearing
+        # words (`the note **EXISTS**`), and a pin defeated by a `**` would false-red on
+        # a cosmetic edit while still missing a real revert.
+        def _plain(s: str) -> str:
+            return s.replace("*", "").lower()
+
+        assert any(_plain(a) in _plain(text) for a in absent), (
+            f"the no-note half (the POST failed) is no longer named: {text!r}")
+        assert any(_plain(p) in _plain(text) for p in present), (
+            f"the unattributable-note half is no longer named as a note that EXISTS — "
+            f"that is the half an operator must not write a second copy of: {text!r}")
+        assert any(_plain(w) in _plain(text) for w in no_write), (
+            f"the unattributable-note half lost its remedy (write NOTHING), so the "
+            f"operator's only alternative to a duplicate note is guesswork: {text!r}")
+
+        # ⛔ THE SAME DEFECT ONE SURFACE OUT: §4.4's table is what the operator actually
+        # reads, and a merged row there tells the author-unverified arm to 'add the
+        # `Resolved` note by hand' — the duplicate again, this time as a remedy.
+        section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
+                   .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
+        author_rows = [ln for ln in section.splitlines()
+                       if ln.startswith("|") and "author could not be verified" in ln]
+        assert author_rows, (
+            "§4.4 no longer gives the author-unverified arm its own row — merged into "
+            "the no-note row, it reads as 'add the note by hand'")
+        assert all(any(_plain(p) in _plain(ln) for p in present) for ln in author_rows), (
+            f"§4.4's author-unverified row no longer says the note EXISTS, although "
+            f"`af_actor_ok` runs after the POST: {author_rows}")
+        assert not [ln for ln in author_rows if "add the `Resolved` note by hand" in ln], (
+            "§4.4 tells the operator to add a `Resolved` note BY HAND on the "
+            f"author-unverified arm — the note EXISTS, so that duplicates it: {author_rows}")
+
     def test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green(self, tmp_path):
         """⛔ The fix's OWN new arm, pinned: `mktemp` is a bare command under the
         runner's `-e`, so a full/unwritable `$TMPDIR` would redden the green reading
