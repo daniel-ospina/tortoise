@@ -227,12 +227,15 @@ def test_doc_carries_canonical_enumeration_anchors():
 def _mcp_call_examples(doc: str) -> list[tuple[int, str, list[str]]]:
     """Every ``tortoise_<name>(...)`` call in the doc: (line, name, [kwarg, …]).
 
-    A balanced-paren scan rather than a flat regex. ⛔ NO example in this tree
-    nests a call TODAY (measured: every ``tortoise_*(`` occurrence parses
+    A balanced-paren scan rather than a flat regex. ⛔ NO example in
+    ``docs/INGEST_CONTRACT.md`` — the only document this grades — nests a call
+    TODAY (measured: all seven ``tortoise_*(`` occurrences there parse
     identically under either scan), so this is FUTURE-PROOFING rather than a
     present-tense measurement: a flat ``[^)]*`` would stop at the first inner
     paren and silently drop every kwarg after it — a fail-open in the guard
-    itself. ``test_the_balanced_scan_reads_past_a_nested_call`` is the witness
+    itself. (Scoped to that document on purpose: other roots in the tree DO
+    carry pasted signatures whose calls the two scans read differently, which is
+    why the claim must not be made repo-wide.) ``test_the_balanced_scan_reads_past_a_nested_call`` is the witness
     that the scan is what makes that difference, since no document supplies one.
     """
     out: list[tuple[int, str, list[str]]] = []
