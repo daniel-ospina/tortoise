@@ -2757,8 +2757,15 @@ def _seed_onboarding(namespace: str, *, steps=_COMPLETE_STEPS,
         if fork is not None:
             # `ensure_onboarding_state_node` sets the flow keys ON CREATE only,
             # so seeding a fork into a graph that already holds a node (the
-            # second promotion of a chain) must go through the real set-once
-            # writer or the seed would silently be a no-op.
+            # second promotion of a chain) must go through the real fork WRITER
+            # or the seed would silently be a no-op. (#14907 stage 6 retired the
+            # word "set-once" — this writer is `CHANGEABLE_WHILE_OPEN` now; the
+            # seed relies on a narrower fact — the node carried into this chain has
+            # `fork = NULL`, so the writer's `set` arm always stores the value. Its
+            # CONFLICT arm persists no NEW value (the SET is still issued —
+            # `SET n.fork = CASE … ELSE n.fork END`, with the code's own note on why
+            # both non-null arms are spelled out), so "the writer always writes what
+            # you asked" would be the over-broad claim this correction replaced.)
             _os.write_fork(proj, TEAM, fork)
         for step in steps:
             _os.write_completed_step(proj, TEAM, step)
