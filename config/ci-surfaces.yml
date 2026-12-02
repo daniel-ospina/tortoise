@@ -217,7 +217,7 @@ version: 1
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
-# `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
+# `main`'s at this head — including the three #14858 registrations, which landed on `main` (#14889) and are
 # therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
 # `tests/test_13192_consent_bookkeeping.py`: TWO registrations (`core` and `tier1`), ONE pool member,
 # and NO `durations` row — it is absent from BOTH maps, so it carries the header default rather than a
@@ -265,7 +265,7 @@ version: 1
 # `durations`, on `core` AND `onboarding`, and `#14304`'s
 # `tests/test_relation_orientation_14304.py` row in `durations` (`core`). ⛔ NO emission is restated
 # HERE: the merged tree's partition is the re-derivation above (#14723's
-# `tests/test_14691_structure_evidence.py` is in the pool as the fold's row, and this lane's own row
+# `tests/test_14691_structure_evidence.py` is in the pool as the fold's row, and this lane's own file
 # is in it too), and this list is the rows it carries — a second spelling of the bins is the splice
 # this block refuses.
 # ⛔ THAT `origin/main` FOLD LABEL IS HAND-CHECKED, and it is stated here rather than left
@@ -389,9 +389,11 @@ version: 1
 # empty — ⛔ not "BOTH differences are empty", which is what this sentence carried from `main`.
 # `durations` is IDENTICAL to `main`'s, row for row — `tests/test_key_revocation_cascade_8694.py` is
 # on BOTH sides, at the flat default it already packed at, so it is NOT this lane's and moves nothing
-# here — ⛔ THE EMISSION STILL MOVES on this fold, and it moves because of THIS LANE'S OWN ROW:
+# here — ⛔ THE EMISSION STILL MOVES on this fold, and it moves because of THIS LANE'S OWN
+# REGISTRATIONS:
 # `main`'s partition is exactly what the reverted-rows measurement above emits, so the 13192
-# registration IS the movement; `main`'s `#14858` and `#14860` rows moved the bins on `main`'s own
+# registration IS the movement; `main`'s `#14860` row and its `#14858` registrations moved the bins
+# on `main`'s own
 # parents, which is not a head-to-`main` difference. ⛔ NO NUMBER IS QUOTED FOR THAT
 # WEIGHT: `_row_claims` and
 # `_carry_row_claims` are both blind to it (measured: the 8694 file is in NEITHER), so a figure
