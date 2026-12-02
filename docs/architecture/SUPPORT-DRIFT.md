@@ -347,21 +347,31 @@ says *"nothing moved"* while the business changed.
 1. **Neither end may be an ENDED node.** A node whose status is in the terminal vocabulary (`superseded`,
    `retracted`, …), or whose `outdated` is set, or `isClosed`, or whose `pipelineSlot` is terminal, is **dead for
    EP** — and the mechanism is worse than exclusion: `ep.py`'s own comment says *"a flag-dead input shows status
-   'live' but is **EP-dead**"*, the operator goes **degenerate**, the factor is **DROPPED**, and the only trace is
-   `_last_skipped_factors`. So the propagation does not merely stop — **it stops silently, and the node keeps
-   reporting a plausible status**. ⛔ **This bites the case that matters most:** the commitment-state family this
-   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is exactly the family whose nodes **go EP-dead once
-   ended** — so a superseded goal in the middle of a chain **freezes the fall silently**. A reader must therefore
-   treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
-   moved"*.
+   'live' but is **EP-dead**"*, and the consequence is not one uniform "dropped": the strip can skip the factor
+   (`degenerate` when it leaves fewer than two inputs of a factor that had at least two, or `source_stripped`
+   when the dead node held a non-mutual operator's source slot — recorded in `_last_skipped_factors` **and**
+   logged as a warning that names the ending), or leave it to **run** on its survivors (any strip leaving two or
+   more, e.g. a 3-input operator that loses one), with **no record and no log line at all**. (Below two inputs,
+   nothing is priced either way — `_update_factor` returns.) So the propagation does not merely stop — **it stops
+   silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case that matters most:** the
+   commitment-state family this model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is exactly the family
+   whose nodes **go EP-dead once ended** — so a superseded goal in the middle of a chain **freezes the fall
+   silently**. A reader must therefore treat *"an ended node sits in this chain"* as a **finding**
+   (`basis: "unknown-chain"`), never as *"nothing moved"*.
 2. **The arrow must be wired as the SOURCE, and exactly one.** An `IMPL` is operator-mediated and **directional**:
    `(source)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(target)`. Inputs are ordered by `idx`, so
    `input_ids[0]` **is** the source — a segment wired at any other index is not refused, it is simply a **target**.
-   What *is* refused is the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped) and the
-   direction is **not** bidirectional, the `source_stripped` guard drops the whole factor rather than renumber a
-   live target into the source slot and invert the arrow (`ep.py:2343-2363`). And a **direct** `:Object`→`:Object`
-   `IMPL` edge — no operator at all — additionally requires `op_type IS NULL` on both endpoints (`_non_operator`,
-   `ep.py:152-198`). So *"I linked them"* is not sufficient — **the link must be the first input of an operator**.
+   What *is* refused is the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped), the
+   direction is **not** bidirectional, and **every** input edge carries an `idx`, the `source_stripped` guard drops
+   the whole factor rather than renumber a live target into the source slot and invert the arrow
+   (`ep.py:2348-2369`). ⛔ **All three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s
+   absent-direction default, the shape a bare `create_operator("IMPL", src, targets)` writes — has no direction to
+   invert and simply renumbers 2-of-3 live inputs: it runs, with **no record at all**. And **one** legacy `idx`-less
+   input edge stands the guard down entirely, so the factor RUNS with a survivor renumbered into the source slot
+   (`audit.py`'s measured note: 3 confidences, no skip record) — the silent inversion the guard exists to prevent,
+   on exactly the pre-existing graphs this section addresses. And a **direct** `:Object`→`:Object` `IMPL` edge — no
+   operator at all — additionally requires `op_type IS NULL` on both endpoints (the strict `_non_op` predicate,
+   `ep.py:2087-2088`). So *"I linked them"* is not sufficient — **the link must be the first input of an operator**.
 3. **Level-matching is symmetric in the potential but direction-gated in the message.** `phi_impl =
    exp(-w·(c_a − c_b)²)` pulls the target toward the source's **level** — which §3.5 already uses to explain why a
    `Beta(1,1)` source drags a 0.9 target *down*. The factor charges **both** corners, so a strong downstream node
