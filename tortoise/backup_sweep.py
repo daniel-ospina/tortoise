@@ -2675,12 +2675,19 @@ def run_backup_sweep(
                     "scope": "org",
                     "error": str(res.get("error") or "")[:300],
                 }
-                # Same rule as the per-graph arm below: carry the cause class
-                # only when the result named one, and never invent a `graph_id`
-                # for a failure that never reached a graph — `scope` is what
-                # tells a reader which unit failed.
-                if res.get("error_kind"):
-                    org_failure["error_kind"] = res["error_kind"]
+                # Carry `resolution` only when the result named it, and never
+                # invent a `graph_id` for a failure that never reached a graph —
+                # `scope` is what tells a reader which unit failed.
+                #
+                # Deliberately NOT copied here: `error_kind`. That field is
+                # minted only by `_graph_read_error` (#1376), which is a
+                # PER-GRAPH producer, and no org-level producer sets one
+                # (`_sweep_org`'s resolution arm, the lock-busy literal and the
+                # raised-sweep arm all return `status`/`org_id`/`error`). A
+                # branch that reads a key nothing writes is unreachable code
+                # wearing a producer's clothes, so it is left out rather than
+                # kept "for symmetry" — add it back with the producer and a
+                # test, in the change that creates them.
                 if res.get("resolution"):
                     org_failure["resolution"] = True
                 graph_failures.append(org_failure)
@@ -2720,20 +2727,32 @@ def run_backup_sweep(
                     # failure is a graph set that produced no backup, so it
                     # belongs in the field an operator reads as "did this run
                     # work". The two scopes stay separable through
-                    # `org_errors` + `graph_failures[].scope`.
+                    # `org_error_count` + `graph_failures[].scope`.
                     "errors": graph_errors + org_errors}
     # Provenance of the split, present ONLY when an org-level failure
     # contributed — every historical fixture shape (and the meaning of
     # `errors`) stays byte-identical on a clean run.
     if org_errors:
-        graph_totals["org_errors"] = org_errors
-        # `attempted` counts GRAPHS while `errors` counts graph+org UNITS, so a
-        # run with an org-level failure has two denominators and
-        # `errors / attempted` can read above 100% (measured shape: attempted
-        # 47, errors 68). Publish the org denominator beside the count so the
-        # ratio is recoverable from the object rather than from a code comment;
-        # conditional, so a clean run keeps the historical shape exactly.
-        graph_totals["orgs_attempted"] = len(results)
+        # ⛔ Named `org_error_count`, NOT `org_errors`. `tortoise/
+        # activation_scorecard.py` already publishes an `org_errors` on an
+        # operator-facing report and it is a LIST of `{"org_id", "reason"}`
+        # records, never a count (that module's own docstring says so at
+        # :1541). One word for two shapes is how a consumer reads a list where
+        # a number lives — the same trap this file guards for `error_kind`
+        # vs `kind` below.
+        graph_totals["org_error_count"] = org_errors
+        # ⚠️ No separate org denominator is published, on purpose. `attempted`
+        # counts GRAPHS while `errors` counts graph+org UNITS, so a run with an
+        # org-level failure cannot be read as a clean `errors / attempted`
+        # ratio (measured shape: attempted 47, errors 68 — above 100%). The unit
+        # denominator is recoverable EXACTLY as `attempted + org_error_count`,
+        # which is the sum of the two unit classes actually attempted; a field
+        # carrying every enumerated org would NOT answer it (it counts resolved
+        # orgs too, whose graphs are already inside `attempted`, so
+        # `attempted + orgs` over-counts), and it would duplicate the sibling
+        # `last_team_count` written into this same object below. A field that is
+        # derivable and duplicative buys a consumer nothing and costs every
+        # future reader a false denominator, so it is not written.
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
         _write_json(
             storage, OPS_STATE_KEY,
@@ -2748,14 +2767,20 @@ def run_backup_sweep(
                     # ⛔ SCOPE-AWARE ORDER BEFORE THE CAP (#12136 review P2): an
                     # org-level entry is high-cardinality — one per failed org —
                     # so in result order a partial control-plane failure fills all
-                    # 20 slots and pushes EVERY per-graph cause out. That is the
-                    # one place a per-graph error survives (`_backup_graph`'s error
-                    # paths return without logging), so losing it loses the cause
-                    # everywhere. Measured on this PR's own measured shape plus one
-                    # real graph failure: the old order persisted 20 org entries
-                    # and no graph cause; graph causes now sort first, so a
-                    # graph failure can never be displaced by org failures. The
-                    # clean-run shape is untouched (both lists empty).
+                    # 20 slots and pushes EVERY per-graph cause out. Measured on
+                    # this PR's own measured shape plus one real graph failure:
+                    # the old order persisted 20 org entries and no graph cause;
+                    # graph causes now sort first, so a graph failure can never be
+                    # displaced by org failures.
+                    #
+                    # Why losing a graph cause matters even though several of
+                    # them DO also reach the log: this persisted roll-up is what
+                    # the next run reads back, and the size-probe and dump arms
+                    # return their error result without logging at all — so for
+                    # those the roll-up is the ONLY surviving cause. `status`
+                    # alone cannot supply it: an org-scope entry and a
+                    # graph-scope entry both carry `status: "error"`.
+                    # The clean-run shape is untouched (both lists empty).
                     [f for f in graph_failures if f.get("scope") != "org"]
                     + [f for f in graph_failures if f.get("scope") == "org"]
                 )[:20],
