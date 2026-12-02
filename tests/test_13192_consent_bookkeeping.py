@@ -30,7 +30,6 @@ pins exist to kill.
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -41,7 +40,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "consent-key-drift.yml"
-SUBSTRATE = ROOT / ".github" / "scripts" / "auto-file-issue.sh"
 
 #: The substrate refuses to run without `gh` AND `jq` (`af_have_gh`) — `gh` is stubbed
 #: below, `jq` is not. Without a skip guard a `jq`-less box makes these pins fail with
@@ -142,17 +140,15 @@ def _healthy_stub(tmp_path: Path) -> tuple[Path, Path]:
 
 
 class TestAGreenReadingIsNeverReddenedByBookkeeping:
-    def test_the_substrate_still_states_the_contract(self):
-        """The caller's licence to downgrade comes from the substrate, so a
-        mutation of that docstring is a real change to the contract.
-
-        The comment is WRAPPED, so it is normalised before matching — a pin on an
-        exact physical line would fail on a re-wrap that changes nothing."""
-        text = SUBSTRATE.read_text(encoding="utf-8")
-        flat = re.sub(r"\s*\n\s*#\s*", " ", text)
-        assert "a green run must not be reddened by bookkeeping" in flat, (
-            "the substrate's caller-severity contract moved or was rewritten — the "
-            "licence this driver leans on must still be stated where it is read")
+    # ⛔ NO PIN ON THE SUBSTRATE'S DOCSTRING (#13192 review cycle 3). An earlier cut
+    # asserted the sentence "a green run must not be reddened by bookkeeping" in
+    # `auto-file-issue.sh`. It graded PROSE, in a file this change does not touch:
+    # it was green under every mutant of the code under review, and a harmless reword
+    # of the rationale would have redded it — the false-block-on-TRUE-prose class this
+    # repo already records (`test_ci_selection.py`'s ratio reader). The licence is
+    # better carried by BEHAVIOUR, which the pins below do carry: `af_resolve` returns
+    # 1 when its search fails, so if that ever changed to 0 the warning-count,
+    # title-attempt and evidence pins would all red.
 
     def test_a_failed_ledger_search_does_not_red_a_green_sweep(self, tmp_path):
         """MEASURED 2026-12-02 (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):

@@ -1908,10 +1908,13 @@ first, then the Pages value, then redeploy Pages.
 resolves all three ledger titles; if GitHub's issue search is unavailable it cannot tell whether an
 alert issue is standing, so it **logs `[ledger] …` and warns instead of failing the run** — a failed
 search closes nothing, the issue (if any) stays OPEN, and the next green tick retries (#13192). Read
-the warning for the reason; **no re-run is needed and nothing is left mis-stated** — the check on that
-arm is green either way. ⛔ The opposite arm is deliberate and is NOT covered by this: on a
-`MISMATCH` / `SPLIT` / `UNVERIFIABLE` reading a `file` that cannot search **fails the run**, and there
-the failing run IS the alert (never dismiss that red).
+the warning for the reason; **no re-run is needed** — the check on that arm is green either way. ⛔
+But the state IS left mis-stated for as long as the search stays unreadable: an alert issue standing
+from a fault that has since healed keeps claiming that fault, because no run can close it. The fix is
+to wait for the search to answer again (the next tick that can see the ledger closes it) — not to close
+the issue by hand, which would assert a resolution nobody observed. ⛔ The opposite arm is deliberate
+and is NOT covered by this: on a `MISMATCH` / `SPLIT` / `UNVERIFIABLE` reading a `file` that cannot
+search **fails the run**, and there the failing run IS the alert (never dismiss that red).
 
 ## 4.5 Local Development — Local Stays Local
 
