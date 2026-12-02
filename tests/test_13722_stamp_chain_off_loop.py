@@ -509,6 +509,7 @@ def _unresolved_submissions(
       three resolve at run time. Both need analysis this walk does not do
       (multiple-inheritance/dynamic-base and instance-attribute tracking), so the leg
       refuses rather than guesses. Friction on a pin, never a silent pass; do not
+      refuses rather than guesses. Friction on a pin, never a silent pass; do not
       "widen the prose" to cover it, and do not re-derive it as a bug.
 
       ⛔ AND THE MODULE-WIDE LEG ACCEPTS ONE SHAPE IT CANNOT GRADE, DECLARED rather than
@@ -521,6 +522,20 @@ def _unresolved_submissions(
       leg — an accepted fail-open, not a claim that the receiver was unknowable — and it
       is declared so a reader does not read "any OTHER receiver resolves against the
       module's classes" as a stronger guarantee than it is.
+
+      ⛔ AND THE LITERAL `self`/`cls` LEG NEVER FALLS BACK TO THAT MODULE-WIDE SET WHEN
+      THERE IS NO ENCLOSING CLASS (round-18 finding, P1, measured GREEN before the
+      fallback was removed): a module-level `self = Holder()` beside a SIBLING class that
+      defines the name resolved through it, while `Holder()` has no such attribute —
+      "SOME class in the file defines it" one scope out from finding 4. Deciding it needs
+      the receiver's type inferred from a module-level assignment, which is the analysis
+      this walk declines everywhere else, so the leg refuses instead. ⛔ AND A METHOD IS A
+      DIRECT STATEMENT OF THE CLASS BODY (round-18 finding 2, P3, measured): a `def`
+      under `if`/`try` inside a class body, or a class attribute holding the callable
+      (`_stamp_chain = _build()`), REDs — the same conditional-binding boundary the
+      module-level leg declares out of scope below, refused for the same reason rather
+      than decided by guessing the branch, and pinned as RED by row (24) so widening it is
+      deliberate.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -720,17 +735,26 @@ def _unresolved_submissions(
                 # `self._stamp_chain` in a MODULE-LEVEL function with a class elsewhere in
                 # the file defining that name was GREEN — the module-wide rule this PR calls
                 # "not resolution", and the shape the PR's OWN measured mutant has
-                # (`_capture_session_impl` has no class path). With no enclosing class the
-                # only legal way `self` resolves is a module-level binding (`self = Holder()`).
+                # (`_capture_session_impl` has no class path). With no enclosing class there
+                # is nothing here that can decide the receiver's type (the module-level
+                # `self = Holder()` binding is not type-inferred — see directly below).
                 owner_class = submission_class.get(id(node))
-                resolves = (name in methods_of_class.get(owner_class, set())
-                            if owner_class is not None
-                            # ⛔ AND THE NAME IS STILL CONSULTED (round-6 finding F2, P3,
-                            # measured): with no enclosing class this leg asked only whether
-                            # `self` is module-bound, so `self = Holder()` beside a class that
-                            # does NOT define `_stamp_chain` was GREEN over an `AttributeError`.
-                            else receiver.id in module_level
-                            and name in class_attrs)
+                # ⛔ WITH NO ENCLOSING CLASS THE LEG REFUSES; IT DOES NOT FALL BACK TO THE
+                # MODULE-WIDE SET (round-18 finding, P1, measured). The fallback used to be
+                # `receiver.id in module_level and name in class_attrs` — which is the very
+                # "SOME class in the file defines that name" rule finding 4 rejected one leg
+                # up: with `self = Holder()` at module scope and a SIBLING class defining
+                # `_stamp_chain`, `Holder` has no such attribute, so the submission raised
+                # `AttributeError` at the caller's argument evaluation while the pin stayed
+                # GREEN (`_unresolved_submissions` → `{}`, measured). Round-6 closed only the
+                # case no class defines the name, which is why that decoy has to be a SECOND
+                # class. Deciding it properly means inferring the receiver's type from a
+                # module-level assignment, and that is exactly the receiver-type analysis this
+                # walk declines for every non-`self` receiver (`holder._stamp_chain` is graded
+                # module-wide by row (2)), so the leg refuses the way it refuses an inherited
+                # method: friction on a pin, never a silent pass.
+                resolves = (owner_class is not None
+                            and name in methods_of_class.get(owner_class, set()))
             else:
                 # A receiver whose type is not statically known (`holder`, `sdk`): the
                 # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
@@ -2683,6 +2707,60 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
     ])
     assert _unresolved_submissions(module_class_bound, {"_stamp_chain"}) == {}
+
+    # (23) …AND WITH NO ENCLOSING CLASS THE `self`/`cls` LEG REFUSES RATHER THAN CONSULTING A
+    #      SIBLING CLASS (round-18 finding, P1, measured GREEN before this row). `self` IS
+    #      module-bound here, and `Other` — a DIFFERENT class — defines the method name, so
+    #      the removed fallback (`receiver.id in module_level` AND the name in the
+    #      module-wide `class_attrs`) resolved it; `Holder()` has no `_stamp_chain`, so the
+    #      submission raised `AttributeError` at the caller's argument evaluation and the
+    #      chain ran nowhere while the pin reported PASS. Row (13) is the case NO class
+    #      defines the name, which is why only a SECOND class can red this. The reddening
+    #      mutant is restoring the fallback (this row goes `{}` and the raise stops firing).
+    module_self_sibling_decoy = _tree([
+        "class Holder:",
+        "    pass",
+        "",
+        "class Other:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "self = Holder()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        module_self_sibling_decoy, {"_stamp_chain"}) == {11: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            module_self_sibling_decoy,
+            ast.unparse(module_self_sibling_decoy),
+            "module-self-sibling-decoy")
+
+    # (24) A METHOD DEFINED UNDER A CONDITIONAL IN A CLASS BODY REDs — DECLARED, NOT WIDENED
+    #      (round-18 finding 2, P3, measured). `methods_of_class` reads the class body's
+    #      DIRECT statements only, so `if flag: def _stamp_chain…` is not a method this walk
+    #      can see, even though it resolves when the branch runs. Widening it needs the
+    #      same branch dataflow the module-level conditional `def` is declared out of scope
+    #      for — and guessing the branch taken is the false-GREEN direction. Pinned as RED so
+    #      that widening it later is a deliberate act (this row reds) and the over-block lives
+    #      where the walk does, not only in a docstring.
+    conditional_method = _tree([
+        "class Impl:",
+        "    if flag:",
+        "        def _stamp_chain(self, point):",
+        f"            {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        conditional_method, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            conditional_method, ast.unparse(conditional_method),
+            "conditional-method")
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
