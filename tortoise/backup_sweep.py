@@ -1410,15 +1410,21 @@ def _backup_graph(
     # 100% loss we cannot quantify — and it must not be read as "steady-0", or
     # the `>0 → 0` guard below is dead for a graph that may have just been
     # wiped.
-    # ⛔ "Present" is not only the COUNT key (#12136 review round 4): a baseline
-    # that carries a usable CENSUS but no `node_count` key demonstrably recorded
-    # content, so its prior total is unreadable rather than absent — absence of
-    # the key is not absence of a baseline. Without the `bool(prev_label_counts)`
-    # arm that shape returned `empty_skipped` on an empty graph with no incident
-    # AND no warning (the unparsable-state gate needs `not prior`), i.e. the one
+    # ⛔ "Present" is not only the COUNT key (#12136 review rounds 4-5): a
+    # baseline that carries a CENSUS but no `node_count` key demonstrably
+    # recorded content, so its prior total is unreadable rather than absent —
+    # absence of the key is not absence of a baseline. Without the census arm
+    # that shape returned `empty_skipped` on an empty graph with no incident AND
+    # no warning (the unparsable-state gate needs `not prior`), i.e. the one
     # silent total wipe left in the class this arm exists to close.
+    #
+    # ⛔ `bool(raw_census)`, not `bool(prev_label_counts)` (#12136 review round
+    # 5): `prev_label_counts` is the USABLE census, so a PRESENT-but-corrupt one
+    # (`["Point"]`, `{"Point": 0}`, `{"Point": null}`) is empty there and the
+    # shape fell back to `steady-0` — silent, unrepaired, and contradicting the
+    # warning's own text. ANY recorded census counts as content, usable or not.
     node_count_unreadable = not node_count_usable and (
-        "node_count" in prior or bool(prev_label_counts))
+        "node_count" in prior or bool(raw_census))
     unusable_fields = (
         node_count_unreadable
         or ("label_counts" in prior and not census_usable))

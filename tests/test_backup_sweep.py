@@ -1838,6 +1838,38 @@ def test_sweep_census_only_baseline_counts_as_present(shared_proj):
         assert inc["detail"]["previous"] is None, inc["detail"]
 
 
+def test_sweep_unusable_census_only_baseline_counts_as_present(shared_proj):
+    """#12136 (review round 5): a CORRUPT census is still a recorded baseline.
+
+    `node_count_unreadable` first keyed the census arm on `prev_label_counts`
+    (the USABLE census), so `{"label_counts": ["Point"]}` with no `node_count`
+    key — a census that is present but uncountable — looked like no baseline at
+    all: an empty sweep returned `empty_skipped` with no incident and no
+    warning, and, since that arm returns before the state write, the corrupt
+    object was never replaced, so the graph was skipped silently on every later
+    sweep as well. `raw_census` (truthy for any recorded census, usable or not)
+    is what "the baseline recorded content" means.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"label_counts": ["Point"]}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", (
+            res["results"]["team_x"])
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+
+
 def test_sweep_empty_graph_with_no_baseline_stays_silent(shared_proj):
     """The ABSENT case must stay `empty_skipped` (the corruption fix must not
     turn every brand-new org into an incident)."""
