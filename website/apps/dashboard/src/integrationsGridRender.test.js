@@ -38,17 +38,19 @@ import { enclosingDeclarationName, jsxElementsNamed, parseModule } from './wizar
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // ⛔ EVERY MOUNT AND ELEMENT-BEHAVIOUR LITERAL below is matched against
-// `mainCode`, never `src` — a JSX comment quoting a mount or a `<ul>` satisfies a
-// raw match, so a raw pin certifies a tree with no such node in it at all
-// (#14960; the wizard branch and the archived mount converted in cycle 2, the
-// sr-only region and the grid in cycle 3). THREE raw readers survive on purpose,
-// and they are named here rather than left to be rediscovered:
+// `mainCode`, never `src` — a JSX comment quoting a mount, a `<ul>` or an `<img>`
+// satisfies a raw match, so a raw pin certifies a tree with no such node in it
+// (#14960; converted one class at a time as reviews found them: the mounts in
+// cycles 1-2, the sr-only region and the grid in cycle 3, the logo branch, the
+// Show-more gate, the dialog autoFocus pair and the fail-closed default in
+// cycle 4). EXACTLY THREE raw readers survive, and they are named rather than
+// left to be rediscovered:
 //   * `doneBranch()` — it bounds itself on the `⛔ ARCHIVED` marker, which IS
 //     comment text; stripping first would delete the bound;
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
 //     fail-closed side there (a comment containing `of 4:` trips it);
-//   * the dialog-contract block's `src.match` arms, which assert on the same
-//     component and are converted with the rest when they next need touching.
+//   * `parseModule(src)` — that one is an AST, not a text match: a JSX comment
+//     parses to `JSXEmptyExpression`, never a `JSXElement`.
 const mainCode = stripComments(src)
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
@@ -148,12 +150,20 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   assert.doesNotMatch(src, /of 4:/, 'no "of 4" literal may survive the renumber')
   assert.match(mainCode, /setWizardStepAnnounce\(wizardStepAnnouncement\(wizardStep,/,
     'the announcement is the one derived helper (count from WIZARD_STEPS)')
-  assert.match(mainCode, /<span className="sr-only" role="status" aria-live="polite">\{wizardStepAnnounce\}<\/span>/,
+  // Whitespace-tolerant on purpose (#14960 cycle 4): the exact single-line form
+  // reddened a prettier reflow and an added `aria-atomic="true"`, i.e. it graded
+  // SPELLING. The mount pins 40 lines below tolerate both; so does this.
+  assert.match(mainCode,
+    /<span\s+className="sr-only"\s+role="status"\s+aria-live="polite"[^>]*>\s*\{wizardStepAnnounce\}\s*<\/span>/,
     'the sr-only region still renders the announced string')
 })
 
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
-  assert.match(mainCode, /<ul className="integrations-grid" aria-label="Memory sources">/,
+  // …and whitespace/prop-tolerant for the same reason: `<ul` + its two STATIC
+  // attributes, not one exact line, so a reflow or an added attribute is not a
+  // corpse (a reflowed `<ul>` reddened the same three rows a DELETED grid does).
+  assert.match(mainCode,
+    /<ul\s+className="integrations-grid"[^>]*\baria-label="Memory sources"/,
     'the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
@@ -217,7 +227,7 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   assert.match(src,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
-  assert.match(src, /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
+  assert.match(mainCode, /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
     'initial focus moves into the dialog (Close autoFocuses, #3513)')
   // #3514 review P2: the recorded/failed controls do NOT get focus from
   // `autoFocus` — React fires that only on MOUNT, and the failed branch
@@ -237,10 +247,10 @@ test('#3513: the bound is enforced and the expansion resets per open', () => {
   // #14918 review cycle 4: the call also carries the per-mount `exclude` now,
   // because THIS group (not `orderedTiles`, whose coming-soon arm the page
   // discards) is what the grid renders — the exclusion has to reach it here.
-  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
+  assert.match(mainCode, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
     'the group is bounded, and carries the same per-mount exclusion as the shipped arm')
-  assert.match(src, /comingSoon\.overBound && \(/, 'Show more renders only when it reveals something')
-  assert.match(src, /const closeComingSoon = \(\) => \{\s*setComingSoonKey\(null\)\s*setComingSoonExpanded\(false\)/,
+  assert.match(mainCode, /comingSoon\.overBound && \(/, 'Show more renders only when it reveals something')
+  assert.match(mainCode, /const closeComingSoon = \(\) => \{\s*setComingSoonKey\(null\)\s*setComingSoonExpanded\(false\)/,
     'the expanded state resets on close (per-open, never persisted)')
 })
 
@@ -340,7 +350,7 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // component default must not be 'settings', which would publish the manual
   // path from every undeclared mount — and, since #3514, would also attribute an
   // undeclared mount's demand click to a Settings screen it never rendered
-  assert.match(src, /\bsurface = DEMAND_SURFACE_WIZARD,/,
+  assert.match(mainCode, /\bsurface = DEMAND_SURFACE_WIZARD,/,
     "the component default is the WIZARD surface — fail closed")
 })
 
@@ -349,9 +359,13 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
   // integrationsGrid.test.js pins that contract. The render used to print a
   // literal '?' and discard `src`, so the first brand kit to land would show an
   // unexplained question mark where the mark belongs.
-  const start = src.indexOf("mark.kind === 'logo'")
+  // ⛔ `mainCode`: this slice asserts on an ELEMENT (`<img … src={mark.src}>`), so a
+  // JSX comment quoting it satisfied the raw slice while the tree rendered the text
+  // fallback — the regression the row exists to catch (#14960 cycle 4, measured).
+  // Both anchors are code, so they index the stripped text unchanged.
+  const start = mainCode.indexOf("mark.kind === 'logo'")
   assert.ok(start > -1, 'the tile mark must branch on the logo descriptor')
-  const mark = src.slice(start, src.indexOf('integration-tile-body', start))
+  const mark = mainCode.slice(start, mainCode.indexOf('integration-tile-body', start))
   assert.match(mark, /<img className="integration-mark" src=\{mark\.src\}/,
     'the logo branch must render mark.src')
   assert.doesNotMatch(mark, /'\?'/, "no literal '?' may replace the logo")

@@ -201,8 +201,9 @@ export function jsxElementsNamed(root, tag) {
  * and `const Name = (props) => …` — resolve, so a benign refactor between them
  * cannot redden a pin that is not about spelling. ⛔ MEASURED, so the claim stays
  * checkable: `main.jsx` declares all 18 of its top-level components with
- * `function Name(props)` and has ZERO capitalised arrow/function-expression
- * declarators, so the arrow arm is not exercised by main.jsx today — it is pinned
+ * `function Name(…)` (the parameter shapes vary — `({…})` ×14, `(props)` ×3,
+ * `()` ×1) and it has ZERO capitalised arrow/function-expression declarators, so
+ * the arrow arm is not exercised by main.jsx today — it is pinned
  * directly in `wizardRenderedCopy.test.js`'s lifted-helper case. A node inside a
  * NESTED helper still resolves to the enclosing top-level component, while a
  * helper lifted to module scope resolves to itself (the corpse shape).
