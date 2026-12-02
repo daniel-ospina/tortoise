@@ -1171,13 +1171,15 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     reading = purged.get("record_only_reading")
     assert reading, f"a record-only row published no retention reading: {purged}"
     assert "RETENTION" in reading and "graph_min_seq" in reading, reading
-    # ⛔ THE NUMBER IT PRINTS IS THE VERDICT'S OWN `graph_min_seq`, AND IT IS PINNED
-    # AS A VALUE (review round 23, P2) — a reading that names the record's minimum
-    # instead is false in exactly the purge case it is offered for, because every
-    # extra row is IN the record. The DIRECTION of each path's claim is pinned by
-    # the assertions below, which is where round-5 review moved it: naming one
-    # instrument (`first_seq`) here would re-introduce the absolute the round-5 cut
-    # removed, since `purge_expired` can leave an absence above that number.
+    # ⚠️ THIS LEG PINS PRESENCE, NOT PROVENANCE (round-8 review, F1). It reads as if
+    # it proved the number is the GRAPH's minimum, but the graph's minimum and the
+    # record's are BOTH `1` on this population (`graph [a@1]` vs `record [a@1, b@2]`),
+    # so an implementation that used the RECORD's minimum satisfies it unchanged —
+    # the exact inversion `record_span`'s minimum produces. The provenance is pinned
+    # where the two minima DIFFER: the `purged_prefix` leg below (graph `5,6` vs
+    # record `1..6`, asserting the field AND the rendered `(5)`). Naming one
+    # instrument here instead would re-introduce the absolute the round-5 cut removed,
+    # since `purge_expired` can leave an absence above that number.
     assert purged["graph_min_seq"] == 1, purged
     # ⛔ `purge_expired` deletes on `ts`, not `seq`, and a caller-supplied `ts` need
     # not agree with `seq` order — so the reading must NOT promise that a purge
