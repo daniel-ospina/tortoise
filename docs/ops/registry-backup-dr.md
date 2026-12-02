@@ -1023,7 +1023,13 @@ no `label_breaches` key, so the field to read follows the trigger.)
 `EpMeta` / `GraphEventMeta` / `TeamMeta` — labels the current counting predicate
 excludes outright — is provably an artefact of a pre-#8595 baseline, so the
 archive is kept and the baseline advances instead of firing
-(`label_drift_structural_migrated`). ⚠️ **The remaining legacy instances still
+(`label_drift_structural_migrated`). Two log lines trace it, and they are not
+interchangeable: a `NOT accused this sweep` line fires at DETECTION (before the
+outcome is decided), and only an accepted sweep — which falls through to the
+state write — logs `archive kept, baseline advances`. On a MIXED breach (a
+content label falls in the same sweep) the sweep **fires**: the archive is
+deleted, the baseline does not advance, and the only line is the detection one.
+⚠️ **The remaining legacy instances still
 RECUR:** a keyed `Meta` marker is a MIXED label (it may have been real content)
 and is deliberately **not** migrated, so such a baseline reads `n → 0` beneath
 the floor. This is **not a single fire**: the sweep returns before it writes

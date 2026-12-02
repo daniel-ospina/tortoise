@@ -1692,10 +1692,19 @@ def _backup_graph(
                 structural_breaches, breaches = _split_structural_label_breaches(
                     breaches)
                 if structural_breaches:
+                    # ⛔ DETECTION only. This line runs BEFORE `if breaches:`
+                    # decides the outcome, so it must not claim the migration
+                    # happened: on a MIXED breach a content label fires, the
+                    # archive is deleted and the baseline does NOT advance —
+                    # claiming "archive kept, baseline advances" there would
+                    # invert the operator's signal in exactly the sweep where
+                    # the archive is destroyed (review P2). The accept path
+                    # logs the migration below.
                     logger.warning(
                         "per-label drift on %s/%s names labels the CURRENT "
                         "content predicate excludes (%s) — pre-#8595 baseline, "
-                        "migrated: archive kept, baseline advances",
+                        "NOT accused this sweep (they leave the baseline only "
+                        "if this sweep is accepted)",
                         org_id, graph_id,
                         ", ".join(sorted(structural_breaches)))
         if breaches:
@@ -1780,6 +1789,17 @@ def _backup_graph(
                 "per-label drift on %s/%s is explained by a stamped onboarding "
                 "repair — accepted, baseline advances: %s",
                 org_id, graph_id, explained_breaches)
+
+    # ── #12136 (1): the sweep reached here, so EVERY guard passed and the
+    # archive is kept — the structural entries this baseline carried are now
+    # genuinely migrated (they leave with the state write below). Logged HERE,
+    # not at detection, because a mixed breach fires instead and must not
+    # announce a migration it did not perform (review P2).
+    if structural_breaches:
+        logger.warning(
+            "per-label drift on %s/%s: migrated %s — pre-#8595 bookkeeping "
+            "left with the baseline; archive kept, baseline advances",
+            org_id, graph_id, ", ".join(sorted(structural_breaches)))
 
     # ── #2319 geo-mirror (env-guarded second-store copy): an ACCEPTED
     # archive (every guard passed) is copied to the mirror store and

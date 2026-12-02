@@ -1462,7 +1462,8 @@ def test_sweep_legacy_baseline_structural_label_breach_is_migrated(shared_proj):
         assert len(list_backups(store, "team_x", "default")) == 2
 
 
-def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(shared_proj):
+def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(
+        shared_proj, caplog):
     """#12136 (1): the migration must not MASK a real drop that lands in the
     same sweep.
 
@@ -1507,6 +1508,12 @@ def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(shared_pr
         assert "label_breaches_structural" not in inc["detail"]["label_breaches"]
         # A fire still deletes its archive and does NOT advance the baseline.
         assert list_backups(store, "team_x", "default") == []
+        # …and the log must not say otherwise: the detection line runs before
+        # this outcome is decided, so the "migrated / archive kept / baseline
+        # advances" claim belongs to the accept path only (review P2). Without
+        # the split, this sweep logged a migration while deleting the archive.
+        assert not [r for r in caplog.records
+                    if "archive kept, baseline advances" in r.getMessage()]
 
 
 def test_sweep_legacy_meta_label_breach_still_fires(shared_proj):
@@ -1565,7 +1572,8 @@ def test_sweep_stamps_label_counts_provenance(shared_proj):
             state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"]
 
 
-def test_sweep_unusable_provenance_stamp_reads_as_legacy(shared_proj):
+def test_sweep_unusable_provenance_stamp_reads_as_legacy(shared_proj,
+                                                          caplog):
     """#12136 (review P3): a stamp the code cannot USE must read as LEGACY —
     never grant the blanket definition-change reprieve.
 
@@ -1598,6 +1606,11 @@ def test_sweep_unusable_provenance_stamp_reads_as_legacy(shared_proj):
         assert org_res["status"] == "backed_up", org_res
         assert set(org_res["label_drift_structural_migrated"]) == {"EpMeta"}, org_res
         assert "label_drift_provenance_changed" not in org_res, org_res
+        # The counterpart of the mixed-breach assertion: on the ACCEPT path the
+        # migration really happened, so the log says so (review P2 — the claim
+        # moved here from the detection site, which fires before the outcome).
+        assert [r for r in caplog.records
+                if "archive kept, baseline advances" in r.getMessage()]
 
 
 def test_sweep_non_dict_state_fields_do_not_error(shared_proj):
