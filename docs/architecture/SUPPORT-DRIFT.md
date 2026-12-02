@@ -360,10 +360,18 @@ says *"nothing moved"* while the business changed.
    the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2004-2007`, applied as a WHERE predicate at
    `ep.py:2102`), so nothing is logged, nothing is recorded, and the edge is never returned — a stronger silence
    than the operator path, which is why the reading must report the finding rather than infer health from the
-   absence of a record. So the propagation does not merely stop — **it stops silently, and the node keeps
-   reporting a plausible status**. ⛔ **This bites the case that matters most:** the commitment-state family this
-   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is exactly the family whose nodes **go EP-dead once
-   ended** — so a superseded goal in the middle of a chain **freezes the fall silently**. A reader must therefore
+   absence of a record. ⛔ **And one stage earlier there is no strip to record at all:** Batch 1's discovery
+   `WHERE` already drops an **ended operator** — and an ended target — before any factor is assembled (`live_o` /
+   `live_c` = `_live_only`, `ep.py:2025-2028`), so the operator never enters `op_info`, no `degenerate` or
+   `source_stripped` branch is ever reached, and there is **no `_last_skipped_factors` record and no warning** — the
+   *target* end this item's own headline names vanishes with no trace of either kind. So the propagation does not
+   merely stop — **it stops silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case
+   that matters most:** the commitment-state family this
+   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is the family whose nodes **go EP-dead once
+   ended** — so a superseded goal in the middle of a chain **freezes the fall silently**. ⚠️ **"Exactly" would
+   be wrong in the other direction too:** the vocabulary this arm applies is the **Point** family's
+   (`ep.py:2292-2295`, `live.py:97-98`), so a `retracted`/`superseded` `:Point` input is equally EP-dead — the
+   check must read the ending axes on **every** node in the chain, not on the Objects alone. A reader must therefore
    treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
    moved"*.
 2. **The arrow must be wired as the SOURCE, and must flow the right way.** An `IMPL` is operator-mediated and
@@ -374,8 +382,10 @@ says *"nothing moved"* while the business changed.
    bidirectional, and **every** input edge carries an `idx`, the `source_stripped` guard drops the whole factor
    rather than renumber a live target into the source slot and invert the arrow (`ep.py:2348-2369`). ⛔ **All
    three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s absent-direction default, the shape a
-   bare `create_operator("IMPL", src, targets)` writes — has no direction to invert and simply renumbers 2-of-3
-   live inputs: it runs, with **no record at all**. And **one** legacy `idx`-less input edge stands the guard down
+   bare `sdk._create_operator("IMPL", src, targets)` writes (`create_operator` is **retired** on the SDK surface —
+   `sdk_retired.py:249` → `link_entities` — and the private writer, `sdk.py:29295-29299`, is what actually lands
+   it) — has no direction to invert and simply renumbers 2-of-3 live
+   inputs: it runs, with **no record at all**. And **one** legacy `idx`-less input edge stands the guard down
    entirely, so the factor RUNS with a survivor renumbered into the source slot (`audit.py`'s measured note: 3
    confidences, no skip record) — the silent inversion the guard exists to prevent, on exactly the pre-existing
    graphs this section addresses. ⛔ **And the `direction` token must itself carry the chain**, because its two
