@@ -114,23 +114,26 @@
 // revision of this note pointed there and was wrong).
 //
 // ⛔ WHY NOT JUST MASK THE LITERALS: because these callers assert on text that IS
-// literal in correct code — the four `id="settings-…-heading"` home pins
-// (`overviewSettings.test.js:331-334`) and `cardsBlock`'s container anchor,
-// `const CARDS_OPEN = '<div className="cards">'` (`:68`, located by `indexOf` at
-// `:85`). Masking turns every one of those into a miss with the markup intact
-// (measured). ⚠️ The pins that read JSX EXPRESSION CONTAINERS
-// (`'SetupGuideCard state={state} loading={loading}'`, `OverviewConnectionCard
-// state={onboarding}`) are NOT in that set — they contain no literals, so a mask
-// would leave them working and would blank a decoy; they need no exemption. The
-// in-place mechanism that could close the literal hole is
-// `jsxSourceProbe.js::extractAll` (masks literal BODIES, drops a match that STARTS
-// inside one); it is not adopted here because of the FIVE anchors above — the four
-// `id="settings-…-heading"` pins AND `cardsBlock`'s `CARDS_OPEN`. (Dropping
-// `CARDS_OPEN` from that set is not a detail: a lane that exempts only the four
-// adopts the mask and reds `cardsBlock` FIRST at `assert.ok(ovStart > -1 &&
-// setStart > -1)` — `SETTINGS_SECTION` carries the literal `'settings'` — and then,
-// past that, at `assert.ok(open > -1)` for `CARDS_OPEN`. Both with the markup
-// intact, so the failure names a literal rather than a missing element.)
+// literal in correct code, so a WHOLESALE literal mask turns their anchors into
+// misses with the markup intact. Measured with `jsxSourceProbe.js::maskLiterals`
+// over this module's output on `main.jsx`: the four `id="settings-…-heading"` home
+// pins (`overviewSettings.test.js:331-334`) miss, `cardsBlock`'s
+// `CARDS_OPEN = '<div className="cards">'` (`:68`) misses, and so do the
+// `SETTINGS_SECTION` / `PROFILE_SECTION` (`:39-40`) / `KEYS_SECTION` /
+// `GRAPHS_SECTION` (`:44-45`) slice bounds — the measured count is **9** missing
+// anchors, so an exemption list written from any shorter reading of it still reds
+// a correct tree. ⚠️ The pins that read
+// JSX EXPRESSION CONTAINERS (`'SetupGuideCard state={state} loading={loading}'`,
+// `OverviewConnectionCard state={onboarding}`) DO survive a mask and need no
+// exemption.
+//
+// ⚠️ The mechanism that could close the literal hole is a DIFFERENT one, and the
+// measurement above is not evidence against it: `jsxSourceProbe.js::extractAll`
+// matches on RAW text and drops only a match that STARTS inside a literal — these
+// anchors start in code, so it resolves all of them. That is why it is the shape
+// #14989 proposes, not a wholesale mask. It is not adopted in this PR because the
+// census has to keep serving the `id=…`/`cardsBlock` assertions above, and
+// converting those is #14989's own scope, not this PR's.
 //
 // ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY. `captureRowsDom.test.jsx`
 // renders `HarnessStatusCard` with fabricated props, mentions `MemorySources`
