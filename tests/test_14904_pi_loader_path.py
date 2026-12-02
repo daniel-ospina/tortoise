@@ -1399,3 +1399,58 @@ def test_PI_CODING_AGENT_DIR_is_honoured(project, tmp_path, monkeypatch):
     # A `~`-rooted value is expanded, as pi expands it.
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/elsewhere-agent")
     assert mcp_selfcheck._pi_agent_dir() == home / "elsewhere-agent"
+
+
+def test_the_EXTENSION_base_layer_stays_HOME_LITERAL_under_the_env_var(
+        project, tmp_path, monkeypatch):
+    """`mcp-client` reads `<homedir>/.pi/agent/.mcp.json`; only the built-in follows the env.
+
+    ⛔ THE FALSE GREEN THIS CLOSES (review round 22): resolving EVERY `~/.pi/agent/...`
+    through `getAgentDir()` made `--scope user` write `<agentDir>/.mcp.json`, which
+    mcp-client never reads (its base is home-literal — `grep -c PI_CODING_AGENT_DIR
+    index.ts` → 0) and the built-in does not read either. The verdict was `ok` about a
+    file no loader opens.
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)
+    agent = tmp_path / "custom-agent"
+    # ⛔ INSTALL IT IN THE ENV-NAMED ROOT: with `PI_CODING_AGENT_DIR` set, pi loads user
+    # extensions from `<agentDir>/extensions`, so a copy under `~/.pi/agent/extensions`
+    # would not be loaded by pi and must not be credited here either.
+    (agent / "extensions" / "mcp-client").mkdir(parents=True)
+    (agent / "extensions" / "mcp-client" / "index.ts").write_text("// e\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+
+    # The built-in's layers DO follow the env var…
+    assert mcp_selfcheck._resolve_layer("~/.pi/agent/mcp.json") == agent / "mcp.json"
+    # …and the extension's does NOT.
+    assert mcp_selfcheck._resolve_layer("~/.pi/agent/.mcp.json") == (
+        home / ".pi" / "agent" / ".mcp.json")
+
+    result = harness_onboard.write_config("pi", project, scope="user")
+    wrote = " ".join(result.wrote)
+    assert str(home / ".pi" / "agent" / ".mcp.json") in wrote, (
+        f"mcp-client reads the HOME-literal base layer: {result.wrote}")
+    assert str(agent / ".mcp.json") not in wrote, (
+        f"no loader reads <agentDir>/.mcp.json: {result.wrote}")
+
+
+def test_the_CAPTURE_seam_follows_the_env_agent_dir(project, tmp_path, monkeypatch):
+    """`onboard`'s capture/volunteer extensions land where pi loads extensions from.
+
+    ⛔ The contract hardcoded `.pi/agent/extensions`, so with `PI_CODING_AGENT_DIR` set
+    `onboard` reported the seam installed while the env-named agent dir stayed empty and
+    pi never loaded it.
+    """
+    from tortoise import hook_install
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+    agent = tmp_path / "custom-agent"
+    agent.mkdir(parents=True)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    rel = hook_install._pi_artifact_contract().root_relpath
+    assert (Path.home() / rel).resolve() == (agent / "extensions").resolve(), rel
+
+    # UNSET → the default root, unchanged.
+    monkeypatch.delenv("PI_CODING_AGENT_DIR")
+    assert (Path.home() / hook_install._pi_artifact_contract().root_relpath) == (
+        home / ".pi" / "agent" / "extensions")

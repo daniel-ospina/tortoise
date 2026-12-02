@@ -899,6 +899,20 @@ class ArtifactContract:
     volunteer_source: Path | None = None
 
 
+def _pi_extensions_relpath() -> Path:
+    """`getAgentDir()/extensions` as a relpath that expands to it (honours the env var)."""
+    agent = Path.home() / ".pi" / "agent"
+    try:
+        from tortoise.mcp_selfcheck import _pi_agent_dir
+    except Exception:            # pragma: no cover - import cycle would be a bug, not a path
+        return Path(".pi") / "agent" / "extensions"
+    resolved = _pi_agent_dir()
+    try:
+        return resolved.relative_to(Path.home()) / "extensions"
+    except ValueError:
+        return resolved / "extensions"      # outside home: an absolute install path
+
+
 def _pi_artifact_contract() -> ArtifactContract:
     """Pi's seam — the TypeScript extension installed at
     ``~/.pi/agent/extensions/tortoise-capture.ts`` (#3575)."""
@@ -912,7 +926,12 @@ def _pi_artifact_contract() -> ArtifactContract:
         harness="pi",
         source=Path(__file__).resolve().parent / "pi-hooks" / PI_EXTENSION_NAME,
         install_name=PI_EXTENSION_NAME,
-        root_relpath=Path(".pi") / "agent" / "extensions",
+        # ⛔ pi's extension root is `join(getAgentDir(), "extensions")`, so
+        # `PI_CODING_AGENT_DIR` moves it (`dist/config.js::getAgentDir`). A hardcoded
+        # `.pi/agent/extensions` installed the seam where pi does not look — `onboard`
+        # reported it installed while the env-named agent dir stayed empty. `.relative_to`
+        # of the resolved dir gives the relpath whose expansion is that dir.
+        root_relpath=_pi_extensions_relpath(),
         volunteer_source=(Path(__file__).resolve().parent / "pi-hooks"
                           / PI_VOLUNTEER_EXTENSION_NAME),
     )

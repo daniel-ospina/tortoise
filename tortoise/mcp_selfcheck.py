@@ -347,9 +347,25 @@ def _pi_agent_dir() -> Path:
 
 
 def _resolve_layer(rel: str) -> Path:
-    """A declared layer path, with `~` expanded and pi's agent dir honoured."""
+    """A declared layer path, resolved the way ITS OWN loader resolves it.
+
+    ⛔ TWO LOADERS, TWO AGENT-DIR RULES, AND ONE HELPER MUST NOT BLUR THEM. pi's BUILT-IN
+    loader reads `join(getAgentDir(), "mcp.json")` — so `PI_CODING_AGENT_DIR` moves it.
+    The `mcp-client` EXTENSION does not: its base layer is
+    `join(homedir(), ".pi", "agent", ".mcp.json")` with a LITERAL home and no mention of
+    the env var (`grep -c PI_CODING_AGENT_DIR index.ts` → 0). Resolving the extension's
+    `.mcp.json` through `_pi_agent_dir()` made `--scope user` write
+    `<agentDir>/.mcp.json`, which mcp-client never reads and the built-in does not read
+    either — a green verdict about a file no loader opens (#14904, review round 22).
+
+    The two rels are distinguishable by NAME (`mcp.json` = built-in, `.mcp.json` =
+    extension), which is what this keys on.
+    """
     if rel.startswith("~/.pi/agent/"):
-        return _pi_agent_dir() / rel[len("~/.pi/agent/"):]
+        name = rel[len("~/.pi/agent/"):]
+        if name == TIER_FIELD_EXTENSION_FILE:
+            return Path.home() / ".pi" / "agent" / name
+        return _pi_agent_dir() / name
     if rel.startswith("~"):
         return Path.home() / rel[1:].lstrip("/")
     return Path(rel)
@@ -375,6 +391,10 @@ def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
             files.insert(0, base / ".pi" / "settings.json")
     return tuple(files)
 
+
+#: The base-layer file name the `mcp-client` EXTENSION reads (home-literal, NOT the
+#: agent dir — see `_resolve_layer`).
+TIER_FIELD_EXTENSION_FILE = ".mcp.json"
 
 #: pi's SAVED project-trust decisions — a JSON object mapping a CANONICAL directory
 #: path to `true`/`false` (`docs/security.md` §"Project trust"). ⛔ The store is READ,
