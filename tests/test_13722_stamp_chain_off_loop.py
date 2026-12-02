@@ -464,13 +464,14 @@ def _unresolved_submissions(
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, an import, an assignment), or by a
       `def` in the SAME lexical scope that appears BEFORE the submission, or by a
-      `def` in an ENCLOSING function/class scope (a closure cell, reachable at call
-      time regardless of line order). ⛔ "Bound somewhere in the file" is not a
-      resolver (review finding 1, P2, measured): a `def` nested inside ANOTHER
-      method is inside a class body, and a `def` in a CLASS body binds only in that
-      class's namespace — neither resolves a bare name used elsewhere, so both are
-      `NameError` at the submission site and both RED here. ⛔ AND NEITHER IS
-      "SOMEWHERE IN THE SAME SCOPE" (finding 3, P3, measured): a `def` textually
+      `def` in an ENCLOSING FUNCTION scope (a closure cell, reachable at call time
+      regardless of line order). ⛔ A CLASS SCOPE IS NOT ONE OF THOSE (round-7
+      finding, measured): a `def` nested inside ANOTHER method binds in that
+      METHOD's local scope, and a `def` in a CLASS body binds only in that CLASS's
+      namespace — a bare name at a submission elsewhere sees neither, so both are
+      `NameError` at the submission site and both RED here. ⛔ "Bound somewhere in
+      the file" is not a resolver (review finding 1, P2, measured), and neither is
+      "somewhere in the same scope" (finding 3, P3, measured): a `def` textually
       AFTER the submission in the same scope is a local the compiler has already
       claimed, so the earlier reference raises `UnboundLocalError` inside the
       worker. ⛔ AND THE LEG IS A PREFIX, NOT AN EQUALITY (finding 5, P2, measured):
@@ -2368,6 +2369,18 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(module_self, {"_stamp_chain"}) == {
         10: "self._stamp_chain"}
+
+    # (14) THE `module_level` LEG HAS A REDDENING MUTANT AT LAST (round-6/7 note, uncovered
+    #      leg). A name bound by a module-level IMPORT resolves a bare-name submission — and
+    #      dropping `module_level` from the bare leg turns this row RED, so that leg is no
+    #      longer pinned by nothing.
+    imported_chain = _tree([
+        "from somewhere import _stamp_chain",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(imported_chain, {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
