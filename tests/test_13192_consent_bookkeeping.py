@@ -271,6 +271,18 @@ _CLAUSE_BREAK = re.compile(
 #: `but`/`so` did: each introduces a new assertion.
 #: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
 #: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
+#: ⛔ A FRONTED STATE CLAIM BELONGS TO ITS ARM (#14969 review round 25, P1). Each arm's
+#: window began AT its own label, so the passive voice of the same sentence — `the issue
+#: is left OPEN by a failure BEFORE the close`, `the state is left UNVERIFIED by a close
+#: whose RESPONSE did not confirm it`, `with the state CLOSED, a failure AFTER a close …`
+#: — was outside the window and went ungraded, while the pin reported the arm as stating
+#: no state at all. Three content-identical rewrites, three reds (measured). The window is
+#: therefore widened to include what INTRODUCES the arm. 80 characters is measured, not
+#: chosen: a fronted adverbial of this size sits ~20-40 characters before the label, and
+#: the previous arm's own state claim is 250+ characters back, so the lookbehind cannot
+#: reach a sibling's state (which is the false-red this bound exists to prevent).
+_FRONTING_WINDOW = 80
+
 #: ⛔ THE ARM LABELS — ONE DEFINITION EACH (#14969 review round 24, P1). A selector is
 #: not a pin on the ARTICLE: `a failure BEFORE a close` and `the close whose RESPONSE did
 #: not confirm it` are grammar-only edits of the live text, and pinning `the`/`a` refused
@@ -365,7 +377,12 @@ def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
     offenders: list[str] = []
     for ln in _streams(done).splitlines():
         stripped = ln.lstrip()
-        if stripped.startswith("::") and not stripped.startswith(_benign_headings):
+        # ⛔ A COMMAND NAME IS COMPARED ORDINAL-IGNORECASE BY THE RUNNER (#14969 review
+        # round 25, P2): `::WARNING::` is the same command as `::warning::`, so a recased
+        # name is a correct artifact and must not red eight pins. The declared trade
+        # ("any command this list has never heard of reddens") is unchanged — an
+        # UNKNOWN command still reddens; only the case of a KNOWN one stopped mattering.
+        if stripped.startswith("::") and not stripped.lower().startswith(_benign_headings):
             offenders.append(ln)
         elif not stripped.startswith("::") and _LEGACY_ERROR_RE.search(ln):
             # ⛔ GRADE THE GRAMMAR, NOT A SPELLING (#14969 review round 23, P2).
@@ -587,7 +604,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # warning. A substring test would accept it, which leaves the one signal an
         # operator sees unpinned (measured as a reviewer mutant).
         warnings = [ln for ln in _streams(done).splitlines()
-                    if ln.lstrip().startswith("::warning::")]
+                    if ln.lstrip().lower().startswith("::warning::")]
         assert len(warnings) == len(TITLES), (
             f"expected one warning per unresolved title ({len(TITLES)}), got "
             f"{len(warnings)}: {warnings}")
@@ -607,7 +624,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
         warnings = [ln for ln in _streams(done).splitlines()
-                    if ln.lstrip().startswith("::warning::")]
+                    if ln.lstrip().lower().startswith("::warning::")]
         assert len(warnings) == 1, (
             f"expected exactly ONE warning (the one title whose search failed), got "
             f"{len(warnings)} — a sticky rc carries a failure onto a title that "
@@ -648,7 +665,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # diagnostic itself lied (measured: three tests red).
         _AFTER_LABEL = re.compile(r"after\s+(?:(?:the|a)\s+)?close", re.I)
         after = [ln for ln in _streams(done).splitlines()
-                 if ln.lstrip().startswith("::warning::") and _AFTER_LABEL.search(_plain(ln))]
+                 if ln.lstrip().lower().startswith("::warning::") and _AFTER_LABEL.search(_plain(ln))]
         assert len(after) == len(TITLES), (
             f"expected one AFTER-a-close warning per title ({len(TITLES)}), got "
             f"{len(after)}: {after}")
@@ -656,6 +673,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _am is not None, (
             f"the AFTER-close arm is no longer identifiable in the warning: {after[0]!r}")
         text = _plain(after[0])[_am.end():]
+        #: the same window, extended to what introduces the arm (see `_FRONTING_WINDOW`)
+        _text_state = _plain(after[0])[max(0, _am.start() - _FRONTING_WINDOW):]
         # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
         # Every other arm was graded for this — the AT segment, its bracket forms, the
         # skip arm — and the AFTER arm was graded only on its record/remedy families, so
@@ -678,7 +697,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # cannot match inside `unresolved`, so the term that was supposed to catch the
         # fold-back caught nothing and refused true text instead (measured both ways).
         assert not unnegated_state_terms(
-            text, r"open|opened|pending|await\w*|unresolved"), (
+            _text_state, r"open|opened|pending|await\w*|unresolved"), (
             "the AFTER-close clause claims a ledger STATE (OPEN/unresolved) — the close "
             "LANDED here, so the state is correct and only the RECORD is defective; "
             f"'still OPEN' sends the operator to wait for what cannot happen: {text!r}")
@@ -693,7 +712,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # This arm is reached only after `#${n} was CLOSED` (`auto-file-issue.sh:396`),
         # so CLOSED is the state it must STATE. The positive half is what closes the
         # gap: the shared predicate, not a third grader.
-        after_state = unnegated_state_terms(_plain(text))
+        after_state = unnegated_state_terms(_text_state)
         assert "closed" in after_state, (
             "the AFTER-a-close arm no longer states the state a LANDED close leaves "
             f"(CLOSED) — an operator told OPEN/UNVERIFIED waits for a tick that cannot "
@@ -893,7 +912,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # (The arm labels are module-level `_BEFORE_LABEL`/`_AT_LABEL`, so this selector
         # and the locator below cannot disagree — #14969 review round 24, P1.)
         before = [ln for ln in _streams(done).splitlines()
-                  if ln.lstrip().startswith("::warning::") and _BEFORE_LABEL.search(_plain(ln))]
+                  if ln.lstrip().lower().startswith("::warning::") and _BEFORE_LABEL.search(_plain(ln))]
         assert len(before) == len(TITLES), (
             f"expected one pre-close warning per title ({len(TITLES)}), got "
             f"{len(before)}: {before}")
@@ -907,7 +926,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # comment declared. Each arm is located by its own label.
         _bm = _BEFORE_LABEL.search(low_all)
         _cm = _AT_LABEL.search(low_all)
-        start = _bm.start() if _bm else -1
+        # ⛔ `- _FRONTING_WINDOW`: a state FRONTED before the label belongs to this arm
+        # (#14969 review round 25, P1) — `the issue is left OPEN by a failure BEFORE the
+        # close …` was ungraded and reported as stating no state (measured).
+        start = max(0, _bm.start() - _FRONTING_WINDOW) if _bm else -1
         end = _cm.start() if _cm else -1
         assert start != -1 and end > start, (
             f"the pre-close arm is no longer delimited where this pin reads it: {before[0]!r}")
@@ -1063,7 +1085,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
         warns = [ln for ln in _streams(done).splitlines()
-                 if ln.lstrip().startswith("::warning::")]
+                 if ln.lstrip().lower().startswith("::warning::")]
         assert warns, "no warning on the resolve-failure path at all"
 
         # ⛔ Judged on the AT-the-close CLAUSE, not on the whole string: "unverified"
@@ -1091,7 +1113,18 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the AT arm is no longer TERMINATED where this pin reads it — without the "
             "end delimiter `at` silently spans the AFTER arm and every later warning, so "
             f"this pin grades the wrong clause: {head[1]!r}")
-        at = tail[0]
+        # ⛔ THE NEXT ARM'S FRONTED ADVERBIAL IS NOT THIS ARM'S STATE (#14969 review round
+        # 25, P1): in `… , and, with the state CLOSED, a failure AFTER a close …` the
+        # fronted `CLOSED` belongs to the AFTER arm but sits BEFORE this arm's end
+        # delimiter, so grading it here reported the AT arm as claiming CLOSED (measured).
+        # Trimmed only in that exact introducing shape, and only at the tail.
+        at = re.sub(r",\s*(?:and\s*,\s*)?(?:with|given)\s+(?:the|its)\s+state\b[^,—;]*$",
+                    "", tail[0])
+        #: ⛔ the AT arm's state claim may be FRONTED before its label (#14969 review
+        #: round 25, P1): `the state is left UNVERIFIED by a close whose RESPONSE did not
+        #: confirm it` was ungraded (measured). `head[0]` holds the preceding text, and
+        #: the bound keeps it clear of the BEFORE arm's own state claim.
+        _at_fronted = head[0][-_FRONTING_WINDOW:] + at
         # ⛔ THE MECHANISM, STATED ONCE: remove ONLY a TRUE SUB-CASE GUARD — a
         # conditional that either states no OPEN at all, or states it only after a
         # negator ("if it did not land …"). Everything else is GRADED, never deleted.
@@ -1383,7 +1416,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # The paren pass runs HERE, after `_COND_WORD`/`_ASSERT_START` exist: it reuses
         # the same boundaries as the clause pass, so the bracket and the clause forms
         # cannot disagree — the same reason both read `_CLAUSE_CONNECTIVES`.
-        unguarded = _drop_true_sub_case_parens(at)
+        #: ⛔ graded on the window that includes what INTRODUCES the arm, so a FRONTED
+        #: state claim is graded (#14969 review round 25, P1 — see `_FRONTING_WINDOW`)
+        unguarded = _drop_true_sub_case_parens(_at_fronted)
         # ⛔ THE RULE TABLE, EXECUTED (#14969 review round 13). Every trade recorded in
         # this file used to be established by a HAND run that nothing re-executed: putting
         # the parent's `_ASSERT_START.search(rest)` back in place of `_guard_end` (re-
@@ -1601,7 +1636,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"arriving through the fix's own temp file; rc={done.returncode} "
             f"err={done.stderr!r}")
         skipped = [ln for ln in _streams(done).splitlines()
-                   if ln.lstrip().startswith("::warning::") and "could not create a temp file" in ln]
+                   if ln.lstrip().lower().startswith("::warning::") and "could not create a temp file" in ln]
         assert len(skipped) == len(TITLES), (
             f"expected one skip warning per title ({len(TITLES)}), got {len(skipped)}: "
             f"{skipped}")
@@ -1623,7 +1658,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the skip arm emitted a `[ledger]` line, which §4.4 reads as 'the "
             f"substrate ran and named a cause': {text!r}")
         skip_warns = [ln for ln in text.splitlines()
-                      if ln.lstrip().startswith("::warning::")]
+                      if ln.lstrip().lower().startswith("::warning::")]
         # ⛔ THE SHARED PREDICATE, not a third bespoke regex (see its decision table at
         # the top of this file) — with ONE term added, and the addition is the point:
         # `unverified` is refused here because the skip arm never reached the substrate,
@@ -1667,7 +1702,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                        if "matched" in ln and "look-alike" in ln]
         assert passthrough, (
             f"the substrate's warning never reached the log: {done.stderr!r}")
-        assert all(ln.lstrip().startswith("::warning::") for ln in passthrough), (
+        assert all(ln.lstrip().lower().startswith("::warning::") for ln in passthrough), (
             f"the substrate's warning was DEMOTED to a plain log line — on this path a "
             f"warning IS a warning: {passthrough}")
         assert not [ln for ln in passthrough if "[ledger]" in ln], (
