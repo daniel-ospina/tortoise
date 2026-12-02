@@ -257,6 +257,47 @@ def test_an_unarmed_append_opens_no_record_connection_and_issues_no_statement(mo
     assert er.deficits() == [], "an unarmed mirror records no deficit"
 
 
+def test_the_mirror_event_door_itself_is_shut_when_unarmed(monkeypatch):
+    """The DOOR'S own arming short-circuit, driven directly through its `env=` seam.
+
+    `append_event`'s producer path guards the mirror twice — `event_store._mirror_append`
+    re-checks the flag before it calls this door — so a pin that only walks the producer
+    cannot tell a shut door from a caller that never knocked. MEASURED: delete lines
+    `if not mirror_armed(env=env): return MirrorOutcome(NOT_ARMED)` from
+    `event_record.mirror_event` and every other test in this file stays green (73 passed,
+    6 skipped on the mutant) — i.e. the door could lose its gate silently, and an unarmed
+    deployment would start opening record connections.
+
+    The `env=` seam exists so the door is reachable without ambient env; the second leg
+    pins the seam ITSELF (an injected env that is truthy must reach the door, not just the
+    helper), so this test cannot be satisfied by a door that ignores its argument.
+    """
+    dsn = "postgresql://u:p@127.0.0.1:5432/record"
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", dsn)
+    contacted: list[str] = []
+
+    def spy(where):
+        contacted.append(where)
+        raise AssertionError("an unarmed door must not open the record")
+
+    def door(environment):
+        return er.mirror_event(1, "PointAdded", "ev-door", {"a": 1},
+                               ts="2026-12-01T00:00:00+00:00",
+                               tenant=("org-13094", "graph-13094"),
+                               env=environment, connect=spy)
+
+    unarmed = door({})
+    assert unarmed.status == er.NOT_ARMED, (
+        f"the door ran with the mirror unarmed: {unarmed}")
+    assert contacted == [], "an unarmed door opened a record connection"
+    assert er.deficits() == [], "an unarmed door is not a deficit"
+
+    armed = door({er.MIRROR_ENV: "1"})
+    assert contacted == [dsn], "the env seam never reached the door's own arming check"
+    assert armed.status == er.REFUSED and armed.refusal == "connect", (
+        f"the armed door did not reach the connect seam: {armed}")
+
+
 def test_an_armed_mirror_without_a_dsn_is_named_unarmed_not_silently_skipped(monkeypatch):
     """The flag alone is not enough, and the refusal NAMES which half is missing."""
     with _arm(monkeypatch, dsn=None):

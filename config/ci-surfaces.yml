@@ -115,8 +115,15 @@ version: 1
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
 # (1620 / 791.3 = 2.0473) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree, after
-# `main`'s `tests/test_14904_pi_loader_path.py` and `tests/test_record_verb.py` registrations moved
-# the bins. The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
+# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
+# `tests/test_13094_graphevent_record_home.py` row joined the pool — MEASURED: either row ALONE leaves
+# the partition at `main`'s `ten at 791.1 / two at 791.2`, and only BOTH together pack 791.3, so this
+# is the union effect the paragraph above describes and not one row's doing. ⛔ THIS CLAUSE CREDITED
+# `tests/test_record_verb.py` when the fold first wrote it, which was FALSE here: that registration is
+# in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the pre-fold head both
+# contain it) and joined neither, so it moved no bin at this delta — the row that moved is THIS PR's
+# own, which the clause it replaced had named and the fold dropped (#14937 conflict-resolution review,
+# P3, verified by measurement). The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
 # pre-`#14938` fold), the pre-registration `two at 790.7 / ten at 790.8`, this branch's
 # `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
 # branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
@@ -16825,10 +16832,18 @@ durations:
   # and a hand-picked sub-default figure has already been measured re-packing the `fast_shards`
   # partition and moving the graded name sets (#13722 on #14504). Because it EQUALS the implicit
   # default, adding this row moves no shard: `push_legs` packs `two at 791.2 s (b, c) / ten at
-  # 791.1 s` with the row, with the row deleted but the registration kept, and is unchanged in both
+  # 791.1 s` ⛔ SUPERSEDED — this merged tree packs 791.3/791.2, see the RE-STATED note below — with
+  # the row, with the row deleted but the registration kept, and is unchanged in both
   # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
   # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
-  # produces emits — the row's own tree packs 791.1/791.2). `tools/ci_timing.py --refresh-durations`
+  # produces emits — the row's own tree then packed 791.1/791.2). ⛔ RE-STATED after this PR folded
+  # `main` in: THIS MERGED tree packs `ten at 791.3 s (b, c, d, e, f, g, h, j, k, l) / two at
+  # 791.2 s (a, i)`, and the claim above still holds — MEASURED by deleting this row's weight while
+  # keeping its registration: the partition is IDENTICAL, so the row still moves no shard and the
+  # `core` registration is what puts it in the pool. The 791.1/791.2 figures are the pre-fold tree's
+  # reading, kept as history rather than rewritten (#14937 conflict resolution, P3: the fold
+  # re-derived the header block and left this contradicting figure 16k lines below it).
+  # `tools/ci_timing.py --refresh-durations`
   # replaces it from the first push-to-main junit sweep that includes the file. What the weight
   # covers,
   # hermetic (tmp dirs + `monkeypatch` HOME / `Path.home`, JSON reads, no DB, no graph, no docker,
