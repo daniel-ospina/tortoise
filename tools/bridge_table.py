@@ -385,7 +385,8 @@ REMOVED_IN_BATCH_1: dict[str, str] = {
     ),
 }
 
-#: The three doors #11609 lane P12 REMOVED with no destination at all — the
+#: The two of the batch's THREE doors #11609 lane P12 REMOVED with no destination at
+#: all (the third, `tortoise_ingest`, is STILL LIVE — its precondition is #14919) — the
 #: residue where the approved destination is not an MCP door, so no pointer inside
 #: `TOOL_REGISTRY` could name it. Same contract as `REMOVED_IN_BATCH_1`: NOT read by
 #: the validator (the names are gone from the registry, so there is nothing left to
