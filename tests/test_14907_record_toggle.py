@@ -1125,6 +1125,10 @@ def test_openclaw_off_does_not_mistake_a_leftover_file_for_the_read_half(
         "the entry carrying the read half was never on disk, so no read half "
         f"was removed — the arm must key on the entry, not the directory; got:"
         f"\n{combined}")
+    assert "the recorder was removed" not in combined, (
+        "only data files were unlinked — `index.mjs` (the recorder artifact) "
+        "was never on disk, so the union is not the recorder set; got:"
+        f"\n{combined}")
 
 
 def test_cursor_off_does_not_call_the_read_half_the_recorder(cli, home):
@@ -1156,8 +1160,29 @@ def test_cursor_off_does_not_call_the_read_half_the_recorder(cli, home):
     assert "the recorder was removed" not in combined, (
         "no recorder file was unlinked in this run (the read half is not the "
         f"recorder); got:\n{combined}")
-    assert "the per-turn read half was" in combined, (
+    assert "only the per-turn read half was" in combined, (
         "the sentence must name what actually went; got:\n" + combined)
+    assert "put both back" not in combined, (
+        "the recorder script was NOT on disk, so there was no 'both' and no "
+        f"'went with it'; got:\n{combined}")
+    assert "the recorder itself was already gone here" in combined, (
+        "the accounting arm must say which half was actually absent; got:\n"
+        + combined)
+
+    # The Pi seam has the same two-artifact shape, so it is driven here too:
+    # recorder extension gone, read extension still installed.
+    assert install_capture("pi", home=home).ok
+    extensions = home / ".pi" / "agent" / "extensions"
+    (extensions / capture_install.PI_EXTENSION_NAME).unlink()
+    assert (extensions / capture_install.PI_VOLUNTEER_EXTENSION_NAME).is_file()
+    result = cli("record", "off", "--harness", "pi")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "the recorder was removed" not in combined, (
+        f"the recorder extension was already gone; got:\n{combined}")
+    assert "the recorder itself was already gone here" in combined, (
+        "the Pi arm carries the same causal clause — it must follow the same "
+        f"derivation; got:\n{combined}")
 
 
 # ── The delete gate: PROOF of authorship, never a body sniff ─────────────

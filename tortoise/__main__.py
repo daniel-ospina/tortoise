@@ -7429,6 +7429,38 @@ def read_half_artifact_names(harness: str) -> frozenset[str]:
     return frozenset()
 
 
+def recorder_artifact_names(harness: str) -> frozenset[str] | None:
+    """The artifact names that ARE the recorder for ``harness``, or ``None``.
+
+    ⛔ THE COMPLEMENT IS NOT A PREDICATE (#14935 review round 9, P2). "The
+    recorder was removed" is the narrowest question in this report, and
+    ``changed_artifacts`` — or that set minus the read half — answers a wider
+    one: a seam can remove DATA files beside its recorder. ``_remove_openclaw``
+    unlinks ``README.md`` / ``package.json`` / ``openclaw.plugin.json`` as well
+    as the entry, so a run that took only those left ``index.mjs`` absent and
+    still printed "the recorder was removed". The recorder is the seam's
+    registered artifact, and it is named here per seam.
+
+    ``None`` means "every artifact this verb removes belongs to the recorder",
+    which is true for the hook seams (claude, codex) whose removal set is the
+    capture scripts and nothing else. A seam that grows a non-recorder artifact
+    must be listed, or the union would start answering for it again.
+    """
+    if harness == "openclaw":
+        from tortoise.capture_install import OPENCLAW_ENTRY_NAME
+        return frozenset({OPENCLAW_ENTRY_NAME})
+    if harness == "cursor":
+        from tortoise.hook_install import get_layout
+        # The capture half is every script that is not the injection half
+        # (`session-end.sh`; #2122 added `session-start.sh` as the read half).
+        return frozenset(spec.name for spec in get_layout("cursor").scripts
+                         if spec.event != "sessionStart")
+    if harness == "pi":
+        from tortoise.capture_install import PI_EXTENSION_NAME
+        return frozenset({PI_EXTENSION_NAME})
+    return None
+
+
 def read_hook_document(harness: str, root: str | Path) -> Path | None:
     """The registration document the per-turn READ hook is written into.
 
@@ -8985,9 +9017,14 @@ def _cmd_record(args) -> int:
     # the injection. The recorder set is the removed artifacts MINUS the read
     # half — `read_half_artifact_names` — and it is empty for the seams whose
     # read half is not an artifact at all.
-    read_half_removed = read_half_artifact_names(harness)
-    recorder_removed = [name for name in result.changed_artifacts
-                        if name not in read_half_removed]
+    recorder_names = recorder_artifact_names(harness)
+    if recorder_names is None:
+        read_half_removed = read_half_artifact_names(harness)
+        recorder_removed = [name for name in result.changed_artifacts
+                            if name not in read_half_removed]
+    else:
+        recorder_removed = [name for name in result.changed_artifacts
+                            if name in recorder_names]
     if recorder_removed:
         print(f"{harness} recording is off — the recorder was removed.")
     elif result.changed_artifacts:
@@ -8995,7 +9032,7 @@ def _cmd_record(args) -> int:
         # recorder was already absent, and claiming it as removed is the exact
         # defect this branch fixes (#14935 review round 8).
         print(f"{harness} recording is off — no recorder files were present "
-              "to remove; the per-turn read half was.")
+              "to remove; only the per-turn read half was.")
     else:
         print(f"{harness} recording is off — no recorder files were present "
               "to remove; the entry that enabled it was removed.")
@@ -9078,10 +9115,22 @@ def _cmd_record(args) -> int:
         removed = [name for name in read_scripts
                    if any(name in str(action) for action in result.actions)]
         if removed:
+            # ⛔ THE CAUSAL CLAIM IS A CLAIM ABOUT THE OTHER HALF (#14935 review
+            # round 9, P2). In the read-half-only state the recorder script was
+            # NOT on disk, so "it went with the recorder" and "put BOTH back"
+            # are both false — and they contradicted the sentence two lines
+            # above, which had just said no recorder file was present. The
+            # sentence follows what the run actually removed.
             print("Also removed: the per-turn memory READ half "
                   f"({', '.join(removed)}). Cursor registers it in the same "
-                  "hooks document as the recorder, so it went with it — run "
-                  "`tortoise record on --harness cursor` to put both back.")
+                  "hooks document as the recorder, "
+                  + ("so it went with it — run `tortoise record on --harness "
+                     "cursor` to put both back."
+                     if recorder_removed
+                     else "but the recorder itself was already gone here — "
+                          "run `tortoise record on --harness cursor` to put "
+                          "the recorder back (there is no injection half to "
+                          "restore)."))
         else:
             # ⛔ "ONLY THE RECORDER WAS REMOVED" IS A CLAIM ABOUT THE REST OF THE
             # RUN (#14935 review round 7, P2). When the recorder files were
@@ -9100,10 +9149,18 @@ def _cmd_record(args) -> int:
         from tortoise.capture_install import PI_VOLUNTEER_EXTENSION_NAME
         read_name = PI_VOLUNTEER_EXTENSION_NAME
         if any(read_name in str(action) for action in result.actions):
+            # Same conditional as the Cursor arm (#14935 review round 9): with
+            # the recorder already absent there was no "it" for the read half to
+            # go WITH, and "put both back" would be false.
             print("Also removed: the per-turn memory READ extension "
                   f"({read_name}). Pi loads it from the same extensions "
-                  "directory as the recorder, so it went with it — run "
-                  "`tortoise record on --harness pi` to put both back.")
+                  "directory as the recorder, "
+                  + ("so it went with it — run `tortoise record on --harness "
+                     "pi` to put both back."
+                     if recorder_removed
+                     else "but the recorder itself was already gone here — "
+                          "run `tortoise record on --harness pi` to put the "
+                          "recorder back (there is no read half to restore)."))
         else:
             # ⛔ THIS ARM KEEPS ITS LITERAL, and the asymmetry with Cursor is the
             # FACT, not an oversight (#14935 review round 7). The else-arm is
