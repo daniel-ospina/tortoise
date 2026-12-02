@@ -423,6 +423,30 @@ def _submitted_names(tree: ast.Module) -> list[ast.Name | ast.Attribute]:
     return out
 
 
+def _scope_is_prefix(
+    scope: tuple[tuple[str, ...], tuple[str, ...]],
+    current: tuple[tuple[str, ...], tuple[str, ...]] | None,
+) -> bool:
+    """Is `scope` an ENCLOSING-OR-EQUAL lexical scope of `current`?
+
+    Both components are compared, in order: the function path AND the class path. A
+    `def` inside a method has function path `('m',)` and a module-level submission has
+    `()`, so neither is a prefix of the other — the class path is what refuses a def
+    that sits in a class body relative to a submission outside it.
+
+    ⛔ PREFIX, NOT EQUALITY (review finding 5, P2, measured). An ENCLOSING-scope `def`
+    is a closure cell the submission genuinely reaches at call time, so an equality
+    test refused a legal hoist with the message "resolves to NO definition" — false
+    about a real definition, which is the friction direction but still a gate that
+    mis-grades correct code.
+    """
+    if current is None:
+        return False
+    depth_f, depth_c = len(scope[0]), len(scope[1])
+    return (current[0][:depth_f] == scope[0]
+            and current[1][:depth_c] == scope[1])
+
+
 def _unresolved_submissions(
     tree: ast.Module, owners: set[str],
 ) -> dict[int, str]:
@@ -452,22 +476,31 @@ def _unresolved_submissions(
     the false pass above:
 
     * an `ast.Attribute` (`holder._stamp_chain`) resolves only to a METHOD of a
-      CLASS defined in this module, the only place a module can supply an
-      attribute. A class that inherits the method from another module is therefore
-      ungradable here and REDs — the conservative direction `#14535` sanctions, and
-      it is friction on a pin, never a silent pass;
+      CLASS defined in this module, AND — when the receiver is `self`/`cls` inside a
+      class body — of the class that body belongs to. ⛔ "SOME class in the file
+      defines that name" is not resolution either (review finding 4, P2, measured):
+      `self._stamp_chain` submitted from a class that does NOT define it is GREEN as
+      long as a SIBLING class happens to define a method by that name, while at run
+      time `self` has no such attribute and the worker raises `AttributeError`. The
+      module-wide leg is kept for every OTHER receiver (`holder._stamp_chain` from a
+      plain function has no statically known type); the `self`/`cls` leg is the one
+      that CAN be decided, so it is.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, an import, an assignment), or by a
-      `def` in the SAME lexical scope that appears BEFORE the submission. ⛔ "Bound
-      somewhere in the file" is not a resolver (review finding 1, P2, measured): a
-      `def` nested inside ANOTHER method is inside a class body, and a `def` in a
-      CLASS body binds only in that class's namespace — neither resolves a bare name
-      used elsewhere, so both are `NameError` at the submission site and both RED
-      here. ⛔ AND NEITHER IS "SOMEWHERE IN THE SAME SCOPE" (review finding 3, P3,
-      measured): a `def` textually AFTER the submission in the same scope is a
-      local the compiler has already claimed, so the earlier reference raises
-      `UnboundLocalError` inside the worker — the same silent loss one control-flow
-      step over. The same-scope leg therefore requires `def_lineno < submitted_lineno`.
+      `def` in the SAME lexical scope that appears BEFORE the submission, or by a
+      `def` in an ENCLOSING function/class scope (a closure cell, reachable at call
+      time regardless of line order). ⛔ "Bound somewhere in the file" is not a
+      resolver (review finding 1, P2, measured): a `def` nested inside ANOTHER
+      method is inside a class body, and a `def` in a CLASS body binds only in that
+      class's namespace — neither resolves a bare name used elsewhere, so both are
+      `NameError` at the submission site and both RED here. ⛔ AND NEITHER IS
+      "SOMEWHERE IN THE SAME SCOPE" (finding 3, P3, measured): a `def` textually
+      AFTER the submission in the same scope is a local the compiler has already
+      claimed, so the earlier reference raises `UnboundLocalError` inside the
+      worker. ⛔ AND THE LEG IS A PREFIX, NOT AN EQUALITY (finding 5, P2, measured):
+      an enclosing-scope `def` is a closure cell the submission genuinely reaches,
+      so refusing it reported "resolves to NO definition" about a real definition —
+      a false RED on a legal hoist.
 
     ⛔ DECLARED OUT OF SCOPE, so the boundary is not re-derived: a `def` under a
     CONDITIONAL in the same scope (`if flag: def _stamp_chain…` before the
@@ -502,6 +535,16 @@ def _unresolved_submissions(
     class_attrs = {
         node.name for node in ast.walk(tree) if id(node) in class_methods
     }
+    # ⛔ AND WHICH CLASS (review finding 4, P2): the module-wide set answers "does some
+    # class define it", which is not what `self.x` asks.
+    methods_of_class: dict[str, set[str]] = {
+        node.name: {
+            child.name for child in node.body
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+    }
 
     # ── the bare-name namespace, resolved LEXICALLY (review finding 1, P2) ────────────────
     # ONE pass, because the rule needs every def's SCOPE PATH and a per-def walk would be
@@ -526,7 +569,7 @@ def _unresolved_submissions(
     wanted = {id(node) for node in _submitted_names(tree)}
     submission_scopes: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
     def_scopes: dict[
-        str, set[tuple[tuple[str, ...], tuple[str, ...], int]]
+        str, set[tuple[tuple[tuple[str, ...], tuple[str, ...]], int]]
     ] = {}
 
     def walk(node: ast.AST, funcs: tuple[str, ...],
@@ -536,7 +579,7 @@ def _unresolved_submissions(
                 if id(child) in wanted:
                     submission_scopes[id(child)] = (funcs, classes)
                 def_scopes.setdefault(child.name, set()).add(
-                    (funcs, classes, child.lineno))
+                    ((funcs, classes), child.lineno))
                 walk(child, (*funcs, child.name), classes)
             elif isinstance(child, ast.ClassDef):
                 if id(child) in wanted:
@@ -560,12 +603,19 @@ def _unresolved_submissions(
             # paragraph above states, not an unreachable branch.
             continue
         if isinstance(node, ast.Attribute):
-            resolves = name in class_attrs
+            receiver = node.value
+            mine = submission_scopes.get(id(node), ((), ()))[1]
+            if (mine and isinstance(receiver, ast.Name)
+                    and receiver.id in {"self", "cls"}):
+                resolves = name in methods_of_class.get(mine[-1], set())
+            else:
+                resolves = name in class_attrs
         else:
+            sub_scope = submission_scopes.get(id(node))
             resolves = name in module_level or any(
-                (scope, classes_) == submission_scopes.get(id(node))
-                and line < node.lineno
-                for (scope, classes_, line) in def_scopes.get(name, set()))
+                _scope_is_prefix(scope, sub_scope)
+                and (scope != sub_scope or line < node.lineno)
+                for (scope, line) in def_scopes.get(name, set()))
         if not resolves:
             unresolved[node.lineno] = ast.unparse(node)
     return unresolved
@@ -2183,6 +2233,41 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     with pytest.raises(AssertionError, match="resolves to NO definition"):
         _check_stamp_chain_off_loop(
             def_after_use, ast.unparse(def_after_use), "def-after-use")
+
+    # (7) THE RECEIVER DECIDES THE ATTRIBUTE LEG (review finding 4, P2 — GREEN before this
+    #     row). `self._stamp_chain` from a class that does NOT define it was accepted because
+    #     a SIBLING class defines a method by that name; at run time `self` has no such
+    #     attribute, so the worker raises `AttributeError` and the chain runs nowhere.
+    receiver_blind = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "class Impl:",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        receiver_blind, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            receiver_blind, ast.unparse(receiver_blind), "receiver-blind")
+
+    # (8) …AND A LEGAL CLOSURE CAPTURE IS NOT A FALSE RED (review finding 5, P2 — RED before
+    #     this row). A `def` in an ENCLOSING function is a closure cell the submission really
+    #     reaches, so an equality test on the scope path refused it with "resolves to NO
+    #     definition" — a false statement about a real definition.
+    closure_capture = _tree([
+        "def outer(point):",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        "",
+        "    async def inner():",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "    return inner",
+    ])
+    assert _unresolved_submissions(closure_capture, {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
