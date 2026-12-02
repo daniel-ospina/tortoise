@@ -484,7 +484,9 @@ def test_the_mirror_runs_only_after_the_graph_write(monkeypatch):
         def query(self, cypher, params=None, timeout=None):
             if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
                 order.append("graph")
-            return super().query(cypher, params=params, timeout=timeout)
+            if "RETURN count(e)" in cypher:
+                return _Rows([[0]])
+            return _Rows([])
 
     proj = _proj()
     proj.g = _OrderedGraph()
@@ -519,7 +521,9 @@ def test_a_failed_graph_write_still_mirrors_nothing(monkeypatch):
         def query(self, cypher, params=None, timeout=None):
             if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
                 raise RuntimeError("store refused the write")
-            return super().query(cypher, params=params, timeout=timeout)
+            if "RETURN count(e)" in cypher:
+                return _Rows([[0]])
+            return _Rows([])
 
     proj = _proj()
     proj.g = _FailingGraph()
@@ -567,7 +571,12 @@ def test_a_by_value_tenant_reaches_the_mirror_through_the_emit_door(monkeypatch)
     captured: dict = {}
 
     def fake_append(proj, seq, type_, payload, event_id, **kwargs):
-        captured.update(kwargs)
+        # ⛔ ITEM ASSIGNMENT, not `captured |= kwargs`: an augmented assignment in a
+        # nested function rebinds `captured` into the LOCAL scope (`UnboundLocalError`
+        # at call time), and `.update(` is an untyped receiver the privatisation
+        # ratchet counts. Both are traps; this is neither.
+        for key, value in kwargs.items():
+            captured[key] = value
         return True
 
     class _Stub:

@@ -558,7 +558,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     # population any `covered` claim can be made about.
     unorderable = (graph_seqs.count(None) + record_seqs.count(None))
     if unorderable:
-        verdict.update({"unorderable_seqs": unorderable})
+        verdict |= {"unorderable_seqs": unorderable}
         verdict["reason"] = (
             f"{unorderable} row(s) carry a `seq` that is not an integer, so the two "
             "populations cannot be ordered against one another — a coordinate that "
@@ -568,7 +568,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     graph_max = max((s for s in graph_seqs if s is not None), default=None)
     record_max = max((s for s in record_seqs if s is not None), default=None)
 
-    verdict.update({
+    verdict |= {
         "graph_max_seq": graph_max,
         "record_max_seq": record_max,
         "missing_types": sorted(t for t in graph_types if t not in record_types),
@@ -576,7 +576,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "extra_event_ids": len(extra),
         "graph_by_type": graph_types,
         "record_by_type": record_types,
-    })
+    }
     short = (
         len(record_rows_) != len(graph_rows)
         or bool(missing) or bool(extra)
