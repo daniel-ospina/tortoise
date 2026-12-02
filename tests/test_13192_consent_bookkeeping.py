@@ -184,7 +184,20 @@ _NEGATOR = re.compile(
 #: the guard's OPEN and went GREEN (measured). The assertion a state word belongs to does
 #: not cross a bracket.
 _CLAUSE_BREAK = re.compile(
-    r";|,|\s+—\s+|\b(?:and|but|so|which|while|yet|whereas|leaving|then|instead)\b|[()]")
+    r"[.;:,]|\s*—\s*|[()]|"
+    r"\b(?:and|but|so|which|while|yet|whereas|leaving|then|instead|"
+    r"however|though|although|since|because)\b")
+#: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
+#: them out was the largest hole in this rule (#14969 review round 9). With only the
+#: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
+#: `not` in `did not confirm` and measured GREEN:
+#:   `… UNVERIFIED. The issue stays OPEN (…)`          — a sentence period
+#:   `… UNVERIFIED: the issue stays OPEN (…)`          — a colon
+#:   `… UNVERIFIED—the issue stays OPEN (…)`           — a dash with NO surrounding spaces
+#:   `… UNVERIFIED however the issue stays OPEN (…)`   — `however`
+#: The em dash is `\s*—\s*` precisely because the spaced-only form `\s+—\s+` missed the
+#: tight one. `though`/`although`/`since`/`because` join `however` for the same reason
+#: `but`/`so` did: each introduces a new assertion.
 #: ⛔ `instead` IS HERE, NOT IN `_NEGATOR` (#14969 review round 8). It INTRODUCES a new
 #: assertion (`no note is recorded; instead the issue stays OPEN`) rather than denying
 #: one, so as a negator it excused the OPEN that follows it — the same shape `but` and
