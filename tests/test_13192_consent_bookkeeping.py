@@ -494,7 +494,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         landed) and not a promise that a tick will fix it.
 
         ⛔ §4.4 IS ANOTHER FILE'S PROSE, so its pins are on the MEANING, never on one
-        lexeme — the convention the sibling pin at `:299-305` documents ("a reword inside
+        lexeme — the convention the sibling pin at `:339-342` documents ("a reword inside
         one family stays green, dropping an arm does not"). Measured against the single
         lexemes this file used to carry: `check the issue itself` → `verify the issue's
         state first`, and `unless the refusal is a permissions one` → `unless the token has
