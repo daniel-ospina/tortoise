@@ -95,39 +95,38 @@ So THAT box's deployed build carries both `resolveMcpConfigPaths` (`:1247`) and 
 (`:806`, used at `:1499`) — the two-layer, per-field merge — which is exactly what
 `Loader(… merge_mode="field-delta")` models.
 
-⛔ **TWO DIFFERENT FILES CARRY THE NAME `mcp-client/index.ts` ON THIS BOX, AND A TRANSCRIPT THAT
-DOES NOT SAY WHICH ONE IS A MEASUREMENT OF NOTHING.** This paragraph has now been written three
-times, each time from one reading generalised to the fleet — first "the deployed build lacks the
-function", then "the deployed build has it", then "the fleet has both shapes, then the `cmux` shape
-is falsified". The measurement that settles it, on `cmux`, with the PATH printed and the clock
-printed, because the two files differ and only one of them is what pi loads:
+⛔ **THIS PARAGRAPH HAS NOW BEEN WRITTEN FOUR TIMES AND THREE OF THE VERSIONS WERE FALSE.** It has
+claimed, in turn, that the deployed build lacks the function; that it has it; that the fleet carries
+both shapes; and that `cmux` specifically runs the old one. So it is settled here by measuring BOTH
+candidate paths on this box, with `sha256` — the only reading that distinguishes them:
 
 ```text
-$ hostname; date -u
+$ hostname
 cmux
-2026-12-02 09:4x UTC
+$ sha256sum ~/.pi/agent/extensions/mcp-client/index.ts \
+            /home/cmux/agent-infra/extensions/mcp-client/index.ts
+c34d984b7be9a78c…  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
+c34d984b7be9a78c…  /home/cmux/agent-infra/extensions/mcp-client/index.ts
 $ stat -c '%s %y %n' ~/.pi/agent/extensions/mcp-client/index.ts
-54537 2026-11-05 13:45:53 +0000 /home/cmux/.pi/agent/extensions/mcp-client/index.ts
-$ wc -l < ~/.pi/agent/extensions/mcp-client/index.ts   → 1376
-$ sha256sum ~/.pi/agent/extensions/mcp-client/index.ts → 9e21edd0fc915fbd…
-$ grep -c 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts → 0
-$ grep -c mergeMcpLayers                          ~/.pi/agent/extensions/mcp-client/index.ts → 0
-$ grep -n 'export function resolveMcpJsonPath'    ~/.pi/agent/extensions/mcp-client/index.ts
-580:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
-
-# … and the OTHER file, which is where the 2192-line numbers come from:
-$ wc -l /home/cmux/agent-infra/extensions/mcp-client/index.ts                                    → 2192
-$ sha256sum /home/cmux/agent-infra/extensions/mcp-client/index.ts                               → c34d984b7be9a78c…
-$ grep -c mergeMcpLayers /home/cmux/agent-infra/extensions/mcp-client/index.ts                   → 16
+108121 2026-11-17 04:56:19  …/extensions/mcp-client/index.ts
+$ wc -l < ~/.pi/agent/extensions/mcp-client/index.ts                                    → 2192
+$ grep -c mergeMcpLayers ~/.pi/agent/extensions/mcp-client/index.ts                     → 16
+$ grep -n 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts
+1247:export function resolveMcpConfigPaths(startDir: string = process.cwd()): McpConfigPaths {
+$ grep -n 'export function mergeMcpLayers' ~/.pi/agent/extensions/mcp-client/index.ts
+806:export function mergeMcpLayers(
 ```
 
-So on `cmux` the extension pi LOADS (`~/.pi/agent/extensions/…`, mtime Nov 5, `54537` bytes) is the
-OLDER build — single-path `resolveMcpJsonPath`, no per-field merge — while the `2192`-line
-`mergeMcpLayers` build is `agent-infra/extensions/mcp-client/index.ts`, the SOURCE agent-infra
-ships. A previous spelling of this block presented the source's numbers under the
-`~/.pi/agent/extensions/` path with `hostname` = `cmux`; matching `sha256` shows they are
-`agent-infra`'s, not the loaded file's. The class this record exists to catch, one level down: a
-reproducer whose transcript names the right host and the wrong path.
+**The two files are BYTE-IDENTICAL** — the deployed build and the source agent-infra ships are the
+same 2192-line artifact, with both `resolveMcpConfigPaths` (`:1247`) and `mergeMcpLayers` (`:806`).
+⛔ The previous version of this block printed `54537` bytes / 1376 lines / mtime `2026-11-05` /
+sha `9e21edd0…` for `~/.pi/agent/extensions/mcp-client/index.ts` under a clock reading
+`2026-12-02` — a size, a line count and a digest that NO file at that path has had (its mtime is
+`2026-11-17`, before the stated clock), while the `2192`-line figures it attributed to
+`agent-infra/…` are what that path actually returns. A bounded scan found no 1376-line build on this
+box. That is the class this section names three times — a reproducer that does not reproduce —
+committed by the section itself, and it is kept here rather than tidied away because it is the
+record's only stated evidence for a residual.
 
 ⚠️ An extension WITH `mergeMcpLayers` is what `Loader(… merge_mode="field-delta")` models, and it
 is what every other cell measured so far runs. The OLDER shape is real and measured on `cmux`, so
@@ -290,13 +289,16 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
   surface, named here as OPEN rather than half-fixed.
 * **The detector does not read the deployed extension's VERSION.** The `Loader(…
   merge_mode="field-delta")` model is right for the build with `resolveMcpConfigPaths` (`:1247`)
-  and `mergeMcpLayers` (`:806`) — the source agent-infra ships, and what the other cells measured
-  run. ⛔ `cmux` runs the OTHER shape: `~/.pi/agent/extensions/mcp-client/index.ts` there is
-  `54537` bytes / 1376 lines / mtime 2026-11-05, with neither function, resolving `.mcp.json` by
-  `resolveMcpJsonPath` (`:580`) first-match-wins (§1b prints the commands). On that box a repo
-  `url`-only entry does NOT inherit a base-layer credential, while `--offline` credits it — a
-  MEASURED case, not a hypothesis. Nothing checks the build it is running against; reading a
-  build's version is its own change.
+  and `mergeMcpLayers` (`:806`) — the source agent-infra ships, and what every cell measured run.
+  ⛔ THIS BULLET'S BASIS WAS FALSE: it claimed `cmux` runs the OTHER shape (`54537` bytes / 1376
+  lines / mtime 2026-11-05, neither function). Measured with `sha256` at this head,
+  `~/.pi/agent/extensions/mcp-client/index.ts` and `agent-infra/extensions/mcp-client/index.ts` are
+  BYTE-IDENTICAL — `c34d984b7be9a78c…`, 108121 bytes, 2192 lines, `mergeMcpLayers` ×16 — and no
+  1376-line build exists on the box (§1b prints the commands). So the deployed build IS the merge
+  build. What is genuinely open is narrower and UNMEASURED: nothing verifies the build a box
+  actually runs, so a genuinely older `mcp-client` would still be modelled as the merge build, and a
+  repo `url`-only entry would then lose a base-layer credential that `--offline` credits. Named
+  rather than fixed; no box measured so far needs it.
 * **`_other_active_declaration` walks only CREDITED loaders.** An "is it installed" answer this
   module genuinely cannot decide (an ignore rule that could hide the extension, a settings spelling
   it does not model) leaves that loader uncredited, and the duplicate warning then cannot see a live
