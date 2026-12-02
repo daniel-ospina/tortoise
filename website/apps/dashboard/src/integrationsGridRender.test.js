@@ -642,6 +642,22 @@ function gridSlice(source) {
 // `const LEGACY_WIZARD_ARCHIVED = false` is how this file's own dead block is
 // spelled, and that declaration is not at module scope, so a module-scope-only scan
 // missed it (measured). A name qualifies only when EVERY declarator of it is falsy,
+// ⛔ A STATICALLY FALSY LITERAL, folded — not a case list (#14960 review P2). This
+// is the ONE enumeration: `DEAD_CONST_NAMES` below routes its declarator inits
+// through it too, because a second, narrower case list (`false`/`0`/`null`) left
+// `const X = ''` and `const X = ` ` ` ` gates certifying a corpse on every pinned mount.
+function isFalsyLiteral(node) {
+  if (!node) return false
+  if (node.type === 'BooleanLiteral') return node.value === false
+  if (node.type === 'NumericLiteral') return node.value === 0 || Number.isNaN(node.value)
+  if (node.type === 'StringLiteral') return node.value === ''
+  if (node.type === 'TemplateLiteral') {
+    return node.expressions.length === 0 && node.quasis.every((q) => (q.value.cooked ?? '') === '')
+  }
+  if (node.type === 'NullLiteral') return true
+  return false
+}
+
 // so a name reused for a live value elsewhere can never make a correct edit red.
 const DEAD_CONST_NAMES = (() => {
   const seen = new Map()
@@ -650,9 +666,9 @@ const DEAD_CONST_NAMES = (() => {
     if (!cur || typeof cur !== 'object') return
     if (cur.type === 'VariableDeclarator' && cur.id && cur.id.type === 'Identifier') {
       const init = cur.init
-      const falsy = Boolean(init) && ((init.type === 'BooleanLiteral' && init.value === false)
-        || (init.type === 'NumericLiteral' && init.value === 0)
-        || init.type === 'NullLiteral')
+      const falsy = isFalsyLiteral(init)
+        || (Boolean(init) && init.type === 'Identifier'
+          && (init.name === 'undefined' || init.name === 'NaN'))
       const prev = seen.get(cur.id.name)
       seen.set(cur.id.name, prev === undefined ? falsy : (prev && falsy))
     }
@@ -668,27 +684,17 @@ const DEAD_CONST_NAMES = (() => {
   return names
 })()
 
-// Is this element behind a STATICALLY-FALSE `&&` guard? An AST read finds the
-// element wherever it sits, including inside a branch that never runs — so
-// `{false && (<HarnessStatusCard … />)}` satisfied the count, the prop reads AND
-// the owner arm on this tree and on `main`, while Settings rendered no card at all
-// (#14960 review P2, pre-existing residual, measured 1206/0 GREEN). The card is the
-// one pinned element with NO executed backstop (`captureRowsDom.test.jsx` renders
-// the component with fabricated props and says so), so the static arm has to refuse
-// the shape itself — both the literal form and the file's own `const … = false`
-// idiom.
-// Is this expression a STATICALLY FALSY `&&` left operand? Folded over the
-// literals and the file's own `const … = false` names — NOT a case list (#14960
-// review P2): enumerating only `false`/`0`/`null` left `{'' && (…)}` certifying the
-// card mount with the whole suite GREEN.
+// Is this expression STATICALLY FALSY? Folded over the literals, the falsy
+// identifiers, and `&&` itself — a LogicalExpression with a falsy operand on
+// EITHER side is falsy, so `{state && false && (…)}` is dead too (#14960 review P2).
 function isStaticallyFalsy(node) {
   if (!node) return false
-  if (node.type === 'BooleanLiteral') return node.value === false
-  if (node.type === 'NumericLiteral') return node.value === 0 || Number.isNaN(node.value)
-  if (node.type === 'StringLiteral') return node.value === ''
-  if (node.type === 'NullLiteral') return true
+  if (isFalsyLiteral(node)) return true
   if (node.type === 'Identifier') {
     return node.name === 'undefined' || node.name === 'NaN' || DEAD_CONST_NAMES.has(node.name)
+  }
+  if (node.type === 'LogicalExpression' && node.operator === '&&') {
+    return isStaticallyFalsy(node.left) || isStaticallyFalsy(node.right)
   }
   return false
 }
@@ -696,6 +702,50 @@ function isStaticallyFalsy(node) {
 function staticallyDead(ancestors) {
   return ancestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&'
     && isStaticallyFalsy(a.left))
+}
+
+// The `memorySourcesProps` object literal, resolved OFF THE AST with LAST-KEY-WINS,
+// refusing any spread that follows a key we pin (#14960 review P2). A text match on
+// `state: onboarding,` grades PRESENCE: `{ … state: onboarding, ...{ state: undefined }, … }`
+// and a duplicate `state: undefined,` both leave `if (!state)` firing at BOTH live
+// mounts with the suite 16/0 GREEN — the same fold-order hazard `overriddenAfter()`
+// refuses at every pinned JSX element. An `ObjectExpression` is fully resolvable, so
+// there is no reason to grade it as text.
+function bundleObject() {
+  let found = null
+  const visit = (cur) => {
+    if (found) return
+    if (Array.isArray(cur)) { for (const c of cur) visit(c); return }
+    if (!cur || typeof cur !== 'object') return
+    if (cur.type === 'VariableDeclarator' && cur.id && cur.id.name === 'memorySourcesProps'
+      && cur.init && cur.init.type === 'ObjectExpression') { found = cur.init; return }
+    for (const k of Object.keys(cur)) {
+      if (k === 'loc' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue
+      const v = cur[k]
+      if (v && typeof v === 'object') visit(v)
+    }
+  }
+  visit(mainAst())
+  return found
+}
+
+function bundleProp(name) {
+  const obj = bundleObject()
+  assert.ok(obj, '`const memorySourcesProps = { … }` must exist')
+  let value = null
+  let seen = false
+  for (const prop of obj.properties) {
+    if (prop.type === 'SpreadElement') {
+      assert.ok(!seen,
+        `no spread may FOLLOW the bundle's \`${name}\` — a later spread wins at the object fold and no static pin can resolve it`)
+      continue
+    }
+    const key = prop.key && (prop.key.name ?? prop.key.value)
+    if (key !== name) continue
+    value = prop.value
+    seen = true
+  }
+  return value
 }
 
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
@@ -938,15 +988,15 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // satisfied the raw form — measured: `// order: DATA_SOURCES_ORDER,` left the
   // full static suite 1206/0 (the row claiming the bundle declares it stayed
   // green with the key gone).
-  assert.match(mainCode, /order: DATA_SOURCES_ORDER,/, 'the prop bundle declares the order explicitly')
+  assert.equal((bundleProp('order') || {}).name, 'DATA_SOURCES_ORDER',
+    'the prop bundle declares the order explicitly')
   // ⛔ `state:` IS THE KEY WHOSE ABSENCE BLANKS THE PANEL (#14960 review P2,
   // PRE-EXISTING residual — unpinned on `main` too): `MemorySources` early-returns on
   // `if (!state)` and renders "Couldn't load memory sources — refresh to try again.",
   // so deleting this ONE line made BOTH live mounts (Settings and the wizard step)
-  // render the error card with the whole static suite 1206/0 GREEN. `order:` and
-  // `surface:` were pinned here and this one was not; the header's residue bullet
-  // named only those two, which read as if the bundle class were covered.
-  assert.match(mainCode, /\bstate: onboarding,/, 'the prop bundle carries the LIVE onboarding state — without it both live mounts render the error card')
+  // render the error card with the whole static suite 1206/0 GREEN.
+  assert.equal((bundleProp('state') || {}).name, 'onboarding',
+    'the prop bundle carries the LIVE onboarding state — without it both live mounts render the error card')
   // ⛔ THE SETTINGS MOUNT, SELECTED OFF THE AST — not by its spelling. The regex
   // `/<MemorySources \{\.\.\.memorySourcesProps\} \/>/` graded LAYOUT: putting the
   // spread on its own line, or adding a benign `data-testid`, reddened the row
@@ -1025,7 +1075,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // its click came from — and a third mount cannot appear without one. #3513 §2
   // pins the same wiring for the recipe gate; the dedicated test below owns it,
   // so this arm only requires the bundle to carry the Settings surface.
-  assert.match(mainCode, /surface: DEMAND_SURFACE_SETTINGS,/,
+  assert.equal((bundleProp('surface') || {}).name, 'DEMAND_SURFACE_SETTINGS',
     'the shared bundle carries the Settings surface')
   assert.equal(mountsWithSurface('DEMAND_SURFACE_WIZARD').length, 1,
     'the wizard mount overrides it — the two mounts genuinely differ')
@@ -1051,7 +1101,7 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
     'the Settings surface constant is the value the recipe gate compares')
   assert.equal(DEMAND_SURFACE_WIZARD, 'wizard',
     'the wizard surface constant is the value the recipe gate compares')
-  assert.match(mainCode, /\bsurface: DEMAND_SURFACE_SETTINGS,/, 'the shared prop bundle is the Settings surface')
+  assert.equal((bundleProp('surface') || {}).name, 'DEMAND_SURFACE_SETTINGS', 'the shared prop bundle is the Settings surface')
   assert.equal(mountsWithSurface('DEMAND_SURFACE_WIZARD').length, 1,
     'the wizard mount overrides the surface — the one mount that must never carry the recipe')
   // and MemorySources must FORWARD it to the row that renders the recipe.
