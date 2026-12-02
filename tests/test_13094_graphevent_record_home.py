@@ -1381,8 +1381,20 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     for node in ast.walk(record_tree):
         if isinstance(node, ast.Subscript) and _is_verdict(node.value):
             key_exprs.append(node.slice)
-        elif (isinstance(node, ast.Assign) and len(node.targets) == 1
-              and _is_verdict(node.targets[0])):
+        elif (
+            # ⛔ AN ANNOTATED LITERAL IS A LITERAL (round-38 review, P2). The initial dict is
+            # written `verdict: dict[str, Any] = {…}`, which is an `ast.AnnAssign` — a SIBLING
+            # of `ast.Assign`, not a subclass — so an arm that tested only `Assign` never
+            # reached the statement shape the initial literal ACTUALLY uses. The `**`
+            # fail-closed guard above was therefore unreachable THERE: a `**{"record_span": …}`
+            # prepended to the initial literal published round-30's false instruction on every
+            # verdict with 47 tests green (measured, and the exact harm the round-37 fix claims
+            # to close). Both statement kinds are read now.
+            (isinstance(node, ast.Assign) and len(node.targets) == 1
+             and _is_verdict(node.targets[0]))
+            or (isinstance(node, ast.AnnAssign) and node.value is not None
+                and _is_verdict(node.target))
+        ):
             # An ALIAS binding (`alias_v = verdict`) adds no keys of its own — the source
             # dict's keys were scanned where it was built — so it is skipped rather than
             # read as a literal. Without this the pin would refuse a legitimate alias with
@@ -1867,7 +1879,16 @@ def _strip_sql_comments(source: str) -> str:
                 out.append(quote)
                 index += len(quote)
                 continue
-            if source[index] in "eE" and source[index + 1:index + 2] == "'":
+            # ⛔ `E'…'` IS A TOKEN, NOT A LETTER (round-38 review, P3). Without a token-start
+            # requirement, any literal whose PRECEDING token merely ENDS in e/E was misread as
+            # an escape string — `date'…'` (a real typed literal) and `LIKE'a\'…'` both are.
+            # The `\` then escapes a quote that PostgreSQL does not treat as escaped, the
+            # literal over-extends, the NEXT quote closes it, and the `--` inside that literal
+            # deletes real DDL from the scan (measured: `LIKE'a\' AND type <> 'b -- c');
+            # CREATE TRIGGER …` lost the trigger, i.e. a fail-open).
+            if (source[index] in "eE" and source[index + 1:index + 2] == "'"
+                    and (index == 0
+                         or not (source[index - 1].isalnum() or source[index - 1] in "_$"))):
                 quote, escaped = "'", True
                 out.append(source[index:index + 2])
                 index += 2
