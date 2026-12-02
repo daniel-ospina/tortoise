@@ -2282,9 +2282,21 @@ class TestTheVerbMustOwnTheNumber:
         start = _time.perf_counter()
         assert ci._alternatives_joined(many) is True
         elapsed = _time.perf_counter() - start
+        # ⛔ AND THE VERB THE CLAIM IS ACTUALLY ABOUT (#14978 review, P2). The pins above
+        # covered `extract_quantities` and `_alternatives_joined`, so the module could be
+        # linear there and still be quadratic in `check_pair` — which is the one a capture
+        # calls per PAIR. Measured at the head this pin was written for: 39.8 s on a 61 KB
+        # share-dense row, because `_digitise` and `period_tokens` were recomputed per
+        # quantity and per pair. Both are pure functions of ONE side, so they are memoised
+        # and this pin now walks the real entry point.
+        pair_row = " or ".join(f"fund {i} takes {i}% of the budget" for i in range(1500))
+        start = _time.perf_counter()
+        check_pair(pair_row, "Sales takes 70% of the budget.")
+        elapsed = _time.perf_counter() - start
         assert elapsed < 3.0, (
-            f"`_alternatives_joined` took {elapsed:.2f} s over {len(many)} characters — "
-            "the per-quantity slicing is back (it was 0.94 s at this size before the fix)")
+            f"`check_pair` took {elapsed:.2f} s over {len(pair_row)} characters — a "
+            "per-quantity recomputation of a per-side fat is back (it was 39.8 s at this "
+            "size before the fix, ~0.2 s after)")
 
     def test_a_range_that_repeats_its_unit_is_still_a_range(self) -> None:
         """Round 19, finding 3 (P1) — the connector had to touch the NUMBER.
@@ -2953,6 +2965,108 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
     def test_a_share_in_a_non_share_disjunction_is_not_asserted(self) -> None:
         assert check_pair("Marketing takes 60% of the budget, or we hire an agency "
                           "instead.", "Sales takes 70% of the budget.") is None
+
+
+class TestTheThirdReviewRound:
+    """#14978 round-27 review, P1s — four mints the previous guards could not see.
+
+    Each is a MINT in the direction this module exists to prevent (a fabricated
+    incompatibility), each was reproduced through `check_pair` before it was fixed, and
+    each is pinned in BOTH directions: the spelling that must abstain AND the neighbour
+    that must still fire, so a fix cannot buy silence by silencing the class."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_a_long_aside_does_not_hide_the_negation(self) -> None:
+        """P1 — an aside longer than the six-word window made the share asserted.
+
+        The window admits six words of filler, so *"is not, under the current annual
+        spending plan, allocated 60 %"* was read as ASSERTED and summed to 130 %, while
+        the same sentence with the aside one word shorter abstained — a behaviour change
+        from a word count, with no bound stated anywhere. The aside is now removed before
+        the window is read (its CLOSING comma is what distinguishes it from a coordinated
+        second predicate, which still fires).
+        """
+        for spelling in (
+            # the aside at, above and below the old window's limit
+            "Marketing is not, under the current annual spending, allocated 60% of the "
+            "budget.",
+            "Marketing is not, under the current annual spending plan, allocated 60% of "
+            "the budget.",
+            "Marketing is not, subject to the approval of the board of directors, "
+            "allocated 60% of the budget.",
+        ):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # ⛔ AND A COORDINATED PREDICATE IS NOT AN ASIDE — it has no closing comma.
+        assert check_pair("Marketing did not forecast this, and takes 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_a_bare_no_is_a_negation(self) -> None:
+        """P1 — `no` was not in the vocabulary, so one fact had two answers by spelling.
+
+        *"does not plan to take 60 %"* abstained while *"has NO plans to take 60 %"* — the
+        same claim — minted 130 %. The idioms that only LOOK negative are excluded, and a
+        `no … than` BOUND is a cap/floor, not a negation.
+        """
+        for spelling in ("Marketing has no plans to take 60% of the budget.",
+                         "There is no chance that marketing takes 60% of the budget.",
+                         "Marketing does not plan to take 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # `no doubt` / `no question` assert, they do not negate
+        assert check_pair("There is no doubt that marketing takes 60% of the budget.",
+                          self.OTHER) is not None
+        # a FLOOR still fires — `no fewer than 60 %` is a stated minimum
+        assert check_pair("Marketing takes no fewer than 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_a_counts_cap_can_follow_its_predicate(self) -> None:
+        """P1 — the postfix bound was only read when it sat immediately after the number.
+
+        *"25 people need access **at most**."* against a 20-seat licence wrote a capacity
+        NAND while *"We need 25 people at most …"* abstained, and two caps are compatible
+        (10 people satisfies both). A COUNT has no pool capture to swallow intervening
+        words, so its bound is searched to the next clause terminator; a SHARE keeps the
+        anchored read, which is what keeps *"…, and the plan allows a maximum of three
+        tranches"* from matching.
+        """
+        assert check_pair("The licence is 20 seats.",
+                          "25 people need access at most.",
+                          constraints=[CAPACITY]) is None
+        assert check_pair("The licence is 20 seats.",
+                          "25 people need access or so.",
+                          constraints=[CAPACITY]) is None
+        assert check_pair("The licence is 20 seats.",
+                          "25 people need access at most for the new office.",
+                          constraints=[CAPACITY]) is None
+        # …and an UNCAPPED demand still fires: the fix must not silence the class.
+        assert check_pair("The licence is 20 seats.",
+                          "We need 25 people to have access.",
+                          constraints=[CAPACITY]) is not None
+
+    def test_a_semicolon_and_a_lowercase_sentence_still_break_the_clause(self) -> None:
+        """P2 (merge regression) — the narrower terminator silenced real conflicts.
+
+        Six spellings that fired before the merge went silent after it, because the
+        boundary test required whitespace plus an Upper-case/digit: a `;` with a lowercase
+        continuation, a `;` with no space, a `:` with a lowercase continuation, and a
+        quoted or parenthesised next sentence. A `;`/`:` joins CLAUSES and always breaks;
+        a `.` needs the whitespace + sentence-opener, which is what keeps a decimal
+        (`40.5 %`), an abbreviation (`e.g.`) and an ellipsis inside the clause.
+        """
+        for spelling in (
+            "The travel budget is not approved; marketing takes 60% of the budget.",
+            "The travel budget is not approved;Marketing takes 60% of the budget.",
+            "The travel budget is not approved: marketing takes 60% of the budget.",
+            'The travel budget is not approved. "Marketing takes 60% of the budget."',
+            "The travel budget is not approved. (Marketing takes 60% of the budget.)",
+        ):
+            assert check_pair(spelling, self.OTHER) is not None, spelling
+        # ⛔ …while these must stay INSIDE one clause (a decimal, an abbreviation, an
+        # ellipsis): the negation governs, so the share is not asserted.
+        for spelling in ("Marketing is not allocated 40.5% and 60% of the budget.",
+                         "Marketing does not, i.e. never, take 60% of the budget.",
+                         "Marketing does not ... take 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
 
 
 class TestANegationReachesOnlyItsOwnClause:

@@ -31,6 +31,7 @@ changes (that would be a reopen of a recorded decision, not a bug fix).
 """
 from __future__ import annotations
 
+import functools
 import itertools
 import re
 from collections.abc import Iterable, Sequence
@@ -251,6 +252,16 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     # read before the negation, exactly as `_imprecise` reads it.
     if re.search(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", pre):
         return True
+    # ⛔ A COMMA-ENCLOSED PARENTHETICAL COSTS NO WORDS (#14978 review, P1). The window
+    # admits six words of filler, so a negation separated from the number by a longer
+    # aside was INVISIBLE and the share was read as asserted: *"Marketing is not, under
+    # the current annual spending plan, allocated 60 %"* beside *"…spending, allocated
+    # 60 %"* — one word apart, SIX-MILLION-percent apart in behaviour, and the longer
+    # spelling wrote `60 + 70 = 130 %` through `dispatch_connections`. An aside is not
+    # part of the predicate, so it is removed BEFORE the window is read; the closing
+    # comma is required, so a coordinated predicate (*"did not forecast this, and takes
+    # 60 %"*) is untouched, because it has no closing comma.
+    pre = _PARENTHETICAL.sub(" ", pre)
     matched = _NEGATION_BEFORE_SHARE.search(pre)
     if matched is None:
         return True
@@ -323,6 +334,10 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
 #: now, `cannot` is named because `\bnot\b` cannot match inside it, and the window
 #: tolerates the punctuation a sentence carries (`"is not, under the current plan,
 #: allocated 60 %"`).
+#: A comma-enclosed aside — *"not, under the current plan, allocated"*. Bounded so a
+#: pathological row cannot make the substitution quadratic, and it REQUIRES the closing
+#: comma, which is what distinguishes an aside from a coordinated second predicate.
+_PARENTHETICAL = re.compile(r",\s*[^,;.!?]{1,160},\s*")
 _NEGATION_BEFORE_SHARE = re.compile(
     # ⛔ BOTH APOSTROPHES (#14978 review cycle 6, P1): a typographic `\u2019` is what
     # every word processor and CMS produces, and reading only the ASCII one left the
@@ -331,7 +346,15 @@ _NEGATION_BEFORE_SHARE = re.compile(
     # ⛔ `never` AND `neither` ARE NEGATIONS TOO (#14978 review, P2): the vocabulary was
     # `not`/`n't`/`cannot`, so *"Marketing NEVER takes 60 % …"* and *"Neither marketing nor
     # sales takes 60 % …"* each minted `60 + 70 = 130 %` while `not` abstained.
-    r"(?:\bnot\b|\bnever\b|\bneither\b|(?<=\w)n['\u2019]t|\bcannot\b)"
+    # ⛔ `no` IS A NEGATION (#14978 review, P1) — *"Marketing has no plans to take 60 %"*
+    # minted `130 %` while *"does not plan to take 60 %"* abstained: one fact, two
+    # spellings, opposite answers. The idioms that only LOOK negative (`no doubt`,
+    # `no question`, `no surprise`, `no wonder`) are excluded, as are the `no more than`
+    # / `no fewer than` BOUNDS, which are read as caps and floors elsewhere and must not
+    # be swallowed here.
+    r"(?:\bnot\b|\bnever\b|\bneither\b|\bno\b"
+    r"(?!\s+(?:doubt|question|surprise|wonder|more|less|fewer|greater|earlier|later"
+    r"|sooner|longer)\b)|(?<=\w)n['\u2019]t|\bcannot\b)"
     r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
     r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
 
@@ -346,7 +369,7 @@ _NEGATION_BEFORE_SHARE = re.compile(
 #: *"Marketing is not allocated 40.5 % and 60 % of the budget."* wrote a NAND through
 #: `dispatch_connections`. A terminator only breaks the clause when it is followed by
 #: whitespace and a NEW sentence (an uppercase letter or a digit).
-_CLAUSE_BREAK = re.compile(r"[.;:!?]\s+(?=[A-Z0-9]|$)")
+_CLAUSE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[\"'(A-Z0-9]|$)|;|:")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
 #: this number (*"did not forecast this, and takes 60 %"*) — UNLESS the coordinated
 #: clause carries its OWN negation (*"does not, and will not, take 60 %"*), which
@@ -371,8 +394,11 @@ _COORDINATION = re.compile(
 #: The negation vocabulary the last-clause test reads. ⛔ `neither … nor` BELONGS HERE
 #: (#14978 review, P2): *"Neither marketing nor sales takes 60 % …"* minted
 #: `60 + 70 = 130 %` because the only negative in the sentence was outside this set.
-_NEGATION_WORD = re.compile(r"(?:\bnot\b|\bnever\b|\bneither\b|n['\u2019]t|\bcannot\b)",
-                            re.IGNORECASE)
+_NEGATION_WORD = re.compile(
+    r"(?:\bnot\b|\bnever\b|\bneither\b|\bno\b"
+    r"(?!\s+(?:doubt|question|surprise|wonder|more|less|fewer|greater|earlier|later"
+    r"|sooner|longer)\b)|n['\u2019]t|\bcannot\b)",
+    re.IGNORECASE)
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the
@@ -545,6 +571,7 @@ _WORD_NUM = re.compile(
     re.IGNORECASE)
 
 
+@functools.lru_cache(maxsize=16)
 def _digitise(text: str) -> str:
     """Rewrite the number WORDS this module understands as digits, once.
 
@@ -848,6 +875,11 @@ _LOWER_BOUND = re.compile(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", re.
 #: (*"…, and the plan allows a maximum of three tranches"*), turning a real 130 % into
 #: silence. A modifier belongs to this number only when it is part of the share phrase or
 #: immediately after it.
+#: Whether a matched quantity is spelled as a PERCENTAGE (share) or as a COUNT. The two
+#: differ in how far their postfix modifier is looked for — see `_imprecise`.
+_PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
+#: The first clause terminator, which bounds a count's postfix-modifier search.
+_CLAUSE_TERMINATOR = re.compile(r"[,;.!?]")
 _BOUND_TRAILING = re.compile(
     # `at the very` is its own alternative because the greedy pool capture can cut it
     # BEFORE `most` (`"60% of the budget at the very"`), so requiring the full phrase
@@ -949,6 +981,17 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # that a clause-wide search needed (so *"…, and the plan allows a maximum of three
     # tranches"* stays unmatched) is preserved by requiring the modifier IMMEDIATELY after
     # the share phrase, which is what "a cap is part of the phrase or right after it" means.
+    # ⛔ A COUNT'S CAP CAN FOLLOW ITS PREDICATE (#14978 review, P1). The anchor above is
+    # right for a SHARE — `_SHARE`'s greedy pool capture can swallow intervening words, so
+    # only an immediately-following modifier is provably this share's. A COUNT has no pool
+    # capture, so its tail always begins with the predicate and the bound sits after it:
+    # *"25 people need access at most."* against a 20-seat licence wrote a capacity NAND
+    # while *"We need 25 people at most …"* abstained. The search is cut at the first
+    # clause terminator, so *"…, and the plan allows a maximum of three tranches"* still
+    # cannot reach it — the case the anchor was narrowed for.
+    if (_PERCENT_SPELLED.search(match.group(0)) is None
+            and _BOUND_TRAILING.search(_CLAUSE_TERMINATOR.split(tail)[0])):
+        return True
     if _BOUND_TRAILING.match(tail):
         return True
     return _is_cap_window(text[max(0, match.start() - 24):match.start()])
@@ -966,6 +1009,7 @@ def _side_total(quantities: Sequence[Quantity], unit: str) -> Quantity:
                     verbatim=" + ".join(q.verbatim for q in quantities))
 
 
+@functools.lru_cache(maxsize=32)
 def period_tokens(text: str) -> frozenset[str]:
     """The periods a statement names, folded. Two DIFFERENT sets never compete."""
     if not isinstance(text, str):
