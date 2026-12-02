@@ -41,6 +41,7 @@ with the record migrations applied (`tests/test_9078…::_ensure_record_schema`)
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -1205,7 +1206,16 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # against `record_span`'s `min_seq` … it is the right number” — and stay green. The
     # prohibition is pinned as a prohibition now.
     assert "run `record_span`" not in reading, reading
-    assert "never against `record_span`" in reading, (
+    # ⛔ PHRASE-PRESENCE WAS NOT A PROHIBITION (round-28/29 review, P2 twice): with only
+    # `"never against `record_span`"` pinned, the reading could keep that phrase AND
+    # instruct the comparison — “compare your absences against `record_span`'s
+    # `min_seq` — it is the right number” — and read green. The cardinality is the
+    # property: `record_span` may appear exactly ONCE, and that one appearance must be
+    # the prohibition naming its field.
+    assert reading.count("record_span") == 1, (
+        "the reading mentions `record_span` more than once — the one allowed mention is "
+        f"the prohibition, so a second is an INSTRUCTION: {reading}")
+    assert "never against `record_span`'s `min_seq`" in reading, (
         "the reading must PROHIBIT comparing absences against `record_span`'s minimum, "
         f"not merely avoid one phrasing of the prohibition: {reading}")
     assert "graph_min_seq" in reading, reading
@@ -1489,18 +1499,26 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     """
     # ⛔ COMMENTS ARE NOT DDL. The migration explaining WHY there is no retention
     # rule is not a retention rule, so the scan reads only non-comment lines.
-    sql = "\n".join(line for line in MIGRATION.read_text(encoding="utf-8").splitlines()
+    raw = "\n".join(line for line in MIGRATION.read_text(encoding="utf-8").splitlines()
                     if not line.lstrip().startswith("--")).lower()
+    # ⛔ A LINE BREAK IS NOT A NEW STATEMENT (round-29 review, P2). Joining the lines
+    # with `\n` left every MULTI-WORD token line-local, so a DDL-formatted
+    # `DELETE\n    FROM` (or a double space) walked straight through `"delete from"` —
+    # measured green on a real purge. Whitespace is collapsed before scanning, and the
+    # comparisons are matched as FORMS rather than one spelling each: a window can be
+    # spelled `BETWEEN`, with `>=`, or with the operator on its own line.
+    sql = " ".join(raw.split())
     # ⛔ A RETENTION WINDOW NEED NOT USE ANY OF THE OBVIOUS WORDS (round-28 review,
     # P2): adding `AND recorded_at > now() - interval '30 days'` to the read policy's
-    # `USING (...)` left this scan green, because an RLS predicate carries no `delete`,
-    # no `truncate` and no `retention`. The shapes retention and caps actually take are
-    # therefore scanned too — a window (`interval`, `now() -`, a `recorded_at`/`ts`
-    # comparison) and a row cap (`limit`).
-    for forbidden in ("delete from", "truncate", "retention", "max_events", "limit",
-                      "interval", "now() -", "recorded_at >", "recorded_at <",
-                      "ts >", "ts <"):
-        assert forbidden not in sql, f"the record home must not carry {forbidden!r}"
+    # `USING (...)` left the older scan green, because an RLS predicate carries no
+    # `delete`, no `truncate` and no `retention`.
+    for pattern in (r"\bdelete\s+from\b", r"\btruncate\b", r"\bretention\b",
+                    r"\bmax_events\b", r"\blimit\b", r"\binterval\b",
+                    r"\bnow\(\)\s*-",
+                    r"\b(?:ts|recorded_at)\s*(?:>=|<=|>|<|between)\b"):
+        assert not re.search(pattern, sql), (
+            f"the record home must not carry {pattern!r} — a cap or a retention "
+            f"window here is a second policy nobody reviews as policy: {sql!r}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1535,15 +1553,52 @@ def test_the_mirror_is_the_only_record_caller_in_the_event_store():
     src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
     calls = re.findall(r"\b(?:event_record|_er)\.(\w+)\(", src)
     assert sorted(set(calls)) == ["mirror_armed", "mirror_event", "record_refusal"], calls
-    # ⛔ AN ATTRIBUTE SCAN CANNOT SEE A NAME BOUND BY `from … import` (round-28 review,
-    # P3): a second caller added as `from .event_record import mirror_event; …
-    # mirror_event(...)` left `calls` exactly as expected and the guard green. The
-    # module is therefore also required to be reached ONLY as a module (the two lazy
-    # `from . import event_record` / `… as _er` bindings), never by pulling its verbs
-    # into this namespace.
-    assert not re.search(r"^\s*from \.?event_record import ", src, re.MULTILINE), (
-        "event_store binds a record verb DIRECTLY, which this guard cannot see — "
-        "import the module instead (the boundary is the module)")
+    # ⛔ A TEXT SCAN REFUSES SPELLINGS, NOT THE CLASS (round-28/29 review, P2 then P3).
+    # Each round closed ONE spelling and the next mutant walked past it:
+    # `from .event_record import X` first, then `from tortoise.event_record import X`,
+    # then a THIRD alias (`from . import event_record as _rec` — module `.`, so a
+    # module-name test cannot see it at all). The question is structural, so it is asked
+    # of the AST, and the ALIAS POPULATION is pinned rather than each call site: every
+    # name bound to the record module must be one of the two the file declares, and the
+    # verbs reached through ANY of them must be exactly the three above. That makes a
+    # fourth spelling red before anyone has to think of it.
+    tree = ast.parse(src)
+    record_verbs = {"mirror_armed", "mirror_event", "record_refusal", "record_rows",
+                    "record_span", "compare"}
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = (node.module or "")
+            if module.split(".")[-1] == "event_record":
+                raise AssertionError(
+                    f"event_store binds a record VERB directly at line {node.lineno} "
+                    f"({module!r}) — the resulting bare call is invisible to this "
+                    "guard; import the module instead (the boundary IS the module)")
+            for alias in node.names:
+                if alias.name == "event_record":
+                    aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[-1] == "event_record":
+                    aliases.add(alias.asname or alias.name.split(".")[0])
+    assert aliases == {"event_record", "_er"}, (
+        f"the record module is bound under unexpected names in event_store: {aliases} "
+        "— pin the population, or a fourth spelling walks past the verb scan")
+    by_alias: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in aliases):
+            by_alias.setdefault(node.func.value.id, set()).add(node.func.attr)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in record_verbs):
+            raise AssertionError(
+                f"event_store calls {node.func.id}() by BARE NAME at line {node.lineno} "
+                "— a bound verb bypasses the attribute scan this guard is built on")
+    reached = set().union(*by_alias.values()) if by_alias else set()
+    assert reached == {"mirror_armed", "mirror_event", "record_refusal"}, (
+        f"the record module is reached through {reached}, under {by_alias} — the "
+        "boundary is those three verbs and nothing else")
 
 
 # ════════════════════════════════════════════════════════════════════════════

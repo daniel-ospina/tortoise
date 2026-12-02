@@ -162,8 +162,16 @@ END $$;
 -- `anon`/`authenticated` belong to the PLATFORM (Supabase provisions them), while
 -- `tortoise_record_app` is created by this record's own migration history — so a
 -- host without the Supabase roles has no browser-facing door to lose, and one
--- without the app role has a record nobody can write. Failing on the former would
--- make this file unapplyable on a plain Postgres for no security gain.
+-- without the app role has a record nobody can write. The guard skips the
+-- REVOKE/GRANT because those GRANTs are not what makes this file applyable:
+-- ⛔ the two `CREATE POLICY … TO authenticated` / `… TO service_role` statements
+-- ABOVE are unguarded, so a host without those roles fails there, before this
+-- block runs. (An earlier cut of this comment claimed the guard was what kept the
+-- file applyable on a plain Postgres — it cannot be, and measured Postgres answers
+-- `role "authenticated" does not exist` for an unguarded `CREATE POLICY … TO`
+-- just as it does for the GRANT; round-29 review, P3.) Every in-tree applier
+-- pre-creates the roles (`tests/test_9078…::_PREAMBLE`,
+-- `supabase/tests/pglite/validate.mjs`), which is the actual requirement.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
