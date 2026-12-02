@@ -607,29 +607,64 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
     )
 
     def test_the_doc_examples_use_only_kwargs_the_door_declares(self):
+        """⛔ BOTH spellings the documents use, with a floor PER DOCUMENT.
+
+        The first cut matched only the parenthesised call form, so the CLI example —
+        `tortoise-client call tortoise_search_knowledge '{"mode": ...}'`, no paren — was
+        skipped, its document contributed ZERO kwargs, and the single global floor was
+        satisfied by the other document. Measured by the gate review: restoring
+        `point_kind=` in `client/README.md` left this test GREEN, on the very example the
+        commit that added it was repairing. A guard that cannot see one of its two
+        subjects is the no-op-gate class, so the JSON form is read too and the floor is
+        per document.
+        """
         import inspect
+        import json
         import re
         from pathlib import Path
 
         from tortoise import mcp_server
 
+        door = "tortoise_search_knowledge"
         params = inspect.signature(mcp_server.tortoise_search_knowledge).parameters
-        checked = 0
-        for rel, door in self.EXAMPLES:
-            text = (Path(__file__).resolve().parents[1] / rel).read_text(encoding="utf-8")
-            for line in text.splitlines():
-                if door not in line or "tortoise_search_knowledge(" not in line:
-                    continue
-                for kwargs in re.findall(re.escape(door) + r"\(", line):
-                    del kwargs
-                for call in re.finditer(re.escape(door) + r"\(([^)]*)", line):
-                    body = call.group(1)
-                    for name in re.findall(r"([a-z_][a-z0-9_]*)\s*=", body):
-                        assert name in params, (
-                            f"{rel}: the example passes {name}= to {door}, which does not "
-                            f"declare it (it declares {', '.join(params)}). The call in the "
-                            "document is refused at the wire; nothing else reads it.")
-                        checked += 1
-        assert checked >= 2, (
-            f"only {checked} example kwargs were read — the parser has stopped matching "
-            "the documents' spelling, which makes this a no-op gate, not a clean map")
+        root = Path(__file__).resolve().parents[1]
+        graded: dict[str, list[str]] = {}
+
+        for rel in ("docs/INGEST_CONTRACT.md", "client/README.md"):
+            names: list[str] = []
+            for line in (root / rel).read_text(encoding="utf-8").splitlines():
+                for m in re.finditer(re.escape(door), line):
+                    tail = line[m.end():].lstrip(" `'\"")
+                    if tail.startswith("("):
+                        names += re.findall(
+                            r"([a-z_][a-z0-9_]*)\s*=", tail[1:].split(")", 1)[0])
+                    elif tail.startswith("{"):
+                        depth, end = 0, len(tail)
+                        for i, ch in enumerate(tail):
+                            if ch == "{":
+                                depth += 1
+                            elif ch == "}":
+                                depth -= 1
+                                if depth == 0:
+                                    end = i + 1
+                                    break
+                        try:
+                            names += [k for k in json.loads(tail[:end])]
+                        except json.JSONDecodeError:
+                            pass
+            graded[rel] = names
+
+        for rel, names in graded.items():
+            assert names, (
+                f"{rel}: no example of {door} was READ here — the document's spelling has "
+                "drifted away from this parser, so this arm grades nothing for it (a no-op "
+                "gate, not a clean map). Re-point the parser or fix the document.")
+            for name in names:
+                assert name in params, (
+                    f"{rel}: an example passes {name}= to {door}, which does not declare it "
+                    f"(it declares {', '.join(params)}). The call the document teaches is "
+                    "refused at the wire, and nothing else reads it.")
+        total = sum(len(v) for v in graded.values())
+        assert total >= 3, (
+            f"only {total} example kwargs were read — the parser has stopped matching the "
+            "documents' spelling")
