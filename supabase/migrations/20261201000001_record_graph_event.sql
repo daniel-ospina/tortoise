@@ -158,20 +158,24 @@ END $$;
 -- `authenticated` is SELECT-only: every write goes through the single write path
 -- (#7951, Interface C). RLS is the tenancy boundary; the grant is the second
 -- lock on the same door.
--- ⚠️ THIS guard's `IF` arm cannot FIRE, and the block is kept as DOCUMENTATION, not
--- as a skip: `anon`/`authenticated` belong to the PLATFORM (Supabase provisions them),
--- while `tortoise_record_app` is created by this record's own migration history — so a
--- host without the Supabase roles has no browser-facing door to lose, and one
--- without the app role has a record nobody can write. Those GRANTs are not what makes
--- this file applyable: ⛔ the two `CREATE POLICY … TO authenticated` / `… TO service_role`
--- statements ABOVE are unguarded, so a host without those roles fails there, before this
--- block runs — which is exactly why `IF EXISTS (… 'authenticated')` is always TRUE when
--- reached, and why the REVOKE/GRANT are in effect UNCONDITIONAL. (An earlier cut of
--- this comment claimed the guard was what kept the file applyable on a plain Postgres —
--- it cannot be, and measured Postgres answers `role "authenticated" does not exist`
--- for an unguarded `CREATE POLICY … TO` just as it does for the GRANT; round-29 review,
--- P3. A later cut turned that into "this guard IS a skip, deliberately" — it is dead
--- code, not a branch; round-2 review of this head, P3.) Every in-tree applier
+-- ⚠️ THIS guard cannot SKIP: its `IF` arm is always TRUE when reached, so the block
+-- runs on EVERY apply and only its FALSE branch is the dead half. The block is the
+-- DOCUMENTATION of an unconditional REVOKE/GRANT, never a skip: `anon`/`authenticated`
+-- belong to the PLATFORM (Supabase provisions them), while `tortoise_record_app` is
+-- created by this record's own migration history — so a host without the Supabase roles
+-- has no browser-facing door to lose, and one without the app role has a record nobody
+-- can write. Those GRANTs are not what makes this file applyable: ⛔ the two
+-- `CREATE POLICY … TO authenticated` / `… TO service_role` statements ABOVE are
+-- unguarded, so a host without those roles fails there, before this block runs — which
+-- is exactly why `IF EXISTS (… 'authenticated')` is always TRUE when reached, and why
+-- the REVOKE/GRANT are in effect UNCONDITIONAL. (An earlier cut of this comment claimed
+-- the guard was what kept the file applyable on a plain Postgres — it cannot be, and
+-- measured Postgres answers `role "authenticated" does not exist` for an unguarded
+-- `CREATE POLICY … TO` just as it does for the GRANT; round-29 review, P3. A later cut
+-- turned that into "this guard IS a skip, deliberately", then into "this guard's `IF`
+-- arm cannot FIRE / dead code, not a branch" — an always-TRUE `IF` FIRES on every
+-- apply, so it is the FALSE branch that is dead, never the code; reviewed twice, P3
+-- each time, on 919a666c6d and 32ed098e93.) Every in-tree applier
 -- pre-creates the roles (`tests/test_9078…::_PREAMBLE`,
 -- `supabase/tests/pglite/validate.mjs`), which is the actual requirement.
 DO $$
